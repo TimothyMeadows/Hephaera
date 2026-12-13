@@ -2316,6 +2316,14 @@ for verdict in fail pass; do
     cp -R "$model_snapshot" "$model_gauntlet"
   fi
 done
+# Finish the active PR cycle before revising the retained units.
+model_pr='https://github.com/example/hephaera-fixture/pull/9901'
+for event in qa-pass closed; do
+  evidence="$model_pr#issuecomment-9902"
+  if [[ "$event" == closed ]]; then evidence="$model_pr#issuecomment-9903"; fi
+  run_for "$project" bash commands/record-gauntlet-pr-event.sh model-plan unit-1 "$event" \
+    "$model_pr" gauntlet-work/model-plan/unit-1 "$evidence" --head-sha "$head_sha_1" >/dev/null
+done
 # A fresh independent invocation can approve only the changed manifest.
 initial_manifest="$(unit_manifest_fingerprint "$project" "$model_gauntlet/GAUNTLET.md")"
 insert_after_matching_line "$model_gauntlet/GAUNTLET.md" '^- .*unit-1 .*status:' \
@@ -2328,9 +2336,10 @@ latest_plan="$(run_for "$project" bash commands/validate-gauntlet.sh model-plan 
 revised_subject="$(sed -n 's/^REVIEW_SUBJECT=//p' <<<"$latest_plan")"
 revised_receipt="$(sed -n 's/^REVIEW_RECEIPT=//p' <<<"$latest_plan")"
 write_fixture_review "$revised_receipt" "$revised_subject"
-expect_failure "$temp_root/old-manifest-reviewer.log" run_for "$project" bash commands/validate-gauntlet.sh model-plan --phase ready
-sed -i 's/fixture-reviewer/manifest-critic/g' "$revised_receipt"
 export FAKE_DATE_ISO=2026-08-02T00:00:02Z
+expect_failure "$temp_root/old-manifest-reviewer.log" run_for "$project" bash commands/validate-gauntlet.sh model-plan --phase ready
+grep -Fq 'Review invocation identity differs' "$temp_root/old-manifest-reviewer.log" || fail 'Receipt must match the revised manifest approver'
+sed -i 's/fixture-reviewer/manifest-critic/g' "$revised_receipt"
 run_for "$project" bash commands/validate-gauntlet.sh model-plan --phase ready >/dev/null
 unset FAKE_DATE_ISO
 replace_line "$model_gauntlet/GAUNTLET.md" '- Benchmark: Local artifact quality contract version 1.' '- Benchmark: A revised fixture benchmark.'
