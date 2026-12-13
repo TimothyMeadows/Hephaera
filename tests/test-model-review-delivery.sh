@@ -201,4 +201,13 @@ for last in bar manifest; do
     [[ "$issued" == */revision/manifest/units-v2 ]] || fail 'Manifest revision identity was lost'
   fi
 done
+awk '/- No unit changes recorded/ {
+  print "- Quality bar revision: 1 | earlier"
+  print "- Quality bar revision:\f01 | later"
+  next
+} {print}' "$project/approved.md" >"$gauntlet_file"
+issued="$(bash "$repo/commands/validate-gauntlet.sh" example --review-subject | sed -n '1p')"
+[[ "$issued" == */revision/bar/01 ]] || fail 'Form feed lost the quality revision ID'
+[[ "$(gauntlet_quality_revision_trigger_line "$gauntlet_file" quality-revision:01)" == $'- Quality bar revision:\f01 | later' ]] || fail 'Numeric revision IDs were conflated'
+[[ "$(gauntlet_quality_revision_trigger_line "$gauntlet_file" quality-revision:1)" == '- Quality bar revision: 1 | earlier' ]] || fail 'Trigger resolved the wrong revision'
 echo 'PASS: model-reviewed delivery, frozen legacy actors, stale and mismatched evidence.'

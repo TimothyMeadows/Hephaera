@@ -373,10 +373,9 @@ gauntlet_plan_review_subject() {
   # Unit History records the order of decisions, including changes approved in the same second.
   # An invocation ID and its approval time are recorded after dispatch.
   local revision
-  revision="$(gauntlet_extract_subsection "$file" 'Work Units' 'Unit History' | awk '
-    /^- Unit manifest revision:[[:space:]]/ { revision="/revision/manifest/" $5 }
-    /^- Quality bar revision:[[:space:]]/ { revision="/revision/bar/" $5 }
-    END { print revision }')"
+  revision="$(gauntlet_extract_subsection "$file" 'Work Units' 'Unit History' | sed -nE \
+    -e 's@^- Unit manifest revision:[[:space:]]([a-z0-9]+(-[a-z0-9]+)*)[[:space:]]\|.*$@/revision/manifest/\1@p' \
+    -e 's@^- Quality bar revision:[[:space:]]([a-z0-9]+(-[a-z0-9]+)*)[[:space:]]\|.*$@/revision/bar/\1@p' | tail -n 1)"
   printf 'gauntlet/%s/plan/%s/%s/%s%s\n' "$name" "$execution" "$terms_hash" "$manifest" "$revision"
 }
 
@@ -2266,7 +2265,7 @@ gauntlet_quality_revision_trigger_line() {
   }
   revision_id="${BASH_REMATCH[1]}"
   revision_line="$(gauntlet_extract_subsection "$gauntlet_file" 'Work Units' 'Unit History' \
-    | awk -v id="$revision_id" '/^- Quality bar revision:[[:space:]]/ && $5 == id && $6 == "|" { print }')"
+    | sed -nE "/^- Quality bar revision:[[:space:]]${revision_id}[[:space:]]\\|/p")"
   count="$(printf '%s\n' "$revision_line" | sed '/^$/d' | wc -l | tr -d '[:space:]')"
   [[ "$count" -eq 1 ]] || {
     gauntlet_fail "Quality revision trigger does not resolve exactly once: $trigger"
