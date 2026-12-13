@@ -474,6 +474,11 @@ if [[ -d "$publication_checkpoint_root" ]]; then
   done < <(find "$publication_checkpoint_root" -mindepth 1 -maxdepth 1 -type d -print | LC_ALL=C sort)
 fi
 
+if gauntlet_model_review_contract "$gauntlet_file"; then
+  gauntlet_preflight_evidence_tree "$gauntlet_dir/plan-reviews" 'Gauntlet plan review history'
+  gauntlet_preflight_evidence_tree "$gauntlet_dir/rounds" 'Gauntlet rounds'
+  node "$script_dir/lib/gauntlet-model-review.cjs" verify-roles "$gauntlet_dir"
+fi
 round_count=0
 critics_seen="$(mktemp "${TMPDIR:-/tmp}/hephaera-gauntlet-critics.XXXXXX")"
 builders_seen="$(mktemp "${TMPDIR:-/tmp}/hephaera-gauntlet-builders.XXXXXX")"
@@ -708,9 +713,6 @@ if [[ -d "$gauntlet_dir/rounds" ]]; then
     gauntlet_validate_replay_timestamp "$round_recorded_at" "Round Recorded at ($relative_round)"
   done < <(find "$gauntlet_dir/rounds" -type f -name 'round-*.md' -print | LC_ALL=C sort)
 
-  if gauntlet_model_review_contract "$gauntlet_file"; then
-    node "$script_dir/lib/gauntlet-model-review.cjs" verify-roles "$gauntlet_dir/rounds"
-  fi
   while IFS= read -r item_round_dir; do
     [[ -n "$item_round_dir" ]] || continue
     gauntlet_assert_safe_ai_path "$item_round_dir" 'Gauntlet item rounds directory'
@@ -3562,10 +3564,10 @@ if [[ "$phase" == 'ready' || "$phase" == 'complete' ]]; then
       exit 1
     fi
     plan_critic="$(gauntlet_section_field "$gauntlet_file" 'Approved Quality Bar' 'Approved by')"
-    bar_time="$(gauntlet_section_field "$gauntlet_file" 'Approved Quality Bar' 'Approved at')"
-    if [[ "$manifest_revision_count" -gt 0 && ! "$manifest_last_approval_time" < "$bar_time" ]]; then
-      plan_critic="$manifest_revision_approver"
-    fi
+    case "$plan_subject" in
+      */revision/manifest/*) plan_critic="$manifest_revision_approver" ;;
+      */revision/bar/*) plan_critic="$quality_revision_approver" ;;
+    esac
     node "$script_dir/lib/gauntlet-model-review.cjs" verify-plan "$plan_receipt" "$plan_subject" "$plan_critic"
   fi
   criteria="$(gauntlet_extract_subsection "$gauntlet_file" 'Approved Quality Bar' 'Criteria')"

@@ -370,7 +370,14 @@ gauntlet_plan_review_subject() {
   local execution manifest
   execution="$(gauntlet_execution_contract_fingerprint "$file")" || return 1
   manifest="$(gauntlet_unit_manifest_fingerprint "$file")" || return 1
-  printf 'gauntlet/%s/plan/%s/%s/%s\n' "$name" "$execution" "$terms_hash" "$manifest"
+  # Unit History records the order of decisions, including changes approved in the same second.
+  # An invocation ID and its approval time are recorded after dispatch.
+  local revision
+  revision="$(gauntlet_extract_subsection "$file" 'Work Units' 'Unit History' | awk '
+    /^- Unit manifest revision: / { revision="/revision/manifest/" $5 }
+    /^- Quality bar revision: / { revision="/revision/bar/" $5 }
+    END { print revision }')"
+  printf 'gauntlet/%s/plan/%s/%s/%s%s\n' "$name" "$execution" "$terms_hash" "$manifest" "$revision"
 }
 
 gauntlet_round_review_subject() {

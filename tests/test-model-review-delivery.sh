@@ -113,17 +113,26 @@ EOF
 done
 
 # The first worker listed in metadata is only one contributor to the round.
-history="$project/history"
-mkdir -p "$history/unit"
-printf '## Round Metadata\n- Builder ID: worker\n- Critic ID: critic\n- Verdict: fail\n' >"$history/unit/round-001.md"
+history="$project/example"
+mkdir -p "$history/rounds/unit"
+printf '## Round Metadata\n- Builder ID: worker\n- Critic ID: critic\n- Verdict: fail\n' >"$history/rounds/unit/round-001.md"
 node -e 'const fs=require("fs");const p=process.argv[1];const r=JSON.parse(fs.readFileSync(p));r.workers.push({...r.workers[0], id:"co-worker"});fs.writeFileSync(p,JSON.stringify(r))' "$receipt"
-node "$round_review" append "$history/unit/round-001.md" "$subject" worker critic fail "$report" "$report_hash" "$receipt"
+node "$round_review" append "$history/rounds/unit/round-001.md" "$subject" worker critic fail "$report" "$report_hash" "$receipt"
 printf '## Round Metadata\n- Builder ID: second-worker\n- Critic ID: CO-WORKER\n- Verdict: blocked\n' >"$project/staged-round.md"
 reject node "$round_review" verify-roles "$history" "$project/staged-round.md"
-cp "$project/staged-round.md" "$history/unit/round-002.md"
+cp "$project/staged-round.md" "$history/rounds/unit/round-002.md"
 reject node "$round_review" verify-roles "$history"
-sed -i 's/CO-WORKER/fresh-critic/' "$history/unit/round-002.md"
+sed -i 's/CO-WORKER/fresh-critic/' "$history/rounds/unit/round-002.md"
 node "$round_review" verify-roles "$history"
+
+mkdir -p "$history/plan-reviews"
+plan_subject="gauntlet/example/plan/execution/terms/manifest"
+plan_receipt="$history/plan-reviews/$(gauntlet_hash_text "$plan_subject").json"
+receipt_for "$plan_subject"
+sed -e 's/"id":"worker"/"id":"second-worker"/' -e 's/"id":"critic"/"id":"plan-critic"/' "$receipt" >"$plan_receipt"
+node "$round_review" verify-roles "$history"
+sed -i 's/"id":"second-worker"/"id":"fresh-critic"/' "$plan_receipt"
+reject node "$round_review" verify-roles "$history"
 
 gauntlet_file="$project/Gauntlet.md"
 printf '## Delivery\n- Promotion PR readiness confirmation: independent model review\n' >"$gauntlet_file"

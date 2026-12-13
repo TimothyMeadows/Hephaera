@@ -28,10 +28,31 @@ function retained(bytes) {
     report: bytes.subarray(end + separator.length)};
 }
 
-function verifyRoles(directory, staged) {
+function verifyRoles(gauntlet, staged) {
   const builders = new Set();
   const critics = new Set();
   const key = id => id.normalize('NFKC').toLowerCase();
+  function addCritic(id) {
+    const normalized = key(id);
+    if (critics.has(normalized)) throw new Error('Critic invocation was reused: ' + id);
+    critics.add(normalized);
+  }
+  const plans = path.join(gauntlet, 'plan-reviews');
+  if (fs.existsSync(plans)) {
+    for (const entry of fs.readdirSync(plans, {withFileTypes: true})) {
+      if (!/^[0-9a-f]{64}\.json$/.test(entry.name)) continue;
+      if (!entry.isFile()) throw new Error('Expected a regular plan receipt: ' + entry.name);
+      const plan = JSON.parse(fs.readFileSync(path.join(plans, entry.name), 'utf8'));
+      validateReview(plan, plan.subject);
+      const name = crypto.createHash('sha256').update(plan.subject + '\n').digest('hex') + '.json';
+      if (!plan.subject.startsWith('gauntlet/' + path.basename(gauntlet) + '/plan/') || name !== entry.name) {
+        throw new Error('Plan receipt does not match its Gauntlet or retained subject.');
+      }
+      for (const worker of plan.workers) builders.add(key(worker.id));
+      addCritic(plan.reviewer.id);
+    }
+  }
+  const directory = path.join(gauntlet, 'rounds');
   function readRound(file) {
     const bytes = fs.readFileSync(file);
     const metadata = bytes.toString('utf8').split(/^## Round Metadata\r?$/m)[1]?.split(/^## /m)[0] || '';
@@ -41,7 +62,7 @@ function verifyRoles(directory, staged) {
       return match[1];
     };
     builders.add(key(field('Builder ID')));
-    critics.add(key(field('Critic ID')));
+    addCritic(field('Critic ID'));
     if (field('Verdict') !== 'blocked') {
       for (const worker of retained(bytes).receipt.workers) builders.add(key(worker.id));
     }

@@ -2096,7 +2096,7 @@ printf 'Verify all fixture acceptance criteria.' >"$criteria_file"
 criteria_hash="$(sha256_file "$criteria_file")"
 write_fixture_review() {
   cat >"$1" <<EOF
-{"schemaVersion":"hephaera-model-review/v1","subject":"$2","criteriaPath":"criteria.txt","criteriaSha256":"$criteria_hash","base":"${3:-}","workers":[{"id":"fixture-worker","model":"fixture","effort":"medium"}],"reviewer":{"id":"fixture-reviewer","model":"fixture","effort":"high","mode":"higher-effort"},"verdict":"pass","findings":[],"summary":"Fixture checks passed."}
+{"schemaVersion":"hephaera-model-review/v1","subject":"$2","criteriaPath":"criteria.txt","criteriaSha256":"$criteria_hash","base":"${3:-}","workers":[{"id":"${4:-fixture-worker}","model":"fixture","effort":"medium"}],"reviewer":{"id":"${5:-fixture-reviewer}","model":"fixture","effort":"high","mode":"higher-effort"},"verdict":"pass","findings":[],"summary":"Fixture checks passed."}
 EOF
 }
 promotion_review="$project/promotion-review.json"
@@ -2279,7 +2279,7 @@ set_local_ref "$project" gauntlet/fixture-gauntlet "$base_commit_sha"
 model_gauntlet="$project/.hephaera/.cache/gauntlets/model-plan"
 copy_gauntlet "$gauntlet_dir" "$model_gauntlet"
 set_local_ref "$project" gauntlet/model-plan "$base_commit_sha"
-replace_line "$model_gauntlet/GAUNTLET.md" '- Approved by: fixture-user' '- Approved by: fixture-reviewer'
+replace_line "$model_gauntlet/GAUNTLET.md" '- Approved by: fixture-user' '- Approved by: plan-critic'
 replace_line "$model_gauntlet/GAUNTLET.md" '- Progress PR merge: human only' '- Progress PR merge: repository-authorized actor'
 replace_line "$model_gauntlet/GAUNTLET.md" '- Promotion PR readiness confirmation: human required' '- Promotion PR readiness confirmation: independent model review'
 replace_line "$model_gauntlet/GAUNTLET.md" '- Merge approval: human only' '- Merge approval: repository policy'
@@ -2288,7 +2288,7 @@ model_subject="$(sed -n 's/^REVIEW_SUBJECT=//p' "$temp_root/model-plan-missing.l
 model_receipt="$(sed -n 's/^REVIEW_RECEIPT=//p' "$temp_root/model-plan-missing.log")"
 [[ "$model_subject" == gauntlet/model-plan/plan/* && "$model_receipt" == "$model_gauntlet"/plan-reviews/*.json ]] || fail 'Missing exact plan review instructions'
 mkdir -p "$model_gauntlet/plan-reviews"
-write_fixture_review "$model_receipt" "$model_subject"
+write_fixture_review "$model_receipt" "$model_subject" "" plan-worker plan-critic
 run_for "$project" bash commands/validate-gauntlet.sh model-plan --phase ready >/dev/null
 printf '# Validation summary\nVerified the fixture artifact.\n' >"$project/progress-validation.md"
 run_for "$project" bash commands/record-gauntlet-pr-event.sh model-plan unit-1 opened \
@@ -2304,6 +2304,13 @@ for verdict in fail pass; do
   args=(model-plan unit-1 "$verdict" fixture-worker fixture-reviewer native-subagent "$model_report"
     --head-sha "$head_sha_1" --builder-strategy 'Implement the boundary and run the focused regression checks.')
   expect_failure "$temp_root/no-model-$verdict.log" run_for "$project" bash commands/record-gauntlet-round.sh "${args[@]}"
+  if [[ "$verdict" == fail ]]; then
+    sed 's/fixture-reviewer/plan-worker/g' "$round_receipt" >"$project/overlap.json"
+    overlap_args=("${args[@]}")
+    overlap_args[4]=plan-worker
+    expect_failure "$temp_root/plan-worker-as-critic.log" run_for "$project" bash commands/record-gauntlet-round.sh "${overlap_args[@]}" --review-receipt "$project/overlap.json"
+    grep -Fq 'A Gauntlet worker cannot also serve as a critic: plan-worker' "$temp_root/plan-worker-as-critic.log"
+  fi
   # Copy the pre-round plan so each outcome can be replayed from the same opened event.
   model_snapshot="$temp_root/model-before-round"
   if [[ "$verdict" == fail ]]; then cp -R "$model_gauntlet" "$model_snapshot"; fi
@@ -2335,14 +2342,33 @@ set_gauntlet_field "$project" "$model_gauntlet/GAUNTLET.md" 'Current State' 'Uni
 latest_plan="$(run_for "$project" bash commands/validate-gauntlet.sh model-plan --review-subject)"
 revised_subject="$(sed -n 's/^REVIEW_SUBJECT=//p' <<<"$latest_plan")"
 revised_receipt="$(sed -n 's/^REVIEW_RECEIPT=//p' <<<"$latest_plan")"
-write_fixture_review "$revised_receipt" "$revised_subject"
+[[ "$revised_subject" == */revision/manifest/add-unit ]] || fail 'Missing manifest revision identity'
+write_fixture_review "$revised_receipt" "$revised_subject" "" plan-worker unrelated-reviewer
 export FAKE_DATE_ISO=2026-08-02T00:00:02Z
 expect_failure "$temp_root/old-manifest-reviewer.log" run_for "$project" bash commands/validate-gauntlet.sh model-plan --phase ready
 grep -Fq 'Review invocation identity differs' "$temp_root/old-manifest-reviewer.log" || fail 'Receipt must match the revised manifest approver'
-sed -i 's/fixture-reviewer/manifest-critic/g' "$revised_receipt"
+sed -i 's/unrelated-reviewer/manifest-critic/g' "$revised_receipt"
 run_for "$project" bash commands/validate-gauntlet.sh model-plan --phase ready >/dev/null
+# Append a quality change in the same UTC second as the manifest change.
+original_quality="$(gauntlet_helper_value "$project" gauntlet_quality_bar_fingerprint "$model_gauntlet/GAUNTLET.md")"
+replace_line "$model_gauntlet/GAUNTLET.md" '- Approved by: plan-critic' '- Approved by: bar-critic'
+replace_line "$model_gauntlet/GAUNTLET.md" '- Approved at: 2026-08-01T12:00:00Z' '- Approved at: 2026-08-02T00:00:01Z'
+replace_line "$model_gauntlet/GAUNTLET.md" '- Benchmark: Local artifact quality contract version 1.' '- Benchmark: Local artifact quality contract version 2.'
+insert_after_matching_line "$model_gauntlet/GAUNTLET.md" '^- Unit manifest revision: add-unit ' \
+  "- Quality bar revision: benchmark-v2 | approved by: bar-critic | approved at: 2026-08-02T00:00:01Z | supersedes: $original_quality | reason: Cover the revised benchmark in the same second as the manifest."
+set_gauntlet_field "$project" "$model_gauntlet/GAUNTLET.md" 'Current State' 'Quality bar fingerprint' pending
+latest_plan="$(run_for "$project" bash commands/validate-gauntlet.sh model-plan --review-subject)"
+bar_subject="$(sed -n 's/^REVIEW_SUBJECT=//p' <<<"$latest_plan")"
+bar_receipt="$(sed -n 's/^REVIEW_RECEIPT=//p' <<<"$latest_plan")"
+[[ "$bar_subject" == */revision/bar/benchmark-v2 ]] || fail 'Missing bar revision identity'
+write_fixture_review "$bar_receipt" "$bar_subject" "" plan-worker bar-critic
+run_for "$project" bash commands/validate-gauntlet.sh model-plan --phase ready >/dev/null
+sed -i 's/"id":"plan-worker"/"id":"fixture-reviewer"/' "$model_receipt"
+expect_failure "$temp_root/plan-role-replay.log" run_for "$project" bash commands/validate-gauntlet.sh model-plan --phase structure
+grep -Fq 'A Gauntlet worker cannot also serve as a critic: fixture-reviewer' "$temp_root/plan-role-replay.log"
+sed -i 's/"id":"fixture-reviewer"/"id":"plan-worker"/' "$model_receipt"
 unset FAKE_DATE_ISO
-replace_line "$model_gauntlet/GAUNTLET.md" '- Benchmark: Local artifact quality contract version 1.' '- Benchmark: A revised fixture benchmark.'
+replace_line "$model_gauntlet/GAUNTLET.md" '- Benchmark: Local artifact quality contract version 2.' '- Benchmark: A revised fixture benchmark.'
 expect_failure "$temp_root/model-plan-stale.log" run_for "$project" bash commands/validate-gauntlet.sh model-plan --phase ready
 run_for "$project" bash commands/validate-gauntlet.sh fixture-gauntlet --phase ready >/dev/null
 if [[ "${1:-}" == --model-review ]]; then
