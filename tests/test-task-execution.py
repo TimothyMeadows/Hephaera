@@ -510,6 +510,17 @@ class CheckpointTests(Fixture):
         with self.assertRaisesRegex(execution.TaskError, "stopped or blocked"):
             self.validate()
 
+    def test_resolved_blocker_resumes_with_evidence_inside_existing_window(self):
+        self.prepare()
+        self.checkpoint(status="blocked", failed_epochs=1, max_failed_epochs=2)
+        with self.assertRaisesRegex(execution.TaskError, "blocker was resolved"):
+            self.checkpoint(status="in-progress", evidence=[])
+        self.checkpoint(status="in-progress")
+        self.validate()
+        record = json.loads(self.latest().read_text())
+        self.assertEqual(record["status"], "in-progress")
+        self.assertEqual(record["window"]["failed_epochs"], 1)
+
     def test_missing_checkpoint_does_not_create_state(self):
         with self.assertRaisesRegex(execution.TaskError, "No checkpoint"):
             self.validate()

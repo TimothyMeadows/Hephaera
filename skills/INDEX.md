@@ -7,12 +7,12 @@ Curated reusable skills included in Hephaera. Install the baseline at `<project-
 - `brainstorm-flow` - Run explicit persistent pre-planning idea discovery with two independent researcher lanes, stable branches/elements, and a generated exit summary.
 - `create-host-ai-scaffold` - Initialize durable `.hephaera/.cache` context and the root bootstrap for the fixed `.hephaera` installation, with Windows Bash guidance when applicable.
 - `create-task-file` - Create a detailed task folder and TASK.md, then create/link a matching GitHub issue and track it.
-- `gauntlet-flow` - Run explicit builder-versus-fresh-critic loops with a frozen manifest, immutable publication checkpoints, live Git/GitHub-bound progressive PR and QA evidence, one integration branch, and human-gated promotion.
-- `goal-flow` - Manage explicitly requested automated goals across task completion, automatic PR creation, post-PR QA, branch chaining, and final human approval reporting.
+- `gauntlet-flow` - Run explicit builder-versus-fresh-critic loops with a frozen manifest, immutable publication checkpoints, live Git/GitHub-bound progressive PR and QA evidence, one integration branch, and model-reviewed promotion.
+- `goal-flow` - Manage explicitly requested automated goals across task completion, automatic PR creation, post-PR QA, branch chaining, and final model review reporting.
 - `manage-task-issues` - Maintain one GitHub issue per task and keep only open issue URLs in tracking.
 - `update-todo-checklist` - Maintain concise numbered TODO checklist state for active tasks.
 - `archive-task-note` - Archive task notes into long-term context storage.
-- `pr-readiness-gate` - Record mode-aware readiness: human approval for task and Gauntlet promotion PRs, with scoped automatic Goal and approved Gauntlet-progress publication paths.
+- `pr-readiness-gate` - Verify the passing model review for Task, Goal and Gauntlet promotion heads. Record publication checkpoints for Gauntlet progress PRs.
 - `link-pr-to-task-issue` - Associate PRs with issues while reserving closing linkage for the delivery-completing PR.
 - `post-pr-qa` - Run post-PR QA and post PR comments with pass/fail evidence and inline screenshot links.
 - `comment-issue-test-results` - Post QA/Playwright outcomes and artifacts to linked issue threads.
@@ -101,7 +101,7 @@ Curated reusable skills included in Hephaera. Install the baseline at `<project-
 - `prepare-rigged-runtime-actors` - Prepare validated rigged character and monster packages for runtime integration and representative gameplay proof.
 - `plan-hybrid-game-assets` - Plan coherent asset pipelines across runtime-native, rendered, and generated media.
 - `plan-generative-media-pipeline` - Plan reproducible cloud/session and local media generation with explicit selection and promotion gates.
-- `use-bubo-local-generation` - Inspect, explicitly provision/register, and run direct Bubo LOCAL images, SFX, music, preset speech and consented cloning with shared budgets, staged provenance and separate human review.
+- `use-bubo-local-generation` - Inspect, explicitly provision/register, and run direct Bubo LOCAL images, SFX, music, preset speech and consented cloning with shared budgets, staged provenance and independent model review.
 - `produce-generative-audio` - Produce reviewed music, sound-effect, ambience, and voice candidates.
 - `build-audio-assets` - Run the independent SFX/ambience AUDIO lifecycle with bounded native requests, exact listening/loop review and separately authorized runtime promotion.
 - `build-music-assets` - Run independent instrumental and supplied-lyric MUSIC production with exact lyrics/rights, disabled planning, complete track/line/loop review and separate target/promotion gates.

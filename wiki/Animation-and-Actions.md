@@ -19,7 +19,7 @@ Readiness checks include scale, topology, pose, missing hidden parts, fused equi
 
 Existing rigged-actor/v1 remains valid for its actual character/monster consumers. It is not a universal vehicle or prop schema. CODE remains source-authored and THREEJS-specific; downstream motion cannot replace its primary implementation with an unrelated generated mesh.
 
-For MODEL_TO_ANIMATION's `mechanical-assembly` profile, use `rig.mode: preserve`, the exact canonical rest GLB and current `--handoff`. MODEL_TO_ACTION, including v2, still rejects this mixed profile; the animation handoff does not grant action support. The descriptor binds the real node/skin graph, component inventory, numerical policy, complete package/reviews and current source states. Receiving preserves local pivots and per-rig ownership. Changes to design/parts/assembly/export state or payloads invalidate it; do not silently refresh expected hashes. Diagnostic readiness clips remain separate from finished production motion, and this profile does not relax existing profiles or later rig/motion/independent/human runtime reviews.
+For MODEL_TO_ANIMATION's `mechanical-assembly` profile, use `rig.mode: preserve`, the exact canonical rest GLB and current `--handoff`. MODEL_TO_ACTION, including v2, still rejects this mixed profile; the animation handoff does not grant action support. The descriptor binds the real node/skin graph, component inventory, numerical policy, complete package/reviews and current source states. Receiving preserves local pivots and per-rig ownership. Changes to design/parts/assembly/export state or payloads invalidate it; do not silently refresh expected hashes. Diagnostic readiness clips remain separate from finished production motion, and this profile does not relax existing profiles or later rig, motion, independent and final runtime reviews.
 
 ## Native preparation and limits
 
@@ -42,7 +42,7 @@ Authoring uses only each workflow's fixed audited hash-bound Blender bundle, fac
 | `retarget` | Actual cleared source GLB plus explicit bone/clip/rest-axis/root mapping |
 | `bake`, `export` | Required clips, editable source and independently re-imported GLB |
 | `review`, `validate`, `status` | Full-range evidence and current contract state |
-| `promote` | Current selections, independent review and separate human runtime acceptance |
+| `promote` | Current selections, independent review and final runtime model review |
 
 `author` and `retarget` are explicit alternatives. Do not silently substitute a solver or skeleton after failure. Targeted `author --revision JSON` changes supported clips while preserving unaffected motions and earlier attempts. Changed clip hashes invalidate downstream bake/export/review evidence.
 
@@ -84,4 +84,4 @@ V2 uses one Scene scheduler borrowing the selected Quarks service across actors,
 
 Native authoring and explicitly owned/licensed retargeted clips are the baseline. Adobe products/services/adapters, Mixamo and Adobe-dependent presets are excluded. Optional AI models, hosted services, paid libraries, uploads, installations and license acceptance require separate selection and authorization.
 
-Require current rig/motion or action selection, a different independent reviewer and separate human runtime acceptance before explicit promotion. Changed input invalidates affected evidence. Cooperative receipt identities are assertions, not authenticated proof of a human judgment. Preserve full failure, revision and promotion history.
+Require current rig/motion or action selection, a different independent reviewer and separate runtime quality acceptance before explicit promotion. Changed input invalidates affected evidence. Cooperative receipt identities are assertions, not authenticated proof of a human judgment. Preserve full failure, revision and promotion history.

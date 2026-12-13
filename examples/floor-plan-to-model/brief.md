@@ -8,6 +8,6 @@ Use a player envelope with 0.3 m radius, 1.8 m height, 0.22 m maximum step and 1
 
 Design the floors individually, then show both dimensioned floor plans, the roof, all exterior elevations, the principal section and the stair section together. Wait for approval of that exact complete architectural package before modeling. A revision to either floor needs a fresh complete review.
 
-Deliver editable Blender source, a visual GLB, separate collision geometry, semantic metadata, the approved drawings and provenance in non-runtime staging. Review all nine delivered model views and the independent imports. Keep independent model review and human model acceptance separate. Engine import, movement/interaction systems and asset promotion are later work.
+Deliver editable Blender source, a visual GLB, separate collision geometry, semantic metadata, the approved drawings and provenance in non-runtime staging. Review all nine delivered model views and the independent imports. Record the independent model verdict on the exported package and its views. Engine import, movement/interaction systems and asset promotion are later work.
 
 The native `multi-storey` example is a small engineering starting point for this brief. It does not establish a human-approved design, a finished art-style treatment or target-engine behavior.

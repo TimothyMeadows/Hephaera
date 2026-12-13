@@ -19,18 +19,18 @@ const OPERATIONS={
   'setup-plan':['task','provider','manifest','workspace','media-state','contract','media',...CONTROL_FLAGS],
   generate:['state','provider','workspace','media-state',...CONTROL_FLAGS],
   import:['state','provider','manifest','manifests','origin'],
-  validate:['state'],review:['state','review'],handoff:['state'],
+  validate:['state'],'review-subject':['state','review'],review:['state','review'],handoff:['state'],
   promote:['state','authorization'],recover:['state','authorization']
 };
 function help(domain) {
-  return `${domain.toLowerCase()}-pipeline <brief|init|revise|status|doctor|setup-plan|generate|import|validate|review|handoff|promote|recover> [--root ROOT] [unique --option value arguments]\n`
+  return `${domain.toLowerCase()}-pipeline <brief|init|revise|status|doctor|setup-plan|generate|import|validate|review-subject|review|handoff|promote|recover> [--root ROOT] [unique --option value arguments]\n`
     +'brief --brief JSON; init --task ID --asset NAME --version ID --brief JSON [--workspace CACHE_CHILD | --staging-root PATH] [--contract FILE] [--media FILE]\n'
     +'revise --state ASSET_JSON --version NEW_ID --brief JSON [init selections]; status --state ASSET_JSON\n'
     +'doctor [--state ASSET_JSON] [--workspace CACHE_CHILD] [--contract FILE] [--media FILE] (read-only advertised/receipt discovery; native readiness remains unverified)\n'
     +'setup-plan --task ID --provider LOCAL --manifest SETUP_JSON [--workspace CACHE_CHILD] [--media-state CACHE_CHILD] [--contract FILE] [--media FILE] [bounded controls] (dry-run only)\n'
     +'generate --state ASSET_JSON --provider LOCAL --workspace CACHE_CHILD --media-state SHARED_CACHE_CHILD [bounded controls]\n'
     +'import --state ASSET_JSON --provider LOCAL|CLOUD (--manifest JSON | --manifests JSON_ARRAY_FILE) [--origin historical-import|external-import]\n'
-    +'validate --state ASSET_JSON; review --state ASSET_JSON --review REVIEW_JSON; handoff --state ASSET_JSON\n'
+    +'validate --state ASSET_JSON; review-subject|review --state ASSET_JSON --review REVIEW_JSON; handoff --state ASSET_JSON\n'
     +'promote|recover --state ASSET_JSON --authorization PROMOTION_JSON (explicit separate asset copying/recovery)\n'
     +'Bounded controls: --timeout SECONDS --max-log-bytes BYTES --max-private-bytes BYTES --platform-modules JSON.\n'
     +'Provider must match the explicit brief. CLOUD generation requires a separately available authorized session capability; import its real provenance instead of falling back to LOCAL. No command accepts --execute or --load. Ordinary discovery and initialization load no model or software. No implicit setup, license acceptance, generation allowance, human acceptance or promotion.';
@@ -216,6 +216,14 @@ async function runOwned(spec,values) {
     const report=spec.technical(context), output=artifact(context.state,'technical',report);
     lifecycle.recordTechnical({...stateOptions,report:output.path});
     return {schemaVersion:1,domain:spec.domain,status:report.status,ok:report.status==='passed',report:output,checks:report.checks,promotion:false};
+  }
+  if(operation==='review-subject') {
+    required(options,'review');
+    const review=read(root,options.review);
+    if(!context.candidate || review.schemaVersion!=='hephaera-media-review/v2'
+        || !['content','runtime'].includes(review.kind) || review.assetSha256!==context.status.assetSha256
+        || JSON.stringify(runtime.canonical(review.outputs))!==JSON.stringify(runtime.canonical(context.candidate.outputs))) fail('Model review packet must name the complete current candidate and review kind.');
+    return {subject:lifecycle.mediaReviewSubject(spec.domain,review)};
   }
   if(operation==='review') {
     required(options,'review');const review=read(root,options.review);

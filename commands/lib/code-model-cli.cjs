@@ -99,7 +99,7 @@ function parseOptions(values, repeatable = new Set()) {
       continue;
     }
     const key = value.slice(2);
-    if (key === 'prompt-override' || key === 'planar' || key === 'strict' || key === 'complete' || key === 'json') {
+    if (key === 'prompt-override' || key === 'planar' || key === 'strict' || key === 'complete' || key === 'json' || key === 'review-subject') {
       options[key] = true;
       continue;
     }
@@ -202,6 +202,17 @@ function requireUnavailableOrString(value, label) {
   }
 }
 
+function reviewedSourceHash(file) {
+  if (fs.lstatSync(file).size > MAX_SOURCE_BYTES) fail('Reviewed source exceeds its size bound.');
+  return require('./bubo-runtime.cjs').hash(file);
+}
+
+function reviewSubject(manifest, pass, sourceSha256, evidence) {
+  const {passes, ...contract} = manifest;
+  const packet = require('./bubo-runtime.cjs').canonical({contract, pass, sourceSha256, evidence});
+  return crypto.createHash('sha256').update(JSON.stringify(packet)).digest('hex');
+}
+
 function validateManifest(root, manifestPath, mode = 'base') {
   const located = relativeInside(root, manifestPath, 'Code-model manifest', true);
   const manifest = readJson(located.absolute, 'Code-model manifest');
@@ -267,9 +278,9 @@ function validateManifest(root, manifestPath, mode = 'base') {
   if (typeof policy?.nonPlanar !== 'boolean') fail('reviewPolicy.nonPlanar must be boolean.');
   const expectedViews = policy.nonPlanar ? ['front', 'orbit-left', 'orbit-right'] : ['front'];
   if (JSON.stringify(policy.requiredViews) !== JSON.stringify(expectedViews)) fail(`reviewPolicy.requiredViews must be ${expectedViews.join(', ')}.`);
-  positiveInteger(policy.maxAttemptsPerPass, undefined, 'reviewPolicy.maxAttemptsPerPass');
-  positiveInteger(policy.maxAttemptsTotal, undefined, 'reviewPolicy.maxAttemptsTotal');
-  if (policy.maxAttemptsTotal < policy.maxAttemptsPerPass) fail('The total attempt limit cannot be lower than the per-pass limit.');
+  if (policy.maxAttemptsPerPass !== null) positiveInteger(policy.maxAttemptsPerPass, undefined, 'reviewPolicy.maxAttemptsPerPass');
+  if (policy.maxAttemptsTotal !== null) positiveInteger(policy.maxAttemptsTotal, undefined, 'reviewPolicy.maxAttemptsTotal');
+  if (policy.maxAttemptsTotal !== null && policy.maxAttemptsTotal < policy.maxAttemptsPerPass) fail('The total attempt limit cannot be lower than the per-pass limit.');
 
   if (!Array.isArray(manifest.passes) || manifest.passes.length !== PASS_IDS.length) fail('passes must contain the six ordered CODE passes.');
   const firstIncompleteIndex = manifest.passes.findIndex((pass) => pass.status !== 'passed');
@@ -283,13 +294,13 @@ function validateManifest(root, manifestPath, mode = 'base') {
     if (!['pending', 'active', 'passed', 'blocked', 'stopped'].includes(pass.status)) fail(`Pass ${pass.id} has an invalid status.`);
     if (!Number.isInteger(pass.attempts) || pass.attempts < 0) fail(`Pass ${pass.id} has invalid attempts.`);
     if (!Array.isArray(pass.reviews) || pass.reviews.length !== pass.attempts) fail(`Pass ${pass.id} review count must equal attempts.`);
-    if (pass.attempts > policy.maxAttemptsPerPass) fail(`Pass ${pass.id} exceeds its attempt limit.`);
+    if (policy.maxAttemptsPerPass !== null && pass.attempts > policy.maxAttemptsPerPass) fail(`Pass ${pass.id} exceeds its attempt limit.`);
     totalAttempts += pass.attempts;
     if (pass.status === 'active') activeCount += 1;
     if (pass.status !== 'passed') encounteredIncomplete = true;
     else if (encounteredIncomplete) fail(`Passed pass ${pass.id} appears after an incomplete pass.`);
     for (const [reviewIndex, review] of pass.reviews.entries()) {
-      onlyKeys(review, ['decision', 'summary', 'remainingGaps', 'createdAt', 'evidence'], `Pass ${pass.id} review ${reviewIndex + 1}`);
+      onlyKeys(review, ['decision', 'summary', 'remainingGaps', 'createdAt', 'evidence', 'modelReview', 'sourceSha256'], `Pass ${pass.id} review ${reviewIndex + 1}`);
       if (!DECISIONS.has(review?.decision)) fail(`Pass ${pass.id} review ${reviewIndex + 1} has an invalid decision.`);
       requireString(review.summary, `Pass ${pass.id} review summary`);
       if (typeof review.remainingGaps !== 'string') fail(`Pass ${pass.id} review remainingGaps must be a string.`);
@@ -304,6 +315,13 @@ function validateManifest(root, manifestPath, mode = 'base') {
         const artifact = relativeInside(root, evidence.path, `Evidence ${evidence.path}`, true);
         if (!SHA_PATTERN.test(evidence.sha256 ?? '') || sha256(artifact.absolute) !== evidence.sha256) fail(`Evidence hash does not match: ${evidence.path}`);
       }
+      if (Object.hasOwn(review, 'modelReview') || Object.hasOwn(review, 'sourceSha256')) {
+        if (!SHA_PATTERN.test(review.sourceSha256 ?? '')) fail('Model review requires the exact source hash.');
+        const subject = reviewSubject(manifest, pass.id, review.sourceSha256, review.evidence);
+        const receipt = require('./model-review.cjs').validateReview(review.modelReview, subject);
+        if ((receipt.verdict === 'pass') !== (review.decision === 'pass')) fail('CODE pass decision differs from the review receipt.');
+        if (mode === 'complete' && pass.id === PASS_IDS.at(-1) && reviewIndex === pass.reviews.length - 1 && reviewedSourceHash(source.absolute) !== review.sourceSha256) fail('Final model review is stale for this source.');
+      }
       if (review.decision === 'pass') {
         for (const view of policy.requiredViews) if (!seenViews.has(view)) fail(`Passing ${pass.id} review lacks ${view} evidence.`);
       }
@@ -316,7 +334,7 @@ function validateManifest(root, manifestPath, mode = 'base') {
     if (pass.status !== expectedStatus) fail(`Pass ${pass.id} status does not match its latest review.`);
   }
   if (activeCount > 1) fail('Only one pass may be active.');
-  if (totalAttempts > policy.maxAttemptsTotal) fail('Manifest exceeds the total attempt limit.');
+  if (policy.maxAttemptsTotal !== null && totalAttempts > policy.maxAttemptsTotal) fail('Manifest exceeds the total attempt limit.');
 
   if (mode === 'strict' || mode === 'complete') {
     if (/\b(?:TODO|TBD|placeholder)\b/i.test(manifest.intent.brief)) fail('The brief still contains a placeholder.');
@@ -423,12 +441,12 @@ function create(root, values) {
     reviewPolicy: {
       nonPlanar,
       requiredViews: nonPlanar ? ['front', 'orbit-left', 'orbit-right'] : ['front'],
-      maxAttemptsPerPass: positiveInteger(options['max-attempts-per-pass'], 3, '--max-attempts-per-pass'),
-      maxAttemptsTotal: positiveInteger(options['max-attempts-total'], 12, '--max-attempts-total')
+      maxAttemptsPerPass: options['max-attempts-per-pass'] === undefined ? null : positiveInteger(options['max-attempts-per-pass'], undefined, '--max-attempts-per-pass'),
+      maxAttemptsTotal: options['max-attempts-total'] === undefined ? null : positiveInteger(options['max-attempts-total'], undefined, '--max-attempts-total')
     },
     passes: PASS_IDS.map((id, index) => ({ id, status: index === 0 ? 'active' : 'pending', attempts: 0, reviews: [] }))
   };
-  if (manifest.reviewPolicy.maxAttemptsTotal < manifest.reviewPolicy.maxAttemptsPerPass) fail('The total attempt limit cannot be lower than the per-pass limit.');
+  if (manifest.reviewPolicy.maxAttemptsTotal !== null && manifest.reviewPolicy.maxAttemptsTotal < manifest.reviewPolicy.maxAttemptsPerPass) fail('The total attempt limit cannot be lower than the per-pass limit.');
   writeJson(output.absolute, manifest);
   process.stdout.write(`Wrote ${output.relative}\n`);
   process.stdout.write('Next pass: blockout\n');
@@ -443,7 +461,7 @@ function validate(root, values) {
   const result = validateManifest(root, options._[0], mode);
   process.stdout.write(`Code-model manifest validation passed (${mode}).\n`);
   process.stdout.write(`Model: ${result.manifest.modelId}\n`);
-  process.stdout.write(`Attempts: ${result.totalAttempts}/${result.manifest.reviewPolicy.maxAttemptsTotal}\n`);
+  process.stdout.write(`Attempts: ${result.totalAttempts}/${result.manifest.reviewPolicy.maxAttemptsTotal ?? 'uncapped'}\n`);
 }
 
 function next(root, values) {
@@ -456,8 +474,8 @@ function next(root, values) {
   if (!current) result = { state: 'COMPLETE', nextPass: null, reason: 'All ordered passes are complete.' };
   else if (current.status === 'stopped') result = { state: 'STOP', nextPass: current.id, reason: 'The latest review stopped the model.' };
   else if (current.status === 'blocked') result = { state: 'REQUEST_INPUT', nextPass: current.id, reason: 'The latest review requires user input.' };
-  else if (current.attempts >= manifest.reviewPolicy.maxAttemptsPerPass) result = { state: 'STOP', nextPass: current.id, reason: 'The pass attempt limit is exhausted.' };
-  else if (totalAttempts >= manifest.reviewPolicy.maxAttemptsTotal) result = { state: 'STOP', nextPass: current.id, reason: 'The overall attempt limit is exhausted.' };
+  else if (manifest.reviewPolicy.maxAttemptsPerPass !== null && current.attempts >= manifest.reviewPolicy.maxAttemptsPerPass) result = { state: 'STOP', nextPass: current.id, reason: 'The pass attempt limit is exhausted.' };
+  else if (manifest.reviewPolicy.maxAttemptsTotal !== null && totalAttempts >= manifest.reviewPolicy.maxAttemptsTotal) result = { state: 'STOP', nextPass: current.id, reason: 'The overall attempt limit is exhausted.' };
   else result = { state: 'READY', nextPass: current.id, reason: 'The next ordered pass is unlocked.' };
   result.attempts = { pass: current?.attempts ?? 0, total: totalAttempts };
   if (options.json) process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
@@ -469,19 +487,21 @@ function next(root, values) {
 
 function record(root, values) {
   const options = parseOptions(values, new Set(['evidence']));
-  rejectUnknownOptions(options, new Set(['pass', 'decision', 'summary', 'remaining-gaps', 'evidence', 'character-profile']));
+  rejectUnknownOptions(options, new Set(['pass', 'decision', 'summary', 'remaining-gaps', 'evidence', 'character-profile', 'model-review', 'review-subject']));
   if (options._.length !== 1) fail('record requires one manifest path.');
   if (!PASS_IDS.includes(options.pass)) fail('--pass must name an ordered CODE pass.');
-  if (!DECISIONS.has(options.decision)) fail('--decision is invalid.');
-  requireString(options.summary, '--summary');
+  if (!options['review-subject']) {
+    if (!DECISIONS.has(options.decision)) fail('--decision is invalid.');
+    requireString(options.summary, '--summary');
+  }
   const result = validateManifest(root, options._[0], 'base');
   const { manifest } = result;
   const current = manifest.passes.find((pass) => pass.status !== 'passed');
   if (!current) fail('All CODE passes are already complete.');
   if (current.status === 'stopped') fail('The manifest is stopped and cannot accept another review.');
   if (current.id !== options.pass) fail(`The next review must be for ${current.id}.`);
-  if (current.attempts >= manifest.reviewPolicy.maxAttemptsPerPass) fail(`Pass ${current.id} has exhausted its attempt limit.`);
-  if (result.totalAttempts >= manifest.reviewPolicy.maxAttemptsTotal) fail('The overall attempt limit is exhausted.');
+  if (manifest.reviewPolicy.maxAttemptsPerPass !== null && current.attempts >= manifest.reviewPolicy.maxAttemptsPerPass) fail(`Pass ${current.id} has exhausted its attempt limit.`);
+  if (manifest.reviewPolicy.maxAttemptsTotal !== null && result.totalAttempts >= manifest.reviewPolicy.maxAttemptsTotal) fail('The overall attempt limit is exhausted.');
 
   const evidence = [];
   const seenViews = new Set();
@@ -496,10 +516,26 @@ function record(root, values) {
     const artifact = relativeInside(root, fileValue, 'Review evidence', true);
     evidence.push({ path: artifact.relative, sha256: sha256(artifact.absolute), view });
   }
+  let modelReview;
+  let sourceSha256;
+  if (options['review-subject'] || options['model-review']) {
+    const source = relativeInside(root, manifest.target.sourcePath, 'Reviewed source', true);
+    sourceSha256 = reviewedSourceHash(source.absolute);
+    const subject = reviewSubject(manifest, current.id, sourceSha256, evidence);
+    if (options['review-subject']) {
+      if (options['model-review']) fail('Print the subject before submitting the model review.');
+      process.stdout.write(subject + '\n');
+      return;
+    }
+    const file = relativeInside(root, options['model-review'], 'Model receipt', true);
+    modelReview = require('./model-review.cjs').validateReview(readJson(file.absolute, 'Model receipt'), subject);
+    if ((modelReview.verdict === 'pass') !== (options.decision === 'pass')) fail('CODE pass decision differs from the review receipt.');
+  }
   if (options.decision === 'pass') {
     for (const view of manifest.reviewPolicy.requiredViews) {
       if (!seenViews.has(view)) fail(`A passing review requires ${view} evidence.`);
     }
+    if (!modelReview) fail('New passing CODE decisions require --model-review.');
     if (options['character-profile']) {
       const { assertPassReady } = require('./code-character-cli.cjs');
       assertPassReady(root, options['character-profile'], result.located.relative, current.id);
@@ -509,6 +545,7 @@ function record(root, values) {
   current.reviews.push({
     decision: options.decision,
     summary: options.summary,
+    ...(modelReview ? {modelReview, sourceSha256} : {}),
     remainingGaps: options['remaining-gaps'] ?? '',
     createdAt: new Date().toISOString(),
     evidence

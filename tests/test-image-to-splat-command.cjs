@@ -51,7 +51,7 @@ function writeFixture(relative, source) {
 function shell(...args) {
   const bash = process.platform === 'win32' ? 'C:/Program Files/Git/bin/bash.exe' : 'bash';
   const result = cp.spawnSync(bash, [path.join(root, '.hephaera/commands/image-to-splat.sh'), ...args],
-    { cwd: root, env: { ...process.env, HEPHAERA_PROJECT_ROOT: root, HEPHAERA_SESSION_ID: '', HEPHAERA_VISUALIZER_WRAPPED: '1' },
+    { cwd: root, env: { ...process.env, HEPHAERA_PROJECT_ROOT: root },
       encoding: 'utf8', windowsHide: true, timeout: 15000 });
   assert(!result.error, result.error?.message);
   return result;

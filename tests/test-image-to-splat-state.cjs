@@ -136,9 +136,10 @@ function fixture() {
     return write('review/' + suffix + '/packet.json', value);
   }
   function decision(subject, kind = 'independent', extra = {}, suffix = kind) {
-    const evidence = write('review/' + suffix + '-source.txt', 'SYNTHETIC decision fixture; no actual human approval');
+    const reviewer = kind === 'independent' ? 'independent-reviewer' : 'synthetic-operator';
+    const evidence = write('review/' + suffix + '-source.json', require('./lib/model-review-fixture.cjs').modelReceipt(subject.subjectSha256, reviewer, true));
     return write('review/' + suffix + '-decision.json', { schemaVersion: 'hephaera-splat-review/v1', kind, subjectSha256: subject.subjectSha256,
-      accepted: true, reviewer: kind === 'independent' ? 'independent-reviewer' : 'synthetic-operator', decisionEvidence: ref(evidence), notes: 'SYNTHETIC lifecycle plumbing only', ...extra });
+      accepted: true, reviewer, decisionEvidence: ref(evidence), notes: 'SYNTHETIC lifecycle plumbing only', ...extra });
   }
   return { root, task, workspace, mediaState, write, ref, read, request, service, init, owner, packet, decision, info,
     mode: value => { mode = value; }, extraReferences: value => { extraReferences = value; }, calls: () => calls, refs: () => policyRefs, options: () => forwarded, package: () => packageRef };
@@ -166,11 +167,22 @@ async function main() {
   const complete = f.packet(a), subject = f.service.review(selected, { packet: complete });
   check(subject.variants === 2 && subject.calibratedFrame === false && subject.rendererVerified === false, 'complete comparable two-density view packet binds declared coverage without calibration/render certification');
   check(f.service.status(selected).independent === 'pending' && f.service.status(selected).humanBackend === 'pending', 'review packet creates no automatic human or independent acceptance');
-  rejects(() => f.service.record(selected, { evidence: f.decision(subject, 'human-backend') }), /independent acceptance/, 'human backend acceptance follows current independent acceptance');
+  rejects(() => f.service.record(selected, { evidence: f.decision(subject, 'human-backend') }), /current review kind/, 'new human acceptance cannot bypass model review');
   rejects(() => f.service.record(selected, { evidence: f.decision(subject, 'independent', { reviewer: 'Creator' }, 'self') }), /differ from/, 'creator case aliases cannot satisfy independent review');
+  const modelReceipt = {schemaVersion:'hephaera-model-review/v1',subject:subject.subjectSha256,
+    workers:[{id:'Creator',model:'fixture',effort:'low'}],reviewer:{id:'fixture-critic',model:'fixture',effort:'high',mode:'higher-effort'},
+    verdict:'pass',findings:[],summary:'Synthetic review of the complete fixture packet'};
+  function modelDecision(suffix,changes={}) {
+    return f.decision(subject,'model-backend',{reviewer:modelReceipt.reviewer.id,
+      decisionEvidence:f.ref(f.write('review/'+suffix+'-receipt.json',{...modelReceipt,...changes}))},suffix);
+  }
+  rejects(()=>f.service.record(selected,{evidence:modelDecision('wrong-model',{subject:'0'.repeat(64)})}), /current candidate/, 'stale model receipt rejected');
+  f.service.record(selected,{evidence:modelDecision('model')});
+  check(f.service.status(selected).modelBackend === true && f.service.status(selected).humanBackend === 'pending','Model decision independently accepts the host backend without a human assertion');
+  rejects(()=>f.service.record(selected,{evidence:f.decision(subject,'independent',{
+    decisionEvidence:f.ref(f.write('review/unbound-notes.json',{summary:'Unbound'}))},'unbound')}),
+    /current candidate/,'Independent decisions require the model receipt for this subject');
   const independent = f.decision(subject); f.service.record(selected, { evidence: independent });
-  const human = f.decision(subject, 'human-backend'); const recorded = f.service.record(selected, { evidence: human });
-  check(recorded.humanAuthenticityVerifiedByCode === false && f.service.status(selected).humanBackend === true, 'separate recorded source evidence is explicit and not cryptographic human authentication');
   const next = f.service.review(selected, { packet: f.packet(a, 'new-review') });
   check(next.subjectSha256 !== subject.subjectSha256 && f.service.status(selected).independent === 'pending', 'new packet invalidates earlier current review decisions');
   rejects(() => f.service.record(selected, { evidence: independent }), /current review/, 'old-subject decision cannot accept a new review packet');

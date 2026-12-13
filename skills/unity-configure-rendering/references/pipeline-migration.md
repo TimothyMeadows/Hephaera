@@ -16,7 +16,7 @@ Create native baseline captures with matched camera, lighting, resolution, expos
 
 Record per-tier render scale, antialiasing, shadow distances/cascades, light counts, texture limits and enabled effects with GPU/memory budgets. Test the weakest supported device and actual graphics API, including resize, display scaling, camera transitions and scene reload. Verify clear/depth behavior, transparent sorting, particles, decals, motion vectors and UI composition where applicable.
 
-A native offscreen smoke test verifies a bounded resource path. It cannot certify full scene parity, the selected platform's performance or all renderer features. Store representative image comparisons and human review separately from compilation/headless results; blocked devices remain not-run.
+A native offscreen smoke test verifies a bounded resource path. It cannot certify full scene parity, the selected platform's performance or all renderer features. Store representative image comparisons and independent visual review separately from compilation/headless results; blocked devices remain not-run.
 
 ## Sources
 

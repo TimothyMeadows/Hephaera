@@ -112,7 +112,7 @@ mkdir -p "$(dirname "$target")"
   echo
   echo "## Review And Promotion"
   echo
-  echo "Use contact sheets or listen-through reviews, exact coverage and geometry checks, explicit acceptance or rejection, and a separate human-reviewed promotion action."
+  echo "Use contact sheets or listen-through reviews, exact coverage and geometry checks, explicit acceptance or rejection, and an independent model review of the exact outputs. Keep promotion separately authorized."
   echo
   if [[ "$mode" == "link" ]]; then
     echo "## Read Pipeline Instructions"

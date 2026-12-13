@@ -43,15 +43,15 @@ bash .hephaera/commands/floor-plan-to-model.sh status --manifest "$manifest"
 
 The preparer preserves the source license and creates exact plan, rights, budget and task-scoped selection records plus a preparation receipt. It changes only the style hash and explicitly chosen geometry-check allowance in the copied plan. The 4,000,000 checks, 600 seconds, 16 MiB log and 8 GiB committed-memory cap are deliberate example allowances selected before approval; inspect them for your machine and task. An existing destination is preserved rather than overwritten.
 
-Use the actual manifest returned by `init`; the variable shows the expected path for these IDs. Read the returned drawing paths. A successful preview means there is a complete drawing package to inspect. It creates no human approval, model or engine asset. Follow the entrance-to-upper-floor route across both plans and the stair section. Check that the real upper slab opening covers the flight and that clearances include the player body, railings and finishes.
+Use the actual manifest returned by `init`; the variable shows the expected path for these IDs. Read the returned drawing paths. A successful preview means there is a complete drawing package to inspect. It creates no review verdict, model or engine asset. Follow the entrance-to-upper-floor route across both plans and the stair section. Check that the real upper slab opening covers the flight and that clearances include the player body, railings and finishes.
 
 ### Move from drawings to a delivered package
 
-![Illustrative workflow with separate whole-building approval, native construction, export/import verification, independent model review, human model acceptance and later game integration.](https://raw.githubusercontent.com/TimothyMeadows/Hephaera/main/website/assets/guides/floor-plan/design-to-reviewed-package.svg)
+![Illustrative workflow with separate whole-building approval, native construction, export/import verification, independent model review, final model review and later game integration.](https://raw.githubusercontent.com/TimothyMeadows/Hephaera/main/website/assets/guides/floor-plan/design-to-reviewed-package.svg)
 
 *Illustrative workflow. Each review binds the exact current artifacts. A source revision returns to whole-design review; no technical pass supplies a person's acceptance.*
 
-After reviewing the complete drawings, preserve the actual human decision using the review fields described below. The path in this command is a placeholder for that real record; this walkthrough does not create an approved receipt:
+After reviewing the complete drawings, preserve the actual model decision using the review fields described below. The path in this command is a placeholder for that real record; this walkthrough does not create an approved receipt:
 
 ```bash
 bash .hephaera/commands/floor-plan-to-model.sh record \
@@ -70,7 +70,7 @@ bash .hephaera/commands/floor-plan-to-model.sh review --manifest "$manifest" --b
 bash .hephaera/commands/floor-plan-to-model.sh status --manifest "$manifest"
 ```
 
-Expect editable architectural source, separate visual/collision GLBs, independent import reports and nine delivered-model views: two floor views, four cardinal exteriors, roof, principal section and stair section. Inspect the imported result against the drawings, then obtain independent model review and separate human model acceptance. The source example, CLI success and diagnostic renders supply none of those human decisions or target-engine acceptance.
+Expect editable architectural source, separate visual/collision GLBs, independent import reports and nine delivered-model views: two floor views, four cardinal exteriors, roof, principal section and stair section. Inspect the imported result against the drawings, then obtain final independent model review. The source example, CLI success and diagnostic renders supply none of those human decisions or target-engine acceptance.
 
 ## Select the production method
 
@@ -155,7 +155,7 @@ Design floors separately, then review one exact package containing:
 3. A principal vertical section, plus the section through every stair/connector.
 4. Room/wall/opening/stair schedules, labels, clearances, construction details and their shared levels/dimensions.
 
-Bind actual human approval to the plan SHA, complete drawing-hash dictionary and current design fingerprint. A single floor, image or metadata receipt cannot approve the building. Any source/detail revision invalidates whole-design approval and dependent models.
+Bind actual model review to the plan SHA, complete drawing-hash dictionary and current design fingerprint. A single floor, image or metadata receipt cannot approve the building. Any source/detail revision invalidates whole-design approval and dependent models.
 
 For the hall, review the plans side by side with the stair section. Ask whether the 3 m floor rise, 2.8 m clear height, slab thickness, opening and landings describe the same construction. Check the entry-to-stair route and each window's floor-relative sill/head. Request a missing dimension or section before deciding. “Show the upper slab opening and its headroom in section” is a useful revision request; approval of only the ground floor is incomplete.
 
@@ -169,7 +169,7 @@ Export retains editable source and independently imports both delivered GLBs in 
 
 Render the imported delivered visual GLB for all required views: every floor, four cardinal exteriors, roof, principal section and each stair section. The required count is `storeys + stairs + 6`, giving 7/9/7 views for the three documented engineering cases. Source `.blend` screenshots cannot substitute for delivered-model evidence.
 
-Independent and human model decisions bind the raw package SHA, both verification SHAs, complete view-index SHA and exact artifact inventory. `independent-model` uses `human:false` and a reviewer distinct from the sealed author. `human-model` uses `human:true` and the current approved independent-review hash. Preserve rejections; a stale or rejected decision cannot authorize acceptance.
+Final model decisions bind the raw package SHA, both verification SHAs, complete view-index SHA and exact artifact inventory. `independent-model` uses `human:false` and a reviewer distinct from the sealed author. Historical `human-model` records retain their original signers. Preserve rejections; a stale or rejected decision cannot authorize acceptance.
 
 ## Package and later engine work
 
@@ -183,7 +183,7 @@ The sealed package contains editable `building.blend`, separate `visual.glb`/`co
 | `building-plan.json` | Exact v2 dimensional source associated with the design approval |
 | `semantics.json` | Floor levels, stable IDs, materials, openings, hierarchy and anchors |
 | Drawings and provenance | Complete reviewed design and source/construction ancestry |
-| External reports and decisions | Current import verification, full view index, independent review and human model decision bound to the sealed package |
+| External reports and decisions | Current import verification, full view index, the current independent model decision bound to the sealed package |
 
 Source uses Z-up metres; GLB uses Y-up metres with the declared exact conversion. Semantic metadata preserves the source plan, floor elevations, material IDs, hierarchy, openings and anchors. Door geometry is closed at zero; dynamic leaf collision and explicitly final-open route evidence remain distinguishable. Collision proxies preserve rooms, entrances and stairwells rather than replacing the building with one convex hull.
 

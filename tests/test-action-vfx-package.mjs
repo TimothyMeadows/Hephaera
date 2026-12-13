@@ -69,6 +69,10 @@ for (const [change, pattern, why] of [
   try { change(value.input); assert.throws(() => validateActionV2Package(value.input, engineSelection), pattern, why); checks++; }
   finally { value.release(); }
 }
+const acceptance = input.nativeAdmission.nativeVerification;
+const currentRuntime = {...input.nativeAdmission, mode:'runtime', runtimeAcceptance:acceptance, modelAcceptance:acceptance};
+validateActionV2Package({...input,nativeAdmission:currentRuntime},engineSelection); checks++;
+assert.throws(()=>validateActionV2Package({...input,nativeAdmission:{...currentRuntime,humanAcceptance:acceptance}},engineSelection), /exactly one/); checks++;
 let getterInvoked = false;
 const accessor = {...input.nativeAdmission}; Object.defineProperty(accessor, 'status', {get() { getterInvoked = true; return 'verified'; }});
 assert.throws(() => validateActionV2Package({...input, nativeAdmission: accessor}, engineSelection), /accessor/i); checks++;

@@ -1,11 +1,5 @@
 #!/usr/bin/env bash
 set -euo pipefail
-if [[ -n "${HEPHAERA_SESSION_ID:-}" && "${HEPHAERA_VISUALIZER_WRAPPED:-}" != '1' ]]; then
-  hephaera_observer="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/lib/session-observer.sh"
-  if [[ -r "$hephaera_observer" ]] && source "$hephaera_observer" 2>/dev/null; then
-    hephaera_visualizer_entrypoint verification "Hephaera validation" "${BASH_SOURCE[0]}" "$@"
-  fi
-fi
 
 exclude_gauntlet=0
 while [[ $# -gt 0 ]]; do
@@ -19,7 +13,8 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-node --test ./tests/test-session-visualizer.cjs
+node --test ./tests/test-model-review.cjs ./tests/test-review-commit.cjs
+bash ./tests/test-model-review-delivery.sh
 bash ./tests/test-hephaera-layout.sh
 bash ./tests/test-state-transition.sh
 node ./tests/test-state-transition.cjs

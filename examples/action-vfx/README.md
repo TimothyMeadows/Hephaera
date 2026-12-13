@@ -1,6 +1,6 @@
 # From a VFX brief to a reviewed model action
 
-This walkthrough connects the existing data contracts using your reviewed model/clips, exact rights and actual captures. The original caster and beam [engineering images](../../docs/MODEL_TO_ACTION.md#engineering-examples) illustrate the result. They remain technical fixtures requiring separate artistic and human runtime acceptance for a production asset.
+This walkthrough connects the existing data contracts using your reviewed model/clips, exact rights and actual captures. The original caster and beam [engineering images](../../docs/MODEL_TO_ACTION.md#engineering-examples) illustrate the result. They remain technical fixtures requiring artistic review and an independent model decision on actual runtime evidence for a production asset.
 
 The workflow is included in `5.2.0`, with the reviewed action-v2 integration and native pin. Follow the [installation and managed-update guidance](../../docs/INSTALLER.md), then explicitly prepare the native runtime and compatible locked engine dependencies. A source merge or tooling download does not update an installed host.
 
@@ -53,6 +53,6 @@ Author actual reduced-motion/reduced-flash and contrast/color-independent altern
 
 The [original alternative designs](accessibility-variants.md) compare lower-cost and steady shape cues, explain the target-plane choice and show how to keep peak counters distinct from interval-end snapshots.
 
-Bind real receiving artifacts using the documented host evidence helper for the existing native review path. Technical validation and independent review do not record human runtime acceptance. Obtain that decision separately for the exact current result, then perform explicit native action promotion if authorized. Standalone VFX staging does not promote anything.
+Bind real receiving artifacts using the documented host evidence helper for the existing native review path. Record the final model verdict on the exact runtime evidence, then perform explicit native action promotion if authorized. Standalone VFX staging does not promote anything.
 
 Keep failed versions, spent attempts, original rights, captures and review history so the next session can explain what changed. See [the practical guide](../../website/content/docs/game-effects-and-actions.md) and [detailed wiki source](../../wiki/VFX-and-Action-v2.md).

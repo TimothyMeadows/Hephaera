@@ -10,7 +10,7 @@ engines: [AGNOSTIC]
 
 Use when a Blender scene or staged output needs a machine report, required-view audit, severity-ranked defects, or a ship/block verdict.
 
-For PROOF_TO_MODEL exports, also inspect its independent re-import report and proof-versus-export views, then bind independent review to current manifest/artifact hashes through `build-proof-to-model-assets`. This technical verdict is separate from human runtime acceptance.
+For PROOF_TO_MODEL exports, also inspect its independent re-import report and proof-versus-export views, then bind independent review to current manifest/artifact hashes through `build-proof-to-model-assets`. This technical verdict is separate from runtime quality acceptance.
 
 ## Workflow
 

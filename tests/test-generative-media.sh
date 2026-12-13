@@ -118,8 +118,119 @@ for modality in image music sfx voice; do
   cat > "$dir/manifest.json" <<EOF
 {"schemaVersion":1,"runId":"$modality-fixture","createdAt":"2026-07-25T12:00:00Z","backend":{"kind":"$backend_kind","provider":"$provider","capability":"$modality","toolVersion":$tool_version},"modality":"$modality","model":{"name":{"unavailable":true,"reason":"not disclosed"},"revision":{"unavailable":true,"reason":"not disclosed"},"digest":{"unavailable":true,"reason":"not disclosed"},"license":"provider terms reviewed"},"workflow":{"name":{"unavailable":true,"reason":"not disclosed"},"revision":{"unavailable":true,"reason":"not disclosed"},"digest":{"unavailable":true,"reason":"not disclosed"}},"generation":{"prompt":"generic fixture","negativePrompt":{"unavailable":true,"reason":"unsupported"},"parameters":{"unavailable":true,"reason":"unsupported"},"seed":{"unavailable":true,"reason":"unsupported"}},"inputs":[{"description":"text brief","source":"authorized fixture","rights":"owned fixture","consent":"confirmed"}],"outputs":[{"stagedPath":"candidate.bin","sha256":"$hash","status":"$status","runtimeTarget":"runtime/media"$rejection}],"runtime":{"destination":"runtime/media","budgets":{"sizeBytes":1000000}},"review":{"status":"$review","reviewer":$reviewer,"reviewedAt":$reviewed,"notes":"fixture review"}}
 EOF
+  if [[ "$review" != pending ]]; then
+    bash commands/validate-media-generation-manifest.sh --historical "$dir/manifest.json"
+    expect_failure "$dir/unsigned.log" bash commands/validate-media-generation-manifest.sh "$dir/manifest.json"
+    subject="$(bash commands/validate-media-generation-manifest.sh --review-subject "$dir/manifest.json")"
+    node - "$dir/manifest.json" "$subject" <<'RECEIPT'
+const fs=require('fs'), {modelReceipt}=require('./tests/lib/model-review-fixture.cjs');
+const file=process.argv[2], manifest=JSON.parse(fs.readFileSync(file));
+manifest.review.modelReview=modelReceipt(process.argv[3],manifest.review.reviewer,manifest.review.status==='accepted');
+fs.writeFileSync(file,JSON.stringify(manifest));
+RECEIPT
+  fi
   bash commands/validate-media-generation-manifest.sh "$dir/manifest.json"
 done
+echo "Checking accepted and rejected candidates from one generation"
+mixed="$runtime_dir/manifests/music/mixed.json"
+"$node_bin" - "$runtime_dir/manifests/music/manifest.json" "$mixed" <<'MIXED'
+const fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto');
+const [original,file]=process.argv.slice(2), manifest=JSON.parse(fs.readFileSync(original));
+const bytes=Buffer.from('Second candidate');
+fs.writeFileSync(path.join(path.dirname(file),'second.bin'),bytes);
+manifest.outputs.push({...manifest.outputs[0],stagedPath:'second.bin',sha256:crypto.createHash('sha256').update(bytes).digest('hex'),
+  status:'rejected',rejectionReason:'Audible artifact.'});
+delete manifest.review.modelReview;
+fs.writeFileSync(file,JSON.stringify(manifest));
+MIXED
+mixed_subject="$(bash commands/validate-media-generation-manifest.sh --review-subject "$mixed")"
+"$node_bin" - "$mixed" "$mixed_subject" <<'MIXED'
+const fs=require('node:fs'),{modelReceipt}=require('./tests/lib/model-review-fixture.cjs');
+const [file,subject]=process.argv.slice(2), manifest=JSON.parse(fs.readFileSync(file));
+manifest.review.status='rejected';
+manifest.review.modelReview=modelReceipt(subject,manifest.review.reviewer,false);
+fs.writeFileSync(file+'.revise',JSON.stringify(manifest));
+manifest.outputs[0].status='promoted';
+fs.writeFileSync(file+'.denied-promotion',JSON.stringify(manifest));
+manifest.outputs[0].status='accepted';
+manifest.review.status='accepted';
+manifest.review.modelReview=modelReceipt(subject,manifest.review.reviewer,true);
+fs.writeFileSync(file,JSON.stringify(manifest));
+manifest.outputs[0].status='promoted';
+fs.writeFileSync(file+'.promoted',JSON.stringify(manifest));
+manifest.outputs[0].status='rejected'; manifest.outputs[0].rejectionReason='Different selection.';
+manifest.outputs[1].status='accepted'; delete manifest.outputs[1].rejectionReason;
+fs.writeFileSync(file+'.swapped',JSON.stringify(manifest));
+delete manifest.review.modelReview;
+manifest.review.status='pending';
+fs.writeFileSync(file+'.revised',JSON.stringify(manifest));
+MIXED
+bash commands/validate-media-generation-manifest.sh "$mixed.revise"
+expect_failure "$mixed.denied.log" bash commands/validate-media-generation-manifest.sh "$mixed.denied-promotion"
+grep -Fq 'promoted outputs require accepted review' "$mixed.denied.log" || fail 'A revise receipt cannot admit promotion.'
+revised_subject="$(bash commands/validate-media-generation-manifest.sh --review-subject "$mixed.revised")"
+[[ "$revised_subject" != "$mixed_subject" ]] || fail 'Changing the proposed selection must change its review subject.'
+"$node_bin" - "$mixed.revised" "$revised_subject" <<'REVIEWED'
+const fs=require('node:fs'),{modelReceipt}=require('./tests/lib/model-review-fixture.cjs');
+const [file,subject]=process.argv.slice(2), manifest=JSON.parse(fs.readFileSync(file));
+manifest.review.status='accepted';
+manifest.review.modelReview=modelReceipt(subject,manifest.review.reviewer,true);
+fs.writeFileSync(file,JSON.stringify(manifest));
+REVIEWED
+bash commands/validate-media-generation-manifest.sh "$mixed.revised"
+bash commands/validate-media-generation-manifest.sh "$mixed.revise"
+bash commands/validate-media-generation-manifest.sh "$mixed"
+bash commands/validate-media-generation-manifest.sh "$mixed.promoted"
+expect_failure "$mixed.swapped.log" bash commands/validate-media-generation-manifest.sh "$mixed.swapped"
+grep -Fq 'current candidate' "$mixed.swapped.log" || fail 'Swapping mixed-batch selections must invalidate the receipt.'
+echo "Checking uniform output selections and historical receipt replay"
+"$node_bin" - "$mixed" <<'UNIFORM'
+const fs=require('node:fs'),crypto=require('node:crypto');
+const {canonical}=require('./commands/lib/bubo-runtime.cjs'),{modelReceipt}=require('./tests/lib/model-review-fixture.cjs');
+const file=process.argv[2], manifest=JSON.parse(fs.readFileSync(file));
+delete manifest.review.modelReview;
+manifest.review.status='rejected';
+for (const output of manifest.outputs) {output.status='rejected';output.rejectionReason='Needs revision.';}
+fs.writeFileSync(file+'.all-rejected',JSON.stringify(manifest));
+for (const output of manifest.outputs) {output.status='accepted';delete output.rejectionReason;}
+fs.writeFileSync(file+'.all-selected',JSON.stringify(manifest));
+const {review,outputs,...generation}=manifest;
+const legacyPacket={...generation,outputs:outputs.map(({status,rejectionReason,...artifact})=>artifact)};
+const oldSubject=crypto.createHash('sha256').update(JSON.stringify(canonical(legacyPacket))).digest('hex');
+review.modelReview=modelReceipt(oldSubject,review.reviewer,false);
+fs.writeFileSync(file+'.historical',JSON.stringify(manifest));
+UNIFORM
+all_selected="$(bash commands/validate-media-generation-manifest.sh --review-subject "$mixed.all-selected")"
+all_rejected="$(bash commands/validate-media-generation-manifest.sh --review-subject "$mixed.all-rejected")"
+[[ "$all_selected" != "$all_rejected" ]] || fail 'Uniformly accepting and rejecting the same files must produce different subjects.'
+"$node_bin" - "$mixed" "$all_selected" "$all_rejected" <<'UNIFORM'
+const fs=require('node:fs'),{modelReceipt}=require('./tests/lib/model-review-fixture.cjs');
+const [file,selectedSubject,rejectedSubject]=process.argv.slice(2);
+for (const [name,subject] of [['all-selected',selectedSubject],['all-rejected',rejectedSubject]]) {
+  const manifest=JSON.parse(fs.readFileSync(file+'.'+name));
+  manifest.review.modelReview=modelReceipt(subject,manifest.review.reviewer,false);
+  fs.writeFileSync(file+'.'+name,JSON.stringify(manifest));
+  if (name==='all-rejected') {
+    manifest.outputs[1].rejectionReason='A different defect.';
+    fs.writeFileSync(file+'.changed-reason',JSON.stringify(manifest));
+  }
+  for (const output of manifest.outputs) {
+    if(name==='all-rejected'){output.status='accepted';delete output.rejectionReason;}
+    else {output.status='rejected';output.rejectionReason='Needs revision.';}
+  }
+  fs.writeFileSync(file+'.'+name+'.flipped',JSON.stringify(manifest));
+}
+UNIFORM
+for choice in all-selected all-rejected; do
+  bash commands/validate-media-generation-manifest.sh "$mixed.$choice"
+  expect_failure "$mixed.$choice.log" bash commands/validate-media-generation-manifest.sh "$mixed.$choice.flipped"
+  grep -Fq 'current candidate' "$mixed.$choice.log" || fail 'A flipped uniform selection must invalidate the original receipt.'
+done
+expect_failure "$mixed.changed-reason.log" bash commands/validate-media-generation-manifest.sh "$mixed.changed-reason"
+grep -Fq 'current candidate' "$mixed.changed-reason.log" || fail 'Changing a rejection reason must change the subject.'
+expect_failure "$mixed.legacy.log" bash commands/validate-media-generation-manifest.sh "$mixed.historical"
+grep -Fq 'current candidate' "$mixed.legacy.log" || fail 'Legacy file-only receipts require historical inspection.'
+bash commands/validate-media-generation-manifest.sh --historical "$mixed.historical"
 echo "Checking native project-relative receipts and retained legacy resolution"
 native_project="$runtime_dir/project-relative"
 node_bin="$(command -v node 2>/dev/null || command -v node.exe 2>/dev/null || true)"

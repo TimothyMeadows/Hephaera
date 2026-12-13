@@ -72,11 +72,11 @@ const technical=context=>evidence.technical(evidenceSpec,context);
 function validateTechnicalReport(report,context){const expected=technical(context);same(report,expected,'Current AUDIO technical report');if(expected.status!=='passed')fail('Current authoritative AUDIO technical acceptance is unavailable or failed.');return report;}
 function reviewBase(review,context,kind){
   object(review,'AUDIO review');const record=context.state?.asset||context.state;validateBrief(context.brief,{root:context.root,task:record?.task});
-  if(review.schemaVersion!=='hephaera-media-review/v1')fail('Unsupported AUDIO review schema.');
+  if(!['hephaera-media-review/v1','hephaera-media-review/v2'].includes(review.schemaVersion))fail('Unsupported AUDIO review schema.');
   if(context.status?.assetSha256&&review.assetSha256!==context.status.assetSha256)fail('AUDIO review names another current asset fingerprint.');
   if(context.candidate)same(review.outputs,candidateData(context.candidate).outputs,'AUDIO reviewed output set');
   if(review.kind!==kind||!['accepted','rejected'].includes(review.verdict))fail('Explicit matching AUDIO review kind/verdict required.');
-  typed(review.sourceEvidence,'human review source');if(context.root)readIdentity(context.root,review.sourceEvidence);
+  typed(review.sourceEvidence,'review source');if(context.root)readIdentity(context.root,review.sourceEvidence);
   if(review.verdict==='accepted'){
     const criteria=object(review.criteria,'AUDIO review criteria');
     const required=kind==='content'?['listenedEntireOutput','matchesBrief','unwantedSpeechMusicAbsent','artifactsAcceptable','headTailAccepted']:['targetPlaybackReviewed','loadDisposeReviewed','spatializationReviewed'];

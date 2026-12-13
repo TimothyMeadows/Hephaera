@@ -6,7 +6,7 @@ usage() {
 Usage: ./commands/link-pr-to-task-issue.sh "<issue_url_or_number>" [pr_number_or_url]
 
 Adds a closing issue keyword to a delivery-completing task, Goal-task, or
-human-approved Gauntlet promotion PR. Do not use this command for Gauntlet
+reviewed Gauntlet promotion PR. Do not use this command for Gauntlet
 progress or remediation PRs; link those non-destructively with `Refs #<issue>`.
 EOF
 }

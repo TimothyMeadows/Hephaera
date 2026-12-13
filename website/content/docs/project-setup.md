@@ -11,10 +11,10 @@ Package setup creates the bootstrap and missing context, not these choices. It d
 Ask the agent to inspect the repository before choosing:
 
 ```text
-Identify the stack and current boundaries. Show me which architecture templates fit, including any choices that are still uncertain. Generate the host contract only after we agree on that selection.
+Identify the stack and current boundaries. Select templates that match the project and record the evidence. Use independent design review if uncertainty affects the implementation, then generate the host contract.
 ```
 
-For an agreed .NET/PostgreSQL selection, the existing generator can be run from the host root:
+For a project using .NET and PostgreSQL, the existing generator can be run from the host root:
 
 ```bash
 bash .hephaera/commands/generate-architecture.sh DOTNET POSTGRESDB
@@ -40,7 +40,7 @@ The agent resolves compatible feature skills before engine API work. A Three.js 
 
 ## Add visual and media choices when needed
 
-`STYLE.md` records visual direction and one primary art pipeline, with allowed alternatives. New style contracts default to `PROOF_TO_MODEL` unless you choose another registered pipeline. You can combine styles without combining several primary pipelines. Follow [art and assets](art-and-assets.md) before setting this up for production.
+`STYLE.md` records visual direction and one primary art pipeline, with allowed alternatives. The agent matches your brief and existing assets to registered styles. A new visual project without art direction starts with `FLAT_MINIMALIST`. New style contracts default to the `PROOF_TO_MODEL` pipeline unless you choose another. You can combine styles without combining several primary pipelines. Follow [art and assets](art-and-assets.md) before setting this up for production.
 
 `MEDIA.md` governs CLOUD/LOCAL media execution, budgets, rights, staging, and review. `AUDIO.md`, `MUSIC.md`, and `VOICE.md` are optional, independent domain contracts. You do not need to create them for a code-only feature. [Audio, music, and voice](audio-music-voice.md) explains when each fits.
 

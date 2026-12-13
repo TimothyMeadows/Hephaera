@@ -13,6 +13,7 @@ const root=fs.mkdtempSync(path.join(evidence,'owned-')),task='owned-music-cli',w
 const observations=[],unavailable={unavailable:true,reason:'Owned synthetic fixture; not a real provider/model/acoustic observation.'};
 const copy=value=>JSON.parse(JSON.stringify(value));
 function check(value,message){assert(value,message);observations.push(message);}
+function writeReview(name,value){return write(name,require('./lib/model-review-fixture.cjs').mediaEvidence(root,name,'MUSIC',value));}
 function write(name,value){const full=path.join(root,name);fs.mkdirSync(path.dirname(full),{recursive:true});fs.writeFileSync(full,typeof value==='string'||Buffer.isBuffer(value)?value:JSON.stringify(value,null,2)+'\n');return name;}
 const ref=name=>lifecycle.identity(root,name);
 function cli(operation,args=[],expected=0){
@@ -119,7 +120,7 @@ async function main(){
   check(technicalReport.measurements[0].music.lyricsSha256===crypto.createHash('sha256').update(brief.request.items[0].music.lyrics,'utf8').digest('hex')&&!technicalReport.measurements[0].music.planningLmLoaded&&technicalReport.executions[0].cleanup.endingReservedBytes===512,'Actual CLI retains exact lyric identity, disabled planning and honest measured cleanup counters');
   reject('handoff',['--state',stateFile],/content/);
   const fingerprint=current(stateFile).assetSha256,reviewSource=ref(write('inputs/human-source.json',{fixture:'Synthetic review source; no human listened'}));
-  const content={schemaVersion:'hephaera-media-review/v1',assetSha256:fingerprint,outputs:source.outputs,kind:'content',verdict:'accepted',reviewer:'Owned synthetic fixture only',reason:'Test explicit evidence binding, not acoustic quality',sourceEvidence:reviewSource,
+  const content={schemaVersion:'hephaera-media-review/v2',assetSha256:fingerprint,outputs:source.outputs,kind:'content',verdict:'accepted',reviewer:'Owned synthetic fixture only',reason:'Test explicit evidence binding, not acoustic quality',sourceEvidence:reviewSource,
     criteria:{listenedEntireOutput:true,matchesBrief:true,intendedVocalContentReviewed:true,everySuppliedLineReviewed:true,artifactsAcceptable:true,headTailAccepted:true}};
   const missing=write('inputs/incomplete-review.json',{...content,criteria:{}});reject('review',['--state',stateFile,'--review',missing],/criteria/);
   const missingLine=copy(content);delete missingLine.criteria.everySuppliedLineReviewed;
@@ -127,21 +128,21 @@ async function main(){
   const loopClaim=copy(content);loopClaim.criteria.loopSeamReviewed=false;
   reject('review',['--state',stateFile,'--review',write('inputs/unreviewed-loop.json',loopClaim)],/criteria/);
   reject('review',['--state',stateFile,'--review',write('inputs/wrong-output-review.json',{...content,outputs:[]})],/output set/);
-  cli('review',['--state',stateFile,'--review',write('inputs/rejected-review.json',{...content,verdict:'rejected',criteria:{}})]);
+  cli('review',['--state',stateFile,'--review',writeReview('inputs/rejected-review.json',{...content,verdict:'rejected',criteria:{}})]);
   check(current(stateFile).contentReview==='rejected','Explicit rejected content verdict remains in immutable history');
-  cli('review',['--state',stateFile,'--review',write('inputs/content-review.json',content)]);
+  cli('review',['--state',stateFile,'--review',writeReview('inputs/content-review.json',content)]);
   reject('handoff',['--state',stateFile],/runtime/);
   engines.generate(root,'THREEJS',{inline:true});const engine=lifecycle.engineIdentity(root);
   const target={directory:'assets/music/owned-fixture',codecs:['wav'],sampleRates:[48000],channels:[2],maxOutputBytes:33554432,maxAudioSeconds:20,spatialization:'2d',loopIntent:false};
   const distributionSource=ref(write('inputs/distribution-source.json',{fixture:'Synthetic distribution assertion, no real rights granted'}));
   const distribution=ref(write('inputs/distribution.json',{schemaVersion:'hephaera-music-distribution/v1',task,purpose:brief.purpose,rightsConfirmed:true,sourceEvidence:distributionSource}));
   const targetEvidence=ref(write('inputs/target-evidence.json',{schemaVersion:'hephaera-music-runtime-evidence/v1',task,engine,outputs:source.outputs,spatialization:'2d',loopIntent:false,playbackReviewed:true,loadDisposeReviewed:true,loopSeamReviewed:false,sourceEvidence:reviewSource}));
-  const runtimeReview={schemaVersion:'hephaera-media-review/v1',assetSha256:fingerprint,outputs:source.outputs,kind:'runtime',verdict:'accepted',reviewer:content.reviewer,reason:content.reason,sourceEvidence:reviewSource,
+  const runtimeReview={schemaVersion:'hephaera-media-review/v2',assetSha256:fingerprint,outputs:source.outputs,kind:'runtime',verdict:'accepted',reviewer:content.reviewer,reason:content.reason,sourceEvidence:reviewSource,
     criteria:{targetPlaybackReviewed:true,loadDisposeReviewed:true,spatializationReviewed:true},engine,target,rightsEvidence:distribution,targetEvidence};
   const missingDistribution=copy(runtimeReview);delete missingDistribution.rightsEvidence;
   reject('review',['--state',stateFile,'--review',write('inputs/missing-distribution.json',missingDistribution)],/identity|rights|path/i);
   reject('review',['--state',stateFile,'--review',write('inputs/wrong-spatialization.json',{...runtimeReview,target:{...target,spatialization:'3d'}})],/spatialization/);
-  cli('review',['--state',stateFile,'--review',write('inputs/runtime-review.json',runtimeReview)]);
+  cli('review',['--state',stateFile,'--review',writeReview('inputs/runtime-review.json',runtimeReview)]);
   for(const [name,changed,reason] of [
     ['inputs/lyrics-source.json',{changed:true},'Current lyric permission source'],
     ['inputs/distribution.json',{changed:true},'Current distribution record'],
@@ -161,7 +162,7 @@ async function main(){
     ['too-short',{...target,maxAudioSeconds:10},/budget/],
     ['too-small',{...target,maxOutputBytes:1},/budget/]
   ]){
-    cli('review',['--state',stateFile,'--review',write('inputs/'+name+'-runtime.json',{...runtimeReview,target:invalidTarget})]);
+    cli('review',['--state',stateFile,'--review',writeReview('inputs/'+name+'-runtime.json',{...runtimeReview,target:invalidTarget})]);
     reject('handoff',['--state',stateFile],pattern);
   }
   cli('review',['--state',stateFile,'--review','inputs/runtime-review.json']);
@@ -195,7 +196,7 @@ async function main(){
   const instrumentalReview={...content,assetSha256:current(instrumentalInit.stateFile).assetSha256,outputs:instrumentalSource.outputs,criteria:{listenedEntireOutput:true,matchesBrief:true,intendedVocalContentReviewed:true,artifactsAcceptable:true,headTailAccepted:true}};
   reject('review',['--state',instrumentalInit.stateFile,'--review',write('inputs/instrumental-unreviewed-seam.json',instrumentalReview)],/loop-seam criteria/);
   instrumentalReview.criteria.loopSeamReviewed=true;
-  cli('review',['--state',instrumentalInit.stateFile,'--review',write('inputs/instrumental-reviewed-seam.json',instrumentalReview)]);
+  cli('review',['--state',instrumentalInit.stateFile,'--review',writeReview('inputs/instrumental-reviewed-seam.json',instrumentalReview)]);
   check(current(instrumentalInit.stateFile).contentReview==='accepted'&&current(instrumentalInit.stateFile).promotion===false,'Explicit owned seam verdict can accept content while instrumental remains staged');
   check(snapshot(songStateDirectory)===songStateBefore,'Independent instrumental lifecycle leaves song version/history unchanged');
   const cloudRights=ref(write('inputs/cloud-rights.json',{schemaVersion:'bubo-media-rights/v1',task:'original-source-task',owner:'Owned historical assertion only',promptRightsConfirmed:true,generationAllowed:false}));

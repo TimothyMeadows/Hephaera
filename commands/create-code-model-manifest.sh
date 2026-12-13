@@ -26,8 +26,8 @@ Options:
   --draw-calls N                  Draw-call budget (default: 64)
   --materials N                   Material budget (default: 16)
   --textures N                    Texture budget (default: 0)
-  --max-attempts-per-pass N       Default: 3
-  --max-attempts-total N          Default: 12
+  --max-attempts-per-pass N       Optional per-pass review limit
+  --max-attempts-total N          Optional overall review limit
 
 Engine prototype option: --engine-evidence FILE consumes a previously recorded engine override.
 Source/adapter output stays in its isolated scope; task manifests/reports stay in its recorded task.

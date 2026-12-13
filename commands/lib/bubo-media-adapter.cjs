@@ -376,7 +376,7 @@ function exportProvenance(prepared,result,info,dispatchDirectory) {
         source:item.voice?.reference?.audio.path||request.rights.path,rights:'sha256:'+request.rights.sha256,consent:item.voice?.reference?'confirmed':'not-applicable'}],
       outputs:[{stagedPath:output.path,sha256:output.sha256,status:'staged',runtimeTarget:unavailable('No runtime promotion selected.')}],
       runtime:{destination:unavailable('No runtime promotion selected.'),budgets:request.budget},
-      review:{status:'pending',reviewer:unavailable('Human review remains separate.'),reviewedAt:unavailable('No human review recorded by generation.'),
+      review:{status:'pending',reviewer:unavailable('Independent model review remains separate.'),reviewedAt:unavailable('Generation records no quality verdict.'),
         notes:'Private task-local provenance. Validate project-relative output paths with --project-root. Generation grants no promotion or audio disclosure.'}};
     const destination=runtime.projectPath(root,path.join(dispatch,String(index).padStart(3,'0')+'.media-generation.json'));
     pending.push({destination,manifest});

@@ -24,7 +24,7 @@ Start with inexpensive shapes. Review the whole action and the important layers 
 
 [![A cyan block-model caster releasing a red traveling effect with a short trail](../../assets/guides/vfx/caster-trail.png)](../../assets/guides/vfx/caster-trail.png)
 
-This is an actual engineering capture from an original skinned fixture. It shows attachment and travel, not finished game art. One frame cannot prove the complete action or human acceptance; review normal-speed playback and the important boundaries too.
+This is an actual engineering capture from an original skinned fixture. It shows attachment and travel, not finished game art. One frame cannot prove the complete action or quality acceptance; review normal-speed playback and the important boundaries too.
 
 ## Build reusable effects
 
@@ -66,7 +66,7 @@ MAUI packages still target Windows, Mac Catalyst, Android and iOS. Each needs ac
 
 ## Keep acceptance separate from delivery
 
-Technical checks establish structure and exercised behavior. Independent review examines the current evidence. A human then makes the separate runtime acceptance decision for the exact result. Native action promotion is an explicit later operation; staging an effect or binding a receiving report does not copy it into the game or record acceptance.
+Technical checks establish structure and exercised behavior. Independent review examines the current evidence. A fresh independent reviewer then assesses runtime quality for the exact result. Native action promotion is an explicit later operation; staging an effect or binding a receiving report does not copy it into the game or record acceptance.
 
 Keep source files, rights, failed attempts, reviews, captures and current hashes together. A changed model, clip, effect, driver, library, camera or setting invalidates affected evidence. Ask the agent to explain what changed and what must be reviewed again.
 

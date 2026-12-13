@@ -11,6 +11,10 @@ Load audio, music and voice workflows alongside any registered visual primary: C
 
 Ordinary audio/SFX/ambience work routes to AUDIO; music routes to MUSIC; spoken voice routes to VOICE. Mixed requests become separate domain-owned work items. Explicit contradictory domains or unsupported modalities are errors. This routing does not choose a provider: MEDIA.md remains the shared authority for CLOUD/LOCAL availability, rights, budgets, staging and promotion.
 
+## Automated content and runtime review
+
+For a model-backed content or runtime decision, prepare the domain’s `hephaera-media-review/v2` review packet. Run `review-subject --state ASSET_JSON --review REVIEW_JSON` with the domain command and give the returned subject and exact review evidence to a fresh reviewer. Use an adversarial review model when available, otherwise select a supported effort strictly above the workers’ effort. The reviewer must be able to inspect the full audio and any required target evidence within the permitted privacy boundary. Set `sourceEvidence` to the path and SHA-256 of its actual receipt. Record the reviewer identity and matching verdict. Send findings to the worker on rejection and review the revised subject. Preserve earlier decisions and attempts.
+
 ## Configure and inspect
 
 The shared foundation supplies domain declarations, optional contract generation/validation and independent context resolution. AUDIO, MUSIC and VOICE supply their complete command workflows. Resolve configuration and readiness separately: a valid contract or model receipt does not certify an executable installation or successful generation.
@@ -81,7 +85,7 @@ Use the returned new state for subsequent work. A revision neither erases failed
 
 ## Work with staged assets
 
-The [shared lifecycle](../.media/pipelines/LIFECYCLE.md) defines planning, read-only status, setup planning, generation/provenance import, technical validation, exact-output human review, target handoff and separate promotion. Domain workflows add their own brief fields and supported controls to those boundaries.
+The [shared lifecycle](../.media/pipelines/LIFECYCLE.md) defines planning, read-only status, setup planning, generation/provenance import, technical validation, exact-output model review, target handoff and separate promotion. Domain workflows add their own brief fields and supported controls to those boundaries.
 
 The foundation's handoff and promotion admission APIs return guarded plans. The separate shared promotion executor performs only an explicitly authorized domain command: private staged copying, current domain-policy revalidation and publication into a fresh version directory. It retains exact ownership, source/target hashes and intent/completion/failure history; explicit recovery recognizes only the same authorized bytes and cannot adopt or overwrite foreign files. Existing ownership locks require inspection rather than automatic deletion.
 
@@ -104,7 +108,7 @@ Read-only status exposes `promotionState`, `promotionNeedsRecovery` and `publica
 
 Use `build-music-assets`, `music-pipeline.sh --help` and the [MUSIC contract/examples](../.media/pipelines/music/PIPELINE.md). The same lifecycle commands apply. Choose `instrumental` or `supplied-lyrics` explicitly; exact supplied UTF8 lyrics and scoped lyric-rights evidence remain bound to each requested item. LOCAL ACE-Step Turbo supports whole-second10..600 tracks,1..8 steps, guidance1 and an explicit int32 seed, using cuda:0/bfloat16/none. Unsupported planning, invented lyrics, mastering/stems/editing and provider fallback are errors.
 
-The shared evidence validator retains native48000Hz stereo frames and raw amplitudes. MUSIC additionally verifies exact native conditioning/settings, disabled planning and normalization, and measured cleanup. Metadata proves neither audible singing nor musical quality. Review the entire track, intended vocal content, every supplied line and any claimed loop seam. Current selected-engine playback/load/disposal and separate distribution rights must pass before separately authorized promotion. Historical tracks remain imports with their original source/runtime/attempt identities, current human review pending and no new allowance.
+The shared evidence validator retains native48000Hz stereo frames and raw amplitudes. MUSIC additionally verifies exact native conditioning/settings, disabled planning and normalization, and measured cleanup. Metadata proves neither audible singing nor musical quality. Review the entire track, intended vocal content, every supplied line and any claimed loop seam. Current selected-engine playback/load/disposal and separate distribution rights must pass before separately authorized promotion. Historical tracks remain imports with their original source/runtime/attempt identities, current model review pending and no new allowance.
 
 ## Shared execution and state
 
@@ -112,7 +116,7 @@ State is task-owned under `.hephaera/.cache/tasks/<task>/media/<audio|music|voic
 
 LOCAL work uses the pinned, explicitly built Bubo runtime through the existing media adapter. Bubo owns exact model/tool pins, verified installation, synthesis, bounded workers and GPU ownership. Independent context loading does not grant simultaneous GPU inference: proof reconstruction and LOCAL image/audio generation share native GPU exclusion. The six-case media acceptance ledger covers LOCAL image, SFX, instrumental, supplied-lyric, preset-speech and cloning cases under their original media approval. Proof/model workflows retain their own existing approval and attempt records; those records are not moved into the media ledger. Status and ordinary discovery load no model and download nothing. Setup is dry-run unless separately authorized; generation cannot install dependencies or change provider silently.
 
-Full listening review remains necessary for actual content. SFX/ambience, music and speech use different content checks; technical metrics cannot certify wanted effects, audible supplied lyrics, speaker resemblance or seamless looping. Keep generated originals intact and disclose clipping/silence rather than hiding them with normalization. Runtime promotion requires current technical, human and target acceptance plus explicit authorization.
+Full listening review remains necessary for actual content. SFX/ambience, music and speech use different content checks; technical metrics cannot certify wanted effects, audible supplied lyrics, speaker resemblance or seamless looping. Keep generated originals intact and disclose clipping/silence rather than hiding them with normalization. Runtime promotion requires current technical, content and target acceptance plus explicit authorization.
 
 ## Voice and permissions
 
@@ -135,7 +139,7 @@ bash .hephaera/commands/resolve-engine.sh
 node -e "console.log(JSON.stringify(require('./.hephaera/commands/lib/media-pipeline-state.cjs').engineIdentity(process.cwd()), null, 2))"
 ```
 
-Copy neither an example's zero hash nor an earlier engine identity into an accepted review. A changed engine identity requires refreshed runtime acceptance. The runtime review binds `assetSha256`, all ordered `outputs`, `engine`, `target`, and typed human, distribution and target-evidence sources. Applicable cloned-output disclosure remains an additional gate.
+Copy neither an example's zero hash nor an earlier engine identity into an accepted review. A changed engine identity requires refreshed runtime acceptance. The runtime review binds `assetSha256`, all ordered `outputs`, `engine`, `target`, and the model review receipt, distribution rights and target evidence. Applicable cloned-output disclosure remains an additional gate.
 
 The following are example bounds for one unchanged LOCAL output, not decoder guarantees or generation authorizations. `maxOutputBytes` and `maxAudioSeconds` limit the aggregate candidate, so a multi-output version needs explicit totals. Spatialization must match the brief; VOICE never accepts loop intent.
 

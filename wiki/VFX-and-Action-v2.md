@@ -64,7 +64,7 @@ Use actual reviewed source clips, the exact source-motion review and real export
 
 `model-to-action.sh inspect-effects --root ROOT --task TASK --recipe RECIPE` reports native source/profile/allocation facts with `accepted: false`. Continue through native init/inspect/compose/export/review/record/validate under actual help. Fixed audited Blender scripts, existing bounded process execution, immutable working copies and resource verification remain required. No hidden build, install or provider fallback occurs.
 
-`action-vfx-runtime-evidence.cjs.admit` runs actual native read-only validation. Review mode returns exact package/model/effect/profile/resource/report bytes with retained context/result/admission identities. Runtime mode additionally requires current native action, independent and human runtime approvals. Both admit only `sourceKind: native-source-export`. The helper does not accept a promoted/rebound destination bundle or implement another native verifier/copy/promotion algorithm. Source verification metadata may remain pending until the separate native promotion operation writes accepted destination metadata.
+`action-vfx-runtime-evidence.cjs.admit` runs actual native read-only validation. Review mode returns exact package/model/effect/profile/resource/report bytes with retained context/result/admission identities. Runtime mode additionally requires current native action, independent and runtime review receipts. Both admit only `sourceKind: native-source-export`. The helper does not accept a promoted/rebound destination bundle or implement another native verifier/copy/promotion algorithm. Source verification metadata may remain pending until the separate native promotion operation writes accepted destination metadata.
 
 The host's trusted asset owner loads the exact admitted GLB and decodes the reviewed resources. Arbitrary objects bearing reference-shaped fields are not proof that this admission occurred. Geometry/skin/hierarchy snapshots guard admitted borrowed-model drift within finite copied-byte and comparison-work budgets; actual loader provenance and independent correspondence remain required.
 
@@ -88,7 +88,7 @@ Rehearsal may show an impact at the planned fixed point. Host-outcomes suppresse
 
 Capture whole normal-speed skinned and rigid actions, exact boundaries, isolated/combined layers, tails, two actors plus ambient, endpoint policies, interruption/reentrancy and cleanup. Bind actual source/resources, library/modules, backend/driver/renderer, camera/scene/settings and captures. A semantic frame needs its actual requested time; a nearby frame is not an exact-boundary observation.
 
-The host `bindReceiving` operation refreshes read-only native source admission and binds an actual receiving report plus distinct runtime-test, runtime-capture and performance-profile artifacts into the current task cache. It returns a pending-native-review envelope. It records no verdict, human acceptance, runtime dependency copy or promotion.
+The host `bindReceiving` operation refreshes read-only native source admission and binds an actual receiving report plus distinct runtime-test, runtime-capture and performance-profile artifacts into the current task cache. It returns a pending-native-review envelope. It records no verdict, quality acceptance, runtime dependency copy or promotion.
 
 Receiving library inventory preserves the factual captured report and binds seven exact canonical installed action/particle/postprocessing source modules, including imported helpers. Five native role entries must match their modules. Per-file/combined bounds and current bytes are checked; private copies and silently updated expected hashes cannot replace tested identities. See the [technical packet contract](https://github.com/TimothyMeadows/Hephaera/blob/main/docs/MODEL_TO_ACTION.md#receiving-evidence-and-native-acceptance) for all paths and limits.
 
@@ -104,7 +104,7 @@ Author reduced-motion/reduced-flash, contrast and color-independent alternatives
 
 ![An original steady-shape caster alternative with a clearly visible gray target diamond](https://raw.githubusercontent.com/TimothyMeadows/Hephaera/main/website/assets/guides/vfx/caster-target-diamond.png)
 
-These unedited project-authored engineering captures use the reviewed native export and shared Quarks owner. Their [provenance](https://github.com/TimothyMeadows/Hephaera/blob/main/website/assets/guides/README.md) records exact copies. They illustrate selected moments, not finished artwork, complete playback, human acceptance or promotion.
+These unedited project-authored engineering captures use the reviewed native export and shared Quarks owner. Their [provenance](https://github.com/TimothyMeadows/Hephaera/blob/main/website/assets/guides/README.md) records exact copies. They illustrate selected moments, not finished artwork, complete playback, quality acceptance or promotion.
 
 The [original alternative designs](https://github.com/TimothyMeadows/Hephaera/blob/main/examples/action-vfx/accessibility-variants.md) compare lower-cost and steady cues, explain target-plane orientation and distinguish sampled resource peaks from interval-end snapshots.
 

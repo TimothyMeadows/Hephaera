@@ -105,7 +105,7 @@ Use the complete delivered package and view inventory for the actual review:
 
 Review every occurrence, including small or hidden parts. Confirm that the lid turns around the approved hinge, each screw moves independently around its own axis, openings survive export, and the wire remains attached to its named terminals. Check the actual rest and diagnostic exports against their technical certificates. Metadata and component counts alone do not prove that the geometry matches.
 
-After technical verification, an independent reviewer examines the exact current package and complete views. Your separate `human-model` decision records model acceptance. Synthetic QA decisions and automated fixture checks do not supply that judgment. Files remain in non-runtime staging; this workflow has no promotion operation and copies no asset into a game.
+After technical verification, an independent reviewer examines the exact current package and complete views. Record the passing `independent-model` decision for final quality acceptance. Synthetic QA decisions and automated fixture checks do not supply that judgment. Files remain in non-runtime staging; this workflow has no promotion operation and copies no asset into a game.
 
 ## 5. Resume, revise or add animation
 
@@ -121,6 +121,6 @@ Ask for `status` before continuing work. It reports the current design, parts, a
 
 Keep `.hephaera/.cache`, source records, failed attempts and prior decisions. Do not delete history, change expected hashes, increase approved limits silently or relabel old approvals to force a retry. A revised numerical requirement does not make the original failed requirement pass.
 
-For later finished animation, a current independent model review can issue the `mechanical-assembly` handoff. Explicitly select [MODEL_TO_ANIMATION](https://github.com/TimothyMeadows/Hephaera/blob/main/.styles/.workflows/model-to-animation/WORKFLOW.md) with that exact descriptor and rest GLB. It preserves the reviewed rigid occurrences and existing flexible rigs. It grants no new rig or retargeting authority, and the diagnostic clips do not become finished clips automatically. Motion review, human runtime acceptance, engine behavior and explicit promotion remain later steps.
+For later finished animation, a current independent model review can issue the `mechanical-assembly` handoff. Explicitly select [MODEL_TO_ANIMATION](https://github.com/TimothyMeadows/Hephaera/blob/main/.styles/.workflows/model-to-animation/WORKFLOW.md) with that exact descriptor and rest GLB. It preserves the reviewed rigid occurrences and existing flexible rigs. It grants no new rig or retargeting authority, and the diagnostic clips do not become finished clips automatically. Motion review, runtime quality acceptance, engine behavior and explicit promotion remain later steps.
 
 Read the [detailed wiki source](https://github.com/TimothyMeadows/Hephaera/blob/main/wiki/Schematic-to-Model.md) for the worked command sequence, review records and recovery reference, or the [technical contract](https://github.com/TimothyMeadows/Hephaera/blob/main/docs/SCHEMATIC_TO_MODEL.md) for exact schemas and limits. The wiki source is maintained in this repository; a source merge does not publish GitHub's separate wiki.

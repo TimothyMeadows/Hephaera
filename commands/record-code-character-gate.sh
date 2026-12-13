@@ -11,7 +11,7 @@ Options:
   --failure-class ID           Required for every non-pass decision
   --evidence KIND=FILE         Repeatable, immutable task-local evidence
   --reviewer-id ID             Required for reviewer gates; must differ from builders
-  --reviewer-type VALUE        agent or human
+  --reviewer-type VALUE        model (default); include --evidence model-review=RECEIPT. Legacy agent/human data is supported.
   --reviewer-packet FILE       Required for reviewer gates and repeated as reviewer-packet evidence
   --observed-answer TEXT       Reviewer's answer to the frozen gate question
 

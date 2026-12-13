@@ -17,7 +17,7 @@ parts or bake reduced parts through real shared atlas groups. Inspect original
 sources and actual surfaces; a raw-file hash alone cannot prove repair ancestry.
 
 Obtain independent technical review of exact handoff and authoring evidence
-before native execution. It is separate from human model/hierarchy/motion and
+before native execution. It is separate from model/hierarchy/motion decisions and
 runtime acceptance. Missing memory enforcement, dependencies, applicable
 settings or current input review must block. Preserve failed attempts and
 explicit recovery budgets; do not restart, switch methods or expand tolerances

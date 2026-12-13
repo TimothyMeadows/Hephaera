@@ -354,6 +354,44 @@ gauntlet_assert_artifact_at_commit() {
   }
 }
 
+# The frozen delivery contract determines which actors can supply merge evidence.
+gauntlet_model_review_contract() {
+  [[ -n "${1:-}" && "$(gauntlet_section_field "$1" 'Delivery' 'Promotion PR readiness confirmation')" == 'independent model review' ]]
+}
+
+gauntlet_plan_review_subject() {
+  local file="$1" name="$2" terms terms_hash
+  # The reviewer invocation and approval time are known only after dispatch.
+  terms="$(gauntlet_extract_section "$file" 'Approved Quality Bar' | awk '
+    /^### / { criteria=1 }
+    !criteria && /^- (Approval|Approved by|Approved at|Frozen):/ { next }
+    { print }')"
+  terms_hash="$(gauntlet_hash_text "$terms")" || return 1
+  local execution manifest
+  execution="$(gauntlet_execution_contract_fingerprint "$file")" || return 1
+  manifest="$(gauntlet_unit_manifest_fingerprint "$file")" || return 1
+  # Unit History records the order of decisions, including changes approved in the same second.
+  # An invocation ID and its approval time are recorded after dispatch.
+  local revision
+  revision="$(gauntlet_extract_subsection "$file" 'Work Units' 'Unit History' | sed -nE \
+    -e 's@^- Unit manifest revision:[[:space:]]([a-z0-9]+(-[a-z0-9]+)*)[[:space:]]\|.*$@/revision/manifest/\1@p' \
+    -e 's@^- Quality bar revision:[[:space:]]([a-z0-9]+(-[a-z0-9]+)*)[[:space:]]\|.*$@/revision/bar/\1@p' | tail -n 1)"
+  printf 'gauntlet/%s/plan/%s/%s/%s%s\n' "$name" "$execution" "$terms_hash" "$manifest" "$revision"
+}
+
+gauntlet_round_review_subject() {
+  # Name, unit, commit, approved bar, retained unit manifest and delivery contract.
+  printf 'gauntlet/%s/round/%s/%s/%s/%s/%s\n' "$1" "$2" "$3" "$4" "$5" "$6"
+}
+
+gauntlet_valid_merge_actor() {
+  case "$2:$3" in
+    User:false) return 0 ;;
+    Bot:true) gauntlet_model_review_contract "$1" ;;
+    *) return 1 ;;
+  esac
+}
+
 gauntlet_observe_github_pr() {
   local pr_url="$1"
   local expected_repo="$2"
@@ -433,9 +471,9 @@ gauntlet_observe_github_pr() {
     return 1
   }
   if [[ "$GAUNTLET_GH_STATE" == 'MERGED' ]]; then
-    [[ "$GAUNTLET_GH_MERGED_BY_TYPE" == 'User' \
-      && "$actor_login" == "$GAUNTLET_GH_MERGED_BY" ]] || {
-      gauntlet_fail "Gauntlet progress PR must be merged by a GitHub User actor, not Bot/App/Mannequin/null: $pr_url"
+    gauntlet_valid_merge_actor "${gauntlet_file:-}" "$GAUNTLET_GH_MERGED_BY_TYPE" "$GAUNTLET_GH_MERGED_BY_BOT" \
+      && [[ "$actor_login" == "$GAUNTLET_GH_MERGED_BY" ]] || {
+      gauntlet_fail "Gauntlet progress PR requires a GitHub merge actor matching its frozen delivery policy: $pr_url"
       return 1
     }
   fi
@@ -484,10 +522,8 @@ gauntlet_assert_live_pr() {
         && "$GAUNTLET_GH_CLOSED_AT" != 'none' \
         && "$GAUNTLET_GH_MERGED_AT" != 'none' \
         && "$GAUNTLET_GH_MERGED_BY" != 'none' \
-        && "$GAUNTLET_GH_MERGED_BY_TYPE" == 'User' \
-        && "$GAUNTLET_GH_MERGED_BY_BOT" == 'false' \
         && "$GAUNTLET_GH_MERGE_COMMIT" != 'none' ]] || {
-        gauntlet_fail "Pull request must be human-merged with durable GitHub merge metadata: $pr_url"
+        gauntlet_fail "Pull request must be merged with durable GitHub merge metadata: $pr_url"
         return 1
       }
       [[ "$GAUNTLET_GH_MERGED_AT" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] || {
@@ -877,11 +913,12 @@ gauntlet_assert_live_pr_comment() {
     gauntlet_fail "Live GitHub QA comment lacks exactly one matching Gauntlet verdict/source marker: $evidence_url"
     return 1
   }
-  [[ "$observed_author" != 'none' && "$observed_author_type" == 'User' \
-    && ( "$observed_author_association" == 'OWNER' \
+  [[ "$observed_author" != 'none' ]] \
+    && { [[ "$observed_author_type" == 'User' ]] || { [[ "$observed_author_type" == 'Bot' ]] && gauntlet_model_review_contract "${gauntlet_file:-}"; }; } \
+    && [[ ( "$observed_author_association" == 'OWNER' \
       || "$observed_author_association" == 'MEMBER' \
       || "$observed_author_association" == 'COLLABORATOR' ) ]] || {
-    gauntlet_fail "Gauntlet QA comment author is not a trusted human repository collaborator: $observed_author"
+    gauntlet_fail "Gauntlet QA comment author is not a trusted repository collaborator: $observed_author"
     return 1
   }
   [[ "$observed_created_at" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ \
@@ -1652,7 +1689,7 @@ gauntlet_validate_critic_report() {
       gauntlet_fail "Critic report requires exactly one '## $heading' heading."
       return 1
     fi
-    current_line="$(grep -nF -m 1 -- "## $heading" "$report_file" | cut -d: -f1)"
+    current_line="$(awk -v target="## $heading" '{ sub(/\r$/, "") } $0 == target { print NR; exit }' "$report_file")"
     if [[ $current_line -le $previous_line ]]; then
       gauntlet_fail "Critic report headings are out of order at: ## $heading"
       return 1
@@ -1994,7 +2031,7 @@ gauntlet_comma_list_contains() {
 gauntlet_latest_quality_revision_id() {
   local gauntlet_file="$1"
   gauntlet_extract_subsection "$gauntlet_file" 'Work Units' 'Unit History' \
-    | sed -nE 's/^- Quality bar revision: ([a-z0-9]+(-[a-z0-9]+)*) \|.*$/\1/p' \
+    | sed -nE 's/^- Quality bar revision:[[:space:]]([a-z0-9]+(-[a-z0-9]+)*)[[:space:]]\|.*$/\1/p' \
     | tail -n 1
 }
 
@@ -2228,8 +2265,7 @@ gauntlet_quality_revision_trigger_line() {
   }
   revision_id="${BASH_REMATCH[1]}"
   revision_line="$(gauntlet_extract_subsection "$gauntlet_file" 'Work Units' 'Unit History' \
-    | awk -v prefix="- Quality bar revision: $revision_id |" \
-      'index($0, prefix) == 1 { print }')"
+    | sed -nE "/^- Quality bar revision:[[:space:]]${revision_id}[[:space:]]\\|/p")"
   count="$(printf '%s\n' "$revision_line" | sed '/^$/d' | wc -l | tr -d '[:space:]')"
   [[ "$count" -eq 1 ]] || {
     gauntlet_fail "Quality revision trigger does not resolve exactly once: $trigger"
@@ -3077,7 +3113,7 @@ gauntlet_assert_unit_progress_integrated() {
 
   gauntlet_load_latest_progress_pr "$gauntlet_dir" "$item_id"
   [[ -n "$GAUNTLET_PROGRESS_EVENT_FILE" && "$GAUNTLET_PROGRESS_EVENT" == 'merged' ]] || {
-    gauntlet_fail "Work unit requires a latest human-merged progress PR: $item_id"
+    gauntlet_fail "Work unit requires a latest merged progress PR: $item_id"
     return 1
   }
   latest_round_relative="${latest_round#"$HEPHAERA_PROJECT_ROOT_RESOLVED"/}"
@@ -3099,7 +3135,7 @@ gauntlet_assert_unit_progress_integrated() {
     && "$GAUNTLET_PROGRESS_EXECUTION_FINGERPRINT" == "$execution_fingerprint" \
     && "$GAUNTLET_PROGRESS_TARGET_BRANCH" == "$integration_branch" \
     && "$GAUNTLET_PROGRESS_MERGE_COMMIT" =~ ^[0-9a-fA-F]{40}([0-9a-fA-F]{24})?$ ]] || {
-    gauntlet_fail "Work unit's latest progress PR is not QA-passed and human-merged for its latest critic round: $item_id"
+    gauntlet_fail "Work unit's latest progress PR is not QA-passed and merged for its latest critic round: $item_id"
     return 1
   }
   gauntlet_assert_local_branch_at_sha \

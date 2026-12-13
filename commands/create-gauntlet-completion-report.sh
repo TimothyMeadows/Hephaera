@@ -1,11 +1,5 @@
 #!/usr/bin/env bash
 set -euo pipefail
-if [[ -n "${HEPHAERA_SESSION_ID:-}" && "${HEPHAERA_VISUALIZER_WRAPPED:-}" != '1' ]]; then
-  hephaera_observer="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/lib/session-observer.sh"
-  if [[ -r "$hephaera_observer" ]] && source "$hephaera_observer" 2>/dev/null; then
-    hephaera_visualizer_entrypoint review "Gauntlet completion report" "${BASH_SOURCE[0]}" "$@"
-  fi
-fi
 
 usage() {
   cat <<'EOF'
@@ -13,7 +7,7 @@ Usage: ./commands/create-gauntlet-completion-report.sh "<gauntlet>" [--status co
 
 Creates GAUNTLET_REPORT.md next to GAUNTLET.md. A complete report is generated
 only after all work-unit and integration evidence passes and makes the Gauntlet
-eligible for the human-gated final promotion PR. Stopped and blocked reports
+eligible for the reviewed final promotion PR. Stopped and blocked reports
 remain explicitly incomplete and PR-ineligible. The approved promotion PR uses
 `Closes #<issue>` as its exact first body line and targets the GitHub default
 branch; progress and remediation PRs use non-closing `Refs #<issue>` first.
@@ -104,17 +98,20 @@ case "$completion_status" in
     bash "$script_dir/validate-gauntlet.sh" "$gauntlet_file" --phase ready >/dev/null
     resulting_status='passed'
     pr_eligible='yes'
-    next_action='Pass the human promotion-PR readiness gate, promote the integration branch only after approval, and run post-promotion QA.'
+    next_action='Verify the model review receipt for the exact promotion target and integrated commit, then run authorized publication and post-promotion QA.'
+    if [[ "$(gauntlet_section_field "$gauntlet_file" 'Delivery' 'Promotion PR readiness confirmation')" == 'human required' ]]; then
+      next_action='Verify the promotion range and obtain the confirmation required by the frozen delivery contract before publication.'
+    fi
     ;;
   stopped)
     resulting_status='stopped'
     pr_eligible='no'
-    next_action='Resume only with explicit user direction; this stopped Gauntlet is not PR eligible.'
+    next_action='Keep the Gauntlet stopped until the user directs it to resume.'
     ;;
   blocked)
     resulting_status='blocked'
     pr_eligible='no'
-    next_action='Resolve the recorded blocker before resuming; this blocked Gauntlet is not PR eligible.'
+    next_action='Resume when the recorded blocker is resolved and the execution budget permits.'
     ;;
 esac
 gauntlet_capture_source_hash "$gauntlet_file"
@@ -308,20 +305,20 @@ EOF
 
 if [[ "$completion_status" == 'complete' ]]; then
   cat >> "$report_stage" <<EOF
-This Gauntlet passed every active unit, each unit's latest QA-passed human-merged
+This Gauntlet passed every active unit, each unit's latest QA-passed merged
 progress PR, and the latest independent integration review. It is eligible for
-the human promotion-PR readiness checkpoint. Run:
+the promotion readiness check. Run:
 
-\`bash ./commands/pr-readiness-check.sh --gauntlet "$gauntlet_name"\`
+\`bash ./commands/pr-readiness-check.sh --gauntlet "$gauntlet_name" --review-receipt FILE --criteria CRITERIA_FILE\`
 
-Do not push or open the final promotion PR from the integration branch to the
-approved, currently verified GitHub default branch until the user explicitly
-confirms readiness.
+$next_action
 EOF
 else
   cat >> "$report_stage" <<EOF
 This Gauntlet ended as **$completion_status** and is not PR eligible. Do not push,
 open, merge, approve, or enable auto-merge for a Gauntlet PR from this report.
+
+$next_action
 EOF
 fi
 chmod 0644 "$report_stage"

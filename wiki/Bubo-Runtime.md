@@ -57,7 +57,7 @@ The command checks the initialized dependency and catalog; it does not install t
 | `inspect-blender-scene.sh` | Read-only Blender scene reporting | Existing Blender 4.5.x and selected inspection profile |
 | `bubo-media.sh` | Explicit LOCAL setup, inspection and generation | MEDIA policy, selected domain/style where applicable, verified installation and approval |
 
-Proof, floor-plan, schematic, motion and action commands use task manifests and versioned non-runtime staging. Floor-plan/schematic planning works without Blender. Native modeling requires the complete respective architectural-export or portable-assembly-export capability and actual tool/platform/path readiness. Read [Floor plan to model](Floor-Plan-to-Model) and [Schematic to model](Schematic-to-Model) for independent import and human model review gates. Blender inspection needs no fabricated STYLE, ENGINE or MEDIA contract and grants no authoring or acceptance. Read its documented profiles before inspection.
+Proof, floor-plan, schematic, motion and action commands use task manifests and versioned non-runtime staging. Floor-plan/schematic planning works without Blender. Native modeling requires the complete respective architectural-export or portable-assembly-export capability and actual tool/platform/path readiness. Read [Floor plan to model](Floor-Plan-to-Model) and [Schematic to model](Schematic-to-Model) for independent import and final model review. Blender inspection needs no fabricated STYLE, ENGINE or MEDIA contract and grants no authoring or acceptance. Read its documented profiles before inspection.
 
 ## LOCAL media discovery and setup
 

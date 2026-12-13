@@ -17,6 +17,7 @@ Author procedural Three.js models as reviewable TypeScript or JavaScript instead
 - Keep procedural variation deterministic through explicit seeds.
 - Work through `blockout`, `structure`, `form`, `materials`, `interaction`, and `optimization` passes in order.
 - Route embodied characters, creatures, and runtime actors through `threejs-build-code-characters`; keep props and environments in the generic `threejs-build-code-models` workflow.
+- Before recording each passing CODE review, use `record-code-model-review.sh --review-subject` with the manifest, pass and exact view evidence. Submit the same inputs with the independent model receipt in `--model-review`.
 - Pass each linked character gate before its generic CODE pass. Keep blockout, form, and material/style acceptance with an independent reviewer; machine evidence owns only structure, interaction/runtime, and optimization/budget facts.
 - Preserve model state outside the Three.js scene graph and expose cleanup for every owned GPU resource.
 - Treat references as review evidence rather than runtime dependencies.

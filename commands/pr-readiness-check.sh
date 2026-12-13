@@ -1,23 +1,17 @@
 #!/usr/bin/env bash
 set -euo pipefail
-if [[ -n "${HEPHAERA_SESSION_ID:-}" && "${HEPHAERA_VISUALIZER_WRAPPED:-}" != '1' ]]; then
-  hephaera_observer="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/lib/session-observer.sh"
-  if [[ -r "$hephaera_observer" ]] && source "$hephaera_observer" 2>/dev/null; then
-    hephaera_visualizer_entrypoint review "Publication readiness" "${BASH_SOURCE[0]}" "$@"
-  fi
-fi
 
 usage() {
   cat <<'EOF'
-Usage: ./commands/pr-readiness-check.sh [task_or_issue_ref] [validation_summary_file]
-       ./commands/pr-readiness-check.sh --goal [task_or_issue_ref] [validation_summary_file]
-       ./commands/pr-readiness-check.sh --gauntlet <gauntlet_name_or_path> [validation_summary_file]
+Usage: ./commands/pr-readiness-check.sh --target BRANCH --review-receipt FILE --criteria FILE [task_or_issue_ref] [validation_summary_file]
+       ./commands/pr-readiness-check.sh --goal --target BRANCH --review-receipt FILE --criteria FILE [task_or_issue_ref] [validation_summary_file]
+       ./commands/pr-readiness-check.sh --gauntlet <gauntlet_name_or_path> --review-receipt FILE --criteria FILE [validation_summary_file]
        ./commands/pr-readiness-check.sh --gauntlet-progress <gauntlet_name_or_path> <item-id> [validation_summary_file]
 
-Creates a non-destructive PR readiness report and prints the required user
-confirmation prompt unless --goal or --gauntlet-progress is supplied. Approved
-Gauntlet progress PR publication is automatic, while final promotion requires a
-passed, PR-eligible completion report and human confirmation. This command never
+Task, Goal and final Gauntlet readiness verify an independent model review
+receipt against the live origin target tip and exact commit to publish. Return a revision verdict to the
+worker, then review the revised commit. A Gauntlet progress PR provides the
+work surface for its own critic and post-publication QA. This command never
 commits, pushes, or opens a PR. Progress and remediation PR bodies use a
 non-closing `Refs #<issue>` exact first line; only the approved promotion PR
 uses `Closes #<issue>` as its exact first line and targets the GitHub default
@@ -35,9 +29,26 @@ gauntlet_flow=0
 gauntlet_progress_flow=0
 invocation_dir="$(pwd)"
 
+review_receipt=''
+criteria_file=''
+publication_target=''
+confirmation_required=NO
 args=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --criteria)
+      [[ $# -ge 2 && -z "$criteria_file" && -n "$2" && "$2" != --* ]] || { usage >&2; exit 1; }
+      criteria_file="$2"
+      shift 2 ;;
+    --target)
+      [[ $# -ge 2 && -z "$publication_target" && -n "$2" && "$2" != --* ]] || { usage >&2; exit 1; }
+      publication_target="$2"
+      shift 2 ;;
+    --review-receipt)
+      [[ $# -ge 2 && -n "$2" && "$2" != --* && -z "$review_receipt" ]] || { usage >&2; exit 1; }
+      review_receipt="$2"
+      shift 2
+      ;;
     --goal)
       goal_flow=1
       shift
@@ -50,6 +61,7 @@ while [[ $# -gt 0 ]]; do
       gauntlet_progress_flow=1
       shift
       ;;
+    --*) echo "Unknown option: $1" >&2; exit 1 ;;
     *)
       args+=("$1")
       shift
@@ -63,6 +75,30 @@ if [[ $mode_count -gt 1 ]]; then
   exit 1
 fi
 
+if [[ $gauntlet_flow -eq 0 && $gauntlet_progress_flow -eq 0 ]]; then
+  [[ -n "$publication_target" ]] || { echo 'Supply the intended PR target branch using --target BRANCH.' >&2; exit 1; }
+elif [[ -n "$publication_target" ]]; then
+  echo 'Gauntlet publication uses the target recorded in its delivery contract.' >&2; exit 1
+fi
+if [[ $gauntlet_progress_flow -eq 0 && -z "$review_receipt" ]]; then
+  echo 'Run the independent reviewer on the exact candidate commit, then supply --review-receipt FILE.' >&2
+  exit 1
+fi
+if [[ $gauntlet_progress_flow -eq 1 && -n "$review_receipt" ]]; then
+  echo 'Record the progress review against the opened PR head using record-gauntlet-round.sh.' >&2
+  exit 1
+fi
+if [[ $gauntlet_progress_flow -eq 0 && -z "$criteria_file" ]]; then
+  echo 'Pass the current acceptance criteria with --criteria FILE.' >&2; exit 1
+elif [[ $gauntlet_progress_flow -eq 1 && -n "$criteria_file" ]]; then
+  echo 'Record the work-unit review against its frozen Gauntlet criteria.' >&2; exit 1
+fi
+if [[ -n "$criteria_file" && "$criteria_file" != /* ]]; then
+  criteria_file="$invocation_dir/${criteria_file#./}"
+fi
+if [[ -n "$review_receipt" && "$review_receipt" != /* ]]; then
+  review_receipt="$invocation_dir/${review_receipt#./}"
+fi
 task_ref="${args[0]:-Unspecified task}"
 if [[ $gauntlet_progress_flow -eq 1 ]]; then
   validation_summary_file="${args[2]:-}"
@@ -72,7 +108,6 @@ fi
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$script_dir/lib/gauntlet-common.sh"
-hephaera_root="$HEPHAERA_ROOT"
 host_root="$HEPHAERA_PROJECT_ROOT_RESOLVED"
 output_dir="${HEPHAERA_REPORT_DIR:-$HEPHAERA_PROJECT_CACHE_DIR/reports}"
 gauntlet_execution_fingerprint='none'
@@ -103,6 +138,10 @@ if [[ $gauntlet_flow -eq 1 ]]; then
   fi
   gauntlet_promotion_source="$(gauntlet_section_field "$gauntlet_file" 'Delivery' 'Integration branch')"
   gauntlet_promotion_target="$(gauntlet_section_field "$gauntlet_file" 'Delivery' 'Base branch')"
+  publication_target="$gauntlet_promotion_target"
+  if [[ "$(gauntlet_section_field "$gauntlet_file" 'Delivery' 'Promotion PR readiness confirmation')" == 'human required' ]]; then
+    confirmation_required=YES
+  fi
   gauntlet_base_commit_sha="$(gauntlet_section_field "$gauntlet_file" 'Delivery' 'Base commit SHA')"
   gauntlet_base_commit_sha="${gauntlet_base_commit_sha,,}"
   gauntlet_execution_fingerprint="$(gauntlet_assert_frozen_execution_contract "$gauntlet_file")"
@@ -323,25 +362,34 @@ if [[ $gauntlet_flow -eq 1 || $gauntlet_progress_flow -eq 1 ]]; then
   gauntlet_issue_number="$(gauntlet_github_issue_number "$gauntlet_issue_url")" || exit 1
 fi
 
-detect_repo_root() {
-  if git -C "$host_root" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-    printf '%s\n' "$host_root"
-    return
-  fi
-
-  if git -C "$hephaera_root" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-    printf '%s\n' "$hephaera_root"
-    return
-  fi
-
-  echo "Unable to detect a git repository root for PR readiness." >&2
-  exit 1
-}
-
-repo_root="$(detect_repo_root)"
+gauntlet_assert_git_repository
+repo_root="$host_root"
 mkdir -p "$output_dir"
 
 pushd "$repo_root" >/dev/null
+
+reviewed_sha=''
+review_evidence=''
+if [[ $gauntlet_progress_flow -eq 0 ]]; then
+  if [[ $gauntlet_flow -eq 1 ]]; then reviewed_sha="$gauntlet_promotion_source_sha"
+  else reviewed_sha="$(git rev-parse --verify HEAD^{commit})"; fi
+  gauntlet_observe_remote_branch "$publication_target" 'PR target branch'
+  target_sha="$GAUNTLET_REMOTE_BRANCH_SHA"
+  [[ "$target_sha" != absent ]] || { echo "PR target does not exist on origin: $publication_target" >&2; exit 1; }
+  if [[ $gauntlet_flow -eq 1 ]]; then
+    gauntlet_assert_commit_ancestor "$gauntlet_base_commit_sha" "$target_sha" 'Current promotion target'
+  fi
+  hephaera_assert_project_path "$review_receipt" file
+  hephaera_assert_project_path "$criteria_file" file
+  review_hash="$(gauntlet_hash_file "$review_receipt")"
+  criteria_hash="$(gauntlet_hash_file "$criteria_file")"
+  node "$script_dir/lib/model-review.cjs" verify-range "$review_receipt" "$target_sha" "$reviewed_sha" "$host_root" "$criteria_file" >&2
+  [[ "$review_hash" == "$(gauntlet_hash_file "$review_receipt")" ]] || { echo 'Review receipt changed during verification.' >&2; exit 1; }
+  review_evidence="- Target: \`$publication_target\` at \`$target_sha\`
+- Acceptance criteria: \`${criteria_file#"$host_root"/}\` (SHA-256 \`$criteria_hash\`)
+- Reviewed head: \`$reviewed_sha\`
+- Review receipt: \`${review_receipt#"$host_root"/}\` (SHA-256 \`$review_hash\`)"
+fi
 
 repo_name="$(basename "$repo_root")"
 branch="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || printf 'unknown')"
@@ -357,7 +405,7 @@ if [[ -n "$upstream" ]]; then
   ahead_behind="$(git rev-list --left-right --count "$upstream...HEAD" 2>/dev/null | awk '{print "behind="$1" ahead="$2}' || printf 'Unable to calculate ahead/behind')"
 fi
 
-validation_summary="No validation summary file supplied. Include commands run, pass/fail status, and any residual risk before asking for PR approval."
+validation_summary="No validation summary file supplied. Include commands run, pass/fail status, and any residual risk for the reviewer."
 if [[ -n "$validation_summary_file" ]]; then
   validation_summary_path="$validation_summary_file"
   if [[ "$validation_summary_path" != /* ]]; then
@@ -372,11 +420,11 @@ if [[ -n "$validation_summary_file" ]]; then
 fi
 
 stamp="$(date -u +"%Y%m%d-%H%M%S")"
-report_file="$output_dir/pr-readiness-$stamp.md"
+report_file="$output_dir/pr-readiness-$stamp-$$.md"
 
 if [[ $goal_flow -eq 1 ]]; then
   checkpoint_heading="## Goal Flow Automation Checkpoint"
-  checkpoint_body="Goal flow is active for this task. This is the only Hephaera exception to the human PR readiness approval prompt.
+  checkpoint_body="The independent review passed for commit \`$reviewed_sha\`.
 
 Because the user explicitly selected goal flow, the agent may automatically push/open a PR for this completed task after local validation is complete. Goal flow must not merge PRs, approve PRs, or enable auto-merge.
 
@@ -386,7 +434,7 @@ The agent must still:
 2. Start post-PR QA immediately.
 3. Post QA pass/fail evidence to the PR.
 4. Record branch dependency when a later goal task should be based on this task branch or PR head.
-5. Stop goal automation if PR creation or post-PR QA fails.
+5. Return QA findings to the worker, repair the branch, and repeat independent review and QA.
 6. Move to the next goal task only after post-PR QA completes."
   next_steps_heading="## Automated Goal-Flow Next Steps"
   next_steps_body="1. Push/open the PR after local validation is complete.
@@ -399,7 +447,7 @@ The agent must still:
 8. Never merge, approve, or enable auto-merge from goal flow."
 elif [[ $gauntlet_progress_flow -eq 1 ]]; then
   checkpoint_heading="## Automated Gauntlet Progress Publication Checkpoint"
-  checkpoint_body="The user-approved Gauntlet delivery contract authorizes automatic publication of this work-unit progress PR.
+  checkpoint_body="Follow the external action scope in the Gauntlet delivery contract.
 
 Publish the unit branch as a PR into the durable integration branch. This automation does not authorize merge, approval, auto-merge, or promotion to the delivery base."
   next_steps_heading="## Automated Gauntlet Progress Next Steps"
@@ -412,19 +460,20 @@ Publish the unit branch as a PR into the durable integration branch. This automa
 3. Record its \`opened\` event with \`record-gauntlet-pr-event.sh ... --head-sha <observed-full-sha>\`.
 4. Run the fresh critic and per-progress-PR QA, posting evidence to that PR.
 5. Record the QA event with its observed \`--head-sha\`; a QA failure reopens the unit and requires a new commit, changed builder strategy, and fresh critic round.
-6. Leave merge approval and merge execution to a human.
+6. Follow the repository merge policy and the authorized delivery scope.
 7. Never enable auto-merge or promote the integration branch from this checkpoint."
 elif [[ $gauntlet_flow -eq 1 ]]; then
-  checkpoint_heading="## Required Gauntlet Human Checkpoint"
-  checkpoint_body="Gauntlet flow passed every active work unit, retained its ordered progress-PR/QA history, and passed its latest independent integration review at commit \`$gauntlet_promotion_source_sha\`. The final promotion PR remains human-gated and does not inherit progress publication automation.
-
-Before any PR-related push or PR creation, ask the user:
-
-> The Gauntlet passed its progressive reviews and final integration check. Are you ready for me to open the promotion pull request from \`$gauntlet_promotion_source\` to \`$gauntlet_promotion_target\`?
-
-Do not run \`git push\`, \`gh pr create\`, \`github\` CLI PR creation, GitHub MCP/connector PR creation tools, auto-merge, or PR update automation until the user explicitly confirms."
-  next_steps_heading="## After Gauntlet Confirmation"
-  next_steps_body="1. Verify \`$gauntlet_promotion_source\` still resolves to reviewed commit \`$gauntlet_promotion_source_sha\`, then push/open its final promotion PR to the verified GitHub default branch \`$gauntlet_promotion_target\` only after the user confirms readiness. Use \`Closes #$gauntlet_issue_number\` as the exact first PR-body line so only this promotion PR closes the parent issue.
+  checkpoint_heading="## Promotion Review"
+  checkpoint_body="Independent review passed for the integrated commit \`$reviewed_sha\`."
+  promotion_scope="If publication is in scope"
+  promotion_prompt="Within authorized publication scope, open the promotion PR for $reviewed_sha to $gauntlet_promotion_target and run QA."
+  if [[ "$confirmation_required" == YES ]]; then
+    checkpoint_body+=" The frozen delivery contract requires human confirmation before publication."
+    promotion_scope="Only after obtaining the confirmation required by the frozen delivery contract"
+    promotion_prompt="Obtain the human confirmation required by the frozen delivery contract before opening the promotion PR."
+  fi
+  next_steps_heading="## Promotion"
+  next_steps_body="1. $promotion_scope, open the promotion PR from \`$gauntlet_promotion_source\` at \`$reviewed_sha\` to the verified default branch \`$gauntlet_promotion_target\`. Use \`Closes #$gauntlet_issue_number\` as the exact first PR-body line so only this promotion PR closes the parent issue.
 2. Confirm the PR is available using the GitHub tool priority above.
 3. Link the ordered progress PR and QA ledger in the promotion PR.
 4. Start post-promotion QA immediately.
@@ -432,14 +481,10 @@ Do not run \`git push\`, \`gh pr create\`, \`github\` CLI PR creation, GitHub MC
 6. If post-promotion QA fails, publish affected remediation progress PRs into the same integration branch, rerun integration review, update the promotion PR, and repeat QA.
 7. Never merge, approve, or enable auto-merge from Gauntlet flow."
 else
-  checkpoint_heading="## Required Human Checkpoint"
-  checkpoint_body="Before any PR-related push or PR creation, ask the user:
-
-> The implementation is complete enough for your validation. Are you ready for me to push this branch and open a pull request?
-
-Do not run \`git push\`, \`gh pr create\`, \`github\` CLI PR creation, GitHub MCP/connector PR creation tools, auto-merge, or PR update automation until the user explicitly confirms."
-  next_steps_heading="## After Confirmation"
-  next_steps_body="1. Push/open the PR only after the user confirms readiness.
+  checkpoint_heading="## Model Review"
+  checkpoint_body="Independent review passed for commit \`$reviewed_sha\`."
+  next_steps_heading="## Publication and QA"
+  next_steps_body="1. If publication is in scope, push the reviewed commit and open the PR. Review each new candidate before updating the PR.
 2. Confirm the PR is available using the GitHub tool priority above.
 3. Start task QA immediately.
 4. Post QA pass/fail evidence to the PR using GitHub comments.
@@ -461,6 +506,16 @@ if [[ $gauntlet_flow -eq 1 || $gauntlet_progress_flow -eq 1 ]]; then
   fi
 fi
 
+if [[ $gauntlet_flow -eq 0 && $gauntlet_progress_flow -eq 0 && "$(git rev-parse --verify HEAD^{commit})" != "$reviewed_sha" ]]; then
+  echo 'The candidate HEAD changed. Review the new commit before publication.' >&2
+  exit 1
+fi
+if [[ -n "$reviewed_sha" ]]; then
+  gauntlet_observe_remote_branch "$publication_target" 'PR target branch'
+  [[ "$criteria_hash" == "$(gauntlet_hash_file "$criteria_file")" ]] || { echo 'Acceptance criteria changed during readiness. Review the new criteria.' >&2; exit 1; }
+  [[ "$GAUNTLET_REMOTE_BRANCH_SHA" == "$target_sha" ]] || { echo 'The PR target moved during readiness. Review the new range.' >&2; exit 1; }
+fi
+set -o noclobber
 cat >"$report_file" <<EOF
 # PR Readiness Gate
 
@@ -478,6 +533,7 @@ cat >"$report_file" <<EOF
 - Gauntlet flow: \`$([[ $gauntlet_flow -eq 1 || $gauntlet_progress_flow -eq 1 ]] && printf 'enabled' || printf 'disabled')\`
 - Gauntlet progress publication: \`$([[ $gauntlet_progress_flow -eq 1 ]] && printf 'enabled' || printf 'disabled')\`
 $gauntlet_summary_fields
+$review_evidence
 
 ## Working Tree
 
@@ -507,6 +563,7 @@ $next_steps_heading
 
 $next_steps_body
 EOF
+set +o noclobber
 
 popd >/dev/null
 
@@ -516,6 +573,11 @@ if [[ $gauntlet_flow -eq 1 || $gauntlet_progress_flow -eq 1 ]]; then
 fi
 
 echo "REPORT_FILE=$report_file"
+if [[ -n "$reviewed_sha" ]]; then
+  echo "REVIEWED_SHA=$reviewed_sha"
+  echo "REVIEWED_BASE_SHA=$target_sha"
+  if [[ $gauntlet_flow -eq 0 ]]; then echo "TARGET_BRANCH=$publication_target"; fi
+fi
 if [[ $goal_flow -eq 1 ]]; then
   echo "USER_CONFIRMATION_REQUIRED=NO"
   echo "GOAL_FLOW_AUTOMATION=YES"
@@ -537,9 +599,9 @@ elif [[ $gauntlet_progress_flow -eq 1 ]]; then
   echo "PUBLICATION_CHECKPOINT_SHA256=$gauntlet_publication_checkpoint_hash"
   echo "PUBLICATION_MARKER=$gauntlet_publication_marker"
   echo "ISSUE_LINK=Refs #$gauntlet_issue_number"
-  echo "PROMPT=Gauntlet approval authorizes automatic publication of this work-unit progress PR into the integration branch; record its PR event and QA evidence, but leave merge to a human."
+  echo "PROMPT=Gauntlet approval authorizes automatic publication of this work-unit progress PR into the integration branch; record its PR event and QA evidence, within the authorized delivery scope."
 elif [[ $gauntlet_flow -eq 1 ]]; then
-  echo "USER_CONFIRMATION_REQUIRED=YES"
+  echo "USER_CONFIRMATION_REQUIRED=$confirmation_required"
   echo "GOAL_FLOW_AUTOMATION=NO"
   echo "GAUNTLET_FLOW=YES"
   echo "GAUNTLET_PROGRESS_AUTOMATION=NO"
@@ -550,11 +612,11 @@ elif [[ $gauntlet_flow -eq 1 ]]; then
   echo "UNIT_MANIFEST_FINGERPRINT=$gauntlet_manifest_fingerprint"
   echo "BASE_COMMIT_SHA=$gauntlet_base_commit_sha"
   echo "ISSUE_LINK=Closes #$gauntlet_issue_number"
-  echo "PROMPT=The Gauntlet passed its progressive reviews and final integration check. Are you ready for me to open the promotion pull request from $gauntlet_promotion_source to $gauntlet_promotion_target?"
+  echo "PROMPT=Independent review passed. $promotion_prompt"
 else
-  echo "USER_CONFIRMATION_REQUIRED=YES"
+  echo "USER_CONFIRMATION_REQUIRED=NO"
   echo "GOAL_FLOW_AUTOMATION=NO"
   echo "GAUNTLET_FLOW=NO"
   echo "GAUNTLET_PROGRESS_AUTOMATION=NO"
-  echo "PROMPT=The implementation is complete enough for your validation. Are you ready for me to push this branch and open a pull request?"
+  echo "PROMPT=Independent review passed. Within authorized publication scope, open the PR for $reviewed_sha and run QA."
 fi

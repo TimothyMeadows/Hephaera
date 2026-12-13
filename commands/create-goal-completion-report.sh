@@ -1,18 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
-if [[ -n "${HEPHAERA_SESSION_ID:-}" && "${HEPHAERA_VISUALIZER_WRAPPED:-}" != '1' ]]; then
-  hephaera_observer="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/lib/session-observer.sh"
-  if [[ -r "$hephaera_observer" ]] && source "$hephaera_observer" 2>/dev/null; then
-    hephaera_visualizer_entrypoint review "Goal completion report" "${BASH_SOURCE[0]}" "$@"
-  fi
-fi
 
 usage() {
   cat <<'EOF'
 Usage: ./commands/create-goal-completion-report.sh "<goal_name|goal_dir|goal_file>" [--dry-run]
 
 Creates or previews a GOAL_REPORT.md file next to GOAL.md. The report is the
-human approval packet for goal-completion PR review and merge ordering.
+independent model review packet for goal-completion PR review and merge ordering.
 EOF
 }
 
@@ -89,13 +83,13 @@ write_report() {
 
 ## Purpose
 
-This report is the human approval packet for completed goal flow work.
+This report is the independent model review packet for completed goal flow work.
 Goal flow may automatically raise and QA PRs, but it must never merge PRs or enable auto-merge.
 
-## Human Approval Rules
+## Independent Review
 
 1. Review PRs in the order listed in this report.
-2. Merge dependency PRs before dependent PRs.
+2. Return findings to the relevant worker and check each revised head. Follow repository merge policy in dependency order.
 3. After each merge, confirm the next PR still targets the right base branch and checks remain valid.
 4. If a later PR was stacked on an earlier task branch, update or rebase it only after the earlier PR is merged.
 5. Stop and re-run validation or post-PR QA if GitHub reports conflicts, stale checks, or changed base branches.
@@ -106,11 +100,11 @@ $(section_or_placeholder "$task_queue" "_No task queue recorded in GOAL.md._")
 
 ## Branch Chain
 
-$(section_or_placeholder "$branch_chain" "_No branch-chain records found. Confirm each PR base/head manually before approval._")
+$(section_or_placeholder "$branch_chain" "_No branch-chain records found. Confirm each PR base/head against GitHub before review._")
 
 ## PR Approval Order
 
-$(section_or_placeholder "$prs" "_No PR links recorded. Add task PR links to GOAL.md before requesting approval._")
+$(section_or_placeholder "$prs" "_No PR links recorded. Add task PR links to GOAL.md before running final review._")
 
 ## Post-PR QA Evidence
 
@@ -126,7 +120,7 @@ $(section_or_placeholder "$review_notes" "_No review notes recorded._")
 - [ ] Every PR has posted post-PR QA evidence.
 - [ ] No PR has been auto-merged or marked for auto-merge.
 - [ ] Stacked branches are approved from base dependency to final dependent PR.
-- [ ] Merge conflict risk has been reviewed before human approval.
+- [ ] Merge conflict risk has been reviewed before the final review.
 EOF
 }
 

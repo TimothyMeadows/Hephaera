@@ -78,7 +78,7 @@
         "properties": {
           "stagedPath": { "type": "string", "minLength": 1 },
           "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
-          "status": { "enum": ["staged", "accepted", "rejected", "promoted"] },
+          "status": { "enum": ["staged", "accepted", "rejected", "promoted"], "description": "Accepted and rejected identify the proposed selection for each output. review.status and its receipt determine whether that selection passed. Promotion requires a passing review." },
           "runtimeTarget": { "$ref": "#/$defs/valueOrUnavailable" },
           "rejectionReason": { "type": "string", "minLength": 1 }
         }
@@ -101,7 +101,8 @@
         "status": { "enum": ["pending", "accepted", "rejected"] },
         "reviewer": { "$ref": "#/$defs/valueOrUnavailable" },
         "reviewedAt": { "$ref": "#/$defs/valueOrUnavailable" },
-        "notes": { "type": "string" }
+        "notes": { "type": "string" },
+        "modelReview": { "type": "object", "description": "Host model review receipt for the exact generated-media subject." }
       }
     }
   },

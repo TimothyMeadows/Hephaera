@@ -18,10 +18,10 @@ The generator normally writes concise read directives. Use `--inline` only for a
 
 | Pipeline | Primary implementation | Principal boundary |
 | --- | --- | --- |
-| CLOUD | Compatible session-provided image generation | Explicit capability, budget, provenance, staged candidates and human review |
+| CLOUD | Compatible session-provided image generation | Explicit capability, budget, provenance, staged candidates and independent model review |
 | LOCAL | Direct offline Bubo generation | Verified pinned installation, bounded native execution and shared attempt/GPU ownership |
 | PROOF_TO_MODEL | Approved six-view reconstruction and Blender finishing | Original-only classification, exact set approval, measured stages and separate promotion |
-| FLOOR_PLAN_TO_MODEL | Dimension-driven architecture through pinned Bubo | Exact whole-building drawing approval, detailed empty-room models, independent imports and separate human model acceptance |
+| FLOOR_PLAN_TO_MODEL | Dimension-driven architecture through pinned Bubo | Exact whole-building drawing approval, detailed empty-room models, independent imports and separate final model review |
 | SCHEMATIC_TO_MODEL | Dimensioned mechanical design and independent parts through pinned Bubo | Exact whole-design approval, separate physical occurrences, rigid/flexible readiness and independently verified exports |
 | CODE | Authored Three.js TypeScript/JavaScript models | THREEJS required; source-native primary geometry |
 | BLENDER | Blender 4.5 LTS authoring and export | Connected authoring, immutable source/working-copy separation and staged review |
@@ -34,19 +34,19 @@ Both paths follow applicable `MEDIA.md` execution and provenance policy. Selecti
 
 CLOUD uses compatible generation actually exposed to the active session. LOCAL uses `use-bubo-local-generation`, `bubo-media.sh` and the pinned Bubo resources. Read-only discovery loads no model. Explicit setup is separate from generation and never silently installs drivers, downloads packages or accepts licenses. A selected-path failure stops for direction; another provider is not an automatic substitute.
 
-Keep generated originals and manifests in non-runtime staging. Record exact output hashes and current human decisions. Retain started attempts and rejected candidates. New task registration, a new workspace or a revised asset cannot reset the same approval's shared allowance. See [Media pipelines](Media-Pipelines) and [Bubo runtime](Bubo-Runtime).
+Keep generated originals and manifests in non-runtime staging. Record exact output hashes and the independent model review decisions for each candidate. Retain started attempts and rejected candidates. New task registration, a new workspace or a revised asset cannot reset the same approval's shared allowance. See [Media pipelines](Media-Pipelines) and [Bubo runtime](Bubo-Runtime).
 
 ## PROOF_TO_MODEL
 
 The default path begins by registering immutable authorized original images. Inspect those originals for entities, parts, materials, pose, occlusion and uncertainty. Generated proofs and reconstruction renders cannot establish facts about original anatomy or structure.
 
-Prepare front, subject-right, back, subject-left, top and bottom as six consistent views. A usable canonical original can supply one view; an oblique or cropped source may remain only an anchor. Human approval binds the exact complete set, classification and cameras. `classify` and `prepare-proofs` register real reports and images; they do not perform vision or image generation.
+Prepare front, subject-right, back, subject-left, top and bottom as six consistent views. A usable canonical original can supply one view; an oblique or cropped source may remain only an anchor. A model verdict binds the exact complete set, classification and cameras. `classify` and `prepare-proofs` register real reports and images; they do not perform vision or image generation.
 
-After approved preprocessing, pinned native MV inference consumes six distinct frames and camera matrices. Blender finishing uses fixed audited batch scripts, preserves the high source, measures retopology/bakes/LODs/collision and independently re-imports the GLB. Actual likeness, anatomy, material fidelity and human runtime acceptance remain separate. Read [Proof to model](Proof-to-Model) before execution.
+After approved preprocessing, pinned native MV inference consumes six distinct frames and camera matrices. Blender finishing uses fixed audited batch scripts, preserves the high source, measures retopology/bakes/LODs/collision and independently re-imports the GLB. Actual likeness, anatomy, material fidelity and runtime quality acceptance remain separate. Read [Proof to model](Proof-to-Model) before execution.
 
 ## FLOOR_PLAN_TO_MODEL
 
-Use dimensioned structured plans to create detailed unfurnished architecture. Design each floor, then approve every floor, roof, exterior elevation and vertical section as one exact package before modeling. Bubo validates dimensions/connectivity/clearances, constructs the approved architecture and exports editable Blender source, separate visual/collision GLBs, semantics and drawings. Independent imports, complete delivered-model views and separate human model acceptance follow.
+Use dimensioned structured plans to create detailed unfurnished architecture. Design each floor, then approve every floor, roof, exterior elevation and vertical section as one exact package before modeling. Bubo validates dimensions/connectivity/clearances, constructs the approved architecture and exports editable Blender source, separate visual/collision GLBs, semantics and drawings. Independent imports, complete delivered-model views and separate final model review follow.
 
 The engine-agnostic `build-floor-plan-models` skill and `floor-plan-to-model.sh` coordinate this path. Pure design works without Blender; native construction/export/review currently require supported 64-bit Windows ownership and an explicitly selected existing Blender 4.5 LTS. No MEDIA contract, engine adapter, installation or promotion is selected implicitly. Read [Floor plan to model](Floor-Plan-to-Model) for source/version/rights/budget and review details.
 
@@ -54,13 +54,13 @@ The engine-agnostic `build-floor-plan-models` skill and `floor-plan-to-model.sh`
 
 Design the complete mechanical object before construction. Approve dimensioned orthographic/internal/exploded drawings, a hierarchical BOM, connections, motion limits, materials, detail and simplifications as one exact package. Construct part definitions independently, then assemble each separately identified physical occurrence and verify its declared joints, mechanisms and owned flexible rigs.
 
-Use `build-schematic-models` and `schematic-to-model.sh`. Pure design needs no Blender or MEDIA contract; current native production requires explicit existing Blender 4.5 LTS and supported Windows memory enforcement. Export editable source, canonical rest GLB, schematics/metadata and separate diagnostic motion. Complete independent import/view review and separate human model acceptance remain required. A current preserve-only mechanical handoff can feed later animation, with its own reviews. Read [Schematic to model](Schematic-to-Model); no manufacturing, circuit/physics certification, finished animation or runtime promotion is implied.
+Use `build-schematic-models` and `schematic-to-model.sh`. Pure design needs no Blender or MEDIA contract; current native production requires explicit existing Blender 4.5 LTS and supported Windows memory enforcement. Export editable source, canonical rest GLB, schematics/metadata and separate diagnostic motion. Complete independent import/view review and separate final model review remain required. A current preserve-only mechanical handoff can feed later animation, with its own reviews. Read [Schematic to model](Schematic-to-Model); no manufacturing, circuit/physics certification, finished animation or runtime promotion is implied.
 
 ## CODE models and characters
 
 The [CODE contract](https://github.com/TimothyMeadows/Hephaera/blob/main/.styles/.pipelines/code/PIPELINE.md) requires THREEJS. Author primary runtime geometry in host-native source; do not replace it with a downloaded/generated mesh or model library. A copied external model may serve as a template or reference, subject to rights, rather than becoming the primary CODE mesh.
 
-Model commands create and validate manifests, advance ordered passes and record actual reviews. Character and creature workflows add linked profiles, six ordered gates, independent visual review, calibrated machine evidence and lifecycle ownership. Read `threejs-build-code-characters` and its reviewer counterpart before using gate/evidence commands. A measured report or generated review packet cannot supply independent artistic judgment or human runtime acceptance.
+Model commands create and validate manifests, advance ordered passes and record actual reviews. Character and creature workflows add linked profiles, six ordered gates, independent visual review, calibrated machine evidence and lifecycle ownership. Read `threejs-build-code-characters` and its reviewer counterpart before using gate/evidence commands. A measured report or generated review packet cannot supply independent artistic judgment or runtime quality acceptance.
 
 CODE does not reinterpret itself for Unity or another engine. Choose a compatible workflow explicitly when the selected engine cannot consume the requested source-authoring method.
 
@@ -86,7 +86,7 @@ Use the selected project-local copy at `assets/models/<library-id>/<source-relat
 
 ## Review and downstream work
 
-Validate budgets, transforms, dependencies, materials, topology and exports appropriate to the pipeline. Review actual views or complete motion ranges, then obtain independent and separate human acceptance where required. Runtime promotion remains an explicit operation on exact accepted bytes. [Animation and actions](Animation-and-Actions) and [reusable VFX/action v2](VFX-and-Action-v2) are downstream workflows; they preserve the selected primary pipeline, engine and source ancestry. VFX is not another primary STYLE selection.
+Validate budgets, transforms, dependencies, materials, topology and exports appropriate to the pipeline. Review actual views or complete motion ranges, then obtain independent and final model review as required. Runtime promotion remains an explicit operation on exact accepted bytes. [Animation and actions](Animation-and-Actions) and [reusable VFX/action v2](VFX-and-Action-v2) are downstream workflows; they preserve the selected primary pipeline, engine and source ancestry. VFX is not another primary STYLE selection.
 
 For reference-derived assets, record each source's identity, permitted contribution and incidental features that should not transfer. State which proportions, markings, materials or other properties must survive the set and what may change. Resolve conflicts before authoring. These notes do not add conditioning/edit inputs to a local generator or replace complete proof/design approval. See the [reference-contribution guidance](https://github.com/TimothyMeadows/Hephaera/blob/main/skills/plan-hybrid-game-assets/references/reference-contributions.md).
 

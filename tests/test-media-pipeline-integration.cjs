@@ -39,6 +39,7 @@ const candidateSources=candidateFiles.map(name=>{const bytes=fs.readFileSync(pat
 const candidateStatus=git(source,'status','--porcelain','--untracked-files=no','--',...candidateFiles);
 const installationOverlays=[];
 const bash = process.env.HEPHAERA_BASH || (process.platform==='win32' ? path.join(process.env.ProgramFiles || 'C:/Program Files','Git/bin/bash.exe') : 'bash');
+function writeReview(root,domain,name,value){return write(root,name,require('./lib/model-review-fixture.cjs').mediaEvidence(root,name,domain,value));}
 function write(root,name,value) {
   const file=path.join(root,name); fs.mkdirSync(path.dirname(file),{recursive:true});
   fs.writeFileSync(file,typeof value==='string'||Buffer.isBuffer(value)?value:JSON.stringify(value,null,2)+'\n'); return name;
@@ -118,9 +119,9 @@ function metadataCandidate(host,asset,{label=asset.domain,count=1}={}) {
     measurements:outputs.map(value=>({...value,bytes:fs.statSync(path.join(root,value.path)).size,durationSeconds:1,sampleRate:24000,channels:1}))});
   state.recordTechnical({...options,report:technical});
   const human=ref(write(root,'inputs/'+label+'-human-source.json',{fixture:'Synthetic review source; not human acceptance'}));
-  const review=write(root,'inputs/'+label+'-content-review.json',{schemaVersion:'hephaera-media-review/v1',assetSha256,outputs,kind:'content',verdict:'accepted',
+  const review=writeReview(root,domain,'inputs/'+label+'-content-review.json',{schemaVersion:'hephaera-media-review/v2',assetSha256,outputs,kind:'content',verdict:'accepted',
     reviewer:'Owned synthetic fixture',reason:'Exercise common state only; no listening claim',sourceEvidence:human});
-  state.recordReview({...options,review});return {options,outputs,human};
+  state.recordReview({...options,review});return {options,outputs,decision:ref(review+'.receipt.json')};
 }
 function handoffMatrix(host) {
   // Exercise common admission only. Domain CLI suites separately require real
@@ -138,7 +139,7 @@ function handoffMatrix(host) {
   const valid={directory:'assets/audio/owned-common-handoff',sampleRates:[24000],channels:[1],codecs:['wav'],maxOutputBytes:bytes*2,maxAudioSeconds:2};
   let sequence=0;
   function runtimeReview(target,engine=state.engineIdentity(root)) {
-    const review=write(root,'inputs/common-runtime-'+(++sequence)+'.json',{schemaVersion:'hephaera-media-review/v1',assetSha256:state.status(selected.options).assetSha256,
+    const review=writeReview(root,'AUDIO','inputs/common-runtime-'+(++sequence)+'.json',{schemaVersion:'hephaera-media-review/v2',assetSha256:state.status(selected.options).assetSha256,
       outputs:selected.outputs,kind:'runtime',verdict:'accepted',reviewer:'Synthetic common-admission fixture',reason:'No actual target playback or user acceptance',
       sourceEvidence:state.identity(root,write(root,'inputs/common-runtime-source-'+sequence+'.json',{fixture:'Synthetic target source, no player executed'})),engine,target});
     state.recordReview({...selected.options,review});
@@ -258,7 +259,7 @@ async function exercise(host) {
   check(domains.every(d=>state.status(staged[d].options).contentReview==='accepted'),form+': independent synthetic content-review histories coexist');
   for(const d of domains)rejects(()=>state.admitHandoff(staged[d].options),/runtime acceptance/,form+': '+d+' missing actual target review blocks handoff');
   const visualHash=runtime.hash(path.join(root,'STYLE.md')),otherBefore=['MUSIC','VOICE'].map(d=>snapshot(path.join(root,path.posix.dirname(assets[d].stateFile))));
-  const audioSource=path.join(root,staged.AUDIO.human.path),sourceBytes=fs.readFileSync(audioSource);fs.appendFileSync(audioSource,' ');
+  const audioSource=path.join(root,staged.AUDIO.decision.path),sourceBytes=fs.readFileSync(audioSource);fs.appendFileSync(audioSource,' ');
   check(state.status(staged.AUDIO.options).contentReview==='stale'&&['MUSIC','VOICE'].every(d=>state.status(staged[d].options).contentReview==='accepted'),form+': changed AUDIO review source does not stale MUSIC/VOICE');fs.writeFileSync(audioSource,sourceBytes);
   const audioPolicy=path.join(root,'AUDIO.md'),policyBytes=fs.readFileSync(audioPolicy);fs.appendFileSync(audioPolicy,'\nOwned AUDIO-only policy instruction.\n');
   check(state.status(staged.AUDIO.options).stage==='stale'&&['MUSIC','VOICE'].every(d=>state.status(staged[d].options).stale.length===0),form+': AUDIO policy invalidation remains scoped');fs.writeFileSync(audioPolicy,policyBytes);

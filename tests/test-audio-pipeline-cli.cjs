@@ -12,6 +12,7 @@ const evidence=path.join(cache,'tasks/hephaera-audio-pipeline/evidence/cli-fixtu
 const root=fs.mkdtempSync(path.join(evidence,'owned-')),task='owned-audio-cli',workspace='.hephaera/.cache/owned-media',mediaState='.hephaera/.cache/shared-media-allowance';
 const observations=[],unavailable={unavailable:true,reason:'Owned synthetic fixture; not a real provider/model/acoustic observation.'};
 function check(value,message){assert(value,message);observations.push(message);}
+function writeReview(name,value){return write(name,require('./lib/model-review-fixture.cjs').mediaEvidence(root,name,'AUDIO',value));}
 function write(name,value){const full=path.join(root,name);fs.mkdirSync(path.dirname(full),{recursive:true});fs.writeFileSync(full,typeof value==='string'||Buffer.isBuffer(value)?value:JSON.stringify(value,null,2)+'\n');return name;}
 const ref=name=>lifecycle.identity(root,name);
 function cli(operation,args=[],expected=0){
@@ -88,18 +89,24 @@ async function main(){
   check(technicalReport.generationIdentities[0].sourceRevision==='1'.repeat(40)&&technicalReport.generationIdentities[0].resourceCatalogSha256==='2'.repeat(64),'Actual CLI technical report preserves disclosed source-build and resource identities');
   reject('handoff',['--state',stateFile],/content/);
   const fingerprint=current(stateFile).assetSha256,reviewSource=ref(write('inputs/human-source.json',{fixture:'Synthetic review source; no human listened'}));
-  const content={schemaVersion:'hephaera-media-review/v1',assetSha256:fingerprint,outputs:source.outputs,kind:'content',verdict:'accepted',reviewer:'Owned synthetic fixture only',reason:'Test explicit evidence binding, not acoustic quality',sourceEvidence:reviewSource,
+  const content={schemaVersion:'hephaera-media-review/v2',assetSha256:fingerprint,outputs:source.outputs,kind:'content',verdict:'accepted',reviewer:'Owned synthetic fixture only',reason:'Test explicit evidence binding, not acoustic quality',sourceEvidence:reviewSource,
     criteria:{listenedEntireOutput:true,matchesBrief:true,unwantedSpeechMusicAbsent:true,artifactsAcceptable:true,headTailAccepted:true}};
   const missing=write('inputs/incomplete-review.json',{...content,criteria:{}});reject('review',['--state',stateFile,'--review',missing],/criteria/);
-  cli('review',['--state',stateFile,'--review',write('inputs/content-review.json',content)]);
+  const modelContent={...content,schemaVersion:'hephaera-media-review/v2',reviewer:'fixture-critic'};
+  const packet=write('inputs/content-packet.json',modelContent);
+  const {subject}=cli('review-subject',['--state',stateFile,'--review',packet]);
+  modelContent.sourceEvidence=ref(write('inputs/content-receipt.json',{schemaVersion:'hephaera-model-review/v1',subject,
+    workers:[{id:'fixture-worker',model:'fixture',effort:'medium'}],reviewer:{id:'fixture-critic',model:'fixture',effort:'high',mode:'higher-effort'},
+    verdict:'pass',summary:'Synthetic content review fixture',findings:[]}));
+  cli('review',['--state',stateFile,'--review',write('inputs/content-review.json',modelContent)]);
   reject('handoff',['--state',stateFile],/runtime/);
   engines.generate(root,'THREEJS',{inline:true});const engine=lifecycle.engineIdentity(root);
   const target={directory:'assets/audio/owned-fixture',codecs:['wav'],sampleRates:[44100],channels:[2],maxOutputBytes:1048576,maxAudioSeconds:2,spatialization:'2d',loopIntent:false};
   const distribution=ref(write('inputs/distribution.json',{schemaVersion:'hephaera-audio-distribution/v1',task,purpose:brief.purpose,rightsConfirmed:true,sourceEvidence:reviewSource}));
   const targetEvidence=ref(write('inputs/target-evidence.json',{schemaVersion:'hephaera-audio-runtime-evidence/v1',task,engine,outputs:source.outputs,spatialization:'2d',loopIntent:false,playbackReviewed:true,loadDisposeReviewed:true,loopSeamReviewed:false,sourceEvidence:reviewSource}));
-  const runtimeReview={schemaVersion:'hephaera-media-review/v1',assetSha256:fingerprint,outputs:source.outputs,kind:'runtime',verdict:'accepted',reviewer:content.reviewer,reason:content.reason,sourceEvidence:reviewSource,
+  const runtimeReview={schemaVersion:'hephaera-media-review/v2',assetSha256:fingerprint,outputs:source.outputs,kind:'runtime',verdict:'accepted',reviewer:content.reviewer,reason:content.reason,sourceEvidence:reviewSource,
     criteria:{targetPlaybackReviewed:true,loadDisposeReviewed:true,spatializationReviewed:true},engine,target,rightsEvidence:distribution,targetEvidence};
-  cli('review',['--state',stateFile,'--review',write('inputs/runtime-review.json',runtimeReview)]);
+  cli('review',['--state',stateFile,'--review',writeReview('inputs/runtime-review.json',runtimeReview)]);
   const handoff=cli('handoff',['--state',stateFile]);check(handoff.promotion===false&&!fs.existsSync(path.join(root,target.directory)),'Actual handoff does not copy files');
   const authorization=write('inputs/promotion.json',{schemaVersion:'hephaera-media-promotion/v1',authorized:true,assetSha256:fingerprint,target,outputs:source.outputs,authorizedBy:'Owned synthetic fixture; not a real permission',reason:'Exercise copying of harmless bytes inside owned fixture',sourceEvidence:ref(write('inputs/promotion-source.json',{fixture:'No real asset promotion authorization'}))});
   const promoted=cli('promote',['--state',stateFile,'--authorization',authorization]);

@@ -2065,23 +2065,6 @@ grep -Fq 'HARNESS_SETUP_FAILURE: synthetic setup failure' "$harness_setup_guard_
 expect_failure "$temp_root/direct-production-rejection.log" bash -c 'exit 23'
 
 echo '[1/8] checking command interfaces and isolated scaffold behavior'
-for budget_contract in AGENTS.md README.md skills/gauntlet-flow/SKILL.md \
-  .roles/computer-science/project-manager/ROLE.md; do
-  grep -Fq '45 minutes or two failed full-validation epochs' "$budget_contract" \
-    || fail "Gauntlet autonomous-window checkpoint is missing from $budget_contract"
-done
-obsolete_limit_pattern='Do not impose an automatic attempt, time, cost, or diminishing-return limit|There is no automatic round, time, cost, or diminishing-return limit'
-if command -v rg >/dev/null 2>&1; then
-  if rg -q "$obsolete_limit_pattern" \
-    AGENTS.md README.md skills/gauntlet-flow/SKILL.md \
-    .roles/computer-science/project-manager/ROLE.md; then
-    fail 'obsolete unlimited Gauntlet continuation language remains in a behavioral contract'
-  fi
-elif grep -Eq "$obsolete_limit_pattern" \
-  AGENTS.md README.md skills/gauntlet-flow/SKILL.md \
-  .roles/computer-science/project-manager/ROLE.md; then
-  fail 'obsolete unlimited Gauntlet continuation language remains in a behavioral contract'
-fi
 for command_name in create-gauntlet-file validate-gauntlet record-gauntlet-round \
   record-gauntlet-pr-event record-gauntlet-promotion-qa; do
   command_file="commands/$command_name.sh"
@@ -2108,7 +2091,19 @@ link_issue_help="$(bash commands/link-pr-to-task-issue.sh --help)"
 
 project="$(new_project gauntlet-project)"
 initialize_fixture_commits "$project"
+criteria_file="$project/criteria.txt"
+printf 'Verify all fixture acceptance criteria.' >"$criteria_file"
+criteria_hash="$(sha256_file "$criteria_file")"
+write_fixture_review() {
+  cat >"$1" <<EOF
+{"schemaVersion":"hephaera-model-review/v1","subject":"$2","criteriaPath":"criteria.txt","criteriaSha256":"$criteria_hash","base":"${3:-}","workers":[{"id":"${4:-fixture-worker}","model":"fixture","effort":"medium"}],"reviewer":{"id":"${5:-fixture-reviewer}","model":"fixture","effort":"high","mode":"higher-effort"},"verdict":"pass","findings":[],"summary":"Fixture checks passed."}
+EOF
+}
+promotion_review="$project/promotion-review.json"
+task_review="$project/task-review.json"
 base_commit_sha="$(git -C "$project" rev-parse refs/heads/main)"
+write_fixture_review "$promotion_review" "$head_sha_7" "$base_commit_sha"
+set_remote_ref "$project" main "$base_commit_sha"
 closing_reference_count="$(gauntlet_helper_value "$project" \
   gauntlet_github_closing_reference_count \
   $'Refs #101\nResolves #7, closes: example/hephaera-fixture#101' \
@@ -2279,7 +2274,107 @@ after_hash="$(git hash-object "$gauntlet_file")"
 echo '[2/8] enforcing ready-state quality, linkage, and delivery gates'
 write_ready_gauntlet "$gauntlet_file"
 set_local_ref "$project" gauntlet/fixture-gauntlet "$base_commit_sha"
+# Exercise the new review contract, then continue the full replay suite with its
+# historical human-only contract and the original immutable ledger format.
+model_gauntlet="$project/.hephaera/.cache/gauntlets/model-plan"
+copy_gauntlet "$gauntlet_dir" "$model_gauntlet"
+set_local_ref "$project" gauntlet/model-plan "$base_commit_sha"
+replace_line "$model_gauntlet/GAUNTLET.md" '- Approved by: fixture-user' '- Approved by: plan-critic'
+replace_line "$model_gauntlet/GAUNTLET.md" '- Progress PR merge: human only' '- Progress PR merge: repository-authorized actor'
+replace_line "$model_gauntlet/GAUNTLET.md" '- Promotion PR readiness confirmation: human required' '- Promotion PR readiness confirmation: independent model review'
+replace_line "$model_gauntlet/GAUNTLET.md" '- Merge approval: human only' '- Merge approval: repository policy'
+expect_failure "$temp_root/model-plan-missing.log" run_for "$project" bash commands/validate-gauntlet.sh model-plan --phase ready
+model_subject="$(sed -n 's/^REVIEW_SUBJECT=//p' "$temp_root/model-plan-missing.log")"
+model_receipt="$(sed -n 's/^REVIEW_RECEIPT=//p' "$temp_root/model-plan-missing.log")"
+[[ "$model_subject" == gauntlet/model-plan/plan/* && "$model_receipt" == "$model_gauntlet"/plan-reviews/*.json ]] || fail 'Missing exact plan review instructions'
+mkdir -p "$model_gauntlet/plan-reviews"
+write_fixture_review "$model_receipt" "$model_subject" "" plan-worker plan-critic
+run_for "$project" bash commands/validate-gauntlet.sh model-plan --phase ready >/dev/null
+printf '# Validation summary\nVerified the fixture artifact.\n' >"$project/progress-validation.md"
+run_for "$project" bash commands/record-gauntlet-pr-event.sh model-plan unit-1 opened \
+  'https://github.com/example/hephaera-fixture/pull/9901' gauntlet-work/model-plan/unit-1 none --head-sha "$head_sha_1" >/dev/null
+round_subject="$(run_for "$project" bash commands/validate-gauntlet.sh model-plan --round-subject unit-1 "$head_sha_1" | sed -n 's/^REVIEW_SUBJECT=//p')"
+for verdict in fail pass; do
+  model_report="$project/critic-$verdict.md"
+  write_critic_report "$model_report" "$verdict" artifact.txt "$head_sha_1" \
+    'The boundary requires a focused regression check.' 'Rework the boundary and run the focused regression check.'
+  round_receipt="$project/round-$verdict.json"
+  write_fixture_review "$round_receipt" "$round_subject"
+  node -e 'const fs=require("fs");const [file,report,verdict]=process.argv.slice(1);const r=JSON.parse(fs.readFileSync(file));r.summary=fs.readFileSync(report,"utf8").trim();if(verdict==="fail"){r.verdict="revise";r.findings=["Rework the boundary."]}fs.writeFileSync(file,JSON.stringify(r))' "$round_receipt" "$model_report" "$verdict"
+  args=(model-plan unit-1 "$verdict" fixture-worker fixture-reviewer native-subagent "$model_report"
+    --head-sha "$head_sha_1" --builder-strategy 'Implement the boundary and run the focused regression checks.')
+  expect_failure "$temp_root/no-model-$verdict.log" run_for "$project" bash commands/record-gauntlet-round.sh "${args[@]}"
+  if [[ "$verdict" == fail ]]; then
+    sed 's/fixture-reviewer/plan-worker/g' "$round_receipt" >"$project/overlap.json"
+    overlap_args=("${args[@]}")
+    overlap_args[4]=plan-worker
+    expect_failure "$temp_root/plan-worker-as-critic.log" run_for "$project" bash commands/record-gauntlet-round.sh "${overlap_args[@]}" --review-receipt "$project/overlap.json"
+    grep -Fq 'A Gauntlet worker cannot also serve as a critic: plan-worker' "$temp_root/plan-worker-as-critic.log"
+  fi
+  # Copy the pre-round plan so each outcome can be replayed from the same opened event.
+  model_snapshot="$temp_root/model-before-round"
+  if [[ "$verdict" == fail ]]; then cp -R "$model_gauntlet" "$model_snapshot"; fi
+  run_for "$project" bash commands/record-gauntlet-round.sh "${args[@]}" --review-receipt "$round_receipt" >/dev/null
+  run_for "$project" bash commands/validate-gauntlet.sh model-plan --phase structure >/dev/null
+  expect_file "$model_gauntlet/rounds/unit-1/round-001.md"
+  if [[ "$verdict" == fail ]]; then
+    grep -Fq 'Rework the boundary.' "$model_gauntlet/rounds/unit-1/round-001.md" || fail 'Lost revision findings'
+    mv "$model_gauntlet" "$temp_root/model-failed-round"
+    cp -R "$model_snapshot" "$model_gauntlet"
+  fi
+done
+# Finish the active PR cycle before revising the retained units.
+model_pr='https://github.com/example/hephaera-fixture/pull/9901'
+for event in qa-pass closed; do
+  evidence="$model_pr#issuecomment-9902"
+  if [[ "$event" == closed ]]; then evidence="$model_pr#issuecomment-9903"; fi
+  run_for "$project" bash commands/record-gauntlet-pr-event.sh model-plan unit-1 "$event" \
+    "$model_pr" gauntlet-work/model-plan/unit-1 "$evidence" --head-sha "$head_sha_1" >/dev/null
+done
+# A fresh independent invocation can approve only the changed manifest.
+initial_manifest="$(unit_manifest_fingerprint "$project" "$model_gauntlet/GAUNTLET.md")"
+insert_after_matching_line "$model_gauntlet/GAUNTLET.md" '^- .*unit-1 .*status:' \
+  '- [ ] unit-2 | status: pending | title: Test a second artifact | scope: independent regression coverage'
+revised_manifest="$(unit_manifest_fingerprint "$project" "$model_gauntlet/GAUNTLET.md")"
+insert_after_matching_line "$model_gauntlet/GAUNTLET.md" '^- Unit manifest approval:' \
+  "- Unit manifest revision:"$'\t'"add-unit | from: $initial_manifest | to: $revised_manifest | prior-units: unit-1 | current-units: unit-1,unit-2 | reason: Cover a second independently verifiable artifact. | approved by: manifest-critic | approved at: 2026-08-02T00:00:01Z"
+set_gauntlet_field "$project" "$model_gauntlet/GAUNTLET.md" 'Current State' 'Unit manifest fingerprint' pending
+latest_plan="$(run_for "$project" bash commands/validate-gauntlet.sh model-plan --review-subject)"
+revised_subject="$(sed -n 's/^REVIEW_SUBJECT=//p' <<<"$latest_plan")"
+revised_receipt="$(sed -n 's/^REVIEW_RECEIPT=//p' <<<"$latest_plan")"
+[[ "$revised_subject" == */revision/manifest/add-unit ]] || fail 'Missing manifest revision identity'
+write_fixture_review "$revised_receipt" "$revised_subject" "" plan-worker unrelated-reviewer
+export FAKE_DATE_ISO=2026-08-02T00:00:02Z
+expect_failure "$temp_root/old-manifest-reviewer.log" run_for "$project" bash commands/validate-gauntlet.sh model-plan --phase ready
+grep -Fq 'Review invocation identity differs' "$temp_root/old-manifest-reviewer.log" || fail 'Receipt must match the revised manifest approver'
+sed -i 's/unrelated-reviewer/manifest-critic/g' "$revised_receipt"
+run_for "$project" bash commands/validate-gauntlet.sh model-plan --phase ready >/dev/null
+# Append a quality change in the same UTC second as the manifest change.
+original_quality="$(gauntlet_helper_value "$project" gauntlet_quality_bar_fingerprint "$model_gauntlet/GAUNTLET.md")"
+replace_line "$model_gauntlet/GAUNTLET.md" '- Approved by: plan-critic' '- Approved by: bar-critic'
+replace_line "$model_gauntlet/GAUNTLET.md" '- Approved at: 2026-08-01T12:00:00Z' '- Approved at: 2026-08-02T00:00:01Z'
+replace_line "$model_gauntlet/GAUNTLET.md" '- Benchmark: Local artifact quality contract version 1.' '- Benchmark: Local artifact quality contract version 2.'
+insert_after_matching_line "$model_gauntlet/GAUNTLET.md" '^- Unit manifest revision:[[:space:]]add-unit ' \
+  "- Quality bar revision:"$'\t'"benchmark-v2 | approved by: bar-critic | approved at: 2026-08-02T00:00:01Z | supersedes: $original_quality | reason: Cover the revised benchmark in the same second as the manifest."
+set_gauntlet_field "$project" "$model_gauntlet/GAUNTLET.md" 'Current State' 'Quality bar fingerprint' pending
+latest_plan="$(run_for "$project" bash commands/validate-gauntlet.sh model-plan --review-subject)"
+bar_subject="$(sed -n 's/^REVIEW_SUBJECT=//p' <<<"$latest_plan")"
+bar_receipt="$(sed -n 's/^REVIEW_RECEIPT=//p' <<<"$latest_plan")"
+[[ "$bar_subject" == */revision/bar/benchmark-v2 ]] || fail 'Missing bar revision identity'
+write_fixture_review "$bar_receipt" "$bar_subject" "" plan-worker bar-critic
+run_for "$project" bash commands/validate-gauntlet.sh model-plan --phase ready >/dev/null
+sed -i 's/"id":"plan-worker"/"id":"fixture-reviewer"/' "$model_receipt"
+expect_failure "$temp_root/plan-role-replay.log" run_for "$project" bash commands/validate-gauntlet.sh model-plan --phase structure
+grep -Fq 'A Gauntlet worker cannot also serve as a critic: fixture-reviewer' "$temp_root/plan-role-replay.log"
+sed -i 's/"id":"fixture-reviewer"/"id":"plan-worker"/' "$model_receipt"
+unset FAKE_DATE_ISO
+replace_line "$model_gauntlet/GAUNTLET.md" '- Benchmark: Local artifact quality contract version 2.' '- Benchmark: A revised fixture benchmark.'
+expect_failure "$temp_root/model-plan-stale.log" run_for "$project" bash commands/validate-gauntlet.sh model-plan --phase ready
 run_for "$project" bash commands/validate-gauntlet.sh fixture-gauntlet --phase ready >/dev/null
+if [[ "${1:-}" == --model-review ]]; then
+  echo 'PASS: model-reviewed Gauntlet plan and round recording/replay.'
+  exit 0
+fi
 run_for "$project" bash commands/validate-gauntlet.sh "$gauntlet_dir" --phase ready >/dev/null
 run_for "$project" bash commands/validate-gauntlet.sh "$gauntlet_file" --phase ready >/dev/null
 
@@ -5488,6 +5583,7 @@ run_for "$project" bash commands/create-gauntlet-completion-report.sh stopped-ga
 [[ "$stopped_hash" == "$(git hash-object "$stopped_dir/GAUNTLET.md")" ]] || fail 'completion dry-run changed Gauntlet state'
 run_for "$project" bash commands/create-gauntlet-completion-report.sh stopped-gauntlet --status stopped >/dev/null
 expect_file "$stopped_dir/GAUNTLET_REPORT.md"
+grep -Fq -- "Keep the Gauntlet stopped until the user directs it to resume." "$stopped_dir/GAUNTLET.md"
 [[ "$(completion_event_file_count "$stopped_dir")" == 0 ]] \
   || fail 'stopped report created a completion event'
 grep -Eiq 'PR eligible[^[:alnum:]]+no|not PR[- ]eligible|PR-ineligible' "$stopped_dir/GAUNTLET_REPORT.md" \
@@ -5498,6 +5594,7 @@ blocked_dir="$project/.hephaera/.cache/gauntlets/blocked-gauntlet"
 copy_gauntlet "$ready_snapshot" "$blocked_dir"
 run_for "$project" bash commands/create-gauntlet-completion-report.sh blocked-gauntlet --status blocked >/dev/null
 expect_file "$blocked_dir/GAUNTLET_REPORT.md"
+grep -Fq -- "Resume when the recorded blocker is resolved and the execution budget permits." "$blocked_dir/GAUNTLET.md"
 [[ "$(completion_event_file_count "$blocked_dir")" == 0 ]] \
   || fail 'blocked report created a completion event'
 grep -Eiq 'PR eligible[^[:alnum:]]+no|not PR[- ]eligible|PR-ineligible' "$blocked_dir/GAUNTLET_REPORT.md" \
@@ -7180,7 +7277,7 @@ for remote_topology_case in ahead divergent rewound absent; do
   expect_failure "$temp_root/final-readiness-remote-$remote_topology_case.log" env \
     HEPHAERA_PROJECT_ROOT="$project" \
     HEPHAERA_REPORT_DIR="$project/.hephaera/.cache/reports/final-remote-$remote_topology_case" \
-    bash commands/pr-readiness-check.sh --gauntlet fixture-gauntlet \
+    bash commands/pr-readiness-check.sh --review-receipt "$promotion_review" --criteria "$criteria_file" --gauntlet fixture-gauntlet \
     "$project/progress-validation.md"
   [[ "$terminal_remote_gauntlet_hash" == "$(git hash-object "$gauntlet_file")" \
     && "$terminal_remote_report_hash" == "$(git hash-object "$gauntlet_dir/GAUNTLET_REPORT.md")" \
@@ -7217,7 +7314,7 @@ expect_failure "$temp_root/tampered-report-regeneration.log" run_for "$project" 
 assert_no_completion_staging "$gauntlet_dir"
 expect_failure "$temp_root/tampered-report-readiness.log" env \
   HEPHAERA_PROJECT_ROOT="$project" HEPHAERA_REPORT_DIR="$project/.hephaera/.cache/reports/tampered-report" \
-  bash commands/pr-readiness-check.sh --gauntlet fixture-gauntlet \
+  bash commands/pr-readiness-check.sh --review-receipt "$promotion_review" --criteria "$criteria_file" --gauntlet fixture-gauntlet \
   "$project/progress-validation.md"
 [[ "$tampered_report_hash" == "$(git hash-object "$gauntlet_dir/GAUNTLET_REPORT.md")" \
   && "$tampered_report_gauntlet_hash" == "$(git hash-object "$gauntlet_file")" \
@@ -7266,7 +7363,7 @@ expect_failure "$temp_root/merged-requery-state-mismatch.log" run_for "$project"
   bash commands/validate-gauntlet.sh fixture-gauntlet --phase complete
 expect_failure "$temp_root/merged-requery-state-readiness.log" env \
   HEPHAERA_PROJECT_ROOT="$project" HEPHAERA_REPORT_DIR="$project/.hephaera/.cache/reports/merged-state" \
-  bash commands/pr-readiness-check.sh --gauntlet fixture-gauntlet \
+  bash commands/pr-readiness-check.sh --review-receipt "$promotion_review" --criteria "$criteria_file" --gauntlet fixture-gauntlet \
   "$project/progress-validation.md"
 set_pr_observation "$fixture_pr_url" "$fixture_head" "$head_sha_4" \
   gauntlet/fixture-gauntlet MERGED false 2026-08-01T12:31:00Z \
@@ -7295,7 +7392,7 @@ expect_failure "$temp_root/merged-requery-publication-body-removed.log" \
 expect_failure "$temp_root/merged-requery-publication-body-readiness.log" env \
   HEPHAERA_PROJECT_ROOT="$project" \
   HEPHAERA_REPORT_DIR="$project/.hephaera/.cache/reports/merged-publication-body" \
-  bash commands/pr-readiness-check.sh --gauntlet fixture-gauntlet \
+  bash commands/pr-readiness-check.sh --review-receipt "$promotion_review" --criteria "$criteria_file" --gauntlet fixture-gauntlet \
   "$project/progress-validation.md"
 restore_fixture_first_merge_observation
 HEPHAERA_TEST_RAW_PR_BODY=1 set_pr_body_observation \
@@ -7321,7 +7418,7 @@ expect_failure "$temp_root/direct-completion-report.log" run_for "$project" \
   bash commands/create-gauntlet-completion-report.sh fixture-gauntlet --status complete
 expect_failure "$temp_root/direct-final-readiness.log" env \
   HEPHAERA_PROJECT_ROOT="$project" HEPHAERA_REPORT_DIR="$project/.hephaera/.cache/reports/direct-final" \
-  bash commands/pr-readiness-check.sh --gauntlet fixture-gauntlet \
+  bash commands/pr-readiness-check.sh --review-receipt "$promotion_review" --criteria "$criteria_file" --gauntlet fixture-gauntlet \
   "$project/progress-validation.md"
 [[ "$direct_complete_gauntlet_hash" == "$(git hash-object "$gauntlet_file")" \
   && "$direct_complete_report_hash" == "$(git hash-object "$gauntlet_dir/GAUNTLET_REPORT.md")" \
@@ -7337,7 +7434,7 @@ expect_failure "$temp_root/complete-origin-drift-report.log" run_for "$project" 
   bash commands/create-gauntlet-completion-report.sh fixture-gauntlet --status complete
 expect_failure "$temp_root/complete-origin-drift-readiness.log" env \
   HEPHAERA_PROJECT_ROOT="$project" HEPHAERA_REPORT_DIR="$project/.hephaera/.cache/reports/origin-drift-final" \
-  bash commands/pr-readiness-check.sh --gauntlet fixture-gauntlet \
+  bash commands/pr-readiness-check.sh --review-receipt "$promotion_review" --criteria "$criteria_file" --gauntlet fixture-gauntlet \
   "$project/progress-validation.md"
 [[ "$direct_complete_gauntlet_hash" == "$(git hash-object "$gauntlet_file")" \
   && "$direct_complete_report_hash" == "$(git hash-object "$gauntlet_dir/GAUNTLET_REPORT.md")" \
@@ -7348,7 +7445,7 @@ run_for "$project" bash commands/validate-gauntlet.sh fixture-gauntlet --phase c
 run_for "$project" bash commands/create-gauntlet-completion-report.sh \
   fixture-gauntlet --status complete >/dev/null
 HEPHAERA_REPORT_DIR="$project/.hephaera/.cache/reports/restored-origin-final" run_for "$project" \
-  bash commands/pr-readiness-check.sh --gauntlet fixture-gauntlet \
+  bash commands/pr-readiness-check.sh --review-receipt "$promotion_review" --criteria "$criteria_file" --gauntlet fixture-gauntlet \
   "$project/progress-validation.md" >/dev/null
 
 git -C "$project" remote set-url --add --push origin \
@@ -7359,7 +7456,7 @@ expect_failure "$temp_root/complete-push-target-report.log" run_for "$project" \
   bash commands/create-gauntlet-completion-report.sh fixture-gauntlet --status complete
 expect_failure "$temp_root/complete-push-target-readiness.log" env \
   HEPHAERA_PROJECT_ROOT="$project" HEPHAERA_REPORT_DIR="$project/.hephaera/.cache/reports/push-target-final" \
-  bash commands/pr-readiness-check.sh --gauntlet fixture-gauntlet \
+  bash commands/pr-readiness-check.sh --review-receipt "$promotion_review" --criteria "$criteria_file" --gauntlet fixture-gauntlet \
   "$project/progress-validation.md"
 [[ "$direct_complete_gauntlet_hash" == "$(git hash-object "$gauntlet_file")" \
   && "$direct_complete_report_hash" == "$(git hash-object "$gauntlet_dir/GAUNTLET_REPORT.md")" \
@@ -7372,7 +7469,7 @@ run_for "$project" bash commands/validate-gauntlet.sh fixture-gauntlet --phase c
 run_for "$project" bash commands/create-gauntlet-completion-report.sh \
   fixture-gauntlet --status complete >/dev/null
 HEPHAERA_REPORT_DIR="$project/.hephaera/.cache/reports/restored-push-target-final" run_for "$project" \
-  bash commands/pr-readiness-check.sh --gauntlet fixture-gauntlet \
+  bash commands/pr-readiness-check.sh --review-receipt "$promotion_review" --criteria "$criteria_file" --gauntlet fixture-gauntlet \
   "$project/progress-validation.md" >/dev/null
 git -C "$project" config --unset-all remote.origin.pushurl
 
@@ -8056,7 +8153,7 @@ expect_line '- PR eligible: no' "$post_pr_reopen_dir/GAUNTLET.md"
 expect_line '- Verdict: pending' "$post_pr_reopen_dir/GAUNTLET.md"
 run_for "$project" bash commands/validate-gauntlet.sh post-pr-reopen --phase ready >/dev/null
 expect_failure "$temp_root/post-pr-reopen-readiness.log" run_for "$project" \
-  bash commands/pr-readiness-check.sh --gauntlet post-pr-reopen
+  bash commands/pr-readiness-check.sh --review-receipt "$promotion_review" --criteria "$criteria_file" --gauntlet post-pr-reopen
 consumed_completion="$post_pr_reopen_dir/completion-events/event-001.md"
 consumed_completion_hash="$(git hash-object "$consumed_completion")"
 run_for "$project" bash commands/record-gauntlet-pr-event.sh post-pr-reopen unit-1 qa-pass \
@@ -8097,7 +8194,7 @@ expect_line "- Unit manifest fingerprint: $post_pr_manifest_v2" \
 [[ "$(completion_event_file_count "$post_pr_reopen_dir")" == 1 ]] \
   || fail 'remediation or reintegration silently created a replacement completion event'
 expect_failure "$temp_root/reintegration-needs-new-completion.log" run_for "$project" \
-  bash commands/pr-readiness-check.sh --gauntlet post-pr-reopen \
+  bash commands/pr-readiness-check.sh --review-receipt "$promotion_review" --criteria "$criteria_file" --gauntlet post-pr-reopen \
   "$project/progress-validation.md"
 run_for "$project" bash commands/create-gauntlet-completion-report.sh \
   post-pr-reopen --status complete >/dev/null
@@ -8235,20 +8332,23 @@ numeric_latest="$(HEPHAERA_PROJECT_ROOT="$project" bash -c \
 
 echo '[7/8] preserving task, goal, progress, and promotion PR-readiness behavior'
 printf '# Validation Summary\n\nAll local Gauntlet fixture checks passed.\n' >"$project/validation-summary.md"
+git -C "$project" switch -q --detach "$head_sha_1"
+write_fixture_review "$task_review" "$head_sha_1" "$base_commit_sha"
 task_pr_output="$(HEPHAERA_REPORT_DIR="$project/.hephaera/.cache/reports/task" run_for "$project" \
-  bash commands/pr-readiness-check.sh gauntlet-parent "$project/validation-summary.md")"
-grep -q '^USER_CONFIRMATION_REQUIRED=YES$' <<<"$task_pr_output" || fail 'task readiness lost its human confirmation gate'
+  bash commands/pr-readiness-check.sh --target main --review-receipt "$task_review" --criteria "$criteria_file" gauntlet-parent "$project/validation-summary.md")"
+grep -q '^USER_CONFIRMATION_REQUIRED=NO$' <<<"$task_pr_output" || fail 'task readiness requested a redundant confirmation'
 grep -q '^GOAL_FLOW_AUTOMATION=NO$' <<<"$task_pr_output" || fail 'task readiness enabled goal automation'
 
 goal_pr_output="$(HEPHAERA_REPORT_DIR="$project/.hephaera/.cache/reports/goal" run_for "$project" \
-  bash commands/pr-readiness-check.sh --goal gauntlet-parent "$project/validation-summary.md")"
+  bash commands/pr-readiness-check.sh --goal --target main --review-receipt "$task_review" --criteria "$criteria_file" gauntlet-parent "$project/validation-summary.md")"
 grep -q '^USER_CONFIRMATION_REQUIRED=NO$' <<<"$goal_pr_output" || fail 'goal readiness lost its automatic PR exception'
 grep -q '^GOAL_FLOW_AUTOMATION=YES$' <<<"$goal_pr_output" || fail 'goal readiness did not identify goal automation'
 
+git -C "$project" switch -q main
 sync_gauntlet_live_observations "$project" "$gauntlet_dir"
 gauntlet_pr_output="$(HEPHAERA_REPORT_DIR="$project/.hephaera/.cache/reports/gauntlet" run_for "$project" \
-  bash commands/pr-readiness-check.sh --gauntlet fixture-gauntlet "$project/validation-summary.md")"
-grep -q '^USER_CONFIRMATION_REQUIRED=YES$' <<<"$gauntlet_pr_output" || fail 'Gauntlet readiness bypassed human confirmation'
+  bash commands/pr-readiness-check.sh --review-receipt "$promotion_review" --criteria "$criteria_file" --gauntlet fixture-gauntlet "$project/validation-summary.md")"
+grep -q '^USER_CONFIRMATION_REQUIRED=YES$' <<<"$gauntlet_pr_output" || fail 'Forgot frozen promotion confirmation'
 grep -q '^GOAL_FLOW_AUTOMATION=NO$' <<<"$gauntlet_pr_output" || fail 'Gauntlet readiness enabled goal automation'
 grep -q '^GAUNTLET_FLOW=YES$' <<<"$gauntlet_pr_output" || fail 'Gauntlet readiness did not identify Gauntlet mode'
 grep -q '^GAUNTLET_PROGRESS_AUTOMATION=NO$' <<<"$gauntlet_pr_output" \
@@ -8264,13 +8364,13 @@ grep -q "^UNIT_MANIFEST_FINGERPRINT=$unit_manifest_opened$" \
 set_local_ref "$project" gauntlet/fixture-gauntlet "$head_sha_6"
 expect_failure "$temp_root/stale-promotion-source-ref.log" env HEPHAERA_PROJECT_ROOT="$project" \
   HEPHAERA_REPORT_DIR="$project/.hephaera/.cache/reports/stale-promotion-source" \
-  bash commands/pr-readiness-check.sh --gauntlet fixture-gauntlet "$project/validation-summary.md"
+  bash commands/pr-readiness-check.sh --review-receipt "$promotion_review" --criteria "$criteria_file" --gauntlet fixture-gauntlet "$project/validation-summary.md"
 set_local_ref "$project" gauntlet/fixture-gauntlet "$head_sha_7"
 
 expect_failure "$temp_root/stopped-pr-readiness.log" env HEPHAERA_PROJECT_ROOT="$project" \
-  HEPHAERA_REPORT_DIR="$project/.hephaera/.cache/reports/stopped" bash commands/pr-readiness-check.sh --gauntlet stopped-gauntlet "$project/validation-summary.md"
+  HEPHAERA_REPORT_DIR="$project/.hephaera/.cache/reports/stopped" bash commands/pr-readiness-check.sh --review-receipt "$promotion_review" --criteria "$criteria_file" --gauntlet stopped-gauntlet "$project/validation-summary.md"
 expect_failure "$temp_root/blocked-pr-readiness.log" env HEPHAERA_PROJECT_ROOT="$project" \
-  HEPHAERA_REPORT_DIR="$project/.hephaera/.cache/reports/blocked" bash commands/pr-readiness-check.sh --gauntlet blocked-gauntlet "$project/validation-summary.md"
+  HEPHAERA_REPORT_DIR="$project/.hephaera/.cache/reports/blocked" bash commands/pr-readiness-check.sh --review-receipt "$promotion_review" --criteria "$criteria_file" --gauntlet blocked-gauntlet "$project/validation-summary.md"
 
 echo '[8/8] checking owned shell syntax and offline isolation'
 bash -n tests/test-gauntlet-flow.sh commands/validate-hephaera.sh \

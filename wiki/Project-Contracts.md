@@ -22,7 +22,7 @@ The authoritative policy is [AGENTS.md](https://github.com/TimothyMeadows/Hephae
 
 ## Architecture selection
 
-Read an existing `ARCHITECTURE.md` before implementation. When it is missing, ask which templates apply. Multiple templates can describe a service, UI, data store and delivery stack together. Browse the [architecture catalog](https://github.com/TimothyMeadows/Hephaera/tree/main/.architecture) and [language/tool alignment](https://github.com/TimothyMeadows/Hephaera/blob/main/.architecture/LANGUAGE_SUPPORT.md).
+Read an existing `ARCHITECTURE.md` before implementation. For a missing contract, honor named templates and match remaining selections to the deliverable, manifests, build files and source boundaries. Use independent design review for consequential uncertainty. Multiple templates can describe a service, UI, data store and delivery stack together. Browse the [architecture catalog](https://github.com/TimothyMeadows/Hephaera/tree/main/.architecture) and [language/tool alignment](https://github.com/TimothyMeadows/Hephaera/blob/main/.architecture/LANGUAGE_SUPPORT.md).
 
 For a user-selected .NET/PostgreSQL combination:
 
@@ -30,7 +30,7 @@ For a user-selected .NET/PostgreSQL combination:
 bash .hephaera/commands/generate-architecture.sh "DOTNET" "POSTGRESDB"
 ```
 
-Default generation writes concise read directives. `--inline` embeds template contents only when explicitly requested. Regeneration requires the user to select templates again; do not infer that the previous combination still describes the intended change. An architecture template for a browser engine is a compatibility redirect, not an independent way to select that engine.
+Default generation writes concise read directives. `--inline` embeds template contents only when explicitly requested. On regeneration preserve the existing project notes and selections, applying requested or evidence-supported changes. An architecture template for a browser engine is a compatibility redirect, not an independent way to select that engine.
 
 ## Engine selection
 
@@ -49,7 +49,7 @@ Web selections derive MAUI packaging; THREEJS also derives Quarks and pmndrs pos
 
 ## Style and visual production
 
-`STYLE.md` contains at least one style, exactly one primary pipeline, allowed alternatives, prompt-override scope and a no-silent-fallback rule. Select styles with the user when the contract is absent, unless the prompt already names them. Multiple styles are supported. Default the primary pipeline to PROOF_TO_MODEL unless another registered pipeline is explicitly selected.
+`STYLE.md` contains at least one style, exactly one primary pipeline, allowed alternatives, prompt-override scope and a no-silent-fallback rule. Honor named styles. Otherwise match the brief and existing assets to registered styles, using `FLAT_MINIMALIST` as a reversible starting point for a new project without visual direction. Multiple styles are supported. Default the primary pipeline to PROOF_TO_MODEL unless another registered pipeline is explicitly selected.
 
 ```bash
 bash .hephaera/commands/generate-style.sh "TACTICAL_UI_HUD"
@@ -71,7 +71,7 @@ A current-prompt pipeline selection applies only to the task and may select any 
 
 ## Media execution and independent domains
 
-Read `MEDIA.md` when image, music, SFX or voice generation or promotion is in scope. Do not create it during unrelated setup. It governs provider availability, staging, candidate/revision budgets, rights, consent and review. Inspect applicable CLOUD/session and LOCAL capabilities separately. If both are viable and no provider was selected, ask which to use before generation.
+Read `MEDIA.md` when image, music, SFX or voice generation or promotion is in scope. Do not create it during unrelated setup. It governs provider availability, staging, candidate/revision budgets, rights, consent and review. Inspect applicable CLOUD/session and LOCAL capabilities separately. When both are viable, use project privacy, rights, budget and existing provider permissions to select the plan. Private inputs favor authorized local execution. Obtain any missing permission for transmission or spending before execution.
 
 After that selection, `generate-media-contract.sh CLOUD [LOCAL]` creates the policy and `validate-media-contract.sh` validates it. A policy file does not establish executable readiness, authorize license acceptance or replenish an old allowance.
 
@@ -89,6 +89,6 @@ bash .hephaera/commands/resolve-media-pipeline.sh --modality ambience
 
 Resolvers and production receipts bind actual contract, definition, registry, source and tool hashes as applicable. A file name alone does not establish freshness. Changed policy or source bytes invalidate dependent evidence; a new version retains ancestry and receives the affected reviews again. Keep historical manifests unchanged.
 
-Before a contract change, identify affected consumers: source implementation, staged assets, engine integration, target review, packaging snapshots and publication checkpoints. Validate the new contract and the relevant consumers. Technical validation verifies structure and identity; it cannot select artistic intent, approve rights, supply consent or stand in for human acceptance.
+Before a contract change, identify affected consumers: source implementation, staged assets, engine integration, target review, packaging snapshots and publication checkpoints. Validate the new contract and the relevant consumers. Technical validation verifies structure and identity; it cannot select artistic intent, approve rights, supply consent or stand in for quality acceptance.
 
 Do not silently swap providers, engines, renderers, authoring backends or pipelines after failure. Preserve the failed state and report the concrete unavailable prerequisite. The source contract remains the place to resolve a deliberate project decision; task evidence records a bounded exception where the workflow supports one.

@@ -13,7 +13,7 @@ Run `commands/resolve-engine.sh` and `commands/resolve-skill.sh threejs-review-c
 ## When to use
 
 - A `CODE` character or creature reaches the `blockout-readability`, `form-readability`, or `materials-style` reviewer gate.
-- A fresh human or agent reviewer can inspect a frozen, answer-neutral evidence packet without sharing an active builder identity.
+- A fresh independent review model can inspect a frozen, answer-neutral evidence packet without sharing an active builder identity.
 - Do not use this skill for machine-only structure, runtime, or budget verdicts.
 
 ## Workflow
@@ -25,6 +25,8 @@ Run `commands/resolve-engine.sh` and `commands/resolve-skill.sh threejs-review-c
 5. Return exactly one decision: `pass`, `revise-spec`, `revise-code`, `request-input`, or `stop`.
 6. State the observed answer, concise summary, remaining gaps, and a stable failure class for non-pass decisions. Use [failure-recovery.md](references/failure-recovery.md) for escalation boundaries.
 7. Bind the review to the supplied profile, manifest, source, packet, and evidence hashes. Do not approve a different revision.
+
+For every new reviewer-gate decision, include each declared builder in the receipt’s worker list. Run `validate-code-character-profile.sh PROFILE --model-review-subject --evidence reviewer-packet=PATH` with the complete ordered evidence list. Give the returned subject and packet to the isolated reviewer. Use that same evidence list and add `--evidence model-review=RECEIPT` when recording the verdict with `record-code-character-gate.sh`. Send findings to the builder on rejection and repeat against the revised subject.
 
 ## Output
 

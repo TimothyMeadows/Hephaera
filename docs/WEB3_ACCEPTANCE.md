@@ -31,4 +31,4 @@ The shared `tests/fixtures/web3/package-lock.json` pins the explicitly installed
 
 `test-web3-integration.mjs` combines actual collection resources, wallet authentication, canonical ownership/admission, a clearly labeled test-only settlement and post-transfer/reorg reconciliation on three local chain-ID contexts. It strengthens integration evidence while retaining all public-network, managed-registry and production-marketplace limitations above.
 
-Review contract warnings and library/compiler identities, and run useful stateful/property tests for a host's changed rules. The shipped finite scenarios are not exhaustive fuzzing or a formal proof. Source verification, dependency audit, unit/fixture tests, independent source review, actual execution and human acceptance remain distinct claims.
+Review contract warnings and library/compiler identities, and run useful stateful/property tests for a host's changed rules. The shipped finite scenarios are not exhaustive fuzzing or a formal proof. Source verification, dependency audit, unit/fixture tests, independent source review, actual execution and quality acceptance remain distinct claims.

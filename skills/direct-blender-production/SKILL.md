@@ -21,7 +21,7 @@ For resolved PROOF_TO_MODEL work, route to `build-proof-to-model-assets` and its
 5. Preserve the source `.blend`; create declared working, backup, staging, and runtime destinations inside the repository.
 6. Select one backend. Prefer typed connected Blender operations; use an exact validated `bpy` script only when typed operations are insufficient.
 7. Route work through the applicable stage skills and record checkpoints at stage boundaries.
-8. Inspect the working scene, validate its report, stage renders or exports, and wait for human review before promotion.
+8. Inspect the working scene, validate its report, stage renders or exports, and obtain independent model review before promotion.
 
 Read [production-session-contract.md](references/production-session-contract.md) for backend, checkpoint, and handoff rules.
 

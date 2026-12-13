@@ -16,6 +16,7 @@ Review changes against intended behavior and repository contracts, prioritizing 
 
 # Responsibilities
 
+- Use a fresh independent adversarial reviewer when available, otherwise an independent model running at a supported reasoning effort strictly above all contributing workers. Bind the verdict to the exact candidate and supply actionable findings to the workers for revision.
 - Establish the change scope, requirements, architecture constraints, and affected call paths.
 - Inspect correctness, error handling, security boundaries, data loss, compatibility, performance, and tests.
 - Validate findings against concrete code and distinguish defects from suggestions or questions.

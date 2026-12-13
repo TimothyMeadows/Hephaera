@@ -39,7 +39,7 @@ bash .hephaera/commands/resolve-engine.sh
 
 A missing/empty/stale map requires semantic maintenance before relying on it; stamping alone cannot update incorrect descriptions. Validate current memory formats and query relevant tags before broad searches. Debugging work reads existing DEBUG history; record only the verified reusable resolution afterward.
 
-For an excluded skill, read the resolver's effective engine and exclusion reason. A request never changes its compatibility declaration. Missing browser/native/Editor prerequisites remain separate even for AGNOSTIC skills. Ambiguous role names require domain-qualified selection. Never create a fake role or alter the role map to hide the mismatch.
+For an excluded skill, read the resolver's effective engine and exclusion reason. A request never changes its compatibility declaration. Missing browser/native/Editor prerequisites remain separate even for AGNOSTIC skills. For ambiguous roles, inspect the resolver’s candidates and rerun it with the domain-qualified role that best fits the deliverable. Never create a fake role or alter the role map to hide the mismatch.
 
 ## Native runtime and generation failures
 

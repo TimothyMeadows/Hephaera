@@ -12,7 +12,7 @@ Select the claims appropriate to the host's actual profile and retain unsupporte
 | Recovery | Intent identity before side effect, unknown/replaced/reverted/orphaned outcomes, duplicate/missed logs, backfill/checkpoint/rollback and idempotent claims |
 | Content | Approved catalog/media versions and licenses, safe bounded URI handling, no active metadata execution or arbitrary rule overwrite |
 | Target | Effective engine ownership, real wallet account/chain lifecycle, suspend/cold return/duplicate callback, accessibility, logs/privacy and resource cleanup |
-| Publication | Fresh policy/channel/region review, contract/admin/signing/payment and store/publication authorizations, actual artifact and independent/human acceptance |
+| Publication | Fresh policy/channel/region review, contract/admin/signing/payment and store/publication authorizations, actual artifact and independent model acceptance |
 
 A local EVM configured with chain ID1,8453 or13371 remains a local fixture, not an Ethereum/Base/Immutable deployment. A mock registry is not the managed Immutable operator registry. An adapter simulation can test the game coordinator but cannot certify the adapter's exchange protocol. Preserve those distinctions in test names and reports.
 

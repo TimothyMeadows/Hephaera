@@ -210,6 +210,10 @@ function contractHashes(profile, manifest) {
   };
 }
 
+function modelReviewSubject(gate, manifest, profile, source, evidence) {
+  return objectSha256({gate, manifest, profile, source, evidence: evidence.filter(item => item.kind !== 'model-review')});
+}
+
 function linkedModel(root, profile, mode = 'base', requireSource = false) {
   const linked = relativeArtifact(root, profile.codeModel.manifest, 'Linked code-model manifest');
   const validated = validateManifest(root, linked.absolute, mode === 'complete' ? 'complete' : 'base');
@@ -454,9 +458,9 @@ function validateProfile(root, profileValue, mode = 'base', profilePath = null) 
   onlyKeys(profile.reviewPolicy, ['builderIds', 'independentReview', 'maxGateAttempts', 'repeatedFailureLimit'], 'reviewPolicy');
   requireUniqueStrings(profile.reviewPolicy.builderIds, 'reviewPolicy.builderIds', 1, true);
   if (profile.reviewPolicy.independentReview !== true) fail('reviewPolicy.independentReview must be true.');
-  requireInteger(profile.reviewPolicy.maxGateAttempts, 'reviewPolicy.maxGateAttempts', 1);
-  requireInteger(profile.reviewPolicy.repeatedFailureLimit, 'reviewPolicy.repeatedFailureLimit', 1);
-  if (profile.reviewPolicy.repeatedFailureLimit > profile.reviewPolicy.maxGateAttempts) fail('repeatedFailureLimit cannot exceed maxGateAttempts.');
+  if (profile.reviewPolicy.maxGateAttempts !== null) requireInteger(profile.reviewPolicy.maxGateAttempts, 'reviewPolicy.maxGateAttempts', 1);
+  if (profile.reviewPolicy.repeatedFailureLimit !== null) requireInteger(profile.reviewPolicy.repeatedFailureLimit, 'reviewPolicy.repeatedFailureLimit', 1);
+  if (profile.reviewPolicy.maxGateAttempts !== null && profile.reviewPolicy.repeatedFailureLimit > profile.reviewPolicy.maxGateAttempts) fail('repeatedFailureLimit cannot exceed maxGateAttempts.');
 
   requireArray(profile.gates, 'gates', GATE_CONTRACTS.length);
   if (profile.gates.length !== GATE_CONTRACTS.length) fail(`gates must contain exactly ${GATE_CONTRACTS.length} entries.`);
@@ -516,7 +520,7 @@ function validateProfile(root, profileValue, mode = 'base', profilePath = null) 
       }
     }
     requireInteger(gate.attempts, `${label}.attempts`);
-    if (gate.attempts > profile.reviewPolicy.maxGateAttempts) fail(`${gate.id} exceeds maxGateAttempts.`);
+    if (profile.reviewPolicy.maxGateAttempts !== null && gate.attempts > profile.reviewPolicy.maxGateAttempts) fail(`${gate.id} exceeds maxGateAttempts.`);
     if (!Array.isArray(gate.results) || gate.results.length !== gate.attempts) fail(`${gate.id} result count must equal attempts.`);
     let priorCreated = '';
     const failureClassCounts = new Map();
@@ -542,7 +546,7 @@ function validateProfile(root, profileValue, mode = 'base', profilePath = null) 
       if (result.decision !== 'pass') {
         const failureCount = (failureClassCounts.get(result.failureClass) ?? 0) + 1;
         failureClassCounts.set(result.failureClass, failureCount);
-        if (result.decision === 'revise-code' && failureCount >= profile.reviewPolicy.repeatedFailureLimit) {
+        if (result.decision === 'revise-code' && profile.reviewPolicy.repeatedFailureLimit !== null && failureCount >= profile.reviewPolicy.repeatedFailureLimit) {
           fail(`${gate.id} continued revise-code after repeated failure class ${result.failureClass}.`);
         }
       }
@@ -562,11 +566,21 @@ function validateProfile(root, profileValue, mode = 'base', profilePath = null) 
       if (gate.type === 'reviewer') {
         requireObject(result.reviewer, `${resultLabel}.reviewer`);
         onlyKeys(result.reviewer, ['id', 'type', 'packetPath', 'packetSha256', 'observedAnswer'], `${resultLabel}.reviewer`);
-        requireId(result.reviewer.id, `${resultLabel}.reviewer.id`);
-        if (profile.reviewPolicy.builderIds.includes(result.reviewer.id)) fail(`${gate.id} reviewer is also an active builder.`);
-        if (!['agent', 'human'].includes(result.reviewer.type)) fail(`${resultLabel}.reviewer.type is invalid.`);
+        if (result.reviewer.type === 'model') requireString(result.reviewer.id, `${resultLabel}.reviewer.id`);
+        else requireId(result.reviewer.id, `${resultLabel}.reviewer.id`);
+        if (profile.reviewPolicy.builderIds.some(builder => builder === result.reviewer.id.normalize('NFKC').toLowerCase())) fail(`${gate.id} reviewer is also an active builder.`);
+        if (!['model', 'agent', 'human'].includes(result.reviewer.type)) fail(`${resultLabel}.reviewer.type is invalid.`);
         requireString(result.reviewer.observedAnswer, `${resultLabel}.reviewer.observedAnswer`);
         const packet = validatePathHash(root, { path: result.reviewer.packetPath, sha256: result.reviewer.packetSha256 }, `${resultLabel}.reviewer packet`);
+        if (result.reviewer.type === 'model') {
+          const receipts = result.evidence.filter(entry => entry.kind === 'model-review');
+          if (receipts.length !== 1) fail('Model reviewer requires one model-review evidence file.');
+          const subject = modelReviewSubject(gate.id, result.manifestContractSha256, result.profileContractSha256, result.sourceSha256, result.evidence);
+          const receipt = require('./model-review.cjs').validateReview(readJson(relativeArtifact(root, receipts[0].path, 'Model decision').absolute, 'Model decision'), subject);
+          const reviewedBuilders = new Set(receipt.workers.map(worker => worker.id.normalize('NFKC').toLowerCase()));
+          if (profile.reviewPolicy.builderIds.some(builder => !reviewedBuilders.has(builder))) fail('Model receipt must cover every declared builder.');
+          if (receipt.reviewer.id !== result.reviewer.id || (receipt.verdict === 'pass') !== (result.decision === 'pass')) fail('Model reviewer identity or decision differs from the receipt.');
+        }
         if (!result.evidence.some((entry) => entry.kind === 'reviewer-packet' && entry.path === packet.relative)) fail(`${resultLabel} must include its reviewer packet as reviewer-packet evidence.`);
       } else if (result.reviewer !== null) fail(`${resultLabel}.reviewer must be null for machine gates.`);
     }
@@ -689,8 +703,8 @@ function create(root, values) {
     reviewPolicy: {
       builderIds: options.builder ?? ['codex-builder'],
       independentReview: true,
-      maxGateAttempts: positiveInteger(options['max-gate-attempts'], 3, '--max-gate-attempts'),
-      repeatedFailureLimit: positiveInteger(options['repeated-failure-limit'], 2, '--repeated-failure-limit')
+      maxGateAttempts: options['max-gate-attempts'] === undefined ? null : positiveInteger(options['max-gate-attempts'], undefined, '--max-gate-attempts'),
+      repeatedFailureLimit: options['repeated-failure-limit'] === undefined ? null : positiveInteger(options['repeated-failure-limit'], undefined, '--repeated-failure-limit')
     },
     gates: defaultGates({
       'structure-integrity': {
@@ -706,7 +720,7 @@ function create(root, values) {
       }
     })
   };
-  if (profile.reviewPolicy.repeatedFailureLimit > profile.reviewPolicy.maxGateAttempts) fail('Repeated failure limit cannot exceed max gate attempts.');
+  if (profile.reviewPolicy.maxGateAttempts !== null && profile.reviewPolicy.repeatedFailureLimit > profile.reviewPolicy.maxGateAttempts) fail('Repeated failure limit cannot exceed max gate attempts.');
   validateProfile(root, profile, 'base');
   atomicWrite(output.absolute, profile);
   process.stdout.write(`Created ${output.relative}\n`);
@@ -714,12 +728,20 @@ function create(root, values) {
 }
 
 function validateOperation(root, values) {
-  const options = parseOptions(values, new Set(), new Set(['strict', 'complete']));
-  rejectUnknownOptions(options, new Set(['strict', 'complete']));
+  const options = parseOptions(values, new Set(['evidence']), new Set(['strict', 'complete', 'model-review-subject']));
+  rejectUnknownOptions(options, new Set(['strict', 'complete', 'model-review-subject', 'evidence']));
   if (options.strict && options.complete) fail('Choose --strict or --complete, not both.');
   if (options._.length !== 1) fail('Validate requires exactly one PROFILE.');
   const mode = options.complete ? 'complete' : options.strict ? 'strict' : 'base';
   const result = validateProfile(root, null, mode, options._[0]);
+  if (options['model-review-subject']) {
+    const gate = result.profile.gates.find(item => item.status !== 'passed');
+    const evidence = parseEvidence(root, options.evidence);
+    if (gate?.type !== 'reviewer' || !result.sourceSha256 || evidence.filter(item => item.kind === 'reviewer-packet').length !== 1 || evidence.some(item => item.kind === 'model-review')) fail('Select the active reviewer gate and supply its exact packet and evidence.');
+    process.stdout.write(modelReviewSubject(gate.id, result.hashes.manifest, result.hashes.profile, result.sourceSha256, evidence) + '\n');
+    return;
+  }
+  if (options.evidence) fail('--evidence requires --model-review-subject.');
   process.stdout.write(`Code-character profile validation passed (${mode}).\n`);
   process.stdout.write(`Character: ${result.profile.characterId}\n`);
   process.stdout.write(`Gates: ${result.profile.gates.filter((gate) => gate.status === 'passed').length}/${result.profile.gates.length}\n`);
@@ -815,7 +837,7 @@ function record(root, values) {
     const currentPass = linked.manifest.passes.find((pass) => pass.status !== 'passed');
     if (!currentPass || currentPass.id !== gate.pass) fail(`Gate ${gate.id} belongs to ${gate.pass}, but the linked CODE pass is ${currentPass?.id ?? 'complete'}.`);
     if (gate.status === 'stopped') fail(`Gate ${gate.id} is stopped and cannot accept another result.`);
-    if (gate.attempts >= profile.reviewPolicy.maxGateAttempts) fail(`Gate ${gate.id} exhausted its attempt limit.`);
+    if (profile.reviewPolicy.maxGateAttempts !== null && gate.attempts >= profile.reviewPolicy.maxGateAttempts) fail(`Gate ${gate.id} exhausted its attempt limit.`);
     const strategySha256 = textSha256(options.strategy);
     const previous = gate.results.at(-1);
     if (previous && previous.decision !== 'pass' && previous.strategySha256 === strategySha256) fail('A failed character gate must use a changed strategy.');
@@ -824,7 +846,7 @@ function record(root, values) {
     if (options.decision !== 'pass') requireId(failureClass, '--failure-class');
     if (options.decision === 'revise-code') {
       const priorSame = gate.results.filter((entry) => entry.decision !== 'pass' && entry.failureClass === failureClass).length;
-      if (priorSame + 1 >= profile.reviewPolicy.repeatedFailureLimit) {
+      if (profile.reviewPolicy.repeatedFailureLimit !== null && priorSame + 1 >= profile.reviewPolicy.repeatedFailureLimit) {
         fail(`Failure class ${failureClass} reached the repeated-failure limit; use revise-spec, request-input, or stop.`);
       }
     }
@@ -832,9 +854,11 @@ function record(root, values) {
     if (!evidence.length) fail('Gate results require at least one --evidence KIND=PATH.');
     let reviewer = null;
     if (gate.type === 'reviewer') {
-      requireId(options['reviewer-id'], '--reviewer-id');
-      if (profile.reviewPolicy.builderIds.includes(options['reviewer-id'])) fail('Reviewer identity overlaps an active builder identity.');
-      if (!['agent', 'human'].includes(options['reviewer-type'])) fail('--reviewer-type must be agent or human.');
+      options['reviewer-type'] ??= 'model';
+      if (options['reviewer-type'] === 'model') requireString(options['reviewer-id'], '--reviewer-id');
+      else requireId(options['reviewer-id'], '--reviewer-id');
+      if (profile.reviewPolicy.builderIds.some(builder => builder === options['reviewer-id'].normalize('NFKC').toLowerCase())) fail('Reviewer identity overlaps an active builder identity.');
+      if (options['reviewer-type'] !== 'model') fail('New reviewer decisions require --reviewer-type model and a model receipt.');
       requireString(options['reviewer-packet'], '--reviewer-packet');
       requireString(options['observed-answer'], '--observed-answer');
       const packet = relativeArtifact(root, options['reviewer-packet'], 'Reviewer packet');

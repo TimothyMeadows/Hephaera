@@ -1242,13 +1242,15 @@ async function record(options) {
     if (latest(state, 'review', options.phase)) fail('Phase already reviewed; rejected and accepted reviews are immutable. Initialize a revision for further changes.');
     const evidence = ref(state.root, options.evidence, MAX_JSON), value = read(state.root, evidence.path, evidence.sha256);
     shape(value, ['schemaVersion', 'phase', 'reviewPacketSha256', 'reviewer', 'verdict', 'independenceConfirmed', 'sourceEvidence', 'findings'], 'VFX review evidence');
-    if (value.schemaVersion !== 'hephaera-vfx-review/v1' || value.phase !== options.phase || value.reviewPacketSha256 !== event.data.reviewPacket.sha256
+    if (value.schemaVersion !== 'hephaera-vfx-review/v2' || value.phase !== options.phase || value.reviewPacketSha256 !== event.data.reviewPacket.sha256
       || value.reviewer !== options.reviewer || !['accepted', 'rejected'].includes(value.verdict) || value.independenceConfirmed !== true) fail('Review does not bind this exact independent phase packet.');
     if (value.reviewer.normalize('NFKC').toLowerCase() === state.asset.creator.normalize('NFKC').toLowerCase()) fail('Creator and independent reviewer must be distinct.');
     text(value.findings, 'review findings', 16384); const sourceEvidence = ref(state.root, value.sourceEvidence, MAX_JSON), packet = stageFiles(state, event);
     const unrelated = [evidence, event.data.reviewPacket, ...packet.sources, ...packet.copies];
     if (unrelated.some(item => item.path === sourceEvidence.path || item.sha256 === sourceEvidence.sha256))
       fail('Review requires separately authored source evidence, distinct from inputs, artifacts and the review envelope.');
+    const receipt = require('./model-review.cjs').validateReview(read(state.root, sourceEvidence.path, sourceEvidence.sha256), value.reviewPacketSha256);
+    if (receipt.reviewer.id !== value.reviewer || (receipt.verdict === 'pass') !== (value.verdict === 'accepted')) fail('VFX model decision does not match its source receipt.');
     if (value.verdict === 'accepted' && packet.visual === null) fail('Actual complete visual evidence is unavailable; metadata/name/verdict cannot pass visual review.');
     await inspectStage(state, event, 'validate'); current(state); ref(state.root, evidence); ref(state.root, sourceEvidence);
     append(state, 'review', { phase: options.phase, reviewer: value.reviewer, verdict: value.verdict, evidence, sourceEvidence,

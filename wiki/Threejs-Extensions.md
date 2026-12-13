@@ -61,4 +61,4 @@ MAUI packages the static host normally. Route lifecycle suspend/resume into pres
 
 Ray tracing and path tracing remain deferred. The current integration uses the host's raster WebGLRenderer and bounded LDR/FXAA profile. It selects no tracing library, WebGPU requirement or renderer replacement. Finite picking/raycast queries are a separate gameplay concept.
 
-Record actual source/helper/dependency identities, renderer/context, target, settings and measured workloads. Source/CPU tests establish exercised lifecycle or metadata behavior; actual GPU appearance, packaged color, device performance and human visual acceptance require their own evidence. Keep missing checks explicit and preserve failed results before requesting a deliberate next step.
+Record actual source/helper/dependency identities, renderer/context, target, settings and measured workloads. Source/CPU tests establish exercised lifecycle or metadata behavior; actual GPU appearance, packaged color, device performance and review of the captured output require their own evidence. Keep missing checks explicit and preserve failed results before requesting a deliberate next step.

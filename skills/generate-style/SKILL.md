@@ -8,8 +8,8 @@ engines: [AGNOSTIC]
 Use when `../STYLE.md` is missing or when the user wants to regenerate it after changing the repository art style mix.
 
 ## Workflow
-1. If `../STYLE.md` is missing, ask the user which templates from `./.styles/` apply unless the user already named the desired style. Default the art pipeline to `PROOF_TO_MODEL` unless the user names another one.
-2. Support multiple templates for mixed art-direction repositories.
+1. Honor named styles. Otherwise select registered templates that fit existing assets, screens and the visual brief. For a new visual project without art direction use `FLAT_MINIMALIST`. On regeneration preserve current styles, pipeline choices and project instructions except where the requested change applies.
+2. Combine templates for mixed art direction. Record assumptions and use independent design review when uncertainty would materially change the visual result.
 3. Normalize `imagegen` to `CLOUD`, use canonical `LOCAL` for direct Bubo generation, normalize `proof-to-model`, `proof to model`, or `2d-to-3d` to `PROOF_TO_MODEL`, `threejs` to `CODE`, and `blender`, `blend`, or `bpy` to `BLENDER`. Record exactly one primary and repeatable allowed alternatives.
 4. Add repeatable optional external library roots only when the user explicitly configures them. Preserve existing entries during regeneration unless the user replaces or clears them; never prompt for them during startup or initial setup.
 5. Generate `../STYLE.md` from the selected style and pipeline templates using concise read directives by default.

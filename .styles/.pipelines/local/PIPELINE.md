@@ -19,7 +19,7 @@ Produce images, sound effects, music, preset speech and consented local-referenc
 - Keep exact model/tool pins and dependency locks in Bubo's audited catalog. Do not duplicate inference logic or model manifests in Hephaera.
 - Use only verified offline workers, explicit supported settings and bounded sequential batches. Generation never installs/downloads, uses remote reference URLs, or silently changes provider/device/precision.
 - Retain one shared media-state root per approval identity across tasks and workspace changes. Preserve candidate/revision limits and all started attempts; a one-candidate-plus-one-revision allowance does not reset during migration or registration.
-- Keep immutable dispatch/results/settings/build evidence and per-output provider-neutral manifests. Stage and hash outputs before human review; technical checks do not certify visual quality, spoken content, speaker match or music quality.
+- Keep immutable dispatch/results/settings/build evidence and per-output provider-neutral manifests. Stage and hash outputs before independent model review; technical checks do not certify visual quality, spoken content, speaker match or music quality.
 - Preserve historical receipts, rejected/failed attempts and accepted outputs. Do not inspect, alter or uninstall external installations as part of this migration.
 - Stop when selected local execution fails. Do not fall back to CLOUD or another backend silently.
 
@@ -32,7 +32,7 @@ Produce images, sound effects, music, preset speech and consented local-referenc
 
 ## Acceptance Checks
 
-Verify current runtime/build and installation identities, rights/licenses/consent, paths, finite budgets, imported settings, actual output format and measured lifecycle cleanup. `inspect --load true` is an explicitly selected zero-sample load/unload diagnostic, not ordinary discovery. Native platform execution and human review remain separate from synthetic fixtures and dependency availability.
+Verify current runtime/build and installation identities, rights/licenses/consent, paths, finite budgets, imported settings, actual output format and measured lifecycle cleanup. `inspect --load true` is an explicitly selected zero-sample load/unload diagnostic, not ordinary discovery. Native platform execution and independent model review remain separate from synthetic fixtures and dependency availability.
 
 Read [Bubo's media API](../../../runtime/bubo/docs/MEDIA.md) for supported backends, settings and setup/request schemas. CLOUD and the shared provider-neutral provenance schema retain their own contracts.
 

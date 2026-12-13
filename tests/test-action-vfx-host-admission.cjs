@@ -240,7 +240,7 @@ function collect(value = recipe) {
   await assert.rejects(() => evidence.admit({ root, manifest: write(stateRoot + '/legacy.json', { schemaVersion: 'hephaera-model-action/v1' }).path, mode: 'review' }), /explicit native action v2/); checks++;
   const pending = write(stateRoot + '/pending.json', { schemaVersion: 'hephaera-model-action/v2', engine: { effectiveEngine: 'THREEJS' },
     stages: { export: { status: 'complete', artifacts: { package: native.path, glb: resource.path } } }, approvals: [] }).path;
-  await assert.rejects(() => evidence.admit({ root, manifest: pending, mode: 'runtime' }), /current native.*human approvals/); checks++;
+  await assert.rejects(() => evidence.admit({ root, manifest: pending, mode: 'runtime' }), /current native.*final acceptance/); checks++;
   check(!fs.existsSync(path.join(root, 'assets/models')), 'Metadata admission never promotes or copies runtime assets');
   fs.writeFileSync(path.join(parent, 'latest.json'), JSON.stringify({ status: 'pass', assertions: checks, root, nativeExecution: false,
     scope: 'Owned synthetic host metadata guard tests only; native closure/renderer/human acceptance remain separate.' }, null, 2) + '\n');

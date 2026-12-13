@@ -1,28 +1,26 @@
 ---
 name: pr-readiness-gate
-description: Record mode-aware PR readiness, requiring human confirmation for normal task and Gauntlet promotion PRs while preserving the scoped Goal and approved Gauntlet-progress publication paths.
+description: Verify a passing independent model review for the current PR candidate and record mode-specific publication evidence.
 engines: [AGNOSTIC]
 ---
 
 ## When to use
-Use when implementation and local verification are complete and the next likely action is pushing a branch or opening/updating a pull request. Select the explicit Goal or Gauntlet-progress interface only when that mode's durable authorization already applies.
 
-## Output
-- readiness report path
-- validation summary and current branch state
-- explicit user prompt for normal task and Gauntlet promotion publication, or a durable automatic-publication record for an authorized Goal task or Gauntlet work unit
+Before pushing or opening a PR within the authorized delivery scope, verify the candidate and produce its readiness report. Gauntlet work-unit progress PRs open before their critic round to provide the review surface.
 
-## Notes
-- Normal task PRs and Gauntlet promotion PRs are hard human gates: do not push, create or update a PR, or open a draft PR until the user explicitly confirms readiness after implementation. No Gauntlet PR may ever enable auto-merge, auto-rebase, auto-squash, or merge-queue entry; later human confirmation does not authorize it, and retained automation history invalidates the evidence.
-- A general implementation request is not publication approval. Ask again at completion unless an explicit Goal flow or approved Gauntlet contract supplies the applicable scoped authorization.
-- Goal task PRs may publish after `--goal` records successful readiness. Approved Gauntlet work-unit and remediation PRs may publish only from the exact checkpoint emitted by `--gauntlet-progress`; this authorization never includes merging, merge approval, auto-merge, or final promotion.
-- Run the applicable readiness interface before any `gh`, `github` CLI/wrapper, GitHub MCP/connector, or publishing skill that could create or update a PR.
-- Once the applicable gate authorizes publication and the PR is available, choose GitHub PR tools in this order: local `gh` first, an available `github` CLI executable or repository-provided GitHub CLI wrapper second, and GitHub MCP/app connector tools only when both CLI options are unavailable or unsuitable.
-- Start post-PR QA immediately after the PR is confirmed available, regardless of which authorized publication path created it.
-- For checkpointed ordinary tasks, run `commands/validate-task-checkpoint.sh <task> --phase complete` and review its scope/limitations before preparing readiness. Changed HEADs, declared files, or pending external writes require reconciliation and affected verification. This check is additional evidence, never a replacement for readiness authorization or Gauntlet's canonical validators.
+## Procedure
 
-## Command
-../commands/pr-readiness-check.sh [task_or_issue_ref] [validation_summary_file]
-../commands/pr-readiness-check.sh --goal [task_or_issue_ref] [validation_summary_file]
-../commands/pr-readiness-check.sh --gauntlet-progress <gauntlet_ref> <item_id> [validation_summary_file]
-../commands/pr-readiness-check.sh --gauntlet <gauntlet_ref> [validation_summary_file]
+1. Record the intended target branch on `origin`, its current tip, the exact candidate commit, acceptance criteria, tests and material limitations. For a checkpointed task run `commands/validate-task-checkpoint.sh <task> --phase complete`.
+2. Dispatch a fresh independent adversarial review model. If unavailable, use a fresh reviewer at a supported reasoning effort strictly higher than the highest effort used by the workers. Give the reviewer the exact candidate and verification evidence.
+3. Send a failing verdict and actionable findings back to the workers. Revise, verify the changed head and dispatch a fresh review until the current head passes.
+4. Supply its recorded receipt to the applicable readiness command. Readiness checks the current criteria file and its contents, `base` against the current target tip, and `subject` against the head. Review the new range if either moves. For a Gauntlet progress PR use its publication checkpoint and record the subsequent critic round and PR QA.
+5. Publish only under the task's external action scope and repository permissions. Run post-PR QA immediately, send failures back for revision and review the resulting head.
+
+## Commands
+
+```bash
+./commands/pr-readiness-check.sh --target BRANCH --review-receipt FILE --criteria CRITERIA_FILE TASK SUMMARY
+./commands/pr-readiness-check.sh --goal --target BRANCH --review-receipt FILE --criteria CRITERIA_FILE TASK SUMMARY
+./commands/pr-readiness-check.sh --gauntlet-progress GAUNTLET ITEM SUMMARY
+./commands/pr-readiness-check.sh --gauntlet --review-receipt FILE --criteria CRITERIA_FILE GAUNTLET SUMMARY
+```

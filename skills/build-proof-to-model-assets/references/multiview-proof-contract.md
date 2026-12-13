@@ -30,6 +30,6 @@ One human `proof-set` receipt may approve all six exact current hashes and their
 
 The pinned MV engine must consume exactly six frames and verified MV weights. Its native count can clamp to available frames, so `--num-views 6` alone is insufficient evidence. Preserve ordered frame/camera hashes and exact process arguments. No single-view fallback or four-view subset satisfies this workflow.
 
-Blender review compares immutable originals, approved proofs, prepared conditioning images and six independent GLB renders. It applies one declared geometry frame transform and shared fit; it does not rotate or refit the model separately per camera. Nominal alignment is not measured pixel correspondence or automatic proof of likeness. Keep independent review and separate human runtime acceptance pending until explicitly recorded.
+Blender review compares immutable originals, approved proofs, prepared conditioning images and six independent GLB renders. It applies one declared geometry frame transform and shared fit; it does not rotate or refit the model separately per camera. Nominal alignment is not measured pixel correspondence or automatic proof of likeness. Keep independent review and final runtime model review pending until explicitly recorded.
 
 Upstream documents MV validation with four views; the six-view extension requires separate bounded native acceptance. Structural tests, simulated processes and real Blender fixture renders must not be presented as successful live six-view reconstruction or production quality.

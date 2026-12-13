@@ -94,7 +94,7 @@ bash .hephaera/commands/floor-plan-to-model.sh status --manifest "$manifest"
 
 Replace the executable placeholder with the selected Windows path, using forward slashes in Git Bash. Inspect `doctor` before modeling. Missing platform/tool enforcement or known Windows path constraints remain unavailable; no software installation, path-setting change or fallback occurs. A passed necessary path check still needs actual native execution evidence.
 
-Review every delivered model view, both independent GLB imports, dimensions, openings, material assignments, door pivots and collision/clearance evidence. Record independent review and separate human model acceptance against the exact current package. Technical success does not grant either decision or game/runtime acceptance.
+Review every delivered model view, both independent GLB imports, dimensions, openings, material assignments, door pivots and collision/clearance evidence. Record the independent model verdict against the exact current package. Verify actual engine behavior separately.
 
 ## Other cases and revisions
 

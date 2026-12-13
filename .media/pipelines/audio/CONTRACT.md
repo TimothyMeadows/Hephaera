@@ -22,6 +22,6 @@ Keep immutable task/domain/asset/version state and exact input/request/settings/
 
 ## Review And Promotion
 
-Require complete exact-output human listening and separate loop review when claimed. Native hash-bound measurements establish technical observations, not acoustic quality; unavailable LUFS/loop/memory measures remain explicit. Promotion requires current technical/content/target evidence, separately scoped distribution rights and explicit promotion authorization. Preserve rejected/superseded evidence; generation and source merges do not promote assets.
+Require complete exact-output listening by an audio-capable reviewer and separate loop review when claimed. Native hash-bound measurements establish technical observations, not acoustic quality; unavailable LUFS/loop/memory measures remain explicit. Promotion requires current technical/content/target evidence, separately scoped distribution rights and explicit promotion authorization. Preserve rejected/superseded evidence; generation and source merges do not promote assets.
 
 {{DEFINITION}}

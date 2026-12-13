@@ -20,7 +20,7 @@ engines: [AGNOSTIC]
    For LOCAL, inspect the verified Bubo catalog separately for image, SFX, music, preset speech and consented cloning. Distinguish advertised capability, receipt presence and verified installation; never load a model during discovery. Exact model/tool pins remain in Bubo.
 4. Generate or update `MEDIA.md` with selected pipelines, versions, destinations, budgets, rights, consent, provenance, review, and promotion rules.
 5. Define a deterministic batch plan, naming scheme, staging location, manifest location, comparison format, and rejection criteria.
-6. Keep promotion separate from generation and require a recorded human review verdict.
+6. Keep promotion separate from generation and require a recorded model review verdict.
 7. For LOCAL, use `use-bubo-local-generation` and the task-bound `bubo-media.sh` setup/inspect/generate boundary. Plan explicit setup authorization independently of generation, retain one shared media-state root per approval identity, and preserve every started candidate/revision claim across tasks and workspace changes. A one-candidate-plus-one-revision allowance is never replenished by migration or registration.
 
 ## Output

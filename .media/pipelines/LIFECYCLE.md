@@ -12,6 +12,10 @@ Persistent project-wide target claims exclude equal, ancestor and descendant pac
 
 Generation also retains immutable asset/brief/selected-contract references and domain-supplied host-only permission sources in the native host context. Internal policy references preserve declared hashes and existing native authority kinds; they cannot override CLI controls, grant executable authority or overlap mutable native state/staging. Bubo rechecks them after native ownership waits. MUSIC supplies lyric-rights sources and VOICE supplies purpose-bound local-use sources; unrelated domain definitions are excluded. Direct native reference-freshness checks and queued CPU ownership fixtures provide separate evidence, without claiming new GPU inference or real human authorization.
 
+## Automated content and runtime review
+
+For every new content or runtime decision, prepare the domainâ€™s `hephaera-media-review/v2` review packet. Run `review-subject --state ASSET_JSON --review REVIEW_JSON` with the domain command and give the returned subject and exact review evidence to a fresh reviewer. Use an adversarial review model when available, otherwise select a supported effort strictly above the workersâ€™ effort. The reviewer must be able to inspect the full audio and any required target evidence within the permitted privacy boundary. Set `sourceEvidence` to the path and SHA-256 of its actual receipt. Record the reviewer identity and matching verdict. Send findings to the worker on rejection and review the revised subject. Preserve earlier decisions and attempts.
+
 ## Ownership
 
 Hephaera owns domain routing, host policy, task state, input rights and consent, staged-asset ancestry, review and runtime promotion. LOCAL execution stays behind the verified [Bubo media adapter](../../commands/bubo-media.sh). The pinned Bubo dependency owns model and tool identities, installation verification, synthesis, native process limits, cancellation, GPU ownership and atomic generation-attempt accounting. This layer creates no separate inference implementation or attempt allocator.
@@ -42,12 +46,12 @@ Retain explicit file references and hashes for the brief, rights, supplied lyric
 
 | Stage | Required result | Authority it does not grant |
 | --- | --- | --- |
-| Initialize and plan | Task-owned domain/asset/version, supported brief, source references and finite bounds | Model loading, installation, generation or human acceptance |
+| Initialize and plan | Task-owned domain/asset/version, supported brief, source references and finite bounds | Model loading, installation, generation or quality acceptance |
 | Status and doctor | Current configuration, evidence freshness and concrete unavailable prerequisites | Setup, inference or a successful installation claim from receipt presence |
 | Setup plan | Explicit pinned dependency/installation plan and applicable license prerequisites | Downloads, license acceptance or execution without separate authorization |
 | Generate or import | Explicit provider selection and authorization, current inputs, bounded execution or actual provider provenance, immutable staged outputs | Automatic listening acceptance, public disclosure or runtime promotion |
 | Technical validation | Supported measured format/duration/sample rate/channels/size/peaks/clipping/silence and truthful unavailable markers | Content quality, speaker match, audible lyrics or a seamless loop |
-| Human review | Supplied human reviewer, verdict, reason and source evidence bound to the complete exact candidate and brief | Review of changed output, target-engine acceptance or promotion |
+| Content review | Independent reviewer, verdict, reasons and model receipt bound to the complete exact candidate and brief | Review of changed output, target-engine acceptance or promotion |
 | Runtime handoff | Target codec and budgets, loop/spatialization intent, load/dispose ownership and actual target evidence | Gameplay authority or automatic installation into runtime assets |
 | Promote | Current technical/content/target evidence and explicit promotion authorization for exact bytes and destination | Overwriting another asset, exposing private media or accepting future revisions |
 
@@ -69,7 +73,7 @@ Domain validators remain responsible for applicable rights/consent, supported se
 | `dispatch(owner, payload)` | Uses the same separate owner and generation payload, with optional whitelisted `controls` and trusted internal `policyReferences`; requires `executionAvailable`, saves the native request/start event and invokes the existing Bubo adapter. Retained starts prevent a fresh rerun of the same version even after failure. |
 | `recordCandidate` | Takes a provider-neutral manifest path and explicit `LOCAL` or `CLOUD` provider. Reuses the existing manifest validator, binds every exact staged output and records pending review. Replacing that candidate requires a new version. |
 | `recordTechnical` | Imports an `hephaera-media-technical/v1` report with the current asset fingerprint, exact ordered output identities, explicit check verdicts/reasons and any measured output properties. Unavailable or failed checks cannot produce a passed report. |
-| `recordReview` | Imports an `hephaera-media-review/v1` content or runtime review with the current fingerprint/output set, accepted/rejected verdict, reviewer, reason and a distinct source-evidence file identity. Runtime review also binds the current engine identity. |
+| `recordReview` | Imports a `hephaera-media-review/v2` content or runtime review with the current fingerprint, ordered outputs, exact-subject model receipt and matching reviewer and verdict. Historical v1 decisions retain their original evidence. Runtime review also binds the current engine identity. |
 | `admitHandoff` | Requires current passed technical, accepted content and accepted runtime evidence. Validates target format/rate/channel/duration/byte budgets, measured outputs and a fresh scoped assets destination, then returns a plan with `promotion: false`. |
 | `admitPromotion` | Requires handoff admission plus an `hephaera-media-promotion/v1` authorization binding the current fingerprint, exact outputs and target, authorizer, reason and source evidence. Returns an admitted plan; it performs no runtime copy. |
 

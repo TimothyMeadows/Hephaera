@@ -38,7 +38,7 @@ Use the existing [simulation bake contract](simulation-bake-contract.md) for rep
 
 Reopen the saved working scene, resolve the exact final cache and replay the reviewed range without relying on an earlier interactive session. Check expected frame coverage, current source/settings identities, attachment and collision behavior, and representative rendered or exported output. A final-quality change requires new evidence even if the low-cost diagnostic passed. If exact rerun determinism is unavailable, state the tested replay/reproducibility limits rather than claiming bit-identical solver results.
 
-Deliver the editable setup, accepted cache or frozen result, dependency inventory, diagnostic/final settings and defect review. Human acceptance and runtime promotion remain separate. Missing caches, changed input hashes, incomplete ranges or unavailable target support block the affected handoff.
+Deliver the editable setup, accepted cache or frozen result, dependency inventory, diagnostic/final settings and defect review. Quality acceptance and runtime promotion remain separate. Missing caches, changed input hashes, incomplete ranges or unavailable target support block the affected handoff.
 
 ## Blender 4.5 references
 

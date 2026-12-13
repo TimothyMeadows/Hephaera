@@ -19,7 +19,7 @@ engines: [AGNOSTIC]
 3. Review images in contact sheets at full, thumbnail, grayscale, and representative runtime scale.
 4. Review audio in a listen-through sheet for duration, loudness, peaks, silence, loop boundaries, artifacts, and semantic fit.
 5. Check rights, consent, provenance, tool and model revisions, workflow digest, parameters, seed and runtime budgets. For LOCAL, compare actual execution/settings and measured cleanup with the request; preserve failed/rejected attempts and confirm shared approval-state/candidate consumption has not reset across tasks or workspace changes. Use Bubo's catalog/API for model identities rather than duplicating pins here.
-6. Record each candidate as accepted or rejected with reasons; promote only accepted, human-reviewed outputs in a separate action.
+6. Record the proposed disposition for every output and the reason for each rejection. Obtain the subject via `validate-media-generation-manifest.sh --review-subject MANIFEST` and submit that selection and its evidence to an independent model authorized to inspect them. Embed the returned receipt in `review.modelReview`. On a revision verdict, retain the reviewed proposal, return its findings to the worker, and obtain a fresh review for the revised proposal. Promote only selected outputs from a passing review.
 
 Use `iterate-art-to-sanity` for image defects within the already authorized allowance; record findings per required item rather than treating an aggregate score as acceptance. For sprites, tiles or layered art, use `create-game-art-sheets` content review and retain its current frame/cell and assembled-layout evidence. Header dimensions, an alpha-capable format or endpoint similarity do not establish transparency, semantic anchors or usable animation. Missing rights/provenance and exhausted budgets remain blockers regardless of visual quality.
 
@@ -34,5 +34,5 @@ Use `iterate-art-to-sanity` for image defects within the already authorized allo
 - Never invent missing reproducibility, rights, consent, or review evidence.
 - Do not silently repair or replace rejected artifacts.
 - Do not accept a visually or aurally plausible file when coverage, geometry, budget, or provenance fails.
-- Do not promote staged outputs without an explicit human review status.
+- Do not promote staged outputs without an independent model review status.
 - Keep historical CLOUD/LOCAL manifests and receipts unchanged. New runtime or policy verification does not relabel earlier outputs as newly executed or authorize another candidate, private voice disclosure or promotion.
