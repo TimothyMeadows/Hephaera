@@ -147,6 +147,13 @@ mixed_subject="$(bash commands/validate-media-generation-manifest.sh --review-su
 "$node_bin" - "$mixed" "$mixed_subject" <<'MIXED'
 const fs=require('node:fs'),{modelReceipt}=require('./tests/lib/model-review-fixture.cjs');
 const [file,subject]=process.argv.slice(2), manifest=JSON.parse(fs.readFileSync(file));
+manifest.review.status='rejected';
+manifest.review.modelReview=modelReceipt(subject,manifest.review.reviewer,false);
+fs.writeFileSync(file+'.revise',JSON.stringify(manifest));
+manifest.outputs[0].status='promoted';
+fs.writeFileSync(file+'.denied-promotion',JSON.stringify(manifest));
+manifest.outputs[0].status='accepted';
+manifest.review.status='accepted';
 manifest.review.modelReview=modelReceipt(subject,manifest.review.reviewer,true);
 fs.writeFileSync(file,JSON.stringify(manifest));
 manifest.outputs[0].status='promoted';
@@ -154,7 +161,24 @@ fs.writeFileSync(file+'.promoted',JSON.stringify(manifest));
 manifest.outputs[0].status='rejected'; manifest.outputs[0].rejectionReason='Different selection.';
 manifest.outputs[1].status='accepted'; delete manifest.outputs[1].rejectionReason;
 fs.writeFileSync(file+'.swapped',JSON.stringify(manifest));
+delete manifest.review.modelReview;
+manifest.review.status='pending';
+fs.writeFileSync(file+'.revised',JSON.stringify(manifest));
 MIXED
+bash commands/validate-media-generation-manifest.sh "$mixed.revise"
+expect_failure "$mixed.denied.log" bash commands/validate-media-generation-manifest.sh "$mixed.denied-promotion"
+grep -Fq 'promoted outputs require accepted review' "$mixed.denied.log" || fail 'A revise receipt cannot admit promotion.'
+revised_subject="$(bash commands/validate-media-generation-manifest.sh --review-subject "$mixed.revised")"
+[[ "$revised_subject" != "$mixed_subject" ]] || fail 'Changing the proposed selection must change its review subject.'
+"$node_bin" - "$mixed.revised" "$revised_subject" <<'REVIEWED'
+const fs=require('node:fs'),{modelReceipt}=require('./tests/lib/model-review-fixture.cjs');
+const [file,subject]=process.argv.slice(2), manifest=JSON.parse(fs.readFileSync(file));
+manifest.review.status='accepted';
+manifest.review.modelReview=modelReceipt(subject,manifest.review.reviewer,true);
+fs.writeFileSync(file,JSON.stringify(manifest));
+REVIEWED
+bash commands/validate-media-generation-manifest.sh "$mixed.revised"
+bash commands/validate-media-generation-manifest.sh "$mixed.revise"
 bash commands/validate-media-generation-manifest.sh "$mixed"
 bash commands/validate-media-generation-manifest.sh "$mixed.promoted"
 expect_failure "$mixed.swapped.log" bash commands/validate-media-generation-manifest.sh "$mixed.swapped"

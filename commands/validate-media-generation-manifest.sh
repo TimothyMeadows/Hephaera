@@ -9,7 +9,9 @@ Validates a version-1 generated-media manifest, staged hashes, rights/consent,
 runtime budgets, rejection metadata, and review state. --review-subject prints the
 exact candidate hash for an independent model receipt in review.modelReview.
 For a mixed batch, mark proposed selections accepted and provide reasons on rejected
-outputs before requesting its subject. Promotion preserves the accepted selection.
+outputs before requesting its subject. Retain these choices with a revise receipt.
+The run-level review decides whether the proposed selection passed. Promotion
+requires the passing receipt and preserves the accepted selection.
 --historical inspects legacy review records and grants no current acceptance.
 By default stagedPath is relative to the manifest directory. --project-root
 explicitly selects project-relative paths for native pipeline receipts and
@@ -176,8 +178,8 @@ const disposition = output => output.status === 'promoted' ? 'accepted' : output
 if (process.argv[6] !== '1' && process.argv[5] !== '1' && Array.isArray(d.outputs)) {
   const selected = d.outputs.some(output => disposition(output) === 'accepted');
   const rejected = d.outputs.some(output => output.status === 'rejected');
-  if (selected && d.review?.status !== 'accepted' || !selected && rejected && d.review?.status !== 'rejected')
-    errors.push('The run verdict must match the selected outputs.');
+  if (!selected && rejected && d.review?.status === 'accepted')
+    errors.push('Accepting this run requires at least one selected output.');
 }
 let subject;
 if (d.review?.modelReview !== undefined || process.argv[5] === '1') {
