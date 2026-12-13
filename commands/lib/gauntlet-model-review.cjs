@@ -1,6 +1,7 @@
 'use strict';
 
 const fs = require('node:fs');
+const path = require('node:path');
 const crypto = require('node:crypto');
 const {requirePass, validateReview} = require('./model-review.cjs');
 
@@ -19,6 +20,47 @@ function check(bytes, receipt, subject, builder, critic, roundVerdict) {
   }
 }
 
+function retained(bytes) {
+  const start = bytes.indexOf(header);
+  const end = bytes.indexOf(separator, start + header.length);
+  if (start === -1 || end === -1) throw new Error('Missing retained model review receipt or critic report.');
+  return {receipt: JSON.parse(bytes.subarray(start + header.length, end).toString('utf8')),
+    report: bytes.subarray(end + separator.length)};
+}
+
+function verifyRoles(directory, staged) {
+  const builders = new Set();
+  const critics = new Set();
+  const key = id => id.normalize('NFKC').toLowerCase();
+  function readRound(file) {
+    const bytes = fs.readFileSync(file);
+    const metadata = bytes.toString('utf8').split(/^## Round Metadata\r?$/m)[1]?.split(/^## /m)[0] || '';
+    const field = name => {
+      const match = metadata.match(new RegExp('^- ' + name + ': ([^\\r\\n]+)\\r?$', 'm'));
+      if (!match) throw new Error('Missing round metadata field ' + name);
+      return match[1];
+    };
+    builders.add(key(field('Builder ID')));
+    critics.add(key(field('Critic ID')));
+    if (field('Verdict') !== 'blocked') {
+      for (const worker of retained(bytes).receipt.workers) builders.add(key(worker.id));
+    }
+  }
+  if (fs.existsSync(directory)) {
+    for (const unit of fs.readdirSync(directory, {withFileTypes: true})) {
+      if (!unit.isDirectory()) continue;
+      const unitPath = path.join(directory, unit.name);
+      for (const entry of fs.readdirSync(unitPath, {withFileTypes: true})) {
+        if (entry.isFile() && /^round-\d+\.md$/.test(entry.name)) readRound(path.join(unitPath, entry.name));
+      }
+    }
+  }
+  if (staged) readRound(staged);
+  for (const critic of critics) {
+    if (builders.has(critic)) throw new Error('A Gauntlet worker cannot also serve as a critic: ' + critic);
+  }
+}
+
 try {
   const [operation, ...args] = process.argv.slice(2);
   const [round, subject, builder, critic, roundVerdict, source, expectedHash, receiptFile] = args;
@@ -31,12 +73,10 @@ try {
     }
     fs.appendFileSync(round, Buffer.concat([header, Buffer.from(JSON.stringify(receipt)), separator, bytes]));
   } else if (operation === 'verify') {
-    const bytes = fs.readFileSync(round);
-    const start = bytes.indexOf(header);
-    const end = bytes.indexOf(separator, start + header.length);
-    if (start === -1 || end === -1) throw new Error('Missing retained model review receipt or critic report.');
-    const receipt = JSON.parse(bytes.subarray(start + header.length, end).toString('utf8'));
-    check(bytes.subarray(end + separator.length), receipt, subject, builder, critic, roundVerdict);
+    const {receipt, report} = retained(fs.readFileSync(round));
+    check(report, receipt, subject, builder, critic, roundVerdict);
+  } else if (operation === 'verify-roles') {
+    verifyRoles(...args);
   } else if (operation === 'verify-plan') {
     const [file, subject, approver] = args;
     requirePass(JSON.parse(fs.readFileSync(file, 'utf8')), subject, undefined, approver);

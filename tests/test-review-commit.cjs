@@ -142,7 +142,7 @@ test('reviews committed bytes despite dirty worktree and records an immutable pa
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(f.root, f.options.receipt))), {
     ...pass.decision, schemaVersion: 'hephaera-model-review/v1', workers: [{id: 'fixture-builder', model: 'model', effort: 'medium'}],
     reviewer: {id: thread, effort: 'high', model: 'model', mode: 'higher-effort'},
-    criteriaSha256: crypto.createHash('sha256').update('The count must be two.').digest('hex')
+    criteriaPath: 'criteria.txt', criteriaSha256: crypto.createHash('sha256').update('The count must be two.').digest('hex')
   });
   assert.throws(f.review, /already exists/);
   f.options.receipt = '.hephaera/.cache/tasks/example/reviews/round2.json';

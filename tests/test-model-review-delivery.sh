@@ -15,54 +15,115 @@ git -C "$project" commit --allow-empty -qm Dependency
 stacked="$(git -C "$project" rev-parse HEAD)"
 git -C "$project" switch -qc worker
 git -C "$project" remote add origin "$project"
-git -C "$project" -c user.name=Fixture -c user.email=fixture@example.invalid commit --allow-empty -qm 'Fixture candidate'
+printf 'Reviewed artifact.\n' >"$project/artifact.txt"
+git -C "$project" add artifact.txt
+git -C "$project" commit -qm 'Fixture candidate'
 head="$(git -C "$project" rev-parse HEAD)"
 export HEPHAERA_PROJECT_ROOT="$project"
 receipt="$project/receipt.json"
+criteria="$project/criteria.txt"
+printf 'Review the fixture.' >"$criteria"
+criteria_hash="$(sha256sum "$criteria" | cut -d ' ' -f1)"
 readiness="$repo/commands/pr-readiness-check.sh"
 round_review="$repo/commands/lib/gauntlet-model-review.cjs"
 fail() { echo "$*" >&2; exit 1; }
 reject() { if "$@" >/dev/null 2>&1; then fail "Unexpected pass: $*"; fi; }
 receipt_for() {
   cat >"$receipt" <<EOF
-{"schemaVersion":"hephaera-model-review/v1","subject":"$1","base":"${3:-$base}","workers":[{"id":"worker","model":"fixture","effort":"medium"}],"reviewer":{"id":"critic","model":"fixture","effort":"${2:-high}","mode":"higher-effort"},"verdict":"pass","findings":[],"summary":"Verified the fixture candidate."}
+{"schemaVersion":"hephaera-model-review/v1","subject":"$1","criteriaPath":"criteria.txt","criteriaSha256":"$criteria_hash","base":"${3:-$base}","workers":[{"id":"worker","model":"fixture","effort":"medium"}],"reviewer":{"id":"critic","model":"fixture","effort":"${2:-high}","mode":"higher-effort"},"verdict":"pass","findings":[],"summary":"Verified the fixture candidate."}
 EOF
 }
 
 reject bash "$readiness" task
 receipt_for "$head" medium
-reject bash "$readiness" task --target main --review-receipt "$receipt"
+reject bash "$readiness" task --target main --review-receipt "$receipt" --criteria "$criteria"
 receipt_for "$head"
 for mode in task goal; do
   flags=(--target main)
   if [[ "$mode" == goal ]]; then flags+=(--goal); fi
-  result="$(bash "$readiness" "${flags[@]}" --review-receipt "$receipt" task)"
+  result="$(bash "$readiness" "${flags[@]}" --review-receipt "$receipt" --criteria "$criteria" task)"
   grep -Fxq "REVIEWED_BASE_SHA=$base" <<<"$result"
   grep -Fxq "REVIEWED_SHA=$head" <<<"$result"
   grep -Fxq 'USER_CONFIRMATION_REQUIRED=NO' <<<"$result"
 done
-reject bash "$readiness" task --review-receipt "$receipt"
-reject bash "$readiness" task --target stacked --review-receipt "$receipt"
+printf 'Expand the fixture acceptance scope.' >"$criteria"
+reject bash "$readiness" task --target main --review-receipt "$receipt" --criteria "$criteria"
+printf 'Review the fixture.' >"$criteria"
+cp "$criteria" "$project/old-criteria.txt"
+reject bash "$readiness" task --target main --review-receipt "$receipt" --criteria "$project/old-criteria.txt"
+reject bash "$readiness" task --review-receipt "$receipt" --criteria "$criteria"
+reject bash "$readiness" task --target stacked --review-receipt "$receipt" --criteria "$criteria"
 receipt_for "$head" high "$stacked"
-reject bash "$readiness" task --target main --review-receipt "$receipt"
-bash "$readiness" task --target stacked --review-receipt "$receipt" >/dev/null
+reject bash "$readiness" task --target main --review-receipt "$receipt" --criteria "$criteria"
+bash "$readiness" task --target stacked --review-receipt "$receipt" --criteria "$criteria" >/dev/null
 git -C "$project" -c user.name=Fixture -c user.email=fixture@example.invalid commit --allow-empty -qm 'Revised candidate'
-reject bash "$readiness" task --target main --review-receipt "$receipt"
+reject bash "$readiness" task --target stacked --review-receipt "$receipt" --criteria "$criteria"
 
 cd "$repo"
 source "$repo/commands/lib/gauntlet-common.sh"
 report="$project/critic.md"
 round="$project/round.md"
-printf 'Verified the fixture candidate.\r\n' >"$report"
-report_hash="$(gauntlet_hash_file "$report")"
 subject="$(gauntlet_round_review_subject example unit "$head" bar manifest contract)"
-receipt_for "$subject"
-node "$round_review" append "$round" "$subject" worker critic pass "$report" "$report_hash" "$receipt"
-node "$round_review" verify "$round" "$subject" worker critic pass
-reject node "$round_review" verify "$round" "other-unit" worker critic pass
-reject node "$round_review" verify "$round" "$subject" other-worker critic pass
-printf 'altered report' >>"$round"
-reject node "$round_review" verify "$round" "$subject" worker critic pass
+for verdict in pass fail; do
+  cat >"$report" <<EOF
+## Artifact Inspected
+- Artifact: artifact.txt
+- Head SHA: $head
+
+## Bar Comparison
+The fixture preserves all required fields.
+
+## Guardrail Results
+The reviewer verified project confinement.
+
+## Verdict
+- Verdict: $verdict
+
+## Largest Remaining Gap
+The escaped-path regression requires coverage.
+
+## Next Strategy
+Add and execute the escaped-path regression.
+EOF
+  report_hash="$(gauntlet_hash_file "$report")"
+  receipt_for "$subject"
+  node -e '
+    const fs = require("node:fs");
+    const [file, report, verdict] = process.argv.slice(1);
+    const receipt = JSON.parse(fs.readFileSync(file));
+    receipt.summary = fs.readFileSync(report, "utf8").trim();
+    if (verdict === "fail") {
+      receipt.verdict = "revise";
+      receipt.findings = ["Exercise the escaped-path case."];
+    }
+    fs.writeFileSync(file, JSON.stringify(receipt));
+  ' "$receipt" "$report" "$verdict"
+  : >"$round"
+  node "$round_review" append "$round" "$subject" worker critic "$verdict" "$report" "$report_hash" "$receipt"
+  gauntlet_validate_critic_report "$round" "$verdict" "$head"
+  node "$round_review" verify "$round" "$subject" worker critic "$verdict"
+  reject node "$round_review" verify "$round" other-unit worker critic "$verdict"
+  reject node "$round_review" verify "$round" "$subject" other-worker critic "$verdict"
+  if [[ "$verdict" == fail ]]; then
+    grep -Fq 'Exercise the escaped-path case.' "$round"
+    reject node "$round_review" verify "$round" "$subject" worker critic pass
+  fi
+  printf 'altered report' >>"$round"
+  reject node "$round_review" verify "$round" "$subject" worker critic "$verdict"
+done
+
+# The first worker listed in metadata is only one contributor to the round.
+history="$project/history"
+mkdir -p "$history/unit"
+printf '## Round Metadata\n- Builder ID: worker\n- Critic ID: critic\n- Verdict: fail\n' >"$history/unit/round-001.md"
+node -e 'const fs=require("fs");const p=process.argv[1];const r=JSON.parse(fs.readFileSync(p));r.workers.push({...r.workers[0], id:"co-worker"});fs.writeFileSync(p,JSON.stringify(r))' "$receipt"
+node "$round_review" append "$history/unit/round-001.md" "$subject" worker critic fail "$report" "$report_hash" "$receipt"
+printf '## Round Metadata\n- Builder ID: second-worker\n- Critic ID: CO-WORKER\n- Verdict: blocked\n' >"$project/staged-round.md"
+reject node "$round_review" verify-roles "$history" "$project/staged-round.md"
+cp "$project/staged-round.md" "$history/unit/round-002.md"
+reject node "$round_review" verify-roles "$history"
+sed -i 's/CO-WORKER/fresh-critic/' "$history/unit/round-002.md"
+node "$round_review" verify-roles "$history"
 
 gauntlet_file="$project/Gauntlet.md"
 printf '## Delivery\n- Promotion PR readiness confirmation: independent model review\n' >"$gauntlet_file"

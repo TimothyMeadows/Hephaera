@@ -7,7 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const {parseArgs, TextDecoder} = require('node:util');
 const {projectPath, json, within} = require('./lib/bubo-runtime.cjs');
-const {selectReviewer, validateReview} = require('./lib/model-review.cjs');
+const {readReviewCriteria, selectReviewer, validateReview} = require('./lib/model-review.cjs');
 
 const usage = 'node commands/review-commit.cjs --root PROJECT --base TARGET_TIP_SHA --head HEAD_SHA --workers WORKERS_JSON --criteria TEXT_FILE --model MODEL --effort EFFORT --receipt NEW_TASK_JSON [--provider CONFIGURED_PROVIDER_ID]';
 const schema = {
@@ -168,11 +168,9 @@ function reviewCommit(options, makeHost = codexHost) {
   const profile = {model: options.model, effort: options.effort, mode: 'higher-effort'};
   selectReviewer(workers, [profile]);
   const criteriaFile = projectPath(root, options.criteria);
-  const criteriaStat = fs.statSync(criteriaFile);
-  if (!criteriaStat.isFile() || criteriaStat.size > 65536) fail('Review criteria must be a regular UTF-8 file of at most 64 KiB.');
+  const {text: criteria, sha256: criteriaSha256} = readReviewCriteria(criteriaFile);
+  const criteriaPath = path.relative(root, criteriaFile).split(path.sep).join('/');
   const decoder = new TextDecoder('utf-8', {fatal: true});
-  const criteria = decoder.decode(fs.readFileSync(criteriaFile)).trim();
-  if (!criteria || criteria.includes('\0')) fail('Review requires explicit text acceptance criteria.');
   const patch = decoder.decode(git(root, 'diff', '--no-ext-diff', '--no-textconv', '--no-color', '--no-renames',
     '--ignore-submodules=none', '--submodule=short', '--unified=16', patchBase, head, '--'));
   if (!patch.trim()) fail('There is no change to review between these commits.');
@@ -193,7 +191,7 @@ function reviewCommit(options, makeHost = codexHost) {
     const {id, decision} = host.review(profile, prompt);
     if (!decision || decision.base !== base || decision.patchBase !== patchBase || decision.subject !== head) fail('Reviewer returned a different commit range.');
     const receipt = {schemaVersion: 'hephaera-model-review/v1', subject: head, base, patchBase,
-      criteriaSha256: crypto.createHash('sha256').update(criteria).digest('hex'), workers, reviewer: {...profile, id},
+      criteriaPath, criteriaSha256, workers, reviewer: {...profile, id},
       verdict: decision.verdict, summary: decision.summary, findings: decision.findings};
     validateReview(receipt, head);
     requireCurrent();

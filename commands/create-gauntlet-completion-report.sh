@@ -309,7 +309,7 @@ This Gauntlet passed every active unit, each unit's latest QA-passed merged
 progress PR, and the latest independent integration review. It is eligible for
 the promotion readiness check. Run:
 
-\`bash ./commands/pr-readiness-check.sh --gauntlet "$gauntlet_name" --review-receipt FILE\`
+\`bash ./commands/pr-readiness-check.sh --gauntlet "$gauntlet_name" --review-receipt FILE --criteria CRITERIA_FILE\`
 
 $next_action
 EOF

@@ -3,9 +3,9 @@ set -euo pipefail
 
 usage() {
   cat <<'EOF'
-Usage: ./commands/pr-readiness-check.sh --target BRANCH --review-receipt FILE [task_or_issue_ref] [validation_summary_file]
-       ./commands/pr-readiness-check.sh --goal --target BRANCH --review-receipt FILE [task_or_issue_ref] [validation_summary_file]
-       ./commands/pr-readiness-check.sh --gauntlet <gauntlet_name_or_path> --review-receipt FILE [validation_summary_file]
+Usage: ./commands/pr-readiness-check.sh --target BRANCH --review-receipt FILE --criteria FILE [task_or_issue_ref] [validation_summary_file]
+       ./commands/pr-readiness-check.sh --goal --target BRANCH --review-receipt FILE --criteria FILE [task_or_issue_ref] [validation_summary_file]
+       ./commands/pr-readiness-check.sh --gauntlet <gauntlet_name_or_path> --review-receipt FILE --criteria FILE [validation_summary_file]
        ./commands/pr-readiness-check.sh --gauntlet-progress <gauntlet_name_or_path> <item-id> [validation_summary_file]
 
 Task, Goal and final Gauntlet readiness verify an independent model review
@@ -30,11 +30,16 @@ gauntlet_progress_flow=0
 invocation_dir="$(pwd)"
 
 review_receipt=''
+criteria_file=''
 publication_target=''
 confirmation_required=NO
 args=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --criteria)
+      [[ $# -ge 2 && -z "$criteria_file" && -n "$2" && "$2" != --* ]] || { usage >&2; exit 1; }
+      criteria_file="$2"
+      shift 2 ;;
     --target)
       [[ $# -ge 2 && -z "$publication_target" && -n "$2" && "$2" != --* ]] || { usage >&2; exit 1; }
       publication_target="$2"
@@ -82,6 +87,14 @@ fi
 if [[ $gauntlet_progress_flow -eq 1 && -n "$review_receipt" ]]; then
   echo 'Record the progress review against the opened PR head using record-gauntlet-round.sh.' >&2
   exit 1
+fi
+if [[ $gauntlet_progress_flow -eq 0 && -z "$criteria_file" ]]; then
+  echo 'Pass the current acceptance criteria with --criteria FILE.' >&2; exit 1
+elif [[ $gauntlet_progress_flow -eq 1 && -n "$criteria_file" ]]; then
+  echo 'Record the work-unit review against its frozen Gauntlet criteria.' >&2; exit 1
+fi
+if [[ -n "$criteria_file" && "$criteria_file" != /* ]]; then
+  criteria_file="$invocation_dir/${criteria_file#./}"
 fi
 if [[ -n "$review_receipt" && "$review_receipt" != /* ]]; then
   review_receipt="$invocation_dir/${review_receipt#./}"
@@ -367,10 +380,13 @@ if [[ $gauntlet_progress_flow -eq 0 ]]; then
     gauntlet_assert_commit_ancestor "$gauntlet_base_commit_sha" "$target_sha" 'Current promotion target'
   fi
   hephaera_assert_project_path "$review_receipt" file
+  hephaera_assert_project_path "$criteria_file" file
   review_hash="$(gauntlet_hash_file "$review_receipt")"
-  node "$script_dir/lib/model-review.cjs" verify-range "$review_receipt" "$target_sha" "$reviewed_sha" >&2
+  criteria_hash="$(gauntlet_hash_file "$criteria_file")"
+  node "$script_dir/lib/model-review.cjs" verify-range "$review_receipt" "$target_sha" "$reviewed_sha" "$host_root" "$criteria_file" >&2
   [[ "$review_hash" == "$(gauntlet_hash_file "$review_receipt")" ]] || { echo 'Review receipt changed during verification.' >&2; exit 1; }
   review_evidence="- Target: \`$publication_target\` at \`$target_sha\`
+- Acceptance criteria: \`${criteria_file#"$host_root"/}\` (SHA-256 \`$criteria_hash\`)
 - Reviewed head: \`$reviewed_sha\`
 - Review receipt: \`${review_receipt#"$host_root"/}\` (SHA-256 \`$review_hash\`)"
 fi
@@ -496,6 +512,7 @@ if [[ $gauntlet_flow -eq 0 && $gauntlet_progress_flow -eq 0 && "$(git rev-parse 
 fi
 if [[ -n "$reviewed_sha" ]]; then
   gauntlet_observe_remote_branch "$publication_target" 'PR target branch'
+  [[ "$criteria_hash" == "$(gauntlet_hash_file "$criteria_file")" ]] || { echo 'Acceptance criteria changed during readiness. Review the new criteria.' >&2; exit 1; }
   [[ "$GAUNTLET_REMOTE_BRANCH_SHA" == "$target_sha" ]] || { echo 'The PR target moved during readiness. Review the new range.' >&2; exit 1; }
 fi
 set -o noclobber

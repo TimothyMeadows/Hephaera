@@ -1,11 +1,21 @@
 'use strict';
 
 const fs = require('node:fs');
+const crypto = require('node:crypto');
+const path = require('node:path');
 
 const schemaVersion = 'hephaera-model-review/v1';
 const efforts = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
 const validText = value => typeof value === 'string' && value.trim() === value && value.length > 0;
 const key = value => value.normalize('NFKC').toLowerCase();
+
+function readReviewCriteria(file) {
+  const stat = fs.statSync(file);
+  if (!stat.isFile() || stat.size > 65536) throw new Error('Review criteria must be a regular UTF-8 file of at most 64 KiB.');
+  const text = new TextDecoder('utf-8', {fatal: true}).decode(fs.readFileSync(file)).trim();
+  if (!text || text.includes('\0')) throw new Error('Review requires explicit text acceptance criteria.');
+  return {text, sha256: crypto.createHash('sha256').update(text).digest('hex')};
+}
 
 function checkProfile(profile, needsIdentity) {
   if (!profile || !validText(profile.model) || (needsIdentity && !validText(profile.id)) ||
@@ -98,24 +108,28 @@ async function runReviewLoop(host, initial) {
   }
 }
 
-module.exports = {selectReviewer, validateReview, requirePass, runReviewLoop};
+module.exports = {readReviewCriteria, selectReviewer, validateReview, requirePass, runReviewLoop};
 
 if (require.main === module) {
   try {
     const [command, file, ...args] = process.argv.slice(2);
     const review = () => JSON.parse(fs.readFileSync(file, 'utf8'));
-    if (command === 'verify-range' && args.length === 2) {
-      const [base, head] = args;
+    if (command === 'verify-range' && args.length === 4) {
+      const [base, head, root, criteriaFile] = args;
       const receipt = requirePass(review(), head);
       if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(base) || base !== receipt.base || base === head) {
         throw new Error('Review does not match the intended target base and candidate head.');
+      }
+      const criteriaPath = path.relative(root, criteriaFile).split(path.sep).join('/');
+      if (criteriaPath !== receipt.criteriaPath || readReviewCriteria(criteriaFile).sha256 !== receipt.criteriaSha256) {
+        throw new Error('The review does not match the current criteria file and contents.');
       }
       console.log('Model review passed for ' + base + '..' + head);
     } else if (command === 'verify' && [1, 3].includes(args.length)) {
       requirePass(review(), ...args);
       console.log('Model review passed for ' + args[0]);
     } else {
-      throw new Error('Usage: node model-review.cjs verify RECEIPT SUBJECT [WORKER_ID REVIEWER_ID] | verify-range RECEIPT BASE HEAD');
+      throw new Error('Usage: node model-review.cjs verify RECEIPT SUBJECT [WORKER_ID REVIEWER_ID] | verify-range RECEIPT BASE HEAD ROOT CRITERIA_FILE');
     }
   } catch (error) {
     console.error(error.message);

@@ -363,6 +363,9 @@ else
   sed 's/\r$//' "$critic_report" >> "$round_stage"
   printf '\n' >> "$round_stage"
 fi
+if gauntlet_model_review_contract "$gauntlet_file"; then
+  node "$script_dir/lib/gauntlet-model-review.cjs" verify-roles "$gauntlet_dir/rounds" "$round_stage"
+fi
 round_hash="$(gauntlet_hash_file "$round_stage")"
 
 cp "$gauntlet_file" "$main_stage"
