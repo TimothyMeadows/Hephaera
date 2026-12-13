@@ -174,7 +174,7 @@ function reviewCommit(options, makeHost = codexHost) {
   const criteria = decoder.decode(fs.readFileSync(criteriaFile)).trim();
   if (!criteria || criteria.includes('\0')) fail('Review requires explicit text acceptance criteria.');
   const patch = decoder.decode(git(root, 'diff', '--no-ext-diff', '--no-textconv', '--no-color', '--no-renames',
-    '--submodule=short', '--unified=16', patchBase, head, '--'));
+    '--ignore-submodules=none', '--submodule=short', '--unified=16', patchBase, head, '--'));
   if (!patch.trim()) fail('There is no change to review between these commits.');
   const prompt = [
     'You are the independent reviewer for this committed change. Assess correctness and regressions against the criteria.',

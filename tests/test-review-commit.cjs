@@ -97,6 +97,19 @@ test('a diverged destination binds its exact tip and the source-side changes sin
   assert.equal(receipt.patchBase, common);
 });
 
+test('includes committed gitlinks even if local Git preferences ignore submodules', t => {
+  const f = fixture(t);
+  f.git('config', 'diff.ignoreSubmodules', 'all');
+  f.git('update-index', '--add', '--cacheinfo', '160000,' + f.options.head + ',dependency');
+  f.options.head = f.commit('export const count = 3;\n');
+  f.host.review = (profile, prompt) => {
+    const packet = JSON.parse(prompt.split('\n').at(-1));
+    assert.match(packet.patch, /Subproject commit [a-f0-9]+/);
+    return {id: thread, decision: {...decision, base: packet.base, patchBase: packet.patchBase, subject: packet.subject}};
+  };
+  assert.equal(f.review().subject, f.options.head);
+});
+
 test('requires the project root even when Git discovers a repository from a nested directory', t => {
   const f = fixture(t);
   f.options.root = path.join(f.root, 'nested');
