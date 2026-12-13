@@ -193,6 +193,8 @@ for last in bar manifest; do
     { print }
   ' "$project/approved.md" >"$gauntlet_file"
   issued="$(bash "$repo/commands/validate-gauntlet.sh" example --review-subject | sed -n '1p')"
+  [[ "$(gauntlet_latest_quality_revision_id "$gauntlet_file")" == quality-v2 ]]
+  [[ "$(gauntlet_quality_revision_trigger_line "$gauntlet_file" quality-revision:quality-v2)" == "$bar_marker" ]]
   if [[ "$last" == bar ]]; then
     [[ "$issued" == */revision/bar/quality-v2 ]] || fail 'Bar revision identity was lost'
   else

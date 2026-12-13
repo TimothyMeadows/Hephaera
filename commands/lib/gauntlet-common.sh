@@ -2032,7 +2032,7 @@ gauntlet_comma_list_contains() {
 gauntlet_latest_quality_revision_id() {
   local gauntlet_file="$1"
   gauntlet_extract_subsection "$gauntlet_file" 'Work Units' 'Unit History' \
-    | sed -nE 's/^- Quality bar revision: ([a-z0-9]+(-[a-z0-9]+)*) \|.*$/\1/p' \
+    | sed -nE 's/^- Quality bar revision:[[:space:]]([a-z0-9]+(-[a-z0-9]+)*)[[:space:]]\|.*$/\1/p' \
     | tail -n 1
 }
 
@@ -2266,8 +2266,7 @@ gauntlet_quality_revision_trigger_line() {
   }
   revision_id="${BASH_REMATCH[1]}"
   revision_line="$(gauntlet_extract_subsection "$gauntlet_file" 'Work Units' 'Unit History' \
-    | awk -v prefix="- Quality bar revision: $revision_id |" \
-      'index($0, prefix) == 1 { print }')"
+    | awk -v id="$revision_id" '/^- Quality bar revision:[[:space:]]/ && $5 == id && $6 == "|" { print }')"
   count="$(printf '%s\n' "$revision_line" | sed '/^$/d' | wc -l | tr -d '[:space:]')"
   [[ "$count" -eq 1 ]] || {
     gauntlet_fail "Quality revision trigger does not resolve exactly once: $trigger"
