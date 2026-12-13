@@ -28,6 +28,10 @@ function retained(bytes) {
     report: bytes.subarray(end + separator.length)};
 }
 
+function planReceiptName(subject) {
+  return crypto.createHash('sha256').update(subject + '\n').digest('hex') + '.json';
+}
+
 function verifyRoles(gauntlet, staged) {
   const builders = new Set();
   const critics = new Set();
@@ -40,11 +44,11 @@ function verifyRoles(gauntlet, staged) {
   const plans = path.join(gauntlet, 'plan-reviews');
   if (fs.existsSync(plans)) {
     for (const entry of fs.readdirSync(plans, {withFileTypes: true})) {
-      if (!/^[0-9a-f]{64}\.json$/.test(entry.name)) continue;
+      if (!/^[0-9a-f]{64}\.json$/i.test(entry.name)) continue;
       if (!entry.isFile()) throw new Error('Expected a regular plan receipt: ' + entry.name);
       const plan = JSON.parse(fs.readFileSync(path.join(plans, entry.name), 'utf8'));
       validateReview(plan, plan.subject);
-      const name = crypto.createHash('sha256').update(plan.subject + '\n').digest('hex') + '.json';
+      const name = planReceiptName(plan.subject);
       if (!plan.subject.startsWith('gauntlet/' + path.basename(gauntlet) + '/plan/') || name !== entry.name) {
         throw new Error('Plan receipt does not match its Gauntlet or retained subject.');
       }
@@ -100,6 +104,10 @@ try {
     verifyRoles(...args);
   } else if (operation === 'verify-plan') {
     const [file, subject, approver] = args;
+    const name = planReceiptName(subject);
+    if (path.basename(file) !== name || !fs.readdirSync(path.dirname(file)).includes(name)) {
+      throw new Error('Expected the canonical plan receipt filename: ' + name);
+    }
     requirePass(JSON.parse(fs.readFileSync(file, 'utf8')), subject, undefined, approver);
   } else {
     throw new Error('Expected append, verify or verify-plan.');

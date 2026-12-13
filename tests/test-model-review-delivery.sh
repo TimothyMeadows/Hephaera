@@ -131,6 +131,15 @@ plan_receipt="$history/plan-reviews/$(gauntlet_hash_text "$plan_subject").json"
 receipt_for "$plan_subject"
 sed -e 's/"id":"worker"/"id":"second-worker"/' -e 's/"id":"critic"/"id":"plan-critic"/' "$receipt" >"$plan_receipt"
 node "$round_review" verify-roles "$history"
+node "$round_review" verify-plan "$plan_receipt" "$plan_subject" plan-critic
+# Use an intermediate name so the spelling changes on case-insensitive filesystems.
+mv "$plan_receipt" "$plan_receipt.tmp"
+mv "$plan_receipt.tmp" "${plan_receipt%.json}.JSON"
+reject node "$round_review" verify-plan "$plan_receipt" "$plan_subject" plan-critic
+reject node "$round_review" verify-plan "${plan_receipt%.json}.JSON" "$plan_subject" plan-critic
+reject node "$round_review" verify-roles "$history"
+mv "${plan_receipt%.json}.JSON" "$plan_receipt.tmp"
+mv "$plan_receipt.tmp" "$plan_receipt"
 sed -i 's/"id":"second-worker"/"id":"fresh-critic"/' "$plan_receipt"
 reject node "$round_review" verify-roles "$history"
 
@@ -173,8 +182,8 @@ round_subject="$(bash "$repo/commands/validate-gauntlet.sh" example --round-subj
 [[ "$round_subject" == REVIEW_SUBJECT=gauntlet/example/round/unit/"$head"/* ]] || fail 'Missing dispatchable round subject.'
 sed 's/Review the candidate commit/Review additional evidence/' "$project/approved.md" >"$gauntlet_file"
 [[ "$plan_before" != "$(bash "$repo/commands/validate-gauntlet.sh" example --review-subject)" ]] || fail 'Criteria revision reused the plan.'
-bar_marker='- Quality bar revision: quality-v2 | approved by: quality-critic | approved at: 2026-01-02T00:00:00Z'
-manifest_marker='- Unit manifest revision: units-v2 | approved by: manifest-critic | approved at: 2026-01-02T00:00:00Z'
+bar_marker=$'- Quality bar revision:\tquality-v2 | approved by: quality-critic | approved at: 2026-01-02T00:00:00Z'
+manifest_marker=$'- Unit manifest revision:\tunits-v2 | approved by: manifest-critic | approved at: 2026-01-02T00:00:00Z'
 for last in bar manifest; do
   awk -v bar="$bar_marker" -v manifest="$manifest_marker" -v last="$last" '
     /- No unit changes recorded/ {

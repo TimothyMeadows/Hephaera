@@ -8,8 +8,8 @@ Usage: ./commands/validate-media-generation-manifest.sh [--project-root ROOT] [-
 Validates a version-1 generated-media manifest, staged hashes, rights/consent,
 runtime budgets, rejection metadata, and review state. --review-subject prints the
 exact candidate hash for an independent model receipt in review.modelReview.
-For a mixed batch, mark proposed selections accepted and provide reasons on rejected
-outputs before requesting its subject. Retain these choices with a revise receipt.
+Mark proposed selections accepted and provide reasons on rejected outputs before
+requesting the subject, including for a single candidate or a uniform batch. Retain these choices with a revise receipt.
 The run-level review decides whether the proposed selection passed. Promotion
 requires the passing receipt and preserves the accepted selection.
 --historical inspects legacy review records and grants no current acceptance.
@@ -174,9 +174,9 @@ if(Array.isArray(d.outputs)&&d.outputs.some(x=>x.status==='promoted') && (!d.rev
 if (process.argv[6] !== '1' && process.argv[5] !== '1' && !d.review?.modelReview &&
     (d.review?.status !== 'pending' || Array.isArray(d.outputs) && d.outputs.some(output => output.status !== 'staged')))
   errors.push('Current media review decisions require review.modelReview.');
-const disposition = output => output.status === 'promoted' ? 'accepted' : output.status;
+const disposition = status => status === 'promoted' ? 'accepted' : status;
 if (process.argv[6] !== '1' && process.argv[5] !== '1' && Array.isArray(d.outputs)) {
-  const selected = d.outputs.some(output => disposition(output) === 'accepted');
+  const selected = d.outputs.some(output => disposition(output.status) === 'accepted');
   const rejected = d.outputs.some(output => output.status === 'rejected');
   if (!selected && rejected && d.review?.status === 'accepted')
     errors.push('Accepting this run requires at least one selected output.');
@@ -189,13 +189,19 @@ if (d.review?.modelReview !== undefined || process.argv[5] === '1') {
   if (Array.isArray(outputs)) {
     const packet = {...generation, outputs: outputs.map(({status, rejectionReason, ...file}) => file)};
     const digest = value => crypto.createHash('sha256').update(JSON.stringify(canonical(value))).digest('hex');
-    subject = digest(packet);
-    if (new Set(outputs.map(disposition)).size > 1) {
-      const selection = outputs.map(output => ({stagedPath:output.stagedPath, sha256:output.sha256,
-        status:disposition(output), ...(output.status === 'rejected' ? {rejectionReason:output.rejectionReason} : {})}));
-      const selectedSubject = digest({...packet, selection});
-      if (process.argv[6] !== '1' || !review?.modelReview || review.modelReview.subject !== subject)
-        subject = selectedSubject;
+    const selection = outputs.map(({stagedPath, sha256, rejectionReason, status}) => ({
+      stagedPath, sha256, status:disposition(status), ...(rejectionReason === undefined ? {} : {rejectionReason})
+    }));
+    subject = digest({...packet, selection});
+    if (process.argv[6] === '1' && review?.modelReview && review.modelReview.subject !== subject) {
+      // Historical receipts initially bound the files alone. The next format
+      // also bound mixed selections and the reasons on their rejected outputs.
+      const historicalSubjects = [digest(packet)];
+      if (new Set(selection.map(item => item.status)).size > 1) {
+        historicalSubjects.push(digest({...packet, selection:selection.map(({rejectionReason, ...item}) =>
+          item.status === 'rejected' ? {...item, rejectionReason} : item)}));
+      }
+      if (historicalSubjects.includes(review.modelReview.subject)) subject = review.modelReview.subject;
     }
   }
   if (review?.modelReview !== undefined) {

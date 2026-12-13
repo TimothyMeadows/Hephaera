@@ -374,8 +374,8 @@ gauntlet_plan_review_subject() {
   # An invocation ID and its approval time are recorded after dispatch.
   local revision
   revision="$(gauntlet_extract_subsection "$file" 'Work Units' 'Unit History' | awk '
-    /^- Unit manifest revision: / { revision="/revision/manifest/" $5 }
-    /^- Quality bar revision: / { revision="/revision/bar/" $5 }
+    /^- Unit manifest revision:[[:space:]]/ { revision="/revision/manifest/" $5 }
+    /^- Quality bar revision:[[:space:]]/ { revision="/revision/bar/" $5 }
     END { print revision }')"
   printf 'gauntlet/%s/plan/%s/%s/%s%s\n' "$name" "$execution" "$terms_hash" "$manifest" "$revision"
 }

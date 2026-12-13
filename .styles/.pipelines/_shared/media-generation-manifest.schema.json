@@ -78,7 +78,7 @@
         "properties": {
           "stagedPath": { "type": "string", "minLength": 1 },
           "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
-          "status": { "enum": ["staged", "accepted", "rejected", "promoted"], "description": "For a mixed batch, accepted and rejected identify the proposed selection. review.status and its receipt determine whether that selection passed. Promotion requires a passing review." },
+          "status": { "enum": ["staged", "accepted", "rejected", "promoted"], "description": "Accepted and rejected identify the proposed selection for each output. review.status and its receipt determine whether that selection passed. Promotion requires a passing review." },
           "runtimeTarget": { "$ref": "#/$defs/valueOrUnavailable" },
           "rejectionReason": { "type": "string", "minLength": 1 }
         }

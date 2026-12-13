@@ -2337,7 +2337,7 @@ insert_after_matching_line "$model_gauntlet/GAUNTLET.md" '^- .*unit-1 .*status:'
   '- [ ] unit-2 | status: pending | title: Test a second artifact | scope: independent regression coverage'
 revised_manifest="$(unit_manifest_fingerprint "$project" "$model_gauntlet/GAUNTLET.md")"
 insert_after_matching_line "$model_gauntlet/GAUNTLET.md" '^- Unit manifest approval:' \
-  "- Unit manifest revision: add-unit | from: $initial_manifest | to: $revised_manifest | prior-units: unit-1 | current-units: unit-1,unit-2 | reason: Cover a second independently verifiable artifact. | approved by: manifest-critic | approved at: 2026-08-02T00:00:01Z"
+  "- Unit manifest revision:"$'\t'"add-unit | from: $initial_manifest | to: $revised_manifest | prior-units: unit-1 | current-units: unit-1,unit-2 | reason: Cover a second independently verifiable artifact. | approved by: manifest-critic | approved at: 2026-08-02T00:00:01Z"
 set_gauntlet_field "$project" "$model_gauntlet/GAUNTLET.md" 'Current State' 'Unit manifest fingerprint' pending
 latest_plan="$(run_for "$project" bash commands/validate-gauntlet.sh model-plan --review-subject)"
 revised_subject="$(sed -n 's/^REVIEW_SUBJECT=//p' <<<"$latest_plan")"
@@ -2354,8 +2354,8 @@ original_quality="$(gauntlet_helper_value "$project" gauntlet_quality_bar_finger
 replace_line "$model_gauntlet/GAUNTLET.md" '- Approved by: plan-critic' '- Approved by: bar-critic'
 replace_line "$model_gauntlet/GAUNTLET.md" '- Approved at: 2026-08-01T12:00:00Z' '- Approved at: 2026-08-02T00:00:01Z'
 replace_line "$model_gauntlet/GAUNTLET.md" '- Benchmark: Local artifact quality contract version 1.' '- Benchmark: Local artifact quality contract version 2.'
-insert_after_matching_line "$model_gauntlet/GAUNTLET.md" '^- Unit manifest revision: add-unit ' \
-  "- Quality bar revision: benchmark-v2 | approved by: bar-critic | approved at: 2026-08-02T00:00:01Z | supersedes: $original_quality | reason: Cover the revised benchmark in the same second as the manifest."
+insert_after_matching_line "$model_gauntlet/GAUNTLET.md" '^- Unit manifest revision:[[:space:]]add-unit ' \
+  "- Quality bar revision:"$'\t'"benchmark-v2 | approved by: bar-critic | approved at: 2026-08-02T00:00:01Z | supersedes: $original_quality | reason: Cover the revised benchmark in the same second as the manifest."
 set_gauntlet_field "$project" "$model_gauntlet/GAUNTLET.md" 'Current State' 'Quality bar fingerprint' pending
 latest_plan="$(run_for "$project" bash commands/validate-gauntlet.sh model-plan --review-subject)"
 bar_subject="$(sed -n 's/^REVIEW_SUBJECT=//p' <<<"$latest_plan")"
