@@ -110,9 +110,16 @@ function recordReceipt(root, file, receipt) {
 }
 
 function reviewCommit(options, makeHost = codexHost) {
-  const root = fs.realpathSync(options.root);
-  const repo = fs.realpathSync(git(root, 'rev-parse', '--show-toplevel').toString('utf8').trim());
-  if (path.relative(root, repo) !== '') fail('--root must identify the Git project root.');
+  const root = fs.realpathSync.native(options.root);
+  const repo = fs.realpathSync.native(git(root, 'rev-parse', '--show-toplevel').toString('utf8').replace(/\r?\n$/, ''));
+  if (root !== repo) {
+    // Windows and Git can name the same directory with different volume or 8.3 aliases.
+    const supplied = fs.statSync(root, {bigint: true});
+    const actual = fs.statSync(repo, {bigint: true});
+    if (!supplied.ino || supplied.ino !== actual.ino || supplied.dev !== actual.dev) {
+      fail('--root must identify the Git project root.');
+    }
+  }
   const {base, head} = options;
   for (const value of [base, head]) {
     if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(value) || git(root, 'cat-file', '-t', value).toString().trim() !== 'commit') {

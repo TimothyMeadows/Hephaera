@@ -56,6 +56,23 @@ function fixture(t) {
   return {root, options, host, commit, review: () => reviewCommit(options, () => host)};
 }
 
+test('requires the project root even when Git discovers a repository from a nested directory', t => {
+  const f = fixture(t);
+  f.options.root = path.join(f.root, 'nested');
+  fs.mkdirSync(f.options.root);
+  assert.throws(f.review, /must identify the Git project root/);
+});
+
+test('reviews a Windows project addressed by its short directory name', {skip: process.platform !== 'win32'}, t => {
+  const f = fixture(t);
+  const alias = execFileSync('cmd.exe', ['/d', '/c', 'for %I in (.) do @echo %~fsI'], {
+    cwd: f.root, encoding: 'utf8', windowsHide: true
+  }).trim();
+  if (path.relative(alias, f.root) === '') return t.skip('8.3 aliases are disabled on this fixture volume');
+  f.options.root = alias;
+  assert.equal(f.review().verdict, 'pass');
+});
+
 test('reviews committed bytes despite dirty worktree and records an immutable pass or revision decision', t => {
   const f = fixture(t);
   fs.writeFileSync(path.join(f.root, 'code.js'), 'SECRET UNCOMMITTED NOTE');
