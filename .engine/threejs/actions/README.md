@@ -6,7 +6,7 @@ The fixed bridge uses the actual host-locked Three r182, Quarks 0.17.1/core 0.17
 
 ## Exact source-export admission
 
-Obtain a fresh packet from `commands/lib/action-vfx-runtime-evidence.cjs.admit({root,manifest,mode})` in the trusted host. `mode` is explicitly `review` or `runtime`; `nativeAdmission.sourceKind` is `native-source-export`. Both modes execute the real read-only native validation operation against the current source export. Runtime mode additionally requires the current native action, independent and human runtime approvals. It grants no promotion authority. A promoted/rebound destination package has no admission verifier in this bridge.
+Obtain a fresh packet from `commands/lib/action-vfx-runtime-evidence.cjs.admit({root,manifest,mode})` in the trusted host. `mode` is explicitly `review` or `runtime`; `nativeAdmission.sourceKind` is `native-source-export`. Both modes execute the real read-only native validation operation against the current source export. Runtime mode additionally requires the current native action, independent and final runtime approvals. It grants no promotion authority. A promoted/rebound destination package has no admission verifier in this bridge.
 
 The browser asset owner receives actual `Uint8Array` bytes and supplies decoded resource bindings:
 
@@ -103,4 +103,4 @@ Overrides only reduce declared size, color or emission; trail history can only s
 
 `onEvent` and `onTrace` receive immutable data. Semantic events include actor ID/generation/action time and Scene time; `fx-step` reports `{from,to,delta,sceneTime}` after the single FX update. `stats()` exposes immutable actor/effect ages, origins/targets, current positions, tail state, resources and bounded history. Callbacks must finish synchronously. They are technical observability, not authenticated acceptance or exactly-once gameplay commands.
 
-Bind receiving evidence to current raw model/package/effect closure, runtime build, driver/module inputs, libraries, renderer, camera, capture settings and actual artifacts. Test real skinned and rigid exports, two actors plus ambient, exact release boundaries, normal drain, pause/cancel/reentrancy, targets, resource failures and teardown. CPU/library, actual WebGL, physical GPU, packaged MAUI and human visual/runtime evidence remain distinct; unavailable target evidence stays not-run.
+Bind receiving evidence to current raw model/package/effect closure, runtime build, driver/module inputs, libraries, renderer, camera, capture settings and actual artifacts. Test real skinned and rigid exports, two actors plus ambient, exact release boundaries, normal drain, pause/cancel/reentrancy, targets, resource failures and teardown. CPU/library, actual WebGL, physical GPU, packaged MAUI and reviewed visual/runtime evidence remain distinct; unavailable target evidence stays not-run.

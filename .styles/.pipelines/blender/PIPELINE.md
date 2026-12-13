@@ -18,13 +18,13 @@ Author inspectable Blender 4.5 LTS scenes, assets, renders, and runtime exports 
 - When `STYLE.md` configures external asset libraries, inspect them before new modeling or downloads and open only a copied project asset below `assets/models/`, never the library source.
 - Prefer typed connected Blender operations. Use exact-content validated `bpy` only when typed operations are insufficient, and use the CLI only for read-only inspection and validation.
 - Keep authored Blender work distinct from the `CODE` pipeline: `.blend` scenes and exported assets are expected deliverables here, while Three.js source remains owned by `CODE`.
-- Keep generation, staging, human review, and promotion separate. Read `MEDIA.md` only when `CLOUD` or `LOCAL` generated inputs are also in scope.
+- Keep generation, staging, independent model review, and promotion separate. Read `MEDIA.md` only when `CLOUD` or `LOCAL` generated inputs are also in scope.
 - Stop when the selected Blender capability is unavailable or fails. Never switch pipelines or authoring backends silently.
 
 ## Output Contract
 
 - Produce repository-confined working `.blend` files, backups, inspection reports, staged review renders, and requested runtime exports.
-- Record the Blender version, production profile, source and dependency hashes, budgets, checkpoints, validation results, and human review state.
+- Record the Blender version, production profile, source and dependency hashes, budgets, checkpoints, validation results, and independent model review state.
 - Promote only reviewed outputs to runtime destinations; scene reports and staged renders are evidence, not automatic approval.
 
 ## Acceptance Checks

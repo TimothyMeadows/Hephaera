@@ -70,4 +70,4 @@ Acceptance-bearing requests require that same explicit `--media-state` for inspe
 - Do not copy, reset, refund or relabel historical claims, approvals, receipts or accepted outputs.
 - Do not normalize, repair or replace rejected media without a separately approved operation.
 - Keep reference transcripts and conditioning tensors private. Consent to local cloning does not authorize public audio disclosure.
-- Technical success, hashes and manifests do not establish human quality review or runtime acceptance. Generation grants no promotion authority.
+- Technical success, hashes and manifests do not establish model quality review or runtime acceptance. Generation grants no promotion authority.

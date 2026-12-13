@@ -22,7 +22,7 @@ Inspect the current complete effect closure before initialization/composition:
   --root /absolute/project --task ACTION_TASK --recipe inputs/action-v2.json
 ```
 
-`inspect-effects` provides native source/profile/allocation facts and review subjects. Its `accepted: false` result does not grant production, human runtime or promotion acceptance. Continue through the native `init`, `inspect`, `compose`, `export`, `review`, `record` and `validate` operations under their actual command help. Existing fixed Blender scripts, build/policy checks, immutable attempts and resource limits remain in force. No operation here installs tools, generates media or expands rights.
+`inspect-effects` provides native source/profile/allocation facts and review subjects. Its `accepted: false` result does not grant production, runtime acceptance or promotion authority. Continue through the native `init`, `inspect`, `compose`, `export`, `review`, `record` and `validate` operations under their actual command help. Existing fixed Blender scripts, build/policy checks, immutable attempts and resource limits remain in force. No operation here installs tools, generates media or expands rights.
 
 The native export binds real composite clips, resolved marker/cue times, each layer's start/emission stop/final retirement, exact profile/resource/correspondence hashes and complete effect closure. Use that timeline directly; the engine adapter does not recompile source addresses. At an off-grid release, the runtime evaluates the delivered composite clip at that time. It cannot recover the original animation's subframe shape after baking.
 

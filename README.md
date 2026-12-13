@@ -1643,7 +1643,7 @@ with real shared bake atlases or verified unchanged materials, pivots and repair
 ancestry, LOD0 limits and a supported native memory policy. A failed solver never
 switches methods automatically.
 
-Fresh assets use manifest v2. Historical v1 requires explicit `--mode single-view-diagnostic`, cannot satisfy six-view production and cannot promote. Reuse requires matching source, interpretation, views, cameras, style, recipe and MV identities; it does not inherit human approval. The pinned engine accepts six inputs, while its published MV validation covers four. Structural, simulated-process and controlled Blender checks cannot certify real six-view inference, anatomy or visual quality; those require an authorized live acceptance run.
+Fresh assets use manifest v2. Historical v1 requires explicit `--mode single-view-diagnostic`, cannot satisfy six-view production and cannot promote. Reuse requires matching source, interpretation, views, cameras, style, recipe and MV identities; a new candidate needs its own review. The pinned engine accepts six inputs, while its published MV validation covers four. Structural, simulated-process and controlled Blender checks cannot certify real six-view inference, anatomy or visual quality; those require an authorized live acceptance run.
 
 The default 3D asset path keeps production and acceptance separate:
 
@@ -1660,7 +1660,7 @@ flowchart TB
     Input --> Reconstruct["Native Pixal3D MV<br/>All six separate images"]
     Reconstruct --> Finish["Explicit Blender finishing<br/>QuadriFlow or reviewed rigid parts<br/>UV/bake, LODs, collision"]
     Finish --> Review["Matching six-camera comparisons<br/>Export checks and independent review"]
-    Review --> Accept["Separate human<br/>runtime acceptance"]
+    Review --> Accept["Model review of<br/>runtime evidence"]
     Accept --> Promote["Explicit promotion<br/>to assets/models/"]
     Set -->|Revise selected angles| Proofs
 ```

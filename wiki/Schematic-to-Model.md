@@ -139,7 +139,7 @@ bash .hephaera/commands/schematic-to-model.sh record \
 bash .hephaera/commands/schematic-to-model.sh status --manifest "$manifest"
 ```
 
-These commands consume existing actual decisions; do not run them with fabricated approved receipts. Current independent review can produce a mechanical handoff. Human model acceptance, finished animation, engine/runtime acceptance and asset promotion remain separate facts.
+These commands consume existing actual decisions; do not run them with fabricated approved receipts. Current independent review can produce a mechanical handoff. Finished animation, engine/runtime acceptance and asset promotion remain separate facts.
 
 ## Design contracts and construction limits
 
@@ -233,7 +233,7 @@ A current independent model decision can issue `bubo-mechanical-assembly-handoff
 
 For explicitly selected [MODEL_TO_ANIMATION](Animation-and-Actions), use recipe `profile: mechanical-assembly`, `rig.mode: preserve`, the exact canonical rest GLB and current `--handoff`. Receiving copies immutable ancestry and rechecks original sources. It preserves every rigid instance, local pivot and flexible rig; no new rig, missing component or retargeting is permitted. Existing skinned/articulated/rigid restrictions remain unchanged.
 
-Relevant state or payload changes invalidate the descriptor; do not silently refresh it. Receiving does not inherit diagnostic clips as finished production animation or supply rig/motion/human runtime approval. Engine-specific playback/collision and asset promotion remain later selected operations; Phaser's 2D path needs an explicit compatible sprite/pre-rendered handoff.
+Relevant state or payload changes invalidate the descriptor; do not silently refresh it. Receiving does not inherit diagnostic clips as finished production animation or supply rig, motion or final runtime approval. Engine-specific playback/collision and asset promotion remain later selected operations; Phaser's 2D path needs an explicit compatible sprite/pre-rendered handoff.
 
 ## Revisions, failures and examples
 

@@ -131,6 +131,34 @@ RECEIPT
   fi
   bash commands/validate-media-generation-manifest.sh "$dir/manifest.json"
 done
+echo "Checking accepted and rejected candidates from one generation"
+mixed="$runtime_dir/manifests/music/mixed.json"
+"$node_bin" - "$runtime_dir/manifests/music/manifest.json" "$mixed" <<'MIXED'
+const fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto');
+const [original,file]=process.argv.slice(2), manifest=JSON.parse(fs.readFileSync(original));
+const bytes=Buffer.from('Second candidate');
+fs.writeFileSync(path.join(path.dirname(file),'second.bin'),bytes);
+manifest.outputs.push({...manifest.outputs[0],stagedPath:'second.bin',sha256:crypto.createHash('sha256').update(bytes).digest('hex'),
+  status:'rejected',rejectionReason:'Audible artifact.'});
+delete manifest.review.modelReview;
+fs.writeFileSync(file,JSON.stringify(manifest));
+MIXED
+mixed_subject="$(bash commands/validate-media-generation-manifest.sh --review-subject "$mixed")"
+"$node_bin" - "$mixed" "$mixed_subject" <<'MIXED'
+const fs=require('node:fs'),{modelReceipt}=require('./tests/lib/model-review-fixture.cjs');
+const [file,subject]=process.argv.slice(2), manifest=JSON.parse(fs.readFileSync(file));
+manifest.review.modelReview=modelReceipt(subject,manifest.review.reviewer,true);
+fs.writeFileSync(file,JSON.stringify(manifest));
+manifest.outputs[0].status='promoted';
+fs.writeFileSync(file+'.promoted',JSON.stringify(manifest));
+manifest.outputs[0].status='rejected'; manifest.outputs[0].rejectionReason='Different selection.';
+manifest.outputs[1].status='accepted'; delete manifest.outputs[1].rejectionReason;
+fs.writeFileSync(file+'.swapped',JSON.stringify(manifest));
+MIXED
+bash commands/validate-media-generation-manifest.sh "$mixed"
+bash commands/validate-media-generation-manifest.sh "$mixed.promoted"
+expect_failure "$mixed.swapped.log" bash commands/validate-media-generation-manifest.sh "$mixed.swapped"
+grep -Fq 'current candidate' "$mixed.swapped.log" || fail 'Swapping mixed-batch selections must invalidate the receipt.'
 echo "Checking native project-relative receipts and retained legacy resolution"
 native_project="$runtime_dir/project-relative"
 node_bin="$(command -v node 2>/dev/null || command -v node.exe 2>/dev/null || true)"

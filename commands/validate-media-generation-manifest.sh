@@ -8,6 +8,8 @@ Usage: ./commands/validate-media-generation-manifest.sh [--project-root ROOT] [-
 Validates a version-1 generated-media manifest, staged hashes, rights/consent,
 runtime budgets, rejection metadata, and review state. --review-subject prints the
 exact candidate hash for an independent model receipt in review.modelReview.
+For a mixed batch, mark proposed selections accepted and provide reasons on rejected
+outputs before requesting its subject. Promotion preserves the accepted selection.
 --historical inspects legacy review records and grants no current acceptance.
 By default stagedPath is relative to the manifest directory. --project-root
 explicitly selects project-relative paths for native pipeline receipts and
@@ -170,9 +172,13 @@ if(Array.isArray(d.outputs)&&d.outputs.some(x=>x.status==='promoted') && (!d.rev
 if (process.argv[6] !== '1' && process.argv[5] !== '1' && !d.review?.modelReview &&
     (d.review?.status !== 'pending' || Array.isArray(d.outputs) && d.outputs.some(output => output.status !== 'staged')))
   errors.push('Current media review decisions require review.modelReview.');
-if (process.argv[6] !== '1' && Array.isArray(d.outputs) && d.outputs.some(output =>
-    ['accepted','promoted'].includes(output.status) && d.review?.status !== 'accepted' ||
-    output.status === 'rejected' && d.review?.status !== 'rejected')) errors.push('Output decisions must match the reviewed verdict.');
+const disposition = output => output.status === 'promoted' ? 'accepted' : output.status;
+if (process.argv[6] !== '1' && process.argv[5] !== '1' && Array.isArray(d.outputs)) {
+  const selected = d.outputs.some(output => disposition(output) === 'accepted');
+  const rejected = d.outputs.some(output => output.status === 'rejected');
+  if (selected && d.review?.status !== 'accepted' || !selected && rejected && d.review?.status !== 'rejected')
+    errors.push('The run verdict must match the selected outputs.');
+}
 let subject;
 if (d.review?.modelReview !== undefined || process.argv[5] === '1') {
   const baseline = path.resolve(path.dirname(process.argv[3]), '../../..');
@@ -180,7 +186,15 @@ if (d.review?.modelReview !== undefined || process.argv[5] === '1') {
   const {review, outputs, ...generation} = d;
   if (Array.isArray(outputs)) {
     const packet = {...generation, outputs: outputs.map(({status, rejectionReason, ...file}) => file)};
-    subject = crypto.createHash('sha256').update(JSON.stringify(canonical(packet))).digest('hex');
+    const digest = value => crypto.createHash('sha256').update(JSON.stringify(canonical(value))).digest('hex');
+    subject = digest(packet);
+    if (new Set(outputs.map(disposition)).size > 1) {
+      const selection = outputs.map(output => ({stagedPath:output.stagedPath, sha256:output.sha256,
+        status:disposition(output), ...(output.status === 'rejected' ? {rejectionReason:output.rejectionReason} : {})}));
+      const selectedSubject = digest({...packet, selection});
+      if (process.argv[6] !== '1' || !review?.modelReview || review.modelReview.subject !== subject)
+        subject = selectedSubject;
+    }
   }
   if (review?.modelReview !== undefined) {
     try {
