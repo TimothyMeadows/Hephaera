@@ -17,9 +17,11 @@ Use for game/effect sounds and ambience. Route instrumental or supplied-lyric tr
 3. Use `audio-pipeline.sh brief`, `init`/`revise` and read-only `status`/`doctor`. Keep immutable task/domain/asset/version state and original names. Setup planning is dry-run; tool/model installation, license acceptance and generation are distinct authorizations. Ordinary discovery loads no model.
 4. LOCAL generation delegates the exact native SFX request through verified Bubo, preserving its shared approval-state root, candidate/revision claims, supported bounded controls and current installation/license checks. Bubo owns synthesis, decoding, models and GPU/process ownership. CLOUD uses actual provenance import; unavailable unattended execution does not select LOCAL.
 5. `validate` rechecks exact native request/result/context/output ancestry and measured duration/rate/channels/bytes/peak/RMS/clipping/silence. Preserve original amplitude and disclose failed thresholds and unavailable LUFS/loop/memory counters. Missing compatible imported analysis remains ineligible; a requested setting is not a measurement.
-6. Record actual complete-output human review for intended effect/texture, artifacts, unwanted speech/music and head/tail. Accepted intended loops require actual seam review. Bind the current full output set, brief, human source, reviewer, verdict and reasons. Historical or synthetic evidence is never a new listening verdict.
+6. Record actual complete-output listening by an audio-capable reviewer for intended effect/texture, artifacts, unwanted speech/music and head/tail. Accepted intended loops require actual seam review. Bind the current full output set, brief, review receipt, reviewer, verdict and reasons. Historical or synthetic evidence is never a new listening verdict.
 7. Hand off through the selected compatible engine owner with actual playback, load/dispose, spatialization/loop and codec/rate/channel/duration/size evidence. Record separate current-task distribution-rights assertions and nested source hashes. Generation-only AUDIO requires no invented visual style or engine.
 8. Promote only after current technical/content/runtime evidence and explicit exact-output/target authorization. The shared executor owns no-overwrite copying and retained recovery evidence. Missing target evidence keeps outputs staged; source merges grant no asset promotion.
+
+For the exact model review packet and receipt procedure, read [the shared review contract](../../.media/pipelines/LIFECYCLE.md#automated-content-and-runtime-review).
 
 ## Output
 

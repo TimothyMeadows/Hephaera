@@ -168,6 +168,16 @@ async function main() {
   check(f.service.status(selected).independent === 'pending' && f.service.status(selected).humanBackend === 'pending', 'review packet creates no automatic human or independent acceptance');
   rejects(() => f.service.record(selected, { evidence: f.decision(subject, 'human-backend') }), /independent acceptance/, 'human backend acceptance follows current independent acceptance');
   rejects(() => f.service.record(selected, { evidence: f.decision(subject, 'independent', { reviewer: 'Creator' }, 'self') }), /differ from/, 'creator case aliases cannot satisfy independent review');
+  const modelReceipt = {schemaVersion:'hephaera-model-review/v1',subject:subject.subjectSha256,
+    workers:[{id:'Creator',model:'fixture',effort:'low'}],reviewer:{id:'fixture-critic',model:'fixture',effort:'high',mode:'higher-effort'},
+    verdict:'pass',findings:[],summary:'Synthetic review of the complete fixture packet'};
+  function modelDecision(suffix,changes={}) {
+    return f.decision(subject,'model-backend',{reviewer:modelReceipt.reviewer.id,
+      decisionEvidence:f.ref(f.write('review/'+suffix+'-receipt.json',{...modelReceipt,...changes}))},suffix);
+  }
+  rejects(()=>f.service.record(selected,{evidence:modelDecision('wrong-model',{subject:'0'.repeat(64)})}), /current candidate/, 'stale model receipt rejected');
+  f.service.record(selected,{evidence:modelDecision('model')});
+  check(f.service.status(selected).modelBackend === true && f.service.status(selected).humanBackend === 'pending','Model decision independently accepts the host backend without a human assertion');
   const independent = f.decision(subject); f.service.record(selected, { evidence: independent });
   const human = f.decision(subject, 'human-backend'); const recorded = f.service.record(selected, { evidence: human });
   check(recorded.humanAuthenticityVerifiedByCode === false && f.service.status(selected).humanBackend === true, 'separate recorded source evidence is explicit and not cryptographic human authentication');

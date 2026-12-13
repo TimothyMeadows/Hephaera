@@ -8,7 +8,7 @@ Start with inexpensive provisional work. Review its placement, timing and readab
 
 `vfx-assets.sh` manages briefs, rights, immutable versions, staging and independent reviews. Bubo validates data-only effect packages and their exact PNG/GLB dependency inventory. The host and native runtime remain separate: Hephaera owns production policy and reviews; Bubo owns package/resource validation.
 
-This workflow admits **owned or licensed fixed inputs**, prepares native atlases and masks, and provides a bounded Three.js presentation bridge. MODEL_TO_ACTION v2 adds reusable-package scheduling through the shared Three.js/Quarks Scene owner. Standalone `vfx-assets.sh` staging has no promotion operation; an action follows its existing native review, separate human runtime acceptance and explicit promotion path. Generated-receipt admission and video decoding remain unavailable. Existing image generation remains governed by STYLE, MEDIA, its provider permissions and shared attempt ledger. A new VFX version grants no generation allowance.
+This workflow admits **owned or licensed fixed inputs**, prepares native atlases and masks, and provides a bounded Three.js presentation bridge. MODEL_TO_ACTION v2 adds reusable-package scheduling through the shared Three.js/Quarks Scene owner. Standalone `vfx-assets.sh` staging has no promotion operation; an action follows its existing native review, separate runtime quality acceptance and explicit promotion path. Generated-receipt admission and video decoding remain unavailable. Existing image generation remains governed by STYLE, MEDIA, its provider permissions and shared attempt ledger. A new VFX version grants no generation allowance.
 
 Included in stable `5.2.0`, with the reviewed action-v2 integration and Bubo pin. Follow the [installation guide](INSTALLER.md) for version-pinned setup and managed updates. Native builds, compatible locked engine dependencies and actual receiving/rendering evidence remain separate prerequisites.
 
@@ -61,7 +61,7 @@ A different reviewer inspects the actual evidence and records an exact, separate
   --evidence .art-staging/vfx-inputs/provisional-review.json
 ```
 
-A reviewer name or verdict alone is insufficient. The record must bind the current packet hash, confirm independence and reference separately hashed source evidence. Accepted technical/independent review does not grant human runtime acceptance or promotion.
+A reviewer name or verdict alone is insufficient. The record must bind the current packet hash, confirm independence and reference separately hashed source evidence. Accepted technical/independent review does not grant runtime quality acceptance or promotion.
 
 ## Detail, revisions and status
 
@@ -124,3 +124,5 @@ Use a compatible reviewed skinned, articulated or rigid motion package and the n
 One action Scene scheduler borrows the existing VFX service and advances all actors and ambient effects once. Motion completion releases rig ownership before bounded tails drain; cancellation, replacement and disposal retire the affected generation immediately. Live beams require explicit fresh game-supplied endpoint inputs. Rehearsal impacts and game-supplied contact presentation have separate policies; neither grants hit authority.
 
 Capture the whole action and important isolated layers, exact release/end boundaries and cleanup. Review authored reduced-motion/reduced-flash, contrast and color-independent alternatives as actual outputs. Lower emission and configuration fields alone are insufficient. Keep measured CPU/software-renderer results distinct from physical GPU and packaged MAUI evidence, and preserve pending human accessibility/runtime decisions.
+
+For `hephaera-vfx-review/v2`, bind `sourceEvidence` to the independent model receipt whose subject is `reviewPacketSha256`. Return actionable findings to the worker and review the revised packet before advancing.

@@ -26,8 +26,8 @@ Run `commands/resolve-engine.sh` and `commands/resolve-skill.sh threejs-build-co
 5. Validate the manifest before authoring. Treat references as review inputs only.
 6. Work in order: `blockout`, `structure`, `form`, `materials`, `interaction`, then `optimization`. Query the next unlocked pass before each change.
 7. For each pass, author source, build or typecheck with the host toolchain, and capture deterministic browser evidence. Non-planar models require front, orbit-left, and orbit-right views.
-8. Record exactly one review decision: `pass`, `revise-spec`, `revise-code`, `request-input`, or `stop`. Keep evidence hashed and project-confined.
-9. Stop after three attempts on one pass or twelve attempts overall. After all passes, run complete validation and representative browser verification, including budgets and disposal.
+8. Obtain the current subject with `record-code-model-review.sh MANIFEST --pass ID --review-subject --evidence VIEW=PATH`, repeating the evidence flag for every view. Give the subject and exact artifacts to the independent reviewer. Use the same evidence plus `--model-review RECEIPT` when recording its decision. Record exactly one decision: `pass`, `revise-spec`, `revise-code`, `request-input`, or `stop`. Keep evidence hashed and project-confined.
+9. Send findings back to the worker and repeat review until the current pass succeeds. Honor limits explicitly set in the manifest. After all passes, run complete validation and representative browser verification, including budgets and disposal.
 
 ## Output
 

@@ -25,7 +25,7 @@ For preset speech or consented local cloning, route to `build-voice-assets` and 
 3. Record source rights and obtain explicit identity or voice consent where applicable. Cloning requires exact local reference audio/transcript identities and reference-bound rights/consent; reject remote reference URLs. Keep transcripts/conditioning private and separate local-use consent from public audio disclosure.
 4. Generate a deterministic batch where supported and record explicit unavailable markers where a provider withholds parameters or seeds. Preserve the approval's shared media-state path and existing candidate/revision allowance across tasks and workspace changes.
 5. Stage candidates and create a listen-through sheet with waveform, duration, loudness, clipping, silence, loop, artifact and semantic checks. Keep native amplitudes and disclose clipping/silence rather than hiding them with normalization.
-6. Reject unsuitable candidates explicitly. Promote only accepted files after human review and runtime validation.
+6. Reject unsuitable candidates explicitly. Promote only accepted files after independent model review and runtime validation.
 
 ## Output
 

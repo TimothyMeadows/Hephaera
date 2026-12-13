@@ -39,7 +39,7 @@ These commands require existing Python 3.9+, Git, and the normal Hephaera Bash r
   --artifact config/checkout.json \
   --evidence .hephaera/.cache/tasks/checkout-fix/evidence/tests.txt \
   --status ready-for-review \
-  --next-action "Review current evidence and prepare the human readiness summary."
+  --next-action "Review current evidence and prepare the candidate and evidence for independent review."
 
 ./commands/validate-task-checkpoint.sh checkout-fix --phase resume
 ./commands/validate-task-checkpoint.sh checkout-fix --phase complete
@@ -67,9 +67,9 @@ Use agreed limits rather than inventing a new universal default:
   --failed-epochs 1 --max-failed-epochs 2
 ```
 
-The deadline must be canonical UTC. Counts are observations supplied by the executor; these commands cannot measure an unseen agent session. Check bounds before each build/audit/full-validation step, not just at handoff. A full-validation epoch is one frozen candidate evaluated against the agreed suite; targeted diagnosis does not reset its count. The existing Gauntlet window remains unchanged.
+The deadline must be canonical UTC. Counts are observations supplied by the executor; these commands cannot measure an unseen agent session. Check bounds before each build/audit/full-validation step, not just at handoff. A full-validation epoch is one frozen candidate evaluated against the agreed suite; targeted diagnosis does not reset its count. Checkpoint Gauntlet progress at window boundaries within the actual authorized budget.
 
-Later checkpoints inherit omitted bounds and failure counts. They cannot silently lengthen an existing window or lower its failure count. At exhaustion, recording saves a stopped checkpoint and the next action; validation refuses resumption. A stopped/blocked status remains stopped across later checkpoints unless explicit human reauthorization is supplied. To start another authorized window, preserve prior records and pass `--reauthorize-window "<explicit human authorization reason>"` with the new deadline/count as appropriate. This input records authorization evidence; it does not independently authenticate the human or grant tool permissions. Do not infer it from a generic request to continue unrelated work.
+Later checkpoints inherit omitted bounds and failure counts. Keep all prior observations. If a blocker clears, record its resolution evidence with the new checkpoint. If an explicit bound is exhausted or a user stop is active, honor its scope. Use `--reauthorize-window "<reason>"` only with actual authority to change that budget. Within an open authorized window, send a rejected candidate back to the worker and continue the review loop.
 
 ## External-write recovery
 

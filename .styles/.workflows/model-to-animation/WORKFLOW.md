@@ -26,7 +26,7 @@ For a reviewed SCHEMATIC_TO_MODEL assembly, select the versioned native recipe p
 
 This profile preserves the mixed rigid components and separately owned flexible rigs. It permits no new rig, retargeting, fused/missing instance, accidental skin, widened numerical policy or changed hierarchy. Use the exact reviewed Blender and bundled glTF SDK. Existing skinned, articulated and rigid restrictions remain applicable to their own profiles; a mechanical descriptor does not make an incompatible profile valid.
 
-Diagnostic motion establishes sampled readiness. Receiving creates immutable ancestry and grants no rig/motion approval, human model acceptance, finished animation or runtime acceptance. Keep the current primary visual selection, then complete this workflow's own stage reviews before explicit promotion. Inspect small or hidden mechanisms in the bound editable/portable assembly with appropriate isolated or sectioned views; an exterior frame cannot certify occluded travel. Procedural receiving does not load an unrelated ambient MEDIA contract, while explicit or historical media ancestry remains bound.
+Diagnostic motion establishes sampled readiness. Receiving creates immutable ancestry and grants no rig/motion approval, final model review, finished animation or runtime acceptance. Keep the current primary visual selection, then complete this workflow's own stage reviews before explicit promotion. Inspect small or hidden mechanisms in the bound editable/portable assembly with appropriate isolated or sectioned views; an exterior frame cannot certify occluded travel. Procedural receiving does not load an unrelated ambient MEDIA contract, while explicit or historical media ancestry remains bound.
 
 Native technical authority: `runtime/bubo/resources/schematic-to-model/EXPORT.md` and the pinned model-to-animation resources. Host arguments: `commands/BUBO_ARGUMENTS.md`.
 
@@ -43,7 +43,7 @@ Native technical authority: `runtime/bubo/resources/schematic-to-model/EXPORT.md
 9. Review complete sampled clips and relevant transitions, including contacts, loop seams, extremes, equipment, root displacement and mechanical ownership. The report records sample times, renderer, camera and limitations. It does not manufacture human approval or certify game collisions, player feel or target performance.
 10. Produce `hephaera-motion-package/v1` with source/model hashes, applicable rig/hierarchy, actual exported clip bindings, `motionSha256` identities, anchors, continuous parameters, explicit states/transitions, presentation effect bindings, provenance and budgets. Verification remains pending until the required actual evidence and separate receipts exist.
 11. Integrate through the selected engine's compatible animation, movement, material, VFX, audio and camera owners. Gameplay owns movement, collision, death and travel/arrival rules; clips and particles provide presentation or controller-validated motion intent. No animation/particle completion callback independently grants gameplay outcomes.
-12. Require current motion selection, independent review and separate human runtime acceptance before promotion. Bind actual runtime-test, runtime-capture and performance-profile artifacts to the effective engine, model and package hashes. Failed, missing or stale evidence remains failed/pending; reports cannot authenticate a human identity.
+12. Require current motion selection, independent review and final runtime model review before promotion. Bind actual runtime-test, runtime-capture and performance-profile artifacts to the effective engine, model and package hashes. Failed, missing or stale evidence remains failed/pending; reports cannot authenticate a human identity.
 
 ## Audited Blender batch-authoring contract
 
@@ -65,7 +65,7 @@ Unity, Unreal, Godot and Babylon.js handoffs use their compatible existing featu
 - Real authored or retargeted clips with per-clip hashes, source rights/mappings, loop/contact/root-motion metadata, baked output and actual export bindings.
 - Editable Blender working/export sources, independently re-imported GLB, motion package and full-range review frames/HTML.
 - Selected-engine implementation and actual runtime/performance evidence, distinguished from simulated-process checks and structural validation.
-- Separate current rig, motion, independent and human runtime acceptance assertions, failure/revision history and explicit promotion lineage.
+- Separate current rig, motion, independent and runtime quality acceptance assertions, failure/revision history and explicit promotion lineage.
 
 ## Acceptance Checks
 

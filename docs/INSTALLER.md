@@ -123,7 +123,7 @@ bash .hephaera/commands/initialize-bubo-runtime.sh
 bash .hephaera/commands/build-bubo-runtime.sh
 ```
 
-Real parent Git/gitlink, exact revision, build receipt, API and audited-resource checks remain in force. A changed pin can make an existing build stale. Tool/model licenses, rights, budgets, generation, review, human asset acceptance and runtime promotion remain separate.
+Real parent Git/gitlink, exact revision, build receipt, API and audited-resource checks remain in force. A changed pin can make an existing build stale. Tool/model licenses, rights, budgets, generation, review, asset quality acceptance and runtime promotion remain separate.
 
 ### Interrupted owners and quiescence
 

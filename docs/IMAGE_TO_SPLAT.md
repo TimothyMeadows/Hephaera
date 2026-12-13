@@ -57,7 +57,7 @@ Use `image-to-splat.sh` from the Hephaera installation. The host operations are:
 | `generate` | Dispatch the approved candidate or revision under the original shared attempt ownership |
 | `verify-package` | Independently verify the exact staged package through Bubo |
 | `review` | Bind a supplied local view/evidence packet to the verified package; it does not render views |
-| `record` | Record separate `independent` or `human-backend` decisions against the exact current review subject |
+| `record` | Record an `independent` decision and a `model-backend` decision against the exact current review subject |
 | `status` | Inspect saved state, freshness, review decisions and continuation |
 
 `init` identifies the host task, asset, version and creator. It takes `--request` for the prepared Bubo generation JSON and explicit `--media`, `--workspace` and `--media-state` inputs. Supply `--selection` for the task-local LOCAL override unless LOCAL is already the valid STYLE primary. Optional `--platform-modules` binds an exact reviewed platform-module manifest to the version. First-use `--ledger-registration` binds the reviewed history/decision receipt described below; it does not declare generation approval. A revision supplies its original `--parent-manifest`. Host version IDs do not replace the native task, source approval or shared ledger.
@@ -154,16 +154,16 @@ Keep these evidence levels distinct:
 | PLY inspection | Bounded finite numeric payload, actual count/profile and encoded facts |
 | Generated-package verification | Exact package inventory/data with the producer's construction identities and source-bound records |
 | Independent review | A separate reviewer inspected the current complete package/evidence |
-| Human backend acceptance | The user accepted the exact current object for backend QA with stated caveats |
+| Model backend acceptance | A fresh model assessed the exact current object and recorded its verdict and caveats |
 | Game/device acceptance and promotion | Separate receiving/rendering/performance and explicit runtime-publication work |
 
-Artifact ancestry declarations alone do not authenticate a real generation. A package verification result does not establish visual quality or physical calibration. Do not convert technical success into human acceptance.
+Artifact ancestry declarations alone do not authenticate a real generation. A package verification result does not establish visual quality or physical calibration. Obtain a model verdict on the complete visual evidence.
 
 `review` accepts existing project-local view evidence. Obtain those views through a separately admitted rendering/inspection workflow; this command does not render the package or generate missing views. A reference-render packet does not certify the selected game renderer.
 
 Review the original beside every declared density and a complete canonical/orbit view set. Include non-input views, transparent/neutral/light/dark backgrounds when relevant, thin features, holes, floaters, silhouette and invented hidden surfaces. Record camera/frame facts and whether any display transform changes the actual asset. A viewer-only roll does not calibrate front/up or physical units.
 
-Bind review decisions to the exact current source, settings, package/output hashes, complete view evidence and technical verification. Keep independent review and actual human acceptance separate. Document whether the result is useful only from the input view or across its intended views, and record unresolved misses explicitly.
+Bind review decisions to the exact current source, settings, package/output hashes, complete view evidence and technical verification. Record independent review and a fresh model backend decision. Document whether the result is useful only from the input view or across its intended views, and record unresolved misses explicitly.
 
 ### View packet and decision records
 
@@ -177,19 +177,19 @@ bash .hephaera/commands/image-to-splat.sh review --root "$PWD" \
 bash .hephaera/commands/image-to-splat.sh record --root "$PWD" \
   --manifest "$MANIFEST" --evidence .hephaera/.cache/tasks/prop/independent-decision.json
 bash .hephaera/commands/image-to-splat.sh record --root "$PWD" \
-  --manifest "$MANIFEST" --evidence .hephaera/.cache/tasks/prop/human-backend-decision.json
+  --manifest "$MANIFEST" --evidence .hephaera/.cache/tasks/prop/model-backend-decision.json
 bash .hephaera/commands/image-to-splat.sh status --root "$PWD" --manifest "$MANIFEST"
 ```
 
-`review` supplies the exact current subject hash. A `hephaera-splat-review/v1` decision contains `kind` (`independent` or `human-backend`), that `subjectSha256`, boolean `accepted`, `reviewer`, `decisionEvidence: {path, sha256}` and explanatory `notes`. The independent reviewer must differ from the version's creator. Keep rejection evidence and explanatory caveats as well as accepted decisions.
+`review` supplies the exact current subject hash. A `hephaera-splat-review/v1` decision contains `kind` (`independent` or `model-backend` for automated review), that `subjectSha256`, boolean `accepted`, `reviewer`, `decisionEvidence: {path, sha256}` and explanatory `notes`. The independent reviewer must differ from the version's creator. Keep rejection evidence and explanatory caveats as well as accepted decisions.
 
-Only an actual user decision supports human-backend acceptance. JSON values and a reviewer name cannot authenticate a human or manufacture approval. The host records supplied evidence against the current subject; keep the real decision's exact local source. Neither review kind grants game acceptance, public disclosure or promotion.
+For `model-backend`, point `decisionEvidence` at the actual model receipt for that `subjectSha256` and record the same reviewer and verdict. Return findings on rejection and resubmit the revised subject. Status reports `modelBackend` separately from historical `human-backend` decisions. Game acceptance, public disclosure and promotion retain their own requirements.
 
 ## Revisions, historical outputs and continuation
 
 Create a new immutable version with its parent ancestry when source, settings, model/environment, STYLE or payload changes. Such changes invalidate affected current verification and review. Never overwrite an earlier candidate or copy its approval onto new bytes. A reused unchanged artifact still needs valid current receiving evidence; version creation does not create new generation allowance.
 
-After a failure, stop for actual user direction. If a parent has no successful returned generation, an explicitly requested new parented candidate may use a fresh version and native run ID while preserving the original native task, source, approval and ledger. It is not a same-version retry or an assertion that no claim was spent: Bubo's original ledger remains the allowance arbiter and may reject it. After a successful same-source result, the next generative attempt is the remaining reviewed revision, if available. A genuinely different source needs its own explicit source-bound authorization; parent ancestry grants none.
+After a failure, inspect the actual failure and carry out authorized corrections within the remaining allowance. If a parent has no successful returned generation, an explicitly requested new parented candidate may use a fresh version and native run ID while preserving the original native task, source, approval and ledger. It is not a same-version retry or an assertion that no claim was spent: Bubo's original ledger remains the allowance arbiter and may reject it. After a successful same-source result, the next generative attempt is the remaining reviewed revision, if available. A genuinely different source needs its own explicit source-bound authorization; parent ancestry grants none.
 
 Generated-package verification is bound to the producer build/resource identity. Retain the exact prebuilt producer and receipt for historical checks, or perform an explicitly reviewed receiving/version transition. A new Bubo commit cannot relabel an old artifact as its own output. Preserve original claim/context and failed outcomes, including cases where a worker finished but host admission failed.
 
@@ -205,4 +205,4 @@ Those results do not qualify real RGB/BiRefNet segmentation, other native hosts/
 
 Deliver the Gaussian source/configuration package with technical and current review evidence in non-runtime staging. Three.js/Spark loading, mixed mesh/Quarks/postprocessing rendering, local workers/decoders, MAUI device behavior, collision/traversal, animation, game acceptance, promotion and release/disclosure are separate boundaries. No command in this workflow copies the result into a game.
 
-The review subject reports `duplicateImageGroups` with `encodedImageSha256` and warnings when distinct camera/view records produce byte-identical render files. These are encoded-file identities, not decoded-pixel measurements. Declared view coverage is checked; actual rendering and source-versus-render fidelity still require independent and human review.
+The review subject reports `duplicateImageGroups` with `encodedImageSha256` and warnings when distinct camera/view records produce byte-identical render files. These are encoded-file identities, not decoded-pixel measurements. Declared view coverage is checked; actual rendering and source-versus-render fidelity still require independent visual review of the complete package.

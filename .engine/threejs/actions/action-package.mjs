@@ -67,12 +67,16 @@ export function validateActionV2Package(input,selection){
   if(!(input.modelBytes instanceof Uint8Array)||!input.modelBytes.length||input.modelBytes.length>268435456||sha256(input.modelBytes)!==p.model.sha256)fail('Exact delivered model bytes/hash required.');
   fields(p.coordinateSystem,['runtimeUp','runtimeForward','units','handedness','parentScale'],'action coordinates');
   if(p.coordinateSystem.runtimeUp!=='+Y'||p.coordinateSystem.runtimeForward!=='+Z'||p.coordinateSystem.units!=='meters'||p.coordinateSystem.handedness!=='right'||p.coordinateSystem.parentScale!=='positive-uniform')fail('Action runtime coordinate contract is unsupported.');
-  fields(admission,['schemaVersion','operation','status','mode','sourceKind','engine','packageSha256','modelSha256','effectClosureSha256','runtimeBuildSha256','nativeVerification','hostContext','manifest','runtimeAcceptance','humanAcceptance'],'native admission');
+  fields(admission,['schemaVersion','operation','status','mode','sourceKind','engine','packageSha256','modelSha256','effectClosureSha256','runtimeBuildSha256','nativeVerification','hostContext','manifest','runtimeAcceptance','humanAcceptance','modelAcceptance'],'native admission');
   if(admission.schemaVersion!=='hephaera-action-v2-admission/v1'||admission.operation!=='validate'||admission.status!=='verified'||!['review','runtime'].includes(admission.mode))fail('Fresh host-native validate admission required.');
   if(admission.sourceKind!=='native-source-export')fail('Only a freshly validated native source export is admitted; promoted destination re-admission is unavailable.');
   if(admission.packageSha256!==packageSha256||admission.modelSha256!==p.model.sha256||admission.effectClosureSha256!==p.effectClosureSha256||!sameData(admission.engine,p.engine))fail('Native admission does not bind this exact delivered package/engine.');
   hash(admission.runtimeBuildSha256);for(const k of ['nativeVerification','hostContext','manifest'])reference(admission[k]);
-  if(admission.mode==='runtime'){reference(admission.runtimeAcceptance);reference(admission.humanAcceptance);}
+  if(admission.mode==='runtime'){
+    reference(admission.runtimeAcceptance);
+    if(Object.hasOwn(admission,'humanAcceptance')===Object.hasOwn(admission,'modelAcceptance'))fail('Runtime admission requires exactly one final review source.');
+    reference(admission.modelAcceptance??admission.humanAcceptance);
+  }
   const b=p.budgets;
   const budgetLimits={maxActions:64,maxStepsPerAction:256,maxExpandedSteps:2048,maxEffects:256,maxParticles:65536,maxFrames:1000000,maxReviewFrames:10000,maxRuntimeBytes:1073741824,timeoutSeconds:86400,maxLogBytes:1073741824,maxAttempts:100,maxVerificationBytes:68719476736,maxEffectSources:64,maxEffectFiles:16384,maxEffectDependencyBytes:4294967296,maxEffectJsonBytes:268435456,maxTrailSamples:65536};
   fields(b,[...Object.keys(budgetLimits),'maxActionSeconds','maxTailSeconds'],'action budgets');for(const[k,max]of Object.entries(budgetLimits))if(k!=='maxVerificationBytes'||b[k]!==undefined)integer(b[k],1,max,k);number(b.maxActionSeconds,1,3600,'maxActionSeconds');number(b.maxTailSeconds,0,60,'maxTailSeconds');

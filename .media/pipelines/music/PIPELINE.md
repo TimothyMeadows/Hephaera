@@ -6,7 +6,7 @@ MUSIC owns instrumental and supplied-lyric tracks. AUDIO owns effects/ambience; 
 
 ## Entry point and readiness
 
-Use `commands/music-pipeline.sh --help` and `skills/build-music-assets/`. The command provides brief/init/revise/status/doctor, dry-run setup planning, explicit generation or provenance import, technical validation, human review, target handoff and separately authorized promotion/recovery. It uses the shared coordinator and immutable lifecycle without importing the AUDIO workflow. Bubo remains the only LOCAL installation and synthesis boundary.
+Use `commands/music-pipeline.sh --help` and `skills/build-music-assets/`. The command provides brief/init/revise/status/doctor, dry-run setup planning, explicit generation or provenance import, technical validation, model review, target handoff and separately authorized promotion/recovery. It uses the shared coordinator and immutable lifecycle without importing the AUDIO workflow. Bubo remains the only LOCAL installation and synthesis boundary.
 
 Configure only requested MUSIC.md through `generate-media-pipeline-contract.sh MUSIC`; read shared MEDIA.md for provider/execution authority. A valid contract, command, capability or installation receipt does not establish executable readiness. Status/doctor loads no model and performs no generation or installation. Provider, device, precision, workflow and backend never change implicitly.
 
@@ -30,7 +30,7 @@ Current production retains immutable verified runtime/build/catalogue evidence. 
 
 ## Listening, target review and promotion
 
-Current content review binds the complete exact ordered output set and asset fingerprint to a human source, reviewer, reason and verdict. Acceptance requires `listenedEntireOutput`, `matchesBrief`, `intendedVocalContentReviewed`, `artifactsAcceptable` and `headTailAccepted`; songs additionally require `everySuppliedLineReviewed`. Verify audible vocal intent and every original supplied line rather than accepting a metadata match. Review supplied section markers as structure cues without assuming those marker names must be sung; preserve their exact source text. Intended loops also require `loopSeamReviewed`. Historical listening or a synthetic waveform is not new human acceptance.
+Current content review binds the complete exact ordered output set and asset fingerprint to a review receipt, reviewer, reason and verdict. Acceptance requires `listenedEntireOutput`, `matchesBrief`, `intendedVocalContentReviewed`, `artifactsAcceptable` and `headTailAccepted`; songs additionally require `everySuppliedLineReviewed`. Verify audible vocal intent and every original supplied line rather than accepting a metadata match. Review supplied section markers as structure cues without assuming those marker names must be sung; preserve their exact source text. Intended loops also require `loopSeamReviewed`. Historical listening or a synthetic waveform is not new human acceptance.
 
 Runtime acceptance additionally binds actual selected-engine playback/load/disposal, matching spatialization/loop intent, codec/rate/channel/duration/byte budgets and separate current `hephaera-music-distribution/v1` evidence for this task/purpose. `hephaera-music-runtime-evidence/v1` retains exact outputs/engine and nested source identities. Lyric permission does not imply distribution permission. Rehash both sources and all current evidence before handoff/promotion.
 

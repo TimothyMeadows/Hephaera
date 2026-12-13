@@ -4,18 +4,18 @@ A finished local change should be easy to review. Ask the agent to explain what 
 
 ## Know which review gate applies
 
-For an ordinary Task, Hephaera prepares a readiness report and asks before publishing the branch and opening its PR. After publication, it starts post-PR QA and records the result on the PR. Merging and deployment remain separate decisions.
+For an ordinary Task, Hephaera prepares a readiness report and obtains independent model review of the exact commit before any authorized publication. After publication, it starts post-PR QA and records the result on the PR. Merging and deployment remain separate decisions.
 
 Goal flow is an explicit choice for ordered tasks. It can open each completed task's PR after its checks, then must finish post-PR QA before moving on. It does not merge, approve, or enable auto-merge.
 
-Gauntlet flow uses an approved quality bar and independent critics on work-unit PRs. Every merge remains human-controlled, and final promotion retains its human publication gate. Do not assume that permission from a completed Goal applies to a later ordinary task.
+Gauntlet flow uses an approved quality bar and independent critics on work-unit PRs. An authorized repository actor merges reviewed work units. Final promotion requires a passing review of the exact integration head. Do not assume that permission from a completed Goal applies to a later ordinary task.
 
 For the complete rules, see [work modes and delivery](https://github.com/TimothyMeadows/Hephaera/wiki/Work-Modes-and-Delivery).
 
 ## Ask for evidence you can assess
 
 ```text
-Prepare the local result for review. List the changed behavior, tests and build results, remaining risks, and any checks you could not run. Keep source checks separate from actual target-device or player evidence. Wait at the normal publication gate.
+Prepare the local result for review. List the changed behavior, tests and build results, remaining risks, and any checks you could not run. Keep source checks separate from actual target-device or player evidence. Send review findings back to the worker and verify each revision.
 ```
 
 Useful evidence names the tested revision/build, environment, expected behavior, observed result, and relevant artifacts. For a game, that may include a real playthrough or capture. For generated media, it includes the exact reviewed asset version and complete listening or visual review. Missing prerequisites should remain `not-run` or `blocked` with a reason.

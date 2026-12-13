@@ -41,7 +41,7 @@ Use one or more of these with exactly one primary art pipeline when generating `
 Pipeline contracts and their owned assets live under `.styles/.pipelines/` and are selected alongside, but independently from, the art style:
 
 - `CLOUD` uses active session-supported image/audio generation.
-- `LOCAL` uses direct offline Bubo image, SFX, music, preset-speech and consented-cloning generation with explicit setup, shared budgets and separate human review.
+- `LOCAL` uses direct offline Bubo image, SFX, music, preset-speech and consented-cloning generation with explicit setup, shared budgets and independent model review.
 - `PROOF_TO_MODEL` turns approved 2D proofs into staged, finished 3D assets using native Pixal3D and Blender 4.5 LTS.
 - `CODE` authors procedural Three.js TypeScript/JavaScript models.
 - `BLENDER` authors Blender 4.5 LTS scenes, assets, renders, and runtime exports.

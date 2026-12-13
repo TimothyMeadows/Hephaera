@@ -254,7 +254,7 @@ function codeProduction(root, kind, operation, values) {
   if (at < 0) {
     const selection = requireEngine(root, 'THREEJS');
     const flag = name => { const index = remaining.indexOf('--' + name); return index < 0 ? undefined : remaining[index + 1]; };
-    const operands = []; const switches = new Set(['--planar', '--prompt-override', '--json', '--strict', '--complete']);
+    const operands = []; const switches = new Set(['--planar', '--prompt-override', '--json', '--strict', '--complete', '--review-subject']);
     for (let index = 0; index < remaining.length; index++) {
       if (!remaining[index].startsWith('--')) operands.push(remaining[index]);
       else if (!switches.has(remaining[index])) index++;
@@ -281,7 +281,7 @@ function codeProduction(root, kind, operation, values) {
     }
     check(model?.target?.sourcePath);
     check(flag('output')); check(flag('output-dir')); check(flag('profile')); check(flag('character-profile'));
-    const evidencePaths = new Set(['--evidence', '--passing', '--failing', '--reviewer-packet', '--compare', '--measurements']);
+    const evidencePaths = new Set(['--model-review', '--evidence', '--passing', '--failing', '--reviewer-packet', '--compare', '--measurements']);
     for (let index = 0; index < remaining.length; index++) {
       if (!evidencePaths.has(remaining[index])) continue;
       const value = remaining[index + 1];
@@ -299,7 +299,7 @@ function codeProduction(root, kind, operation, values) {
     const index = remaining.indexOf('--' + name);
     return index < 0 ? fallback : remaining[index + 1];
   }
-  const operands = []; const flags = new Set(['--planar', '--prompt-override', '--json', '--strict', '--complete']);
+  const operands = []; const flags = new Set(['--planar', '--prompt-override', '--json', '--strict', '--complete', '--review-subject']);
   for (let index = 0; index < remaining.length; index++) {
     if (!remaining[index].startsWith('--')) operands.push(remaining[index]);
     else if (!flags.has(remaining[index])) index++;
@@ -330,7 +330,7 @@ function codeProduction(root, kind, operation, values) {
     else taskArtifact(option('output'));
   } else fail('Unknown CODE producer.');
   for (let index = 0; index < remaining.length; index++) {
-    if (!['--evidence', '--passing', '--failing', '--reviewer-packet'].includes(remaining[index])) continue;
+    if (!['--model-review', '--evidence', '--passing', '--failing', '--reviewer-packet'].includes(remaining[index])) continue;
     const value = remaining[index + 1];
     if (value) taskArtifact(remaining[index] === '--evidence' && value.includes('=') ? value.slice(value.indexOf('=') + 1) : value);
   }

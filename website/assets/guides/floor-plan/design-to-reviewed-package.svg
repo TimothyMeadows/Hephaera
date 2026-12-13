@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="850" viewBox="0 0 1200 850" role="img" aria-labelledby="title description">
   <title id="title">From a building brief to a reviewed model package</title>
-  <desc id="description">A six-stage illustrative workflow. First, write the brief and dimensioned source; second, validate and preview every drawing; third, obtain actual human whole-building approval. Then construct and export the building, independently check the delivered files, obtain independent model review and separate human model acceptance. A source revision creates a new version and returns to complete design review. Game-engine integration, movement and collision testing, runtime acceptance and promotion remain later work.</desc>
+  <desc id="description">A six-stage illustrative workflow. First, write the brief and dimensioned source; second, validate and preview every drawing; third, obtain actual model review of the whole building design. Then construct and export the building, independently check the delivered files, obtain independent model review and separate model acceptance. A source revision creates a new version and returns to complete design review. Game-engine integration, movement and collision testing, runtime acceptance and promotion remain later work.</desc>
   <defs>
     <marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto" markerUnits="strokeWidth"><path d="M0 0 8 4 0 8Z" fill="#46535e"/></marker>
     <marker id="gold-arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto" markerUnits="strokeWidth"><path d="M0 0 8 4 0 8Z" fill="#805d27"/></marker>
@@ -23,7 +23,7 @@
     <g font-size="18" font-weight="700" fill="#805d27">
       <text x="62" y="193">01 · DEFINE</text>
       <text x="457" y="193">02 · CHECK THE DESIGN</text>
-      <text x="852" y="193">03 · HUMAN DESIGN DECISION</text>
+      <text x="852" y="193">03 · MODEL DESIGN REVIEW</text>
       <text x="852" y="461">04 · CONSTRUCT + EXPORT</text>
       <text x="457" y="461">05 · INSPECT DELIVERED FILES</text>
       <text x="62" y="461">06 · MODEL DECISIONS</text>
@@ -47,7 +47,7 @@
       <text x="852" y="568">visual and collision exports</text>
       <text x="457" y="538">Independent imports +</text>
       <text x="457" y="568">complete delivered-model views</text>
-      <text x="62" y="538">Then a separate human</text>
+      <text x="62" y="538">Then a separate model</text>
       <text x="62" y="568">model-acceptance decision</text>
     </g>
     <g fill="none" stroke="#46535e" stroke-width="2.5" marker-end="url(#arrow)">
@@ -65,6 +65,6 @@
     <rect x="40" y="686" width="1120" height="96" rx="14" fill="#202a32"/>
     <text x="63" y="721" font-size="21" font-weight="700" fill="#fff4d6">LATER · SEPARATE GAME INTEGRATION</text>
     <text x="63" y="756" font-size="20" fill="#fcfaf5">Engine import · movement, navigation and collision tests · runtime acceptance · explicit promotion</text>
-    <text x="40" y="824" font-size="18" fill="#46535e">A technical pass does not supply human acceptance. Outputs stay in staging until separately integrated.</text>
+    <text x="40" y="824" font-size="18" fill="#46535e">A technical pass does not supply model acceptance. Outputs stay in staging until separately integrated.</text>
   </g>
 </svg>

@@ -354,7 +354,7 @@ def create_issue(root, task, title=None, body_file=None, reconcile_only=False, r
             if reconcile_only:
                 raise TaskError("No matching issue observed. Outcome is unresolved; reconcile-only will not create one.")
             if state is not None and not retry_reason:
-                raise TaskError("Prior issue creation may have succeeded. No match observed; stop or use --retry-confirmed-absent only after explicit human reconciliation.")
+                raise TaskError("Prior issue creation may have succeeded. No match observed; reconcile the durable operation before using --retry-confirmed-absent with evidence.")
             if state is None and retry_reason:
                 raise TaskError("Retry authorization requires an existing pending operation.")
             if existing:
@@ -541,10 +541,12 @@ def record_checkpoint(root, args):
             extended_count = (old_window["max_failed_epochs"] is not None and
                               window["max_failed_epochs"] > old_window["max_failed_epochs"])
             if extended_deadline or extended_count or window["failed_epochs"] < old_window["failed_epochs"]:
-                raise TaskError("Increasing a window or resetting failures requires --reauthorize-window with explicit human authorization.")
+                raise TaskError("Increasing a window or resetting failures requires --reauthorize-window with authority to change the existing budget.")
         exhausted = window_exhausted(window)
-        must_remain_stopped = (previous and previous.get("status") in {"stopped", "blocked"}
+        must_remain_stopped = (previous and previous.get("status") == "stopped"
                                and not args.reauthorize_window)
+        if previous and previous["status"] == "blocked" and args.status not in {"blocked", "stopped"} and not args.evidence:
+            raise TaskError("Record evidence that the previous blocker was resolved.")
         acceptance_rows(safe_path(root, acceptance, required=True).read_text(encoding="utf-8"))
         operations = operation_states(root, args.task)
         paths = sorted(set([contract, acceptance] + args.artifact + args.evidence + list(operations)))
@@ -594,7 +596,9 @@ def validate_checkpoint(root, task, phase):
     operations = operation_states(root, task)
     if operations != record["operations"]:
         raise TaskError("External-operation state changed since the checkpoint; reconcile and record a new checkpoint.")
-    if exhausted or record["status"] in {"stopped", "blocked"}:
+    if record["status"] == "blocked" and not exhausted:
+        raise TaskError("Execution is stopped or blocked. Record a new checkpoint with evidence when the blocker clears.")
+    if exhausted or record["status"] == "stopped":
         raise TaskError("Execution is stopped or blocked. Preserve evidence and obtain explicit reauthorization before a new window.")
     rows = acceptance_rows(safe_path(root, record["acceptance"], required=True).read_text(encoding="utf-8"))
     if phase == "complete":
@@ -644,7 +648,7 @@ def main(argv=None):
     checkpoint.add_argument("--deadline")
     checkpoint.add_argument("--failed-epochs", type=int)
     checkpoint.add_argument("--max-failed-epochs", type=int)
-    checkpoint.add_argument("--reauthorize-window", help="Explicit human authorization reason; never infer this permission.")
+    checkpoint.add_argument("--reauthorize-window", help="Record the authority to change an explicit execution budget or resume an explicit stop.")
     validate = subs.add_parser("validate")
     validate.add_argument("task")
     validate.add_argument("--phase", choices=["resume", "complete"], default="resume")

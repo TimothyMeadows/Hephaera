@@ -6,6 +6,8 @@ engines: [AGNOSTIC]
 
 # Build Model Animations
 
+Model quality decisions carry `human: false` and the actual independent model receipt in `modelReview`. Use the decision kind plus a slash and its current fingerprint as the receipt subject. For `source-motion`, use the source motion package SHA. Record `final-model` for the final quality decision. Give actionable findings to the builder, run the affected checks on the revision and dispatch a fresh review. Source rights, private data access, promotion authority and required target-device evidence retain their own sources.
+
 ## When to use
 
 Use after model production when an asset needs rigging/hierarchy preparation, a motion set, retargeting, complete motion review or selected-engine animation/effect handoff. Existing engine playback edits may only need that engine's animation skill.
@@ -21,7 +23,7 @@ For a dance pattern, chained combination or charge/cast sequence assembled from 
    For reviewed SCHEMATIC_TO_MODEL assemblies, initialize the `mechanical-assembly` profile with the exact reviewed `--handoff` and rest `--model`, including assemblies with zero flexible rigs. Preserve every component, pivot, hierarchy and any separately owned flexible rig. Current package/review/source-state hashes are required; diagnostic motion and input review create no downstream approvals. This profile preserves rigs and rejects retargeting or new rig creation. Inspect hidden hardware through the bound editable assembly or suitable isolated/sectioned views before making a visual acceptance claim.
 4. Inspect/prepare the model and author or preserve its real rig/hierarchy. Review fit, joints, weights, independent mechanical parts/pivots and anchors. Record current rig approval before authoring or retargeting.
 5. Author declared motion or retarget explicitly mapped owned/cleared source clips. Keep original clip rights, rest-axis corrections and skeleton identity. Use targeted `author --revision JSON` when supported; preserve unaffected motion hashes and previous attempts rather than replacing the set silently.
-6. Bake, export and independently re-import actual channels, actions and bindings. Read [review-and-delivery.md](references/review-and-delivery.md) for full-range clip/transition review and separate motion, independent and human runtime acceptance. Passing inventories or a midpoint still cannot accept a motion set.
+6. Bake, export and independently re-import actual channels, actions and bindings. Read [review-and-delivery.md](references/review-and-delivery.md) for full-range clip/transition review and separate motion, independent and runtime quality acceptance. Passing inventories or a midpoint still cannot accept a motion set.
 7. Read [engine-presentation.md](references/engine-presentation.md) for the selected engine handoff, controller ownership, speed parameters and warp/effect phases. Resolve compatible engine skills before APIs or native tooling; actual runtime results remain required.
 8. Validate current hashes and applicable evidence, retain failed/revised attempts, then promote only with explicit task authority and current independent/human acceptance. Missing prerequisites remain blocked/not-run; never fabricate native success or switch authoring/provider paths silently.
 

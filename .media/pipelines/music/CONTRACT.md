@@ -22,6 +22,6 @@ Keep immutable task/domain/asset/version state and exact lyrics/input/request/se
 
 ## Review And Promotion
 
-Require complete exact-track human listening for vocal intent, artifacts, head/tail and every supplied line for a song. Require separate seam review when looping is claimed. Native hash-bound measurements and disabled-planning metadata establish technical observations, not acoustic or lyrical fidelity. Promotion requires current technical/content/target evidence, separately scoped current distribution rights and explicit promotion authorization for exact outputs. Rehash lyric and distribution source evidence at handoff/promotion. Preserve rejected/superseded evidence; source delivery does not promote assets.
+Require complete exact-track full-output listening for vocal intent, artifacts, head/tail and every supplied line for a song. Require separate seam review when looping is claimed. Native hash-bound measurements and disabled-planning metadata establish technical observations, not acoustic or lyrical fidelity. Promotion requires current technical/content/target evidence, separately scoped current distribution rights and explicit promotion authorization for exact outputs. Rehash lyric and distribution source evidence at handoff/promotion. Preserve rejected/superseded evidence; source delivery does not promote assets.
 
 {{DEFINITION}}

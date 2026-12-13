@@ -3,10 +3,11 @@ set -euo pipefail
 
 usage() {
   cat <<'EOF'
-Usage: ./commands/validate-media-generation-manifest.sh [--project-root ROOT] MANIFEST
+Usage: ./commands/validate-media-generation-manifest.sh [--project-root ROOT] [--review-subject] MANIFEST
 
 Validates a version-1 generated-media manifest, staged hashes, rights/consent,
-runtime budgets, rejection metadata, and human-reviewed promotion state.
+runtime budgets, rejection metadata, and review state. --review-subject prints the
+exact candidate hash for an independent model receipt in review.modelReview.
 By default stagedPath is relative to the manifest directory. --project-root
 explicitly selects project-relative paths for native pipeline receipts and
 confines the manifest and every output to that real project without symlinks.
@@ -14,9 +15,11 @@ EOF
 }
 manifest=''
 project_root=''
+review_subject=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -h|--help) usage; exit 0 ;;
+    --review-subject) review_subject=1; shift ;;
     --project-root)
       [[ $# -ge 2 && -n "$2" && "$2" != --* && -z "$project_root" ]] || { echo 'Missing or duplicate --project-root.' >&2; exit 1; }
       project_root="$2"; shift 2 ;;
@@ -65,7 +68,7 @@ if [[ "$node_bin" == *.exe && -n "$(command -v wslpath 2>/dev/null || true)" ]];
   [[ -z "$project_for_node" ]] || project_for_node="$(wslpath -w "$project_for_node")"
 fi
 
-"$node_bin" - "$manifest_for_node" "$schema_for_node" "$project_for_node" <<'NODE'
+"$node_bin" - "$manifest_for_node" "$schema_for_node" "$project_for_node" "$review_subject" <<'NODE'
 const fs=require('fs'), path=require('path'), crypto=require('crypto');
 const manifestPath=path.resolve(process.argv[2]);
 const projectArg=process.argv[4]||'';
@@ -154,14 +157,33 @@ only(d.runtime,['destination','budgets'],'runtime');
 if(d.runtime && !value(d.runtime.destination)) errors.push('runtime.destination requires a value or unavailable marker');
 if(d.runtime && (!d.runtime.budgets||typeof d.runtime.budgets!=='object'||Array.isArray(d.runtime.budgets)||!Object.keys(d.runtime.budgets).length)) errors.push('runtime.budgets must not be empty');
 required(d.review,['status','reviewer','reviewedAt','notes'],'review');
-only(d.review,['status','reviewer','reviewedAt','notes'],'review');
+only(d.review,['status','reviewer','reviewedAt','notes','modelReview'],'review');
 if(d.review && !['pending','accepted','rejected'].includes(d.review.status)) errors.push('review.status is invalid');
 if(d.review && (!value(d.review.reviewer)||!value(d.review.reviewedAt))) errors.push('review requires reviewer and reviewedAt values or explicit unavailable markers');
 if(d.review && typeof d.review.notes!=='string') errors.push('review.notes must be a string');
 if(d.review && d.review.status!=='pending' && (unavailable(d.review.reviewer)||unavailable(d.review.reviewedAt))) errors.push('completed review requires available reviewer and reviewedAt values');
-if(Array.isArray(d.outputs)&&d.outputs.some(x=>x.status==='promoted') && (!d.review||d.review.status!=='accepted')) errors.push('promoted outputs require accepted human review');
+if(Array.isArray(d.outputs)&&d.outputs.some(x=>x.status==='promoted') && (!d.review||d.review.status!=='accepted')) errors.push('promoted outputs require accepted review');
+let subject;
+if (d.review?.modelReview !== undefined || process.argv[5] === '1') {
+  const baseline = path.resolve(path.dirname(process.argv[3]), '../../..');
+  const {canonical} = require(path.join(baseline, 'commands/lib/bubo-runtime.cjs'));
+  const {review, outputs, ...generation} = d;
+  if (Array.isArray(outputs)) {
+    const packet = {...generation, outputs: outputs.map(({status, rejectionReason, ...file}) => file)};
+    subject = crypto.createHash('sha256').update(JSON.stringify(canonical(packet))).digest('hex');
+  }
+  if (review?.modelReview !== undefined) {
+    try {
+      const {validateReview} = require(path.join(baseline, 'commands/lib/model-review.cjs'));
+      const receipt = validateReview(review.modelReview, subject);
+      if (review.reviewer !== receipt.reviewer.id || review.status !== (receipt.verdict === 'pass' ? 'accepted' : 'rejected'))
+        errors.push('Review status and reviewer must match the exact model decision.');
+    } catch (error) { errors.push(error.message); }
+  }
+}
 const serialized=JSON.stringify(d);
 if(/(api[_-]?key|access[_-]?token|hf[_-]?token)"?\s*:\s*"[^"{]{8,}/i.test(serialized)) errors.push('manifest appears to contain a persisted credential');
 if(errors.length){ errors.sort().forEach(x=>console.error(x)); process.exit(1); }
-console.log(`Media generation manifest validation passed (${d.modality}, ${d.outputs.length} output(s)).`);
+if (process.argv[5] === '1') console.log(subject);
+else console.log(`Media generation manifest validation passed (${d.modality}, ${d.outputs.length} output(s)).`);
 NODE

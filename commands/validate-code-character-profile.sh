@@ -5,6 +5,7 @@ usage() {
   cat <<'EOF'
 Usage: ./commands/validate-code-character-profile.sh [--strict|--complete] PROFILE.json
 
+--model-review-subject --evidence reviewer-packet=FILE [--evidence KIND=FILE ...] prints the active reviewer gate subject. Supply the same ordered evidence to record.
 Base validation checks contract integrity, links, evidence hashes, gate order, and review separation.
 --strict also rejects placeholders.
 --complete additionally requires current passing evidence for every required character gate and CODE pass.

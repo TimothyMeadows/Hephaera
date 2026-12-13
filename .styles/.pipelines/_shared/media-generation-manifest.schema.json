@@ -101,7 +101,8 @@
         "status": { "enum": ["pending", "accepted", "rejected"] },
         "reviewer": { "$ref": "#/$defs/valueOrUnavailable" },
         "reviewedAt": { "$ref": "#/$defs/valueOrUnavailable" },
-        "notes": { "type": "string" }
+        "notes": { "type": "string" },
+        "modelReview": { "type": "object", "description": "Host model review receipt for the exact generated-media subject." }
       }
     }
   },

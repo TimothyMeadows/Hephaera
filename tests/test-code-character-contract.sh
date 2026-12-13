@@ -37,7 +37,7 @@ profile="$project/.hephaera/.cache/tasks/character-test/code-character.json"
 project_command bash commands/create-code-character-profile.sh test-character --manifest "$manifest" \
   --brief 'A friendly mechanical mascot whose ears define its identity' --intended-use 'runtime actor' \
   --output .hephaera/.cache/tasks/character-test/code-character.json --identity 'Friendly mechanical mascot with paired expressive ears' \
-  --signature-part left-ear --signature-part right-ear --builder primary-builder --max-gate-attempts 5 >/dev/null
+  --signature-part left-ear --signature-part right-ear --builder primary-builder --max-gate-attempts 5 --repeated-failure-limit 2 >/dev/null
 [[ -f "$profile" ]] || fail "character profile was not created"
 [[ ! -f "$project/src/models/test-character.ts" ]] || fail "profile creation unexpectedly authored source"
 project_command bash commands/validate-code-character-profile.sh --strict "$profile" >/dev/null
@@ -179,9 +179,17 @@ expect_failure "$runtime_dir/noncanonical-reviewer.log" bash commands/record-cod
   --strategy 'attempt a case-variant reviewer identity' --reviewer-id Primary-Builder --reviewer-type agent \
   --reviewer-packet evidence/blockout-packet-1.md --observed-answer 'Ambiguous silhouette' \
   --evidence reviewer-packet=evidence/blockout-packet-1.md --evidence render=evidence/blockout-1.txt
-project_command bash commands/record-code-character-gate.sh "$profile" \
+review_subject="$(project_command bash commands/validate-code-character-profile.sh "$profile" --model-review-subject \
+  --evidence reviewer-packet=evidence/blockout-packet-1.md --evidence render=evidence/blockout-1.txt)"
+"$node_bin" - "$node_evidence_dir" "$review_subject" <<'NODE'
+const fs=require('fs'),path=require('path');
+fs.writeFileSync(path.join(process.argv[2],'model-review.json'),JSON.stringify({schemaVersion:'hephaera-model-review/v1',subject:process.argv[3],
+  workers:[{id:'primary-builder',model:'fixture',effort:'low'}],reviewer:{id:'independent-reviewer',model:'fixture',effort:'high',mode:'higher-effort'},
+  verdict:'revise',summary:'Synthetic test decision',findings:['Separate the ears from the torso.']}));
+NODE
+project_command bash commands/record-code-character-gate.sh "$profile" --evidence model-review=evidence/model-review.json \
   --gate blockout-readability --decision revise-code --summary 'Ears merge into the torso' --failure-class silhouette-readability \
-  --strategy 'separate ear masses from the torso' --reviewer-id independent-reviewer --reviewer-type agent \
+  --strategy 'separate ear masses from the torso' --reviewer-id independent-reviewer --reviewer-type model \
   --reviewer-packet evidence/blockout-packet-1.md --observed-answer 'Identity is present but the ears merge at target scale' \
   --evidence reviewer-packet=evidence/blockout-packet-1.md --evidence render=evidence/blockout-1.txt >/dev/null
 printf 'repeat reviewer packet\n' > "$project/evidence/blockout-packet-repeat.md"

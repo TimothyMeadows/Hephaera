@@ -42,7 +42,7 @@ Authoring uses only each workflow's fixed audited hash-bound Blender bundle, fac
 | `retarget` | Actual cleared source GLB plus explicit bone/clip/rest-axis/root mapping |
 | `bake`, `export` | Required clips, editable source and independently re-imported GLB |
 | `review`, `validate`, `status` | Full-range evidence and current contract state |
-| `promote` | Current selections, independent review and separate human runtime acceptance |
+| `promote` | Current selections, independent review and final runtime model review |
 
 `author` and `retarget` are explicit alternatives. Do not silently substitute a solver or skeleton after failure. Targeted `author --revision JSON` changes supported clips while preserving unaffected motions and earlier attempts. Changed clip hashes invalidate downstream bake/export/review evidence.
 
@@ -84,4 +84,4 @@ V2 uses one Scene scheduler borrowing the selected Quarks service across actors,
 
 Native authoring and explicitly owned/licensed retargeted clips are the baseline. Adobe products/services/adapters, Mixamo and Adobe-dependent presets are excluded. Optional AI models, hosted services, paid libraries, uploads, installations and license acceptance require separate selection and authorization.
 
-Require current rig/motion or action selection, a different independent reviewer and separate human runtime acceptance before explicit promotion. Changed input invalidates affected evidence. Cooperative receipt identities are assertions, not authenticated proof of a human judgment. Preserve full failure, revision and promotion history.
+Require current rig/motion or action selection, a different independent reviewer and separate runtime quality acceptance before explicit promotion. Changed input invalidates affected evidence. Cooperative receipt identities are assertions, not authenticated proof of a human judgment. Preserve full failure, revision and promotion history.

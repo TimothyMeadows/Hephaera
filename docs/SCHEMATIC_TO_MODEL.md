@@ -6,6 +6,8 @@ A **part definition** describes one reusable component, such as a bolt or wheel.
 
 Included in stable `5.2.0`. Use [package installation and managed updates](INSTALLER.md), then explicitly initialize/build the recorded native runtime. Installing tooling does not update an existing pinned host or grant model/runtime acceptance.
 
+For automated quality review use `human: false` and embed the real reviewer receipt in `modelReview`. The full design subject is `whole-assembly-design/<designFingerprint>`. After export and independent import, use `independent-model/<viewsSha256>` for the final model review. Return failures to the worker and review the revised package. Historical human decisions remain identifiable.
+
 ## Start with the object
 
 You can ask in ordinary language:
@@ -19,13 +21,13 @@ Capture purpose, appearance, dimensions, internal systems, moving parts, inspect
 ```mermaid
 flowchart LR
     Brief[Object and budgets] --> Design[Dimensioned complete design]
-    Design --> Approve[Human whole-design approval]
+    Design --> Approve[Independent whole-design review]
     Approve --> Parts[Build each part definition]
     Parts --> Assembly[Assemble physical instances]
     Assembly --> Motion[Prove sampled articulation]
     Motion --> Export[Export and independently re-import]
     Export --> Review[Complete views and independent review]
-    Review --> Human[Separate human model acceptance]
+    Review --> Final[Independent model verdict]
 ```
 
 Hephaera owns selection, rights, approvals and continuation. The pinned Bubo runtime owns dimensional/connectivity validation, drawings, construction, motion evaluation and export verification. Engine integration, finished animation and runtime asset promotion are separate work.
@@ -140,13 +142,13 @@ bash .hephaera/commands/schematic-to-model.sh validate --manifest "$manifest"
 bash .hephaera/commands/schematic-to-model.sh preview --manifest "$manifest"
 ```
 
-Present the exact complete package and wait for the user's decision. Only then record actual whole-design evidence and proceed through `build-parts`, `assemble`, `prove-motion`, `export` and `review`. Finish with independent review, separate human model acceptance and `status`. [The argument reference](../commands/BUBO_ARGUMENTS.md#schematic-to-model) defines the accepted host flags. There is no actor, recipe, caller-supplied toolchain/output root, setup, generation, arbitrary-script or promotion operation here.
+Give the exact complete package to a fresh independent reviewer. Feed findings back for revision until the design passes. Record the whole-design decision and proceed through `build-parts`, `assemble`, `prove-motion`, `export` and `review`. Finish with independent final model review and `status`. [The argument reference](../commands/BUBO_ARGUMENTS.md#schematic-to-model) defines the accepted host flags. There is no actor, recipe, caller-supplied toolchain/output root, setup, generation, arbitrary-script or promotion operation here.
 
 ## Approve the whole schematic
 
 Review all six dimensioned orthographic directions, every internal section, independent part sheets, exploded assembly, hierarchical BOM, connection/routing diagrams and the v2 assembly/flexible-rig policy sheets together. Check dimensions, quantities, materials, interfaces, electrical ownership, joint travel, mechanism ratios/branches, inspection access, detail and declared simplifications. Approval of one drawing or component does not approve the complete design.
 
-Whole-design evidence uses `bubo-schematic-review/v1`: `kind`, `decision`, `human`, `reviewer`, `reason`, `asset`, `version`, `designSha256`, `designFingerprint` and `reviewedArtifacts`. Use `kind: "whole-assembly-design"`, `human: true`, the actual approved/rejected decision, and the current fingerprint plus complete artifact/hash dictionary from the preview. Store the evidence beneath the active task cache and supply it to `record`. The command checks and preserves submitted evidence; it does not authenticate a person or invent their approval.
+Whole-design evidence uses `bubo-schematic-review/v1`: `kind`, `decision`, `human`, `reviewer`, `reason`, `asset`, `version`, `designSha256`, `designFingerprint` and `reviewedArtifacts`. Use `kind: "whole-assembly-design"`, `human: false`, the model receipt, its approved/rejected decision, and the current fingerprint plus complete artifact/hash dictionary from the preview. Store the evidence beneath the active task cache and supply it to `record`. The command checks and preserves submitted evidence; it does not authenticate a person or invent their approval.
 
 ## Build parts, assemble and prove motion
 
@@ -186,17 +188,17 @@ Preserve each instance, local frame, pivot, material, interface and terminal own
 `status` reports the current `reviewArtifacts` mapping. Model decisions use `bubo-schematic-model-review/v1` and bind the exact model/package, rest and diagnostic verification hashes, complete view receipt and every artifact. They include `kind`, approved/rejected `decision`, `reviewer`, `role`, `independent`, `human`, `reason` and `independentReviewSha256` where applicable:
 
 - `independent-model` requires `independent: true`, a reviewer distinct from the sealed author and no inherited independent-review hash.
-- `human-model` requires `human: true` and the exact current approved independent-review hash.
+- Historical `human-model` decisions retain their original signers.
 
-Design approval, technical verification, independent model review and human model acceptance are distinct. Synthetic example decisions exercise the protocol and cannot establish actual human acceptance. None establishes game/runtime acceptance. Technical certificates, view receipts and decisions remain outside the sealed payload to avoid manifest hash cycles.
+Design approval, technical verification, final independent model review are distinct. Synthetic example decisions exercise the protocol and cannot establish actual human acceptance. None establishes game/runtime acceptance. Technical certificates, view receipts and decisions remain outside the sealed payload to avoid manifest hash cycles.
 
 ## Continue with animation
 
-A current independent model decision can issue a `bubo-mechanical-assembly-handoff/v1` descriptor, reported as `mechanicalHandoff` by `status`. Human model acceptance remains separate. Use the exact current descriptor and canonical rest GLB for downstream initialization, with `profile: "mechanical-assembly"`, `rig.mode: "preserve"` and `model-to-animation.sh init --handoff JSON` plus that command's other required inputs.
+A current independent model decision can issue a `bubo-mechanical-assembly-handoff/v1` descriptor, reported as `mechanicalHandoff` by `status`. The current independent model decision completes model quality review. Use the exact current descriptor and canonical rest GLB for downstream initialization, with `profile: "mechanical-assembly"`, `rig.mode: "preserve"` and `model-to-animation.sh init --handoff JSON` plus that command's other required inputs.
 
 Receiving binds and copies the sealed package, design/numerical policy, metadata, provenance, current source states and technical/independent review into immutable ancestry. It preserves the actual rigid component hierarchy and each flexible rig, including assemblies with zero flexible rigs. It permits no replacement rig, retargeting, missing component, accidental skin or ambiguous owner. Existing skinned, articulated and rigid profiles retain their restrictions. See [motion policy](../.styles/.workflows/model-to-animation/WORKFLOW.md) and [motion command arguments](../commands/BUBO_ARGUMENTS.md#model-to-animation).
 
-Any later relevant design/parts/assembly/export state write invalidates the descriptor. Do not refresh it silently. Diagnostic clips are readiness evidence and do not become selected finished animation. Downstream rig/hierarchy approval, complete motion selection/review, independent review, human runtime acceptance and explicit promotion remain separate gates. A GLB does not implement an engine state machine, particle system, gameplay or physics behavior.
+Any later relevant design/parts/assembly/export state write invalidates the descriptor. Do not refresh it silently. Diagnostic clips are readiness evidence and do not become selected finished animation. Downstream rig/hierarchy approval, complete motion selection/review, independent review, runtime quality acceptance and explicit promotion remain separate gates. A GLB does not implement an engine state machine, particle system, gameplay or physics behavior.
 
 ## Versions, failures and acceptance limits
 
@@ -206,7 +208,7 @@ Use a fresh version with `--parent-manifest` when changing the design or immutab
 
 The latest failed/interrupted attempt or rejected decision cannot silently select an older success. Inspect `status` and retained errors, correct the actual prerequisite or design, then continue with the appropriate new attempt/version. Never delete cache/history, replace expected hashes, reset budgets, omit components or increase limits to make verification pass.
 
-The [vehicle, opening-device and curved-hull examples](../examples/schematic-to-model/README.md) are bounded engineering fixtures. Dedicated fixtures cover supported joints, couplings and flexible classes. Their technical assertions and synthetic reviews do not represent complete commercial vehicles, electronics or vessels, manufacturing certification, circuit/general physics simulation, continuous-collision safety, finished animation, target-engine behavior or human production acceptance. Actual engine import, device/performance testing and runtime promotion need their own evidence and authorization.
+The [vehicle, opening-device and curved-hull examples](../examples/schematic-to-model/README.md) are bounded engineering fixtures. Dedicated fixtures cover supported joints, couplings and flexible classes. Their technical assertions and synthetic reviews do not represent complete commercial vehicles, electronics or vessels, manufacturing certification, circuit/general physics simulation, continuous-collision safety, finished animation, target-engine behavior or production quality acceptance. Actual engine import, device/performance testing and runtime promotion need their own evidence and authorization.
 
 ## Prepare a licensed example
 

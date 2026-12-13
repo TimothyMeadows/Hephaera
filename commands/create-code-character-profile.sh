@@ -25,10 +25,10 @@ Options:
   --animation-role ID           Repeatable required animation role
   --grounding-tolerance-ratio N Normalized ground-contact tolerance (default: 0.01)
   --contact-tolerance-ratio N   Normalized animation-contact tolerance (default: 0.02)
-  --construction-runs N         Determinism calibration runs, minimum 2 (default: 3)
-  --lifecycle-cycles N          Repeated ownership cycles (default: 3)
-  --max-gate-attempts N         Maximum attempts per character gate (default: 3)
-  --repeated-failure-limit N     Escalation threshold for one failure class (default: 2)
+  --construction-runs N         Determinism calibration runs, minimum 2 (optional)
+  --lifecycle-cycles N          Repeated ownership cycles (optional)
+  --max-gate-attempts N         Maximum attempts per character gate (optional)
+  --repeated-failure-limit N     Escalation threshold for one failure class (optional)
 
 Engine prototype option: --engine-evidence FILE consumes a previously recorded engine override.
 Source/adapter output stays in its isolated scope; task manifests/reports stay in its recorded task.

@@ -96,8 +96,8 @@
       "properties": {
         "nonPlanar": { "type": "boolean" },
         "requiredViews": { "type": "array", "items": { "enum": ["front", "orbit-left", "orbit-right"] }, "uniqueItems": true },
-        "maxAttemptsPerPass": { "type": "integer", "minimum": 1 },
-        "maxAttemptsTotal": { "type": "integer", "minimum": 1 }
+        "maxAttemptsPerPass": { "type": ["integer", "null"], "minimum": 1 },
+        "maxAttemptsTotal": { "type": ["integer", "null"], "minimum": 1 }
       }
     },
     "passes": {
@@ -142,6 +142,8 @@
         "summary": { "type": "string", "minLength": 1 },
         "remainingGaps": { "type": "string" },
         "createdAt": { "type": "string", "format": "date-time" },
+        "modelReview": { "type": "object" },
+        "sourceSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
         "evidence": { "type": "array", "items": { "$ref": "#/$defs/evidence" } }
       }
     },

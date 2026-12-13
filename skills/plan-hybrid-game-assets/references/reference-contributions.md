@@ -18,4 +18,4 @@ PROOF_TO_MODEL retains its original-only classification and complete six-view pr
 
 ## Review record
 
-Bind each result to its current inputs and requested differences. Record any missing contribution, unintended transfer or unresolved conflict by item and evidence. Keep technical validation, source/design selection, human model acceptance and runtime promotion as their actual separate gates.
+Bind each result to its current inputs and requested differences. Record any missing contribution, unintended transfer or unresolved conflict by item and evidence. Keep technical validation, source/design selection, final model review and runtime promotion as their actual separate gates.

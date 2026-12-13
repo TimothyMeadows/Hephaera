@@ -247,14 +247,14 @@ expect_failure "$runtime_dir/evidence-escape.log" bash commands/resolve-art-pipe
 
 echo "[4/6] creating and validating a CODE manifest"
 printf 'authorized reference bytes\n' > "$project/reference.png"
-project_command bash commands/create-code-model-manifest.sh test-model \
+project_command bash commands/create-code-model-manifest.sh test-model --max-attempts-per-pass 3 \
   --brief 'A deterministic cel-shaded mechanical mascot with articulated ears' \
   --prompt-override --output .hephaera/.cache/tasks/pipeline-test/code-model.json --source src/models/test-model.ts \
   --part torso --part left-ear --part right-ear --anchor origin --anchor head-pivot \
   --reference reference.png --reference-rights 'user-owned' --reference-consent confirmed >/dev/null
 manifest="$project/.hephaera/.cache/tasks/pipeline-test/code-model.json"
 manifest_sha_before="$(sha256sum "$manifest" | awk '{print $1}')"
-project_command bash commands/create-code-model-manifest.sh test-model \
+project_command bash commands/create-code-model-manifest.sh test-model --max-attempts-per-pass 3 \
   --brief 'A deterministic cel-shaded mechanical mascot with articulated ears' \
   --prompt-override --output .hephaera/.cache/tasks/pipeline-test/code-model.json --source src/models/test-model.ts \
   --part torso --part left-ear --part right-ear --anchor origin --anchor head-pivot \
@@ -301,7 +301,7 @@ for pass in blockout structure form materials interaction optimization; do
 done
 grep -Fq 'STATE=COMPLETE' < <(project_command bash commands/next-code-model-pass.sh "$complete_manifest") || fail "completed manifest did not finish"
 
-project_command bash commands/create-code-model-manifest.sh total-limit-model --brief 'Overall retry fixture' --prompt-override \
+project_command bash commands/create-code-model-manifest.sh total-limit-model --max-attempts-total 12 --brief 'Overall retry fixture' --prompt-override \
   --output .hephaera/.cache/tasks/pipeline-test/total-limit.json --source src/models/total-limit-model.ts >/dev/null
 total_manifest="$project/.hephaera/.cache/tasks/pipeline-test/total-limit.json"
 for pass in blockout structure form materials; do

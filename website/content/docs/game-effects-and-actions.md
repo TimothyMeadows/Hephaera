@@ -66,7 +66,7 @@ MAUI packages still target Windows, Mac Catalyst, Android and iOS. Each needs ac
 
 ## Keep acceptance separate from delivery
 
-Technical checks establish structure and exercised behavior. Independent review examines the current evidence. A human then makes the separate runtime acceptance decision for the exact result. Native action promotion is an explicit later operation; staging an effect or binding a receiving report does not copy it into the game or record acceptance.
+Technical checks establish structure and exercised behavior. Independent review examines the current evidence. A fresh independent reviewer then assesses runtime quality for the exact result. Native action promotion is an explicit later operation; staging an effect or binding a receiving report does not copy it into the game or record acceptance.
 
 Keep source files, rights, failed attempts, reviews, captures and current hashes together. A changed model, clip, effect, driver, library, camera or setting invalidates affected evidence. Ask the agent to explain what changed and what must be reviewed again.
 

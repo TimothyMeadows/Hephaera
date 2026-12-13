@@ -45,7 +45,7 @@ Ask the agent to report missing prerequisites and the proposed allowance before 
 
 Technical validation can check file properties and measurements. It cannot decide whether a sound communicates the right event, a track works musically, or a spoken line sounds natural.
 
-Listen to the entire output. Check any claimed loop seam, all supplied lyrics, every spoken line, pronunciation, artifacts, and the intended preset or reference match. A seamless loop, automatic mastering, or a complete engine player is not guaranteed just because a file was produced.
+Give an audio-capable independent reviewer the entire output within the permitted privacy boundary. Route its findings back to the worker and review the revised audio. Check any claimed loop seam, all supplied lyrics, every spoken line, pronunciation, artifacts, and the intended preset or reference match. A seamless loop, automatic mastering, or a complete engine player is not guaranteed just because a file was produced.
 
 Keep candidates staged until their current version is reviewed. Test loading, playback, volume behavior, interruption, and cleanup in the selected target before runtime handoff. Explicit promotion of the accepted bytes is separate from generation and listening review.
 

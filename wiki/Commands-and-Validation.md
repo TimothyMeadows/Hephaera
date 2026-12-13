@@ -42,7 +42,7 @@ See [Project contracts](Project-Contracts) for selection semantics. Generator su
 | Gauntlet | `create-gauntlet-file.sh`, `validate-gauntlet.sh`, `record-gauntlet-round.sh`, `record-gauntlet-pr-event.sh`, `record-gauntlet-promotion-qa.sh`, `create-gauntlet-completion-report.sh` | Approved frozen contract, fresh critics and live hash-bound PR evidence |
 | PR/QA | `pr-readiness-check.sh`, `link-pr-to-task-issue.sh`, `comment-pr-qa-results.sh`, `comment-issue-test-results.sh` | Mode-specific publication gate and actual post-PR evidence |
 
-Read [Work modes and delivery](Work-Modes-and-Delivery). Automatic publication is limited to explicit Goal task PRs and approved Gauntlet progress PRs. It never grants merging, store distribution, asset promotion or unrelated external publication.
+Read [Work modes and delivery](Work-Modes-and-Delivery). Publish reviewed candidates within the authorized scope. Gauntlet progress PRs provide the surface for subsequent critic rounds. It never grants merging, store distribution, asset promotion or unrelated external publication.
 
 ## Production and verification tooling
 

@@ -1,6 +1,6 @@
 # Review complete motions and deliver current evidence
 
-Review the real rig/hierarchy before motion authoring. Inspect fit, weighted joints, separate parts, attachment ownership and extreme poses. Record current human rig approval; automated inventories cannot manufacture it.
+Review the real rig/hierarchy before motion authoring. Inspect fit, weighted joints, separate parts, attachment ownership and extreme poses. Record current rig review using a model receipt; automated inventories cannot manufacture it.
 
 Every required clip needs actual meaningful channels, finite samples, intended timing/FPS, loop/root-motion policy and compatible exported bindings. Inspect contact/foot sliding, penetrations, equipment continuity, proportions and loop seams. Swimming animation does not establish buoyancy; a death clip does not supply a ragdoll or authoritative death rule.
 
@@ -38,6 +38,6 @@ The native `author --revision JSON` record is `{ "schemaVersion": 1, "clip": "ex
 
 The runtime handoff must exercise real import/bindings, transitions, controller/root-motion ownership, pause/frame-rate variation, interruption, copies/pooling, stale callbacks, teardown and target resource budgets. Mechanical fixtures also need actual pivots/wheel response/anchors; ships need real phase-driven effects and cancellation. Simulated process/API fixtures remain labeled and cannot certify these visuals.
 
-Separate motion selection, independent review and human runtime acceptance. Runtime acceptance binds effective engine, model/package hashes and hashed `runtime-test`, `runtime-capture` and `performance-profile` artifacts. CPU submission timings and renderer counters are not GPU timings or target hardware certification. CLI receipts record caller assertions and cannot authenticate a person's identity.
+Separate motion selection, independent review and runtime quality acceptance. Runtime acceptance binds effective engine, model/package hashes and hashed `runtime-test`, `runtime-capture` and `performance-profile` artifacts. CPU submission timings and renderer counters are not GPU timings or target hardware certification. CLI receipts record caller assertions and cannot authenticate a person's identity.
 
 Use `status` for current fingerprints and `validate` before explicit promotion. Preserve failed or interrupted attempts, source/clip provenance and rejection reasons. Any source, rig, clip, mapping, tool, recipe or engine change invalidates the dependent evidence. Missing prerequisites and coverage remain pending/blocked; no fallback, automatic approval or unreviewed runtime promotion is allowed.

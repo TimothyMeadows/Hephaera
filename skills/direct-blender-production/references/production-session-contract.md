@@ -14,7 +14,7 @@ Use one compatible connected Blender tool for live scene changes and prefer its 
 - Name working copies and checkpoints by stable asset identity and stage.
 - Keep backups, cache, staging, and runtime paths declared and repository-confined.
 - Bind reviews to a source hash, scene report, output hash, and required views.
-- Human review is required before a staged render or export is promoted.
+- An independent model review is required before a staged render or export is promoted.
 
 ## Handoffs
 

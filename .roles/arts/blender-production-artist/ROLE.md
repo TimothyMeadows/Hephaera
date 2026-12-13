@@ -41,7 +41,7 @@ Own safe, reproducible Blender 4.5 production from brief and working copy throug
 
 - Support Blender 4.5 LTS only and never install Blender, addons, packages, providers, or arbitrary runners.
 - Never mutate an immutable source `.blend`, write outside the repository, or silently switch authoring backends.
-- Never call a valid scene report a visual approval or promote staged output without human review.
+- Never call a valid scene report a visual approval or promote staged output without independent model review.
 - Never override repository architecture, style, media, runtime, provenance, or publication rules.
 
 # Collaboration

@@ -26,6 +26,7 @@ const TOOL_FILES = Object.freeze([
   'commands/lib/memory-common.sh',
   'commands/lib/state-transition-common.sh',
   'commands/lib/vfx-assets.cjs',
+  'commands/lib/model-review.cjs',
   'commands/lib/bubo-vfx-adapter.cjs',
   'commands/lib/bubo-host-adapter.cjs',
   'commands/lib/action-vfx-admission.cjs',

@@ -1,18 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
-if [[ -n "${HEPHAERA_SESSION_ID:-}" && "${HEPHAERA_VISUALIZER_WRAPPED:-}" != '1' ]]; then
-  hephaera_observer="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/lib/session-observer.sh"
-  if [[ -r "$hephaera_observer" ]] && source "$hephaera_observer" 2>/dev/null; then
-    hephaera_visualizer_entrypoint verification "Gauntlet verification" "${BASH_SOURCE[0]}" "$@"
-  fi
-fi
 
 usage() {
   cat <<'EOF'
 Usage: ./commands/validate-gauntlet.sh "<name|path>" [--phase ready|complete]
 
 Validates the Gauntlet contract. The ready phase validates the approved execution
-contract needed for work. The complete phase validates terminal state materialized
+contract needed for work. For a model-review contract, missing plan evidence
+prints the exact review subject and project-local receipt destination. The
+complete phase validates terminal state materialized
 by create-gauntlet-completion-report.sh: passed and PR-eligible status, a current
 immutable completion event and canonical report projection, plus passing active-unit
 and integration evidence. Run the completion-report command after ready validation;
@@ -670,6 +666,10 @@ if [[ -d "$gauntlet_dir/rounds" ]]; then
     fi
     printf '%s\n' "${metadata_bar,,}" >> "$historical_bars"
     printf '%s\n' "$metadata_manifest" >> "$historical_manifests"
+    if [[ "$metadata_verdict" == 'pass' ]] && gauntlet_model_review_contract "$gauntlet_file"; then
+      node "$script_dir/lib/gauntlet-model-review.cjs" verify "$round_file" "$gauntlet_name" \
+        "$item_dir" "$metadata_head_sha" "$builder_id" "$critic_id"
+    fi
     gauntlet_validate_critic_report "$round_file" "$metadata_verdict" "$metadata_head_sha" || exit 1
     [[ "$critic_strategy_fingerprint" == "$GAUNTLET_CRITIC_NEXT_STRATEGY_FINGERPRINT" ]] || {
       echo "Round critic next-strategy fingerprint is stale: $relative_round" >&2
@@ -1081,10 +1081,8 @@ if [[ -d "$gauntlet_dir/pr-events" ]]; then
           ;;
         merged)
           [[ "$metadata_observed_state" == 'MERGED' \
-            && "$metadata_closed_at" != 'none' && "$metadata_merged_at" != 'none' && "$metadata_merged_by" != 'none' \
-            && "$metadata_merged_by_type" == 'User' \
-            && "$metadata_merged_by_bot" == 'false' ]] || {
-            echo "Merged progress PR event lacks exact human-merge observations: $relative_event" >&2
+            && "$metadata_closed_at" != 'none' && "$metadata_merged_at" != 'none' && "$metadata_merged_by" != 'none' ]] && gauntlet_valid_merge_actor "$gauntlet_file" "$metadata_merged_by_type" "$metadata_merged_by_bot" || {
+            echo "Merged progress PR event lacks exact merge-actor observations: $relative_event" >&2
             exit 1
           }
           gauntlet_validate_replay_timestamp "$metadata_merged_at" "PR event Merged at ($relative_event)"
@@ -1395,7 +1393,7 @@ if [[ -d "$gauntlet_dir/pr-events" ]]; then
             && "$metadata_base_sha" == "$previous_base_sha" \
             && "$metadata_evidence_url" != 'none' \
             && "$metadata_merge_commit" =~ ^[0-9a-fA-F]{40}([0-9a-fA-F]{24})?$ ]] || {
-            echo "Merged event requires the live PR's latest QA pass and full human merge SHA: $relative_event" >&2
+            echo "Merged event requires the live PR's latest QA pass and full merge SHA: $relative_event" >&2
             exit 1
           }
           live_pr=0
@@ -1486,7 +1484,7 @@ fi
 
 pr_ledger_count=0
 pr_placeholder_count=0
-pr_ledger_pattern='^- ([^|[:space:]]+) \| event: ([0-9]{3,}) \| action: (opened|qa-pass|qa-fail|merged|closed) \| pr: ([^|[:space:]]+) \| head: ([^|[:space:]]+) \| head-sha: ([0-9a-f]{40}|[0-9a-f]{64}) \| scope: ([0-9a-f]{64}) \| manifest: ([0-9a-f]{64}) \| contract: ([0-9a-f]{64}) \| base-sha: ([0-9a-f]{40}|[0-9a-f]{64}) \| target: ([^|[:space:]]+) \| target-base-sha: ([0-9a-f]{40}|[0-9a-f]{64}) \| pr-created: ([^|[:space:]]+) \| pr-closed: ([^|[:space:]]+) \| checkpoint: ([^|[:space:]]+) \| checkpoint-sha256: ([0-9a-f]{64}) \| evidence: ([^|[:space:]]+) \| qa-author: ([^|[:space:]]+) \| qa-created: ([^|[:space:]]+) \| merged-by: ([^|[:space:]]+) \| merged-by-type: (none|User) \| merged-by-bot: (none|false) \| merge-commit: (none|[0-9a-f]{40}|[0-9a-f]{64}) \| trigger: ([^|[:space:]]+) \| record: ([^|[:space:]]+) \| sha256: ([0-9a-f]{64})$'
+pr_ledger_pattern='^- ([^|[:space:]]+) \| event: ([0-9]{3,}) \| action: (opened|qa-pass|qa-fail|merged|closed) \| pr: ([^|[:space:]]+) \| head: ([^|[:space:]]+) \| head-sha: ([0-9a-f]{40}|[0-9a-f]{64}) \| scope: ([0-9a-f]{64}) \| manifest: ([0-9a-f]{64}) \| contract: ([0-9a-f]{64}) \| base-sha: ([0-9a-f]{40}|[0-9a-f]{64}) \| target: ([^|[:space:]]+) \| target-base-sha: ([0-9a-f]{40}|[0-9a-f]{64}) \| pr-created: ([^|[:space:]]+) \| pr-closed: ([^|[:space:]]+) \| checkpoint: ([^|[:space:]]+) \| checkpoint-sha256: ([0-9a-f]{64}) \| evidence: ([^|[:space:]]+) \| qa-author: ([^|[:space:]]+) \| qa-created: ([^|[:space:]]+) \| merged-by: ([^|[:space:]]+) \| merged-by-type: (none|User|Bot) \| merged-by-bot: (none|false|true) \| merge-commit: (none|[0-9a-f]{40}|[0-9a-f]{64}) \| trigger: ([^|[:space:]]+) \| record: ([^|[:space:]]+) \| sha256: ([0-9a-f]{64})$'
 while IFS= read -r pr_ledger_line; do
   [[ "$pr_ledger_line" =~ ^[[:space:]]*$ ]] && continue
   if [[ "$pr_ledger_line" == '- No progress PR events recorded.' ]]; then
@@ -3521,6 +3519,18 @@ if [[ "$phase" == 'ready' || "$phase" == 'complete' ]]; then
     field_value="$(gauntlet_section_field "$gauntlet_file" 'Approved Quality Bar' "$bar_field")"
     gauntlet_has_substance "$field_value" || { echo "Quality bar '$bar_field' must be substantive." >&2; exit 1; }
   done
+  if gauntlet_model_review_contract "$gauntlet_file"; then
+    plan_subject="gauntlet/$gauntlet_name/plan/$execution_fingerprint/$quality_fingerprint/$unit_manifest_fingerprint"
+    plan_receipt="$gauntlet_dir/plan-reviews/$(gauntlet_hash_text "$plan_subject").json"
+    hephaera_assert_project_path "$plan_receipt" file
+    if [[ ! -f "$plan_receipt" ]]; then
+      printf 'Review the objective, quality bar and retained unit manifest.\nREVIEW_SUBJECT=%s\nREVIEW_RECEIPT=%s\n' \
+        "$plan_subject" "$plan_receipt" >&2
+      exit 1
+    fi
+    plan_critic="$(gauntlet_section_field "$gauntlet_file" 'Approved Quality Bar' 'Approved by')"
+    node "$script_dir/lib/gauntlet-model-review.cjs" verify-plan "$plan_receipt" "$plan_subject" "$plan_critic"
+  fi
   criteria="$(gauntlet_extract_subsection "$gauntlet_file" 'Approved Quality Bar' 'Criteria')"
   gauntlet_has_substance "$criteria" || { echo 'Approved Quality Bar Criteria must be substantive.' >&2; exit 1; }
   constraints="$(gauntlet_extract_subsection "$gauntlet_file" 'Constraints and Permissions' 'Constraints')"
@@ -3573,12 +3583,16 @@ if [[ "$phase" == 'ready' || "$phase" == 'complete' ]]; then
   [[ "$base_branch" != "$integration_branch" ]] || { echo 'Gauntlet base and integration branches must be distinct.' >&2; exit 1; }
   [[ "$(gauntlet_section_field "$gauntlet_file" 'Delivery' 'Progress PR publication')" == 'automatic after approval' ]] || { echo 'Gauntlet progress PR publication must be automatic after approval.' >&2; exit 1; }
   [[ "$(gauntlet_section_field "$gauntlet_file" 'Delivery' 'Progress PR QA')" == 'required' ]] || { echo 'Every Gauntlet progress PR must require QA.' >&2; exit 1; }
-  [[ "$(gauntlet_section_field "$gauntlet_file" 'Delivery' 'Progress PR merge')" == 'human only' ]] || { echo 'Gauntlet progress PR merges must be human only.' >&2; exit 1; }
-  [[ "$(gauntlet_section_field "$gauntlet_file" 'Delivery' 'Promotion PR readiness confirmation')" == 'human required' ]] || { echo 'Gauntlet promotion PR readiness confirmation must be human required.' >&2; exit 1; }
+  merge_policy="$(gauntlet_section_field "$gauntlet_file" 'Delivery' 'Progress PR merge')"
+  confirmation_policy="$(gauntlet_section_field "$gauntlet_file" 'Delivery' 'Promotion PR readiness confirmation')"
+  approval_policy="$(gauntlet_section_field "$gauntlet_file" 'Delivery' 'Merge approval')"
+  case "$merge_policy:$confirmation_policy:$approval_policy" in
+    'repository-authorized actor:independent model review:repository policy'|'human only:human required:human only') ;;
+    *) echo 'Invalid Gauntlet delivery review or merge policy.' >&2; exit 1 ;;
+  esac
   [[ "$(gauntlet_section_field "$gauntlet_file" 'Delivery' 'Promotion PR')" == 'required' ]] || { echo 'Gauntlet delivery must require a final promotion PR.' >&2; exit 1; }
   [[ "$(gauntlet_section_field "$gauntlet_file" 'Delivery' 'Post-promotion QA')" == 'required' ]] || { echo 'Gauntlet delivery must require post-promotion QA.' >&2; exit 1; }
   [[ "$(gauntlet_section_field "$gauntlet_file" 'Delivery' 'Auto-merge')" == 'disabled' ]] || { echo 'Gauntlet auto-merge must be disabled.' >&2; exit 1; }
-  [[ "$(gauntlet_section_field "$gauntlet_file" 'Delivery' 'Merge approval')" == 'human only' ]] || { echo 'Gauntlet merge approval must be human only.' >&2; exit 1; }
   pr_eligible="$(gauntlet_section_field "$gauntlet_file" 'Delivery' 'PR eligible')"
   case "$status" in
     ready|running) [[ "$pr_eligible" == 'no' ]] || { echo 'Ready or running Gauntlets must not be PR eligible.' >&2; exit 1; } ;;

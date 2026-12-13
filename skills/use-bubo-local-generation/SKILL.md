@@ -1,6 +1,6 @@
 ---
 name: use-bubo-local-generation
-description: Inspect, explicitly provision or register, and run direct Bubo LOCAL image, SFX, music, preset speech, or consented local-reference cloning with pinned runtime verification, shared budgets, staged provenance and separate human review. Use after LOCAL is selected.
+description: Inspect, explicitly provision or register, and run direct Bubo LOCAL image, SFX, music, preset speech, or consented local-reference cloning with pinned runtime verification, shared budgets, staged provenance and independent model review. Use after LOCAL is selected.
 engines: [AGNOSTIC]
 ---
 
@@ -28,7 +28,7 @@ engines: [AGNOSTIC]
 - Read-only capability/readiness evidence distinguishing declaration, receipt presence and verified installed content.
 - An explicit dry-run setup plan or authorized provision/registration receipt, when setup is requested.
 - Staged outputs with native settings, installation/build/host-policy ancestry, hashes and per-output provider-neutral manifests.
-- Retained shared budget/claim evidence and a pending or recorded human review verdict; runtime promotion remains separate.
+- Retained shared budget/claim evidence and a pending or recorded model review verdict; runtime promotion remains separate.
 
 ## Capabilities
 

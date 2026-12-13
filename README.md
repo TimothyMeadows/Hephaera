@@ -30,7 +30,7 @@ flowchart TB
     Verify -->|"Pass"| Review{"Review result and required evidence"}
     Review -->|"Revise"| Design
     Review -->|"Accepted"| Local["Validated local build, feature, or asset package"]
-    Local --> Delivery["Follow the selected delivery mode<br/>Apply publication gates and separate human asset acceptance"]
+    Local --> Delivery["Follow the selected delivery mode<br/>Verify publication readiness and asset quality"]
 ```
 
 Each game project installs Hephaera in `.hephaera/`. Durable project memory, task tracking, and verification evidence live in `.hephaera/.cache/`, so future sessions can continue from recorded decisions.
@@ -55,7 +55,6 @@ Each game project installs Hephaera in `.hephaera/`. Durable project memory, tas
   - [npm Setup](#npm-setup)
   - [NuGet Setup](#nuget-setup)
   - [Start the First Session](#start-the-first-session)
-  - [Session Visualizer](#session-visualizer)
   - [Managed Updates and Recovery](#managed-updates-and-recovery)
   - [Existing installation state](#existing-installation-state)
   - [Native Runtime Prerequisites](#native-runtime-prerequisites)
@@ -96,7 +95,7 @@ Use Hephaera to take a game concept toward a playable, reviewed result, or to im
 | Game design | Player decisions, core loops, progression, economies, difficulty, and balance hypotheses | Design briefs and observed playtest results |
 | Gameplay and worlds | Movement, combat, physics, actors, level systems, persistence, and engine integration | Tests and representative playable scenarios |
 | Game UI and feedback | HUD synchronization, screen/input ownership, controller focus, accessibility, camera, VFX, audio cues, and haptics | Layout/input checks and supported-device testing |
-| Art and assets | Visual direction, 2D proofs, proof-to-model production, dimensioned buildings and mechanical assemblies, model-to-animation/action composition, Blender authoring, and runtime handoff | Source ancestry, approved designs, technical budgets, complete model/motion review, independent reviews, and human acceptance |
+| Art and assets | Visual direction, 2D proofs, proof-to-model production, dimensioned buildings and mechanical assemblies, model-to-animation/action composition, Blender authoring, and runtime handoff | Source ancestry, approved designs, technical budgets, complete model/motion review, exact-candidate review receipts |
 | Sound effects and ambience | AUDIO pipeline for game events and environmental sound | Rights, technical validation, complete listening review, and loop/target evidence |
 | Music | MUSIC pipeline for instrumental tracks and supplied-lyric songs | Exact lyric rights, full-track/vocal review, and runtime budgets |
 | Speech | VOICE pipeline for preset speech and consented local-reference cloning | Reference-bound consent, spoken-content review, and separate disclosure/distribution rights |
@@ -116,7 +115,7 @@ Art review records what each reference contributes, checks failures per asset an
 
 **SCHEMATIC TO MODEL** designs mechanical objects such as vehicles, devices and vessels. Approve the complete dimensioned schematic, build each part independently, then assemble and check its movement. Repeated bolts or wheels retain separate identities, and wires, hoses, springs and belts retain their own deforming geometry. See [the workflow](#schematic-to-model) and [technical guide](docs/SCHEMATIC_TO_MODEL.md). Included in `5.2.0`; use the [versioned installation and managed-update guidance](#install).
 
-**AUDIO, MUSIC, and VOICE are independent production pipelines.** Load them together and alongside the visual workflow without changing its selection. Each provides planning, immutable asset versions, validation, human review, and separate runtime promotion. See [Audio, Music, and Voice Pipelines](#audio-music-and-voice-pipelines) for routing and setup.
+**AUDIO, MUSIC, and VOICE are independent production pipelines.** Load them together and alongside the visual workflow without changing its selection. Each provides planning, immutable asset versions, validation, model review, and separate runtime promotion. See [Audio, Music, and Voice Pipelines](#audio-music-and-voice-pipelines) for routing and setup.
 
 Hephaera supplies guidance and executable workflows. Actual production needs the selected engine, packages, platform SDKs, art tools, and any chosen media capabilities. Dependencies, model licenses, generation budgets, and runtime asset acceptance remain explicit decisions. A structural validation pass does not establish gameplay quality or production readiness.
 
@@ -171,9 +170,9 @@ Before those work modes, you may explicitly enter the optional Brainstorm discov
 
 | Mode | Best for | Completion | PR behavior |
 | --- | --- | --- | --- |
-| Task | One specific assignment | The requested result passes its relevant verification | One PR after human readiness approval |
-| Goal | An ordered collection of tasks | Every task is done and its post-PR QA has completed | A PR may open automatically for each task; merging remains human-controlled |
-| Gauntlet | One ambitious, inspectable deliverable that benefits from adversarial iteration | Every active unit is critic-passed and PR-QA-passed at the same frozen scope and exact head SHA, that reviewed head is human-merged into its integration branch, then a fresh integration review passes | An approved contract permits automatic progress PRs; every merge and the final promotion PR remain human-controlled |
+| Task | One specific assignment | The requested result passes its relevant verification | One PR after model readiness review |
+| Goal | An ordered collection of tasks | Every task is done and its post-PR QA has completed | A PR may open automatically for each task; merges follow repository permissions |
+| Gauntlet | One deliverable with independently judgeable work units | Integrate the exact reviewed heads, then review the combined result | Progress PRs go to the integration branch. Promotion requires a passing review of the integration head. |
 
 For ordinary work, describe the assignment directly:
 
@@ -190,7 +189,7 @@ Use goal flow for movement, combat, inventory UI, and save/load in this vertical
 Use Gauntlet mode when the result should survive repeated independent comparison against a concrete benchmark:
 
 ```text
-Use gauntlet mode for this playable combat arena. First propose an inspectable quality bar, delivery base, and integration-branch contract for my approval. Publish each unit's progress PR automatically after approval, use fresh critics, and leave every merge and the final promotion PR under human control.
+Use Gauntlet mode for this playable arena. Freeze an inspectable quality bar, delivery base and integration branch. Publish each work-unit PR to that branch, have fresh critics check the actual build, and send failing findings back to the builder.
 ```
 
 Gauntlet mode is appropriate only when a critic can inspect the real output—such as running code, rendered pixels, test or performance results, a finished document, or another concrete artifact. It never permits the builder to grade its own work. Its progress PRs provide review surfaces throughout the loop; the final promotion PR is the integration boundary back to the approved delivery base, not the first review surface.
@@ -314,7 +313,7 @@ For a substantial request, the normal flow is:
 8. **Implement carefully** — make focused changes, preserve unrelated work, and use safe parallel lanes only when they genuinely help.
 9. **Prove the result** — run targeted tests, engine builds, playtests, performance checks, device/input checks, and asset reviews appropriate to the work; record blocked or unavailable checks.
 10. **Preserve durable learning** — record verified, reusable repository facts and keep the semantic map current.
-11. **Deliver by mode** — task work pauses before publication; goal flow may publish validated task PRs; an approved Gauntlet contract may publish unit progress PRs to its integration branch; every path keeps merges human-controlled, and Gauntlet promotion still requires a final human gate.
+11. **Deliver by mode** — run model readiness review on Task and Goal PR candidates and on Gauntlet promotion. Gauntlet progress PRs provide the evidence surface for work-unit review. Publish and merge within the recorded delivery scope.
 
 Hephaera can do this even if your prompt never mentions a role, skill, command, task file, memory tag, or validation script.
 
@@ -386,7 +385,7 @@ Natural language is the default. Explicit controls are useful when you want to c
 | Agent count | You are authorizing parallel agent work and want a capacity ceiling. | `Use up to 3 agents, but only for independent lanes.` |
 | Issue reference | Existing GitHub issue content is the source task. | `Work on #123.` |
 | Brainstorm mode | An idea needs persistent, research-heavy discovery before planning. | `Enter Brainstorm mode and research this game idea.` |
-| Task mode | You want to emphasize that one assignment should end at the normal human PR gate. | `Use task mode for this bug fix.` |
+| Task mode | You want to emphasize that one assignment should end at the model readiness review. | `Use task mode for this bug fix.` |
 | Goal flow | You explicitly authorize automated task-to-PR progression across multiple tasks. | `Use goal flow for these four tasks; never merge automatically.` |
 | Gauntlet flow | You want one deliverable repeatedly judged by independent critics against an approved bar. | `Use gauntlet mode for this playable encounter.` |
 
@@ -415,10 +414,10 @@ Start Brainstorm mode for a cooperative exploration game. Research player goals,
 Explicit Gauntlet example:
 
 ```text
-Use gauntlet flow for this dungeon encounter. Propose an inspectable gameplay, readability, asset, and performance benchmark plus an approved delivery base. Publish disjoint progress PRs to the integration branch under the approved contract. Use fresh critics, require PR QA and human merge for integration, and keep final promotion human-gated.
+Use Gauntlet flow for this dungeon encounter. Define the gameplay, readability and performance bar. Publish disjoint work units to the integration branch and review their exact heads before integration. Review the combined result before promotion.
 ```
 
-Brainstorm is explicit because it creates persistent pre-planning state and suspends delivery-mode creation until explicit exit. Goal flow is explicit because it changes the normal PR publication authorization boundary. Gauntlet flow is explicit because its approved contract authorizes progress PR publication and changes the execution and evidence model. That authorization never includes a merge: unit, remediation, and promotion merges remain human decisions, and the final promotion PR retains a human readiness gate. Ordinary natural-language work remains task mode and pauses for approval before publication.
+Brainstorm uses persistent pre-planning state. Goal selects ordered delivery with per-task QA. Gauntlet selects a durable integration branch, work-unit review and a final integration critic. Ordinary assignments use Task mode.
 
 ---
 
@@ -500,44 +499,6 @@ Read ./.hephaera/AGENTS.md and this project's saved context. Explain which choic
 ```
 
 Setup does not choose or generate engine, architecture, style or media contracts. The first session resolves those decisions when relevant. Manual users run the explicit scaffold shown in the fallback below; a partial package failure instead follows its verified repair/recovery instructions.
-
-## Session Visualizer
-
-After startup, the viewer uses automatic observations without recurring agent/model calls or status-reporting commands. Idle updates are change-driven; hidden tabs defer rendering. Unsupported host actions remain untracked rather than requiring the agent to keep the display busy.
-
-With an updated Hephaera baseline, the root agent starts the optional local visualizer after loading system memory and opens it in a separate Chromium window. This requires an execution-capable agent session; installation and read-only planning do not launch it. Existing projects must [update their installed baseline](#managed-updates-and-recovery) to receive this behavior.
-
-Startup returns after launching the server in the background, so the agent immediately continues the task. It must not run the internal server module in the foreground or wait for the viewer process to exit.
-
-Continue working with the agent normally:
-
-- **Follow live work:** The canvas shows Context, Planning, Work, Verification and Review, including parallel activity and revision loops.
-- **Inspect activities:** Expand stages to see recorded tasks, agents, roles, skills and commands. Select an activity for its owner, timing, result, blockers and project-relative evidence references.
-- **Replay a session:** Select retained sessions from the sidebar or scrub the timeline to revisit earlier activity. Choose **Go live** to return to current work.
-- **Keep related work together:** Each root conversation has its own session UUID. Subagents inherit that identity and report into the same session without opening additional viewers.
-
-Shared commands record available activity with host-provided session context. The display distinguishes command-observed, historical/optional agent-reported and untracked activity. Host actions without automatic hooks and model internals remain untracked; routine agents do not report them just for the viewer.
-
-Keep the session identity for reuse, but do not add routine agent calls or monitoring wrappers. A host/launcher may propagate context to automatic hooks. Operator diagnostics can use status when troubleshooting is requested; a quiet viewer never requires the agent to keep it busy.
-
-Only activity metadata and evidence references are retained under the project's `.hephaera/.cache/visualizer/`. No transcripts, raw command arguments or output, environment values, credentials or hidden reasoning are recorded. The viewer is passive: execution and approvals stay in the existing agent workflows, and viewer failure never blocks the underlying work.
-
-Finishing a task, closing the browser or a quiet period does not end the session. History remains until explicitly deleted. To reopen the same session from an installed project's root, use its retained UUID:
-
-```bash
-bash .hephaera/commands/session-visualizer.sh start --host codex --session UUID
-bash .hephaera/commands/session-visualizer.sh status --session UUID
-```
-
-Use `claude`, `cursor` or `other` for the corresponding host. Startup opens authenticated `http://my.hephaera.com:<port>` in the user's registered default HTTP browser and normal profile. It adds no browser flags or separate profile and changes no browser/system settings. Normal DNS, proxy and browser policies apply; the domain must resolve to loopback. The server binds exclusively to IPv4 `127.0.0.1`; the listener cannot be overridden with settings, environment variables or a CLI flag. Wildcard, LAN and IPv6 bindings are unsupported. Existing Node.js24+ and a registered browser are required for automatic opening; no OpenSSL, certificates, trust setup or installation is needed. Set `enabled` to `false` in `.hephaera/.cache/visualizer/config.json` to disable the viewer, or `openBrowser` to `false` to record without opening a tab. Repeated startup with the retained session UUID reuses its viewer request. Stopping the service preserves history and leaves the user's browser open; stop it before managed baseline updates. Other local previews retain their HTTPS policy.
-
-The viewer supports HTTP only, without machine configuration or an online certificate service. Recording and the service work offline; a normal browser needs working or cached DNS for the domain, so first-use offline browser access is not guaranteed. The browser's normal Not secure label remains. Startup checks system DNS before opening and reports a specific limitation if the default browser or loopback DNS is unavailable, while work continues. The private authentication handoff keeps the access token out of process arguments. Older installations need a baseline update and viewer restart with the same session UUID. The [transport decision](docs/SESSION_VISUALIZER_HTTPS_PLAN.md) replaces the former local HTTPS setup proposal and explains these boundaries.
-
-Task-linked activity shows the task's actual title and a short purpose from its task record, alongside the specific operation and status. A current/recent-work panel makes running and completed tasks visible at a glance; canvas cards, timeline, list and details use the same recorded context. Supported shared task commands carry known task identity automatically; run/emit task metadata remains optional for integrations and operator diagnostics. Descriptions are captured when the event is recorded, so later task edits do not change replay. Earlier events without recorded context keep their original detail level. See [task context and privacy](docs/SESSION_VISUALIZER.md#task-names-purpose-and-operation-details).
-
-Active Goals show a progress bar with completed, remaining and total tasks from their canonical Task Queue, including tasks that have not started. An integration can bind the selected Goal with `emit --category goal --mode goal --goal GOAL_ID`; live viewers observe queue changes without agent reporting, and replay uses those snapshots. Unlinked or unavailable queues show progress unavailable, and successful commands/checkpoints do not finish a Goal. See [Goal progress](docs/SESSION_VISUALIZER.md#goal-task-progress).
-
-Native headless browser checks have passed on Windows, Linux and macOS, and interactive Windows startup has been exercised. Interactive Linux/macOS desktop startup and actual Claude/Cursor host sessions remain unverified. See the [visualizer usage and recovery guide](docs/SESSION_VISUALIZER.md) for settings, recording commands, lifecycle controls and coverage limits.
 
 ## Managed Updates and Recovery
 
@@ -649,8 +610,6 @@ The rest of this README describes the machinery behind the conversational experi
 Roles, skills, and commands deepen control, but baseline Hephaera behavior works without explicitly naming any of them.
 
 ## Session Startup and Context Resolution
-
-The optional [session visualizer](#session-visualizer) starts after system-memory loading in execution-capable root sessions. Its availability never blocks the work.
 
 At session start, Hephaera follows a memory-first sequence:
 
@@ -979,7 +938,7 @@ $design-game-systems
 | Game systems | `design-game-systems`, `design-action-gameplay`, `build-gameplay-runtime`, `author-game-worlds` | Define player decisions and build testable gameplay and worlds |
 | Game UI and feedback | `build-game-ui`, `build-gameplay-runtime`, `build-accessible-motion-systems`, `create-game-vfx` | Plan input ownership, HUD synchronization, readable feedback, accessibility, and device-specific haptics |
 | Selected-engine implementation | `threejs-build-scenes`, `babylonjs-integrate-physics`, `phaserjs-build-tilemaps`, `unity-build-ui`, `unreal-build-gameplay-framework`, `godot-run-tooling` | Use only the features compatible with ENGINE.md and explicitly selected project dependencies |
-| Art and runtime assets | `build-proof-to-model-assets`, `build-floor-plan-models`, `build-schematic-models`, `direct-blender-production`, `review-blender-deliverables`, `prepare-rigged-runtime-actors`, `tcg-art-direction` | Produce and review assets with ancestry, budgets, design/model review, handoff evidence, and human acceptance |
+| Art and runtime assets | `build-proof-to-model-assets`, `build-floor-plan-models`, `build-schematic-models`, `direct-blender-production`, `review-blender-deliverables`, `prepare-rigged-runtime-actors`, `tcg-art-direction` | Produce and review assets with ancestry, budgets, design/model review, handoff evidence, and model review receipts |
 | Model motion and actions | `build-model-animations`, `build-model-actions` | Create reviewed clips and compound actions with selected-engine presentation and separate gameplay authority |
 | Three.js CODE characters | `threejs-build-code-characters`, `threejs-review-code-characters` | Author and independently review source-native Three.js actors |
 | Generative media | `plan-generative-media-pipeline`, `use-bubo-local-generation`, `produce-generative-audio`, `validate-generated-media` | Plan, generate, stage, review, and validate selected image/audio production |
@@ -999,7 +958,7 @@ $design-game-systems
 
 See `skills/INDEX.md` for the complete catalog and `skills/EXTERNAL_SOURCES.md` for capability-adaptation boundaries and dispositions.
 
-Blender work is pinned to Blender 4.5 LTS. Eleven stage-specific skills cover direction, modeling, UVs/textures, materials/look development, procedural scenes, rigging/animation, simulations, cameras/lighting, rendering/compositing, optimization/export, and review. Existing `STYLE.md`, optional `MEDIA.md`, runtime handoffs, staging rules, and human approval remain authoritative. Live authoring requires a compatible connected Blender tool and prefers typed operations; the local CLI is inspection-only and never becomes a silent authoring fallback.
+Blender work is pinned to Blender 4.5 LTS. Eleven stage-specific skills cover direction, modeling, UVs/textures, materials/look development, procedural scenes, rigging/animation, simulations, cameras/lighting, rendering/compositing, optimization/export, and review. Existing `STYLE.md`, optional `MEDIA.md`, runtime handoffs, staging rules, and model quality review remain authoritative. Live authoring requires a compatible connected Blender tool and prefers typed operations; the local CLI is inspection-only and never becomes a silent authoring fallback.
 
 ## Commands
 
@@ -1117,9 +1076,9 @@ Brainstorm precedes planning; Task, Goal, and Gauntlet remain sibling delivery m
 | Stage or mode | Activation | Durable state | Loop | Publication |
 | --- | --- | --- | --- | --- |
 | Brainstorm | Explicit `start` or `enter Brainstorm mode`, or active repository state restored at startup | `BRAINSTORM.md`; hash-bound `BRAINSTORM_SUMMARY.md` on exit | Clarify, branch, research with two independent researchers, and synthesize ideas | None; delivery creation is blocked while active |
-| Task | Default for a specific assignment; may also be named explicitly | `.hephaera/.cache/tasks/<task-name>/TASK.md` | Plan, implement, and verify one assignment | Human approval before its PR |
-| Goal | Explicit `goal` or `goal flow`, or `Goal Flow: enabled` / `Flow: goal` in a planning artifact | `.hephaera/.cache/goals/<goal-name>/GOAL.md` plus its task artifacts | Complete each ordered task and its post-PR QA | Each task PR may open automatically; merging remains human-controlled |
-| Gauntlet | Explicit `gauntlet`, `gauntlet mode`, or `gauntlet flow`, or `Gauntlet Mode: enabled` / `Flow: gauntlet` in an artifact | `.hephaera/.cache/gauntlets/<gauntlet-name>/GAUNTLET.md`, immutable rounds, and an ordered PR/QA ledger | Build and criticize units on progress PRs, human-merge them into `gauntlet/<name>`, then test and promote the integrated artifact | Approved contract permits automatic progress and remediation PRs; every merge and final promotion publication remain human-controlled |
+| Task | Default for a specific assignment; may also be named explicitly | `.hephaera/.cache/tasks/<task-name>/TASK.md` | Plan, implement, and verify one assignment | Passing model review of the exact PR head |
+| Goal | Explicit `goal` or `goal flow`, or `Goal Flow: enabled` / `Flow: goal` in a planning artifact | `.hephaera/.cache/goals/<goal-name>/GOAL.md` plus its task artifacts | Complete each ordered task and its post-PR QA | Each task PR may open automatically; merges follow repository permissions |
+| Gauntlet | Explicit Gauntlet request or enabled planning artifact | `.hephaera/.cache/gauntlets/<gauntlet-name>/GAUNTLET.md`, rounds and PR/QA ledger | Review each unit and the integrated artifact | An authorized actor may publish or merge the reviewed head under repository policy. |
 
 Task, Goal, and Gauntlet are sibling delivery modes. Brainstorm may feed planning for any one of them, but never nests with or creates them. A generic `## Goal` section in `TASK.md` describes task intent and does not activate goal flow. Gauntlet work units are not separate goal tasks. Their progress-PR authorization comes only from the explicitly approved Gauntlet contract, not from goal mode. If a request selects conflicting stages or delivery modes, Hephaera asks which governs before changing project state.
 
@@ -1144,9 +1103,9 @@ flowchart TB
 
     Mode -->|"Task: default"| Task["Complete one gameplay, art, tooling, or QA assignment"]
     Task --> TaskVerify["Verify the result"]
-    TaskVerify --> TaskGate["Human PR readiness approval"]
+    TaskVerify --> TaskGate["Model reviews exact PR head"]
     TaskGate --> TaskQA["Open one PR and run post-PR QA"]
-    TaskQA --> HumanMerge["Human review and merge"]
+    TaskQA --> Merge["Merge under repository policy"]
 
     Mode -->|"Goal: explicit"| GoalTask["Complete next ordered game milestone task"]
     GoalTask --> GoalVerify["Verify the task"]
@@ -1155,7 +1114,7 @@ flowchart TB
     GoalQA --> GoalMore{"More tasks?"}
     GoalMore -->|"Yes"| GoalTask
     GoalMore -->|"No"| GoalReport["Prepare goal completion report"]
-    GoalReport --> HumanMerge
+    GoalReport --> Merge
 
     Mode -->|"Gauntlet: explicit"| Bar["Approve bar, delivery base, and progress-PR contract"]
     Bar --> GBranch["Create durable gauntlet/name integration branch"]
@@ -1167,7 +1126,7 @@ flowchart TB
     RecordUnitFail --> Build
     Critic -->|"Pass"| UnitQA["Run PR QA and post results"]
     UnitQA -->|"Fail"| RecordUnitFail
-    UnitQA -->|"Pass"| UnitMerge["Human merges the unit PR"]
+    UnitQA -->|"Pass"| UnitMerge["Authorized actor merges the reviewed head"]
     UnitMerge --> MoreUnits{"All active units integrated?"}
     MoreUnits -->|"No; start independent or newly unblocked unit"| Build
     MoreUnits -->|"Yes"| Integration["Fresh critic reviews the integrated artifact"]
@@ -1175,10 +1134,10 @@ flowchart TB
     Reopen --> Remediation["Builder corrects and verifies affected work"]
     Remediation --> RemediationPR["Run progress readiness and publish remediation PR"]
     RemediationPR --> Critic
-    Integration -->|"Pass"| GauntletGate["Human promotion-PR readiness approval"]
+    Integration -->|"Pass"| GauntletGate["Model reviews exact promotion head"]
     GauntletGate --> Promotion["Open promotion PR to the approved delivery base"]
     Promotion --> PromotionQA["Run promotion PR QA"]
-    PromotionQA -->|"Pass"| HumanMerge
+    PromotionQA -->|"Pass"| Merge
     PromotionQA -->|"Fail"| PromotionFail["Record failure, archive completion, and reopen named units"]
     PromotionFail --> Remediation
 ```
@@ -1191,7 +1150,7 @@ Creation commands for tasks, task issues/imports, Goals, and Gauntlets fail clos
 
 ### Task lifecycle
 
-Task mode is the normal path for one assignment. Hephaera creates or imports its task and issue, implements within the agreed scope, proves the result, and stops at the human PR readiness gate. After approval, it opens one linked PR and runs post-PR QA.
+Task mode is the normal path for one assignment. Hephaera creates or imports its task and issue, implements within the agreed scope and verifies the result. A fresh model reviews that exact candidate. If publication is in scope, Hephaera opens one linked PR and runs post-PR QA.
 
 ### Goal lifecycle
 
@@ -1212,13 +1171,13 @@ The completion report orders PRs for approval and records branch dependencies, Q
 
 A Gauntlet has one parent task and GitHub issue, one ambitious deliverable, and a quality bar that a critic can inspect. A useful bar may be a reference artifact, acceptance or recovery test, latency target, security review, or evidence-backed writing rubric.
 
-Before building begins, the user approves a durable delivery contract containing:
+Before building begins, a fresh reviewer evaluates the proposed quality bar against the task and records the delivery contract, including:
 
 - the inspectable quality bar and constraints
 - the original delivery-base branch and exact commit that will receive the finished work
 - a `gauntlet/<name>` integration branch created exactly at that commit
 - permission to publish progress and remediation PRs automatically to that integration branch
-- the rule that every PR merge, approval, and final promotion remains human-controlled
+- the repository permissions for publishing and merging each reviewed head
 
 The first accepted opened progress-PR event freezes the approved parent task, objective, constraints/permissions, base identity, static delivery policy, quality bar, and normalized work-unit manifest into separate execution-contract, quality, and manifest fingerprints. An approved quality-bar revision preserves old rounds, records the revision in Unit History, reopens affected units, clears integration evidence, and resets promotion eligibility; only current evidence can satisfy the revised bar. Every retained unit has a durable ID, title, and inspectable scope. The normalized manifest contains sorted retained ID/title/scope definitions and sorted supersession ID/scope/replacement edges, but excludes transient checkbox/status state. The initial manifest requires an approved fingerprint. Additions, definition changes, or edge changes require an approved manifest revision; changed title or scope also requires a matching scope-title revision. Existing definitions cannot vanish or be renamed. Every per-unit checkpoint, PR event, and critic round must reference a unit present in, and the title/scope definition committed by, the manifest generation active at its timestamp. Unchanged exact scopes may retain evidence from an authorized earlier manifest, while added, changed, superseding, superseded, and causally affected units require fresh evidence.
 
@@ -1226,23 +1185,25 @@ Supersession requires exactly one canonical `- Unit supersession: <item-id> | sc
 
 `GAUNTLET.md` is the live contract and index. It records flow and status, the parent task, objective, approved quality bar, constraints and permissions, retained work-unit definitions and active scopes, execution/quality/unit-manifest fingerprints, frozen base commit, round/progress-PR/completion/promotion ledgers, merge topology, integration review, delivery state, and review notes. Append-only publication checkpoints live beside it and are consumed by opened entries in the hashed progress-PR ledger.
 
-Do not fabricate progressive PR events for a Gauntlet started under the earlier single-final-PR contract. Preserve that run and report under `.hephaera/.cache/archive/gauntlets/`, then create a new progressive Gauntlet or explicitly supersede its old units and rebuild them through real work-unit PRs. Historical evidence without an observed PR head, QA result, and human merge cannot satisfy the new completion gate.
+Do not fabricate progressive PR events for a Gauntlet started under the earlier single-final-PR contract. Preserve that run and report under `.hephaera/.cache/archive/gauntlets/`, then create a new progressive Gauntlet or explicitly supersede its old units and rebuild them through real work-unit PRs. Historical evidence without an observed PR head, QA result, and recorded merge cannot satisfy the new completion gate.
 
 #### Work units and progress PRs
 
-The lead derives the smallest work units that can be improved and judged independently. Each unit line freezes a stable ID, title, and inspectable scope/acceptance boundary. Each active unit gets one progress PR targeting `gauntlet/<name>` from `gauntlet-work/<name>/<item-id>`; later remediation or replacement cycles use `-remediation-N`. Builder/critic iterations normally update that open unit PR, so its comments show every failure and pass without creating throwaway PRs. A completed, closed, or causally superseded cycle gets a new PR. The separate `gauntlet-work/` namespace is required because Git cannot store `gauntlet/<name>` and a descendant branch beneath the same ref. Disjoint units may use separate branches and PRs in parallel. Coupled or dependent work waits until its prerequisite PR is human-merged, then starts from the resulting integration-branch state.
+For a passing critic round, supply `--review-receipt FILE` bound to `gauntlet/<gauntlet-name>/<item-id>/<head-sha>/<critic-report-sha256>`. Normal, Goal and promotion PR readiness take a receipt whose subject is the exact commit SHA.
 
-The approved contract authorizes progress-PR publication; it does not authorize merging. Before publication, readiness fetches the recorded origin, proves every effective push URL belongs to the issue repository, compares local and remote integration/work refs, proves the work head descends from the exact integration-chain tip, and writes an immutable `publication-checkpoints/<item-id>/checkpoint-NNN.md`. Gauntlet evidence permits only authenticated SSH or HTTPS `github.com` remotes—never plaintext HTTP—and explicitly pins live API queries to `github.com` instead of trusting an ambient `GH_HOST`. Its quality fingerprint plus exact `Quality bar approved at` value, manifest fingerprint plus exact `Unit manifest approved at` value, and every supersession edge used for inherited remediation must already be approved and active at that checkpoint's issuance time. The PR body must begin with case-sensitive `Refs #<issue-number>` and include exactly one emitted `<!-- hephaera-gauntlet-publication:v1 checkpoint=<path> checkpoint-sha256=<sha> -->` marker; every GitHub closing-keyword alias is reserved for the human-gated promotion PR. The opened-event recorder queries the live same-repository PR body, base/head branches and OIDs, state, draft flag, and creation time; it verifies that the checkpoint still matches the contract, fingerprints, refs, and remediation root, then consumes it exactly once. Every later round and event re-observes the mutable body, and each later head on that open PR must fast-forward from its prior recorded head. An unused checkpoint may document an aborted publication attempt, but it cannot authorize a later changed PR; issuing a newer checkpoint supersedes every older unused checkpoint for that unit.
+The lead derives the smallest work units that can be improved and judged independently. Each unit line freezes a stable ID, title, and inspectable scope/acceptance boundary. Each active unit gets one progress PR targeting `gauntlet/<name>` from `gauntlet-work/<name>/<item-id>`; later remediation or replacement cycles use `-remediation-N`. Builder/critic iterations normally update that open unit PR, so its comments show every failure and pass without creating throwaway PRs. A completed, closed, or causally superseded cycle gets a new PR. The separate `gauntlet-work/` namespace is required because Git cannot store `gauntlet/<name>` and a descendant branch beneath the same ref. Disjoint units may use separate branches and PRs in parallel. Coupled or dependent work waits until its prerequisite PR is merged, then starts from the resulting integration-branch state.
+
+The approved contract authorizes progress-PR publication; it does not authorize merging. Before publication, readiness fetches the recorded origin, proves every effective push URL belongs to the issue repository, compares local and remote integration/work refs, proves the work head descends from the exact integration-chain tip, and writes an immutable `publication-checkpoints/<item-id>/checkpoint-NNN.md`. Gauntlet evidence permits only authenticated SSH or HTTPS `github.com` remotes—never plaintext HTTP—and explicitly pins live API queries to `github.com` instead of trusting an ambient `GH_HOST`. Its quality fingerprint plus exact `Quality bar approved at` value, manifest fingerprint plus exact `Unit manifest approved at` value, and every supersession edge used for inherited remediation must already be approved and active at that checkpoint's issuance time. The PR body must begin with case-sensitive `Refs #<issue-number>` and include exactly one emitted `<!-- hephaera-gauntlet-publication:v1 checkpoint=<path> checkpoint-sha256=<sha> -->` marker; every GitHub closing-keyword alias is reserved for the reviewed promotion PR. The opened-event recorder queries the live same-repository PR body, base/head branches and OIDs, state, draft flag, and creation time; it verifies that the checkpoint still matches the contract, fingerprints, refs, and remediation root, then consumes it exactly once. Every later round and event re-observes the mutable body, and each later head on that open PR must fast-forward from its prior recorded head. An unused checkpoint may document an aborted publication attempt, but it cannot authorize a later changed PR; issuing a newer checkpoint supersedes every older unused checkpoint for that unit.
 
 A unit counts as integrated only when all three conditions are recorded for the current unit scope, unit-manifest, quality, and execution-contract fingerprints:
 
 1. Its latest fresh critic verdict passes the approved bar at an identified full PR-head SHA.
 2. Its progress PR QA passes after GitHub confirms that head SHA has not drifted.
-3. GitHub reports that the exact reviewed head was merged by an actor with `is_bot=false`; its observed `baseRefOid` extends the gapless frozen-base merge chain to the recorded `mergeCommit`, and the exact integration head equals the chain tip.
+3. GitHub reports that the exact reviewed head was merged by a repository-authorized actor; its observed `baseRefOid` extends the gapless frozen-base merge chain to the recorded `mergeCommit`, and the exact integration head equals the chain tip.
 
 Publication authorization is branch- and unit-scoped. A progress or remediation PR must target the recorded integration branch; it does not authorize changing the delivery base, force-pushing shared history, deleting branches, spending money, approving reviews, or merging.
 
-Each unit PR carries the complete review trail. Builder updates stay on that PR, and every critic round and PR QA result is posted as a comment or linked evidence. A failed critic or QA result leaves the unit unintegrated and returns it to the builder for a changed actual builder strategy; it never becomes a hidden local-only pass. The next round cannot begin until the previous round has a recorded QA failure. In particular, QA or CI failure after a critic pass reopens the unit and requires a new builder update, changed builder strategy, new head SHA, and fresh critic round on the same open PR before QA can pass and a human can merge it.
+Each unit PR carries the complete review trail. Builder updates stay on that PR, and every critic round and PR QA result is posted as a comment or linked evidence. A failed critic or QA result leaves the unit unintegrated and returns it to the builder for a changed actual builder strategy; it never becomes a hidden local-only pass. The next round cannot begin until the previous round has a recorded QA failure. In particular, QA or CI failure after a critic pass reopens the unit and requires a new builder update, changed builder strategy, new head SHA, and fresh critic round on the same open PR before QA can pass and an authorized repository actor can merge it.
 
 For every critic round:
 
@@ -1259,11 +1220,11 @@ Every critic report uses the exact contract documented by the `gauntlet-flow` sk
 .hephaera/.cache/gauntlets/<gauntlet-name>/rounds/<item-id>/round-NNN.md
 ```
 
-PR events are durable under `.hephaera/.cache/gauntlets/<gauntlet-name>/pr-events/<item-id>/event-NNN.md`. Recording `opened`, `qa-pass`, `qa-fail`, `merged`, or `closed` performs a fresh live-GitHub query and persists same-repository identity, PR-body checkpoint, state, draft flag, created/closed/merged times, head/base SHAs, all current fingerprints, target, merge actor and bot flag, and merge commit. Record human merges promptly in integration order so every `baseRefOid` connects the prior chain tip to the new `mergeCommit`; direct integration commits are forbidden. Any retained GitHub timeline event that enabled auto-merge, auto-rebase, auto-squash, or entry into a merge queue invalidates a progress or promotion PR, even if the automation was later disabled. Completion and readiness re-query every terminal PR used for topology or remediation causality rather than trusting mutable local text. For PR events recorded in the same UTC second, append order in the hashed Progress PR Ledger supplies causal order; equal-time records in different ledgers must be joined by an explicit evidence edge rather than lexical path or evidence-type ordering.
+PR events are durable under `.hephaera/.cache/gauntlets/<gauntlet-name>/pr-events/<item-id>/event-NNN.md`. Recording `opened`, `qa-pass`, `qa-fail`, `merged`, or `closed` performs a fresh live-GitHub query and persists same-repository identity, PR-body checkpoint, state, draft flag, created/closed/merged times, head/base SHAs, all current fingerprints, target, merge actor and bot flag, and merge commit. Record recorded merges promptly in integration order so every `baseRefOid` connects the prior chain tip to the new `mergeCommit`; direct integration commits are forbidden. Any retained GitHub timeline event that enabled auto-merge, auto-rebase, auto-squash, or entry into a merge queue invalidates a progress or promotion PR, even if the automation was later disabled. Completion and readiness re-query every terminal PR used for topology or remediation causality rather than trusting mutable local text. For PR events recorded in the same UTC second, append order in the hashed Progress PR Ledger supplies causal order; equal-time records in different ledgers must be joined by an explicit evidence edge rather than lexical path or evidence-type ordering.
 
-Each QA verdict requires a new exact same-PR comment containing `<!-- hephaera-gauntlet-qa:v1 verdict=<pass|fail> head-sha=<sha> source=<canonical-evidence-path> source-sha256=<sha> affected-units=<none|comma-sorted-ids> -->`. The recorder verifies its source hash, reviewed head, verdict, affected set, trusted human collaborator, creation/update timestamps, PR ownership, and uniqueness. Each unit round also binds the opened event and resolved remediation root by path and hash, making the external comment an anchor that cannot be locally reassigned to a different failure. Canonical ledger lines bind one-to-one to file hashes, and mutation commands use an atomic per-Gauntlet lock, compare-and-swap, and no-clobber installation.
+Each QA verdict requires a new exact same-PR comment containing `<!-- hephaera-gauntlet-qa:v1 verdict=<pass|fail> head-sha=<sha> source=<canonical-evidence-path> source-sha256=<sha> affected-units=<none|comma-sorted-ids> -->`. The recorder verifies its source hash, reviewed head, verdict, affected set, trusted repository actor, creation/update timestamps, PR ownership, and uniqueness. Each unit round also binds the opened event and resolved remediation root by path and hash, making the external comment an anchor that cannot be locally reassigned to a different failure. Canonical ledger lines bind one-to-one to file hashes, and mutation commands use an atomic per-Gauntlet lock, compare-and-swap, and no-clobber installation.
 
-Each autonomous Gauntlet execution window lasts at most 45 minutes or two failed full-validation epochs, whichever occurs first. One epoch means evaluating one frozen candidate against the approved verification suite; targeted diagnosis does not reset or enlarge the window. When the budget is exhausted, Hephaera records the elapsed time and failed-epoch count, persists resumable state, generates a stopped report, sets the Gauntlet to `stopped`, and asks for explicit user reauthorization before starting another build, audit, or validation epoch. Reauthorization starts a new window. Safety, permission, platform policy, and unrecoverable blockers still stop immediately, and this does not authorize unapproved paid services or external actions.
+At an execution-window boundary, checkpoint the current candidate, findings, elapsed time and remaining work. Continue in a fresh window within the authorized task and resource budget. Preserve failed rounds and respect explicitly imposed limits.
 
 #### Integration and promotion
 
@@ -1271,7 +1232,7 @@ After every active unit is integrated, Hephaera proves the fetch and every push 
 
 An integration pass can generate `GAUNTLET_REPORT.md` and an immutable `completion-events/event-NNN.md` entry in the Completion Ledger. The event binds a canonical projection hash of the entire report except the self-referential Immutable Completion Evidence section. Every older completion must be consumed exactly once by a later promotion failure; at most the newest can remain active. An active completion forces passed, PR-eligible, report-present, and unchanged source state even if mutable fields are edited. Readiness rechecks remote identity, all fingerprints, base ancestry, merge topology, live terminal PRs, report projection, source SHA, and that the frozen delivery base is still GitHub's default branch. The promotion PR targets that verified default branch, begins with exact case-sensitive `Closes #<parent-issue>`, and links the ordered unit, remediation, critic, completion, and QA ledgers.
 
-Promotion PR QA is mandatory and each verdict uses a new live same-PR semantic comment. The event binds the promotion PR's observed target `baseRefOid` as a descendant of the frozen base. One later failure may supersede a prior pass for the same completion, PR, and head; a second pass cannot follow that failure on the consumed completion. Failure archives the report, consumes the completion, binds the reviewed source, and names affected units. It is the only path that can reopen completion; direct state edits, rounds, progress events, report demotion, or stale merges are rejected. After causally linked remediation, integration must pass and create a new head and completion event before promotion QA repeats. Historical event heads remain verifiable through immutable comments and fast-forward ancestry, but the current live promotion PR must remain open, non-draft, and unmerged, and its source head plus the remote integration ref must exactly equal the reconstructed local merge-chain tip. Every merge remains human-controlled.
+Promotion PR QA is mandatory and each verdict uses a new live same-PR semantic comment. The event binds the promotion PR's observed target `baseRefOid` as a descendant of the frozen base. One later failure may supersede a prior pass for the same completion, PR, and head; a second pass cannot follow that failure on the consumed completion. Failure archives the report, consumes the completion, binds the reviewed source, and names affected units. It is the only path that can reopen completion; direct state edits, rounds, progress events, report demotion, or stale merges are rejected. After causally linked remediation, integration must pass and create a new head and completion event before promotion QA repeats. Historical event heads remain verifiable through immutable comments and fast-forward ancestry, but the current live promotion PR must remain open, non-draft, and unmerged, and its source head plus the remote integration ref must exactly equal the reconstructed local merge-chain tip. Merges require repository authorization.
 
 Gauntlet state uses `planning`, `ready`, `running`, `passed`, `stopped`, or `blocked`; work units use `pending`, `building`, `critic-failed`, `passed`, `blocked`, or `superseded`; round verdicts use `pass`, `fail`, or `blocked`. Passed, user-stopped, and blocked runs each produce a `GAUNTLET_REPORT.md`. Stopped and blocked runs preserve their branch and evidence ledger for an explicit resume, but their reports remain incomplete and cannot become promotion-eligible.
 
@@ -1291,15 +1252,15 @@ bash ./commands/pr-readiness-check.sh --gauntlet-progress "<gauntlet>" "<item-id
 
 The validation summary for `--gauntlet-progress` is optional. After the delivery contract is approved and readiness writes the unit's publication checkpoint, the agent may publish that exact progress PR without another prompt. Copy the emitted checkpoint marker into its body, then record the actual PR and each later QA or merge event; readiness itself never opens or merges a PR.
 
-Use `opened` only after the progress PR is available; the first accepted event freezes the execution contract. Before a critic, fetch/update the local branch and use its exact `headRefOid`. Every QA verdict consumes a new verified `COMMENT_URL`. Fetch integration before `merged`, then record the human merge promptly in target order so its observed `baseRefOid` extends the current chain tip exactly. A PR may close before any critic round or after its latest round has recorded QA, but never with unconsumed critic evidence. Event recording verifies observed state; it never grants merge permission.
+Use `opened` only after the progress PR is available; the first accepted event freezes the execution contract. Before a critic, fetch/update the local branch and use its exact `headRefOid`. Every QA verdict consumes a new verified `COMMENT_URL`. Fetch integration before `merged`, then record the recorded merge promptly in target order so its observed `baseRefOid` extends the current chain tip exactly. A PR may close before any critic round or after its latest round has recorded QA, but never with unconsumed critic evidence. Event recording verifies observed state; it never grants merge permission.
 
 Remove `--dry-run` only after reviewing the resolved paths and intended state change. For successful completion, run the completion-report command after ready validation and the passing integration review. It creates the report and immutable completion event, then runs complete validation transactionally; a later explicit `--phase complete` invocation is a recheck, never a prerequisite for report generation. Once every unit is integrated and the fresh integration review passes, a complete `GAUNTLET_REPORT.md` can enter final promotion readiness:
 
 ```bash
-bash ./commands/pr-readiness-check.sh --gauntlet "<gauntlet-ref>" "<validation-summary-file>"
+bash ./commands/pr-readiness-check.sh --gauntlet --review-receipt "<receipt-file>" "<gauntlet-ref>" "<validation-summary-file>"
 ```
 
-The final validation summary is optional, but `--gauntlet` still requires human approval before publishing the promotion PR to the original delivery base, and that base must still be the repository's current GitHub default branch. Every merge remains human-controlled.
+The validation summary is optional. Promotion readiness requires a passing model receipt for the reviewed integration head before publishing the promotion PR to the original delivery base, and that base must still be the repository's current GitHub default branch. Merges require repository authorization.
 
 ### Method sources
 
@@ -1336,16 +1297,22 @@ Import directly with:
 ./commands/import-task-from-issue.sh "#123"
 ```
 
+### Automated quality review
+
+The worker records the exact candidate, acceptance criteria and verification evidence. Start a fresh independent adversarial review model when available. Otherwise choose a fresh reviewer at a supported reasoning effort strictly higher than the highest effort used by any contributing worker. The reviewer examines the artifact and returns a verdict with concrete findings. On a failure the workers revise it, rerun relevant checks and submit the new candidate to a fresh reviewer. Only a pass for the current candidate completes quality review. Capture a device measurement or other firsthand evidence when the reviewer needs one.
+
+The review adapter records a `hephaera-model-review/v1` receipt with the exact subject, contributing workers, reviewer invocation, model and effort, selection mode, verdict, summary and findings. A `revise` verdict includes actionable findings. A `pass` records the completed review with no outstanding findings. The host supplies actual invocation identities and advertised capabilities. Use `adversarial` only for a host-provided adversarial profile. When falling back to `higher-effort`, every worker’s actual effort must be known. An unavailable eligible reviewer is a capability blocker. Preserve completed work and resume the review when one becomes available.
+
 ### Normal PR readiness gate
 
-Completing implementation does not automatically authorize publication. Before a normal push or PR, Hephaera:
+When publication is within scope, Hephaera checks the exact revision before opening or updating a PR.
 
 1. summarizes the completed scope
 2. reports validation evidence and remaining risk
 3. creates a durable readiness report
-4. asks the user whether the branch is ready to publish
+4. passes the independent reviewer’s receipt for the current head to the readiness command
 
-After explicit approval, it commits intentionally, pushes the branch, opens a linked PR, and starts post-PR QA immediately.
+After a passing review, publish the reviewed commit within the authorized scope, open the linked PR and start post-PR QA. Send failures back to the worker and review the revised commit.
 
 PRs for task-backed work include issue linkage such as `Closes #123`. QA results are posted primarily to the PR, with issue links or mirrored evidence when useful. Screenshots are included inline when they are part of browser or visual proof.
 
@@ -1442,19 +1409,19 @@ The primary art pipelines selectable in `STYLE.md` are:
 
 | Pipeline | Primary output | Boundary |
 | --- | --- | --- |
-| `CLOUD` | Session-supported generated images | Token or cost budget, staging, provenance, human review |
-| `LOCAL` | Direct Bubo image generation | Verified pinned runtime/installations, local GPU ownership, rights/consent, shared budgets and human review |
-| `PROOF_TO_MODEL` | Source classification, approved six-view proofs, native Pixal3D MV, Blender finishing | Immutable originals, hashed ancestry, independent review and human acceptance |
+| `CLOUD` | Session-supported generated images | Token or cost budget, staging, provenance, independent model review |
+| `LOCAL` | Direct Bubo image generation | Verified pinned runtime/installations, local GPU ownership, rights/consent, shared budgets and independent model review |
+| `PROOF_TO_MODEL` | Source classification, approved six-view proofs, native Pixal3D MV, Blender finishing | Immutable originals, hashed ancestry, independent and final model review |
 | `CODE` | Authored Three.js TypeScript/JavaScript models | No downloaded/generated mesh or model-library loading as the primary implementation |
-| `BLENDER` | Authored Blender 4.5 LTS scenes, assets, renders, and exports | Immutable source, repository-confined working copy, explicit validation, staging, and human review |
-| [`FLOOR_PLAN_TO_MODEL`](#floor-plan-to-model) | Dimensioned architecture, editable Blender source, visual/collision GLBs and approved drawings | Exact whole-building design approval, measured geometry, independent review and separate human model acceptance; no game integration |
-| [`SCHEMATIC_TO_MODEL`](#schematic-to-model) | Dimensioned schematics, independently built components, editable assembly and portable rest/diagnostic GLBs | Exact whole-design approval, separate physical instances, measured articulation, independent review and separate human model acceptance; no game integration |
+| `BLENDER` | Authored Blender 4.5 LTS scenes, assets, renders, and exports | Immutable source, repository-confined working copy, explicit validation, staging, and independent model review |
+| [`FLOOR_PLAN_TO_MODEL`](#floor-plan-to-model) | Dimensioned architecture, editable Blender source, visual/collision GLBs and approved drawings | Exact whole-building design approval, measured geometry, final independent model review; no game integration |
+| [`SCHEMATIC_TO_MODEL`](#schematic-to-model) | Dimensioned schematics, independently built components, editable assembly and portable rest/diagnostic GLBs | Exact whole-design approval, separate physical instances, measured articulation, final independent model review; no game integration |
 
 Downstream production pipelines compose with model creation:
 
 | Pipeline | Primary output | Boundary |
 | --- | --- | --- |
-| [`MODEL_TO_ANIMATION`](#model-to-animation) | Reviewed skinned, articulated or rigid motion packages with selected-engine playback and effects | Reviewed model input, rig/motion approvals, independent review and separate human runtime acceptance |
+| [`MODEL_TO_ANIMATION`](#model-to-animation) | Reviewed skinned, articulated or rigid motion packages with selected-engine playback and effects | Reviewed model input, rig/motion approvals, independent review and final runtime model review |
 | [`MODEL_TO_ACTION`](#model-to-action) | Reviewed compound clips with reusable layered effects, fixed targets or explicit live beam endpoints | Exact clip/effect ancestry, one shared presentation clock, complete review and separate runtime acceptance; gameplay retains authority |
 
 `MODEL_TO_ANIMATION` follows `PROOF_TO_MODEL`, `BLENDER`, a copied library model, an explicitly compatible `CODE` handoff or a reviewed `SCHEMATIC_TO_MODEL` mechanical-assembly handoff. It keeps the selected `STYLE.md` pipeline and `ENGINE.md` engine; use `build-model-animations` and `model-to-animation.sh` for this stage. See the [production catalog](.styles/.pipelines/INDEX.md).
@@ -1504,7 +1471,7 @@ Cloud/local media guardrails include:
 - per-modality capability inspection
 - revision-pinned tool and model sources
 - license, credential, disk, VRAM, and checksum gates
-- non-runtime staging before human review
+- non-runtime staging before model review
 - reproducibility and provenance manifests
 - hashed outputs and workflow receipts
 - explicit acceptance, rejection, and promotion state
@@ -1542,7 +1509,7 @@ Acceptance-bearing requests require their retained explicit `--media-state` for 
 
 The default workspace is `.hephaera/.cache/bubo-media`; custom workspace and shared-state roots must remain project-cache children. Native execution state stays under `.hephaera/.cache/tasks/<task>/bubo-media`, separately from domain workflow state under `.hephaera/.cache/tasks/<task>/media/`. Bind each acceptance approval to one retained shared media-state root across tasks and workspace changes. Preserve existing started claims and candidate/revision allowances, including one-candidate-plus-one-revision limits; registration or migration never resets them.
 
-Generated outputs remain staged with pending human review. Preserve native dispatch/results/settings/build ancestry and separate provider-neutral manifests per output. Listen to complete audio for content and declared preset/reference match; cloning consent for local QA does not authorize public reference/clone disclosure. `bubo-media.sh` has no promotion operation; the independent media workflows provide separate guarded `handoff`, `promote`, and `recover` commands. CLOUD behavior, historical receipts/approvals, accepted/rejected outputs and external installations remain preserved; do not probe or uninstall external tools during migration.
+Generated outputs remain staged with pending quality review. Preserve native dispatch/results/settings/build ancestry and separate provider-neutral manifests per output. Listen to complete audio for content and declared preset/reference match; cloning consent for local QA does not authorize public reference/clone disclosure. `bubo-media.sh` has no promotion operation; the independent media workflows provide separate guarded `handoff`, `promote`, and `recover` commands. CLOUD behavior, historical receipts/approvals, accepted/rejected outputs and external installations remain preserved; do not probe or uninstall external tools during migration.
 
 The `CODE` pipeline uses six ordered passes: blockout, structure, form, materials, interaction, and optimization. Manifests record the host Three.js version, deterministic seed, semantic parts, pivots/anchors, budgets, cleanup ownership, review decisions, and hashed views. Non-planar models require front and two orbit renders. Three.js must already belong to the host; Hephaera neither installs it nor stores it as a dependency.
 
@@ -1600,7 +1567,7 @@ The same skills provide subject-specific construction guidance for hard-surface 
 Start with a request such as:
 
 ```text
-Design a two-storey lodge with an open courtyard using the project's style. Agree on room dimensions, materials, player clearances and detail budgets first. Show every floor plan, the roof, exterior elevations and stair sections together. Wait for my approval of the complete design before modeling, keep rooms empty and deliver a model package without adding it to the game.
+Design a two-storey lodge with an open courtyard using the project's style. Agree on room dimensions, materials, player clearances and detail budgets first. Show every floor plan, the roof, exterior elevations and stair sections together. Obtain independent model review of the complete design before modeling, keep rooms empty and deliver a model package without adding it to the game.
 ```
 
 A versioned structured plan is the dimensional source of truth. Reference pictures can guide appearance but do not establish dimensions automatically. Approval covers the exact complete architectural package; changing a plan invalidates affected approval and models. New versions preserve parent ancestry and earlier attempts.
@@ -1609,7 +1576,7 @@ The command provides `init`, `doctor`, `preview`, `validate`, `build`, `export`,
 
 Bubo constructs detailed floors, ceilings, shared walls, openings, door/window assemblies, stairs, landings, railings, roofs, facades, materials and trim through its fixed audited bundle. The sealed package retains editable Blender source, separate visual and collision GLBs, semantic metadata, the plan, approved drawings and provenance outside game asset folders.
 
-Review every floor, exterior elevation, roof and section through vertical connections. Independent imports compare geometry, dimensions, materials, hierarchy, openings, door pivots and declared clearances with the approved source. Technical verification, independent model review and human model acceptance are separate gates. Measured traversal geometry does not establish actual engine collision, movement or navigation behavior. There is no promotion operation; game integration remains later work.
+Review every floor, exterior elevation, roof and section through vertical connections. Independent imports compare geometry, dimensions, materials, hierarchy, openings, door pivots and declared clearances with the approved source. Technical verification, final independent model review are separate gates. Measured traversal geometry does not establish actual engine collision, movement or navigation behavior. There is no promotion operation; game integration remains later work.
 
 This feature is included in `5.2.0`. Follow [package installation and managed updates](#install), and explicitly initialize/build the recorded native runtime before construction. Curved forms, automatic CAD/raster conversion, furnishings, interaction systems and gameplay are deferred.
 
@@ -1622,16 +1589,16 @@ Read the [plain-language guide](https://hephaera.com/docs/floor-plan-to-model/),
 Start with a request such as:
 
 ```text
-Use schematic to model for a small inspection rover in the project's style. Define its dimensions, wheel and steering assemblies, accessible enclosure, fasteners and wiring. Show orthographic drawings, internal sections, exploded assembly, connections and the complete bill of materials together. Declare assumptions and simplified systems, then wait for my whole-design approval. Build the parts separately before assembly and preserve their pivots and flexible rigs for later animation. Deliver a reviewed package outside the game.
+Use schematic to model for a small inspection rover in the project's style. Define its dimensions, wheel and steering assemblies, accessible enclosure, fasteners and wiring. Show orthographic drawings, internal sections, exploded assembly, connections and the complete bill of materials together. Declare assumptions and simplified systems, then submit the complete design for independent review. Build the parts separately before assembly and preserve their pivots and flexible rigs for later animation. Deliver a reviewed package outside the game.
 ```
 
 Approve the complete specification, drawings, component inventory, tolerances, detail and budgets before construction. Bounded extrusions, revolves, sweeps and lofts support curved bodies and hulls. Explicit fixed, hinge, rotary, slider and screw joints can form supported spur-gear, rack-and-pinion, pulley/belt, slider-crank and planar four-bar mechanisms. Wires, hoses, springs and belts have separate skinned geometry and owned rigs. Named terminals and physical routes describe electrical connections; they do not simulate a circuit. Unsupported geometry or motion fails explicitly.
 
 The eleven operations are `init`, `doctor`, `validate`, `preview`, `record`, `build-parts`, `assemble`, `prove-motion`, `export`, `review` and `status`. Pure design work needs no Blender or media provider. Native production requires the explicitly built pinned Bubo runtime, an existing selected Blender 4.5 LTS and currently supported 64-bit Windows committed-memory enforcement. Installation, rights and finite process/output allowances remain explicit.
 
-The sealed package contains editable Blender source, an animation-free assembled GLB, approved schematics, hierarchical BOM, component/mechanism metadata and provenance. Separate diagnostic Blender/GLB outputs preserve sampled rigid and flexible movement. Raw portable checks and independent re-import verify geometry, local precision, every instance, materials, pivots, skins and animation channels. Complete exterior, section, exploded and diagnostic views precede independent review and separate human model acceptance.
+The sealed package contains editable Blender source, an animation-free assembled GLB, approved schematics, hierarchical BOM, component/mechanism metadata and provenance. Separate diagnostic Blender/GLB outputs preserve sampled rigid and flexible movement. Raw portable checks and independent re-import verify geometry, local precision, every instance, materials, pivots, skins and animation channels. Complete exterior, section, exploded and diagnostic views precede final independent model review.
 
-Later animation uses the current preserve-only `mechanical-assembly` handoff, including assemblies with no flexible rigs. It preserves the reviewed components and existing rigs, creates no replacement rig, and inherits no human motion/runtime approval. A source revision invalidates affected decisions and handoff evidence. Diagnostic sampling establishes articulation evidence, not finished animation, continuous collision, manufacturing fitness, physics or engine behavior. This command has no asset-promotion operation.
+Later animation uses the current preserve-only `mechanical-assembly` handoff, including assemblies with no flexible rigs. It preserves the reviewed components and existing rigs, creates no replacement rig, and inherits no motion/runtime review. A source revision invalidates affected decisions and handoff evidence. Diagnostic sampling establishes articulation evidence, not finished animation, continuous collision, manufacturing fitness, physics or engine behavior. This command has no asset-promotion operation.
 
 This feature is included in `5.2.0`. Use [package installation and managed updates](#install), then explicitly initialize/build the recorded native runtime before construction. See the [technical guide](docs/SCHEMATIC_TO_MODEL.md), [examples](examples/schematic-to-model/README.md), [native export contract](runtime/bubo/resources/schematic-to-model/EXPORT.md), [practical guide](https://hephaera.com/docs/schematic-to-model/) and [reference wiki source](wiki/Schematic-to-Model.md).
 
@@ -1645,7 +1612,7 @@ Approve front, subject-right, back, subject-left, top and bottom together with t
 
 Run a subcommand with `--help` for its required inputs; [Bubo command arguments](commands/BUBO_ARGUMENTS.md) documents all supported options and receipt rules. Setup defaults to a dry run; execution requires audited hashes and applicable model-license evidence. The Q8 MV set adds four flow files totaling about 5.45 GiB beyond the five shared models; the complete nine-model set is about 7.54 GiB. Shared bytes may be reused after hash verification. No new mandatory research model, hosted service or MCP bridge is required. Ordinary production never downloads tools or invokes proof generators implicitly. Hephaera passes host policy and evidence to the pinned Bubo runtime; its audited resources live in `runtime/bubo/resources/proof-to-model/`. Pixal3D runs directly; Blender 4.5 LTS runs fixed audited finishing/review scripts. Native processes have argument arrays, timeouts, cancellation and logs; workspace guards are not an OS sandbox. Initialize and build Bubo as described under Install; no sibling checkout or source-run fallback is used.
 
-State and reviews live below `.hephaera/.cache/tasks/<task>/`; immutable originals, classification, proof candidates, attempts, working files and review exports below `.art-staging/proof-to-model/<asset>/<version>/`; dependencies below ignored `.local/tools/proof-to-model/`. Human proof-set selection, independent review, and separate human runtime acceptance are durable hash-bound receipts. Changed inputs invalidate dependent evidence. Promote only reviewed packages into `<project-root>/assets/models/`. Required outputs include retopology, UV and high-to-low baking, measured LODs and semantic convex colliders, editable `.blend`, and independently re-imported GLB. Recipes declare budgets explicitly. Rigging and animation remain subject-specific work, with evidence required when applicable.
+State and reviews live below `.hephaera/.cache/tasks/<task>/`; immutable originals, classification, proof candidates, attempts, working files and review exports below `.art-staging/proof-to-model/<asset>/<version>/`; dependencies below ignored `.local/tools/proof-to-model/`. Reviewed proof-set selection, independent review, and separate runtime quality acceptance are durable hash-bound receipts. Changed inputs invalidate dependent evidence. Promote only reviewed packages into `<project-root>/assets/models/`. Required outputs include retopology, UV and high-to-low baking, measured LODs and semantic convex colliders, editable `.blend`, and independently re-imported GLB. Recipes declare budgets explicitly. Rigging and animation remain subject-specific work, with evidence required when applicable.
 
 Finishing defaults to QuadriFlow. Rigid/articulated assets may explicitly select
 [reviewed per-part HIGH/LOW finishing](runtime/bubo/resources/proof-to-model/RIGID_PARTS.md),
@@ -1661,11 +1628,11 @@ The default 3D asset path keeps production and acceptance separate:
 %%{init: {"theme":"base","themeVariables":{"primaryColor":"#202A32","primaryTextColor":"#FFF4D6","primaryBorderColor":"#C69A52","lineColor":"#C69A52","secondaryColor":"#46535E","tertiaryColor":"#202A32","edgeLabelBackground":"#FFF4D6"}}}%%
 flowchart TB
     accTitle: Native proof-to-model game asset production
-    accDescr: Classify only original sources, research hidden anatomy or structure, generate missing canonical views under authorized media budgets, and approve all six. Prepare six images and cameras for native multi-view reconstruction and Blender finishing. Matching six-camera review and independent review precede separate human runtime acceptance and explicit promotion. Revisions invalidate whole-set approval and dependent evidence.
+    accDescr: Classify only original sources, research hidden anatomy or structure, generate missing canonical views under authorized media budgets, and approve all six. Prepare six images and cameras for native multi-view reconstruction and Blender finishing. Matching six-camera review and independent review precede separate runtime quality acceptance and explicit promotion. Revisions invalidate whole-set approval and dependent evidence.
 
     Brief["Brief, rights, budgets,<br/>and configured library search"] --> Sources["Immutable originals<br/>Source-only classification and research"]
     Sources --> Proofs["Generate missing angles<br/>Authorized CLOUD or LOCAL"]
-    Proofs --> Set["Review originals and all six proofs<br/>Human proof-set approval"]
+    Proofs --> Set["Review originals and all six proofs<br/>Independent proof-set approval"]
     Set --> Input["Prepare and review six inputs<br/>Alpha, shared framing and cameras"]
     Input --> Reconstruct["Native Pixal3D MV<br/>All six separate images"]
     Reconstruct --> Finish["Explicit Blender finishing<br/>QuadriFlow or reviewed rigid parts<br/>UV/bake, LODs, collision"]
@@ -1685,7 +1652,7 @@ Start by checking animation readiness. A display mesh may have fused limbs, atta
 
 Reviewed schematic assemblies use the versioned `mechanical-assembly` profile with `rig.mode: "preserve"`, the exact canonical rest GLB and the current `--handoff` descriptor. This preserves rigid components and each existing flexible rig, including assemblies with zero flexible rigs; it permits no new rig, retargeting or missing part. Diagnostic readiness clips do not become approved production animation. See [schematic receiving requirements](docs/SCHEMATIC_TO_MODEL.md#continue-with-animation).
 
-The native .NET 10 workflow preserves the source and recipe, runs fixed hash-bound Blender 4.5 LTS stages, authors declarative motion or explicitly retargets owned/licensed clips, bakes and exports editable sources/GLB, and reviews full motion ranges. Rig/hierarchy and motion selection, independent review and human runtime acceptance remain separate hash-bound evidence. This audited batch contract does not relax standalone BLENDER connected-authoring policy. Inputs cannot select arbitrary scripts or execute embedded code.
+The native .NET 10 workflow preserves the source and recipe, runs fixed hash-bound Blender 4.5 LTS stages, authors declarative motion or explicitly retargets owned/licensed clips, bakes and exports editable sources/GLB, and reviews full motion ranges. Rig/hierarchy and motion selection, independent review and runtime quality acceptance remain separate hash-bound evidence. This audited batch contract does not relax standalone BLENDER connected-authoring policy. Inputs cannot select arbitrary scripts or execute embedded code.
 
 Before authoring, record a short [motion-intent brief](skills/build-model-animations/references/motion-profiles.md#state-motion-intent-before-authoring) in the task notes: intended contacts, travel, equipment clearance and deliberate style choices. Review complete normal-speed motion and difficult windows slowly, comparing source and export from similar views. The [evidence guidance](skills/build-model-animations/references/review-and-delivery.md#contact-evidence-and-coverage) separates numeric checks, visual observations and missing coverage; a genuine measured zero differs from an unavailable measurement.
 
@@ -1699,15 +1666,15 @@ No Adobe products, services or authoring integrations are supported by this work
 %%{init: {"theme":"base","themeVariables":{"primaryColor":"#202A32","primaryTextColor":"#FFF4D6","primaryBorderColor":"#C69A52","lineColor":"#C69A52","secondaryColor":"#46535E","tertiaryColor":"#202A32","edgeLabelBackground":"#FFF4D6"}}}%%
 flowchart TB
     accTitle: Native model-to-animation game production
-    accDescr: Inspect a reviewed model for animation readiness, prepare an actual skeleton or articulated or rigid hierarchy, author or retarget motion, bake and independently re-import exports, review complete clips and transitions, and verify compatible engine playback and effects before human runtime acceptance and promotion.
+    accDescr: Inspect a reviewed model for animation readiness, prepare an actual skeleton or articulated or rigid hierarchy, author or retarget motion, bake and independently re-import exports, review complete clips and transitions, and verify compatible engine playback and effects before runtime quality acceptance and promotion.
 
     Model["Reviewed model and rights"] --> Ready["Animation readiness<br/>Repair fused or missing articulation"]
-    Ready --> Rig["Skinned, articulated or rigid profile<br/>Human rig/hierarchy review"]
+    Ready --> Rig["Skinned, articulated or rigid profile<br/>Model rig/hierarchy review"]
     Rig --> Motion["Native motion authoring<br/>or reviewed clip retargeting"]
     Motion --> Bake["Bake, export and independently re-import"]
-    Bake --> Review["Full-clip and transition review<br/>Human motion selection"]
+    Bake --> Review["Full-clip and transition review<br/>Reviewed motion selection"]
     Review --> Engine["Compatible engine animation and effects<br/>Movement remains simulation-owned"]
-    Engine --> Accept["Independent review and separate<br/>human runtime acceptance"]
+    Engine --> Accept["Independent review and separate<br/>runtime quality acceptance"]
     Accept --> Promote["Explicit reviewed asset promotion"]
 ```
 
@@ -1723,11 +1690,11 @@ Describe [action-phase intent](skills/build-model-actions/references/sequence-co
 
 One Scene scheduler borrows the existing Quarks service and advances actors, ambient effects and finite tails from the same presentation clock. It samples the actual release anchor, releases rig ownership when motion completes and lets declared tails drain. Pause, cancellation, replacement and disposal retain scoped cleanup. Fixed targets are captured at action start; live beams instead require explicitly bounded fresh endpoint inputs. Rehearsal may show an authored impact, while a real game supplies its own contact outcome. Gameplay keeps targeting, movement, collisions, damage, costs and outcomes.
 
-The initial v2 bridge supports THREEJS with reviewed skinned, articulated and rigid motion packages; mechanical-assembly actions and other-engine bridges remain unavailable. Exact source-export admission, technical checks, complete visual review, independent review, human runtime acceptance and native promotion remain separate. Authored accessibility variants need actual readability review. Browser/software-renderer evidence does not certify a physical GPU or packaged Windows, Mac Catalyst, Android or iOS game.
+The initial v2 bridge supports THREEJS with reviewed skinned, articulated and rigid motion packages; mechanical-assembly actions and other-engine bridges remain unavailable. Exact source-export admission, technical checks, complete visual review, independent review, runtime quality acceptance and native promotion remain separate. Authored accessibility variants need actual readability review. Browser/software-renderer evidence does not certify a physical GPU or packaged Windows, Mac Catalyst, Android or iOS game.
 
 Read the [practical guide](website/content/docs/game-effects-and-actions.md), [VFX asset guide](docs/VFX_ASSETS.md), [action technical reference](docs/MODEL_TO_ACTION.md), [walkthrough](examples/action-vfx/README.md) and [wiki source](wiki/VFX-and-Action-v2.md). Included in `5.2.0`, with the reviewed action-v2 integration and Bubo pin. Use [package installation and managed updates](#install); a source merge or tooling download does not update an existing pinned host.
 
-Use the policy contract under `.styles/.workflows/model-to-action/WORKFLOW.md` with an existing reviewed motion package, explicit source review and budgets. Runtime schemas, recipes, audited scripts and engine adapters live in `runtime/bubo/resources/model-to-action/`. Initial shared composition uses in-place clips; root-motion actions require an explicitly compatible movement implementation. The primary `STYLE.md` pipeline and `ENGINE.md` selection remain authoritative. Adobe integrations, hidden downloads and automatic acceptance are excluded. Action selection, independent review and human runtime acceptance remain separate from explicit promotion.
+Use the policy contract under `.styles/.workflows/model-to-action/WORKFLOW.md` with an existing reviewed motion package, explicit source review and budgets. Runtime schemas, recipes, audited scripts and engine adapters live in `runtime/bubo/resources/model-to-action/`. Initial shared composition uses in-place clips; root-motion actions require an explicitly compatible movement implementation. The primary `STYLE.md` pipeline and `ENGINE.md` selection remain authoritative. Adobe integrations, hidden downloads and automatic acceptance are excluded. Action selection, independent review and runtime quality acceptance remain separate from explicit promotion.
 
 ```mermaid
 %%{init: {"theme":"base","themeVariables":{"primaryColor":"#202A32","primaryTextColor":"#FFF4D6","primaryBorderColor":"#C69A52","lineColor":"#C69A52","secondaryColor":"#46535E","tertiaryColor":"#202A32","edgeLabelBackground":"#FFF4D6"}}}%%
@@ -1736,7 +1703,7 @@ flowchart LR
     Sequence --> Cues["Reviewed effects and explicit target policies"]
     Cues --> Export["Editable source, compound clips and exact effect closure"]
     Export --> Review["Complete sequence and engine review"]
-    Review --> Accept["Separate human runtime acceptance"]
+    Review --> Accept["Separate runtime quality acceptance"]
 ```
 
 ### Optional external 3D asset libraries
@@ -1822,7 +1789,7 @@ The integrated suite verifies, among other things:
 - immutable cross-domain state/review isolation, shared approval binding, native ownership/cancellation, voice consent/disclosure, and target/promotion/recovery barriers
 - Memory v2 isolation, tagged writes, replacement, migration, retrieval, purge, cleanup, and map freshness
 - Brainstorm path isolation, sticky lifecycle state, branch/element validation, summary hashing, graph rendering, and delivery-creation guards
-- Gauntlet scaffold isolation, real commit/ref and live-GitHub binding, fresh-critic evidence, one-to-one hash ledgers, transactional progress events, authorized remediation, human-merge integration, and final promotion gates
+- Gauntlet scaffold isolation, real commit/ref and live-GitHub binding, fresh-critic evidence, one-to-one hash ledgers, transactional progress events, authorized remediation, reviewed-head integration, and final promotion gates
 - Windows provider classification and explicit-install behavior
 
 Verification for host-project work remains proportional to the task: targeted tests first, broader suites when risk warrants them, and browser/log/artifact evidence where behavior cannot be proven by unit tests alone.
@@ -1875,7 +1842,7 @@ Typical flow:
 3. Implement the improvement.
 4. Run the relevant focused checks and `./commands/validate-hephaera.sh`.
 5. Review the diff and readiness evidence.
-6. Push and open a linked pull request after the required human confirmation.
+6. Publish the reviewed revision and open its linked pull request when publication is in scope.
 7. Run post-PR QA and attach the evidence to the PR.
 
 Example:

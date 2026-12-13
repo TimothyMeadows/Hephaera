@@ -44,6 +44,6 @@ Keep the first change limited to settings persistence. Leave the menu layout alo
 
 The final report should explain what changed, what was checked, and what remains uncertain. A unit test can verify serialization; it cannot establish that the menu is usable on every controller or screen. If a required tool or device is unavailable, the report should say so.
 
-Ordinary Task mode stops at the human PR readiness gate before publishing a branch or opening its PR. A working local change is something you can review, not automatic permission to merge or deploy it.
+Ordinary Task mode obtains independent model review of the exact head before publishing a branch or opening its PR within scope. A working local change is something you can review, not automatic permission to merge or deploy it.
 
 Once this first task feels understandable, continue with [everyday work](everyday-work.md). The wiki explains [roles and skills](https://github.com/TimothyMeadows/Hephaera/wiki/Roles-and-Skills) and [memory and context](https://github.com/TimothyMeadows/Hephaera/wiki/Memory-and-Context) when you want to inspect how the agent chooses and remembers its work.

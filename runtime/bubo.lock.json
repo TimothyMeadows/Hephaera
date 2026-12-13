@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "repository": "https://github.com/TimothyMeadows/Bubo.git",
   "path": "runtime/bubo",
-  "revision": "da6619d157d468f35d152fa298d2d2b7007464ed",
+  "revision": "79e0bfe2bd42125f98edee41bb24197a979e4630",
   "apiVersion": 2,
   "resourceCatalogSha256": "88f716967d312fbb04d500ea951ce69f827f4c3eaf2bcb8f06d290f42920edd6",
   "buildReceipt": "artifacts/bubo/build-info.json",

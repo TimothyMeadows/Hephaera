@@ -6,6 +6,8 @@ engines: [AGNOSTIC]
 
 # Build Model Actions
 
+Model quality decisions carry `human: false` and the actual independent model receipt in `modelReview`. Use the decision kind plus a slash and its current fingerprint as the receipt subject. For `source-motion`, use the source motion package SHA. Record `final-model` for the final quality decision. Give actionable findings to the builder, run the affected checks on the revision and dispatch a fresh review. Source rights, private data access, promotion authority and required target-device evidence retain their own sources.
+
 ## When to use
 
 Use when several individual clips must play as one named sequence with coordinated model-attached effects. Use MODEL_TO_ANIMATION for creating or retargeting the individual clips; use the engine gameplay/ability owner for authoritative combat, targeting and movement.
@@ -13,11 +15,11 @@ Use when several individual clips must play as one named sequence with coordinat
 ## Workflow
 
 1. Resolve ENGINE.md, this skill and applicable engine skills. Read STYLE.md and `.styles/.workflows/model-to-action/WORKFLOW.md`; keep the primary art pipeline and engine selection intact.
-2. Inspect source motion readiness and rights. Preserve the exact model/rig/clip package and human selection evidence. Inspect configured libraries first and work only on project-local copies. Missing source clips route to `build-model-animations` before composition.
+2. Inspect source motion readiness and rights. Preserve the exact model/rig/clip package and reviewer selection evidence. Inspect configured libraries first and work only on project-local copies. Missing source clips route to `build-model-animations` before composition.
 3. Read [sequence-contract.md](references/sequence-contract.md) and record action-phase intent before authoring the native recipe. Define explicit trims, rate, repetition occurrence and adjacent blends; resolve every cue/marker against its actual source clip and step. Preserve legacy v1 cues; select recipe v2 explicitly for reviewed reusable effect packages, exact resources/profiles/correspondences and declared transforms, target, trail and lifetime policies. Use native `inspect-effects` for current source subjects/allocation facts; its `accepted: false` result is not a production or acceptance gate.
 4. Use `model-to-action.sh` for native inspect, compose, export and full review. Preserve hashes and immutable attempts. Require actual compound motion and re-imported exports; do not replace source review with a label, strip inventory or midpoint render.
 5. Read [presentation-and-review.md](references/presentation-and-review.md) for rig/clock ownership, attached effects and target/outcome presentation. For THREEJS v2 read `./.hephaera/.engine/threejs/actions/README.md` and use actual delivered clips/anchors with fresh native source-export admission. Explicitly choose review/runtime admission and rehearsal/host-outcomes playback. Integrate through the compatible engine owner and record actual playback, interruption and resource evidence.
-6. Record action selection, independent review and separate human runtime acceptance. Validate current ancestry and promote only with explicit task authority and current evidence. Revisions invalidate affected outputs/acceptance; preserve previous attempts.
+6. Record action selection, independent review and final runtime model review. Validate current ancestry and promote only with explicit task authority and current evidence. Revisions invalidate affected outputs/acceptance; preserve previous attempts.
 
 ## Output
 
@@ -31,6 +33,6 @@ Use when several individual clips must play as one named sequence with coordinat
 - The host arbitrates one presentation owner for the rig; this workflow adds no implicit IK, upper-body layer or authoritative aiming/combat system.
 - Fixed-target projectiles and markers are presentation. Gameplay owns collisions, hits, damage, costs, cooldowns, travel and target validation.
 - V2 borrows one Scene FX owner/clock; actor pause/cancel cannot globally pause/clear unrelated effects. Bound the union of actors, ambient FX and tails, with explicit exceptional/hidden/resume policy and no backlog replay. Release rig writes at motion end while bounded tails finish; hard interruption retires the generation.
-- Use the actual read-only native source-export admission helper. Runtime mode requires current native action/independent/human approvals; it does not grant promotion or implement verification of promoted/rebound destination packages. Receiving metadata remains pending native review. Read `./.hephaera/docs/MODEL_TO_ACTION.md` for the technical guide.
+- Use the actual read-only native source-export admission helper. Runtime mode requires current native action, independent and final-model approvals; it does not grant promotion or implement verification of promoted/rebound destination packages. Receiving metadata remains pending native review. Read `./.hephaera/docs/MODEL_TO_ACTION.md` for the technical guide.
 - Use only fixed audited/hash-bound Blender composition scripts on working copies. Missing prerequisites remain blocked; never select a fallback, install software or claim another engine's acceptance silently.
 - Adobe integrations remain excluded. Models, providers, uploads, paid libraries and license acceptance remain separate decisions.

@@ -91,7 +91,13 @@ async function main(){
   const content={schemaVersion:'hephaera-media-review/v1',assetSha256:fingerprint,outputs:source.outputs,kind:'content',verdict:'accepted',reviewer:'Owned synthetic fixture only',reason:'Test explicit evidence binding, not acoustic quality',sourceEvidence:reviewSource,
     criteria:{listenedEntireOutput:true,matchesBrief:true,unwantedSpeechMusicAbsent:true,artifactsAcceptable:true,headTailAccepted:true}};
   const missing=write('inputs/incomplete-review.json',{...content,criteria:{}});reject('review',['--state',stateFile,'--review',missing],/criteria/);
-  cli('review',['--state',stateFile,'--review',write('inputs/content-review.json',content)]);
+  const modelContent={...content,schemaVersion:'hephaera-media-review/v2',reviewer:'fixture-critic'};
+  const packet=write('inputs/content-packet.json',modelContent);
+  const {subject}=cli('review-subject',['--state',stateFile,'--review',packet]);
+  modelContent.sourceEvidence=ref(write('inputs/content-receipt.json',{schemaVersion:'hephaera-model-review/v1',subject,
+    workers:[{id:'fixture-worker',model:'fixture',effort:'medium'}],reviewer:{id:'fixture-critic',model:'fixture',effort:'high',mode:'higher-effort'},
+    verdict:'pass',summary:'Synthetic content review fixture',findings:[]}));
+  cli('review',['--state',stateFile,'--review',write('inputs/content-review.json',modelContent)]);
   reject('handoff',['--state',stateFile],/runtime/);
   engines.generate(root,'THREEJS',{inline:true});const engine=lifecycle.engineIdentity(root);
   const target={directory:'assets/audio/owned-fixture',codecs:['wav'],sampleRates:[44100],channels:[2],maxOutputBytes:1048576,maxAudioSeconds:2,spatialization:'2d',loopIntent:false};

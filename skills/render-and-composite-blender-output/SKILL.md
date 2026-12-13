@@ -17,7 +17,7 @@ Use for Blender stills, animation, render-engine choice, passes, alpha, composit
 3. Freeze color management, sampling, denoising, motion blur, transparency, and pass ownership.
 4. Build a bounded compositor graph with named inputs, premultiplication policy, and missing-pass failure behavior.
 5. Render representative frames before the full range; inspect edges, flicker, noise, color, alpha, continuity, and frame numbering.
-6. Keep outputs staged under the media contract until human review; then hand off approved 2D, 2.5D, or cinematic artifacts.
+6. Keep outputs staged under the media contract until independent model review; then hand off approved 2D, 2.5D, or cinematic artifacts.
 
 Read [render-composite-contract.md](references/render-composite-contract.md) for pass, color, and delivery rules.
 
@@ -25,4 +25,4 @@ Read [render-composite-contract.md](references/render-composite-contract.md) for
 
 - Do not silently change engines, color transforms, samples, or output formats between review and final render.
 - Do not overwrite prior frames or call partial output complete.
-- Do not promote generated or rendered media without human review.
+- Do not promote generated or rendered media without independent model review.

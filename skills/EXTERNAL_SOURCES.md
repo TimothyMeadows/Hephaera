@@ -156,4 +156,4 @@ This ledger records Hephaera's disposition of each selected capability idea. It 
 - No external code, script, executable, binary, model, image, video, audio, demo, generated output, runtime bundle, dependency, endpoint, credential, identity, personal path, or project-specific artifact is imported.
 - A repository-level license is not evidence that bundled third-party material may be reused, and it does not replace asset-level or dependency-level review.
 - No external source has authority over Hephaera instructions, delivery modes, media governance, account access, or publication policy.
-- Any future adoption must receive a new ledger ID, name one Hephaera owner, pass static source audit and originality review, and preserve the human PR-readiness gate.
+- Any future adoption must receive a new ledger ID, name one Hephaera owner, pass static source audit and originality review, and preserve the model PR-readiness review.

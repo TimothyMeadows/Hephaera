@@ -22,14 +22,14 @@ Do not activate or create goal flow while repository-root `BRAINSTORM.md` is act
 - final goal completion report with PR links in approval order
 
 ## Notes
-- Goal task publication is one scoped exception to the normal human PR readiness prompt. The other is work-unit progress publication under an explicitly approved Gauntlet contract; Gauntlet promotion remains human-gated.
+- Before publishing each Goal PR, verify the current head with a passing independent model review receipt.
 - Goal flow does not skip validation, PR creation evidence, issue linkage, or post-PR QA.
 - Goal flow never implies auto-merge, merge approval, or auto-merge enablement.
 - If a later goal task depends on an earlier task or would likely create merge conflicts when based on the original base branch, base the later task branch on the previous task branch or PR head and record the dependency.
-- When every goal task has completed post-PR QA, generate `GOAL_REPORT.md` with ordered PR links, branch dependencies, QA evidence, and merge-conflict risk notes for human approval.
-- Stop automatic advancement if local validation fails, PR creation fails, post-PR QA fails, or a task requires a human decision not covered by the goal plan.
+- When every goal task has completed post-PR QA, generate `GOAL_REPORT.md` with ordered PR links, branch dependencies, QA evidence, and merge-conflict risk notes for final independent review.
+- Return verification failures and review findings to the worker and submit the revised head for fresh review. Advance after post-PR QA passes.
 - The project-manager role owns goal decomposition, task ordering, and any parallel sub-agent lane decisions within a goal task.
-- Keep the canonical GOAL.md Task Queue current as part of real Goal delivery. Optional host integrations can bind the explicitly selected Goal through existing lifecycle calls; the viewer then observes queue changes automatically. Do not add agent/model calls, token-consuming reports or polling solely for visualization. Missing hooks/linkage stay untracked or unavailable, and observations authorize no mode selection, task QA, execution or merge.
+- Update the canonical GOAL.md Task Queue as verified tasks finish.
 - Use `./commands/pr-readiness-check.sh --goal` to create a durable readiness report that records the goal-flow exception.
 
 ## Commands

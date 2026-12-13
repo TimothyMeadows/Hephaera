@@ -14,7 +14,7 @@ Use image or audio generation exposed by the active assistant or IDE session wit
 
 - Discover image, music, sound-effect, and voice capability separately.
 - Record the session capability, disclosed model or tool version, parameters, seed, input provenance, and cost or token budget. Mark undisclosed values unavailable instead of inventing them.
-- Stage results outside runtime asset directories until human review is complete.
+- Stage results outside runtime asset directories until independent model review is complete.
 - Keep credentials in the session or environment.
 - Stop when the capability is unavailable or fails. Never fall back to another art pipeline silently.
 

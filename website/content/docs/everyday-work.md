@@ -48,7 +48,7 @@ Task mode is the default for one assignment. Ask for Goal flow when you want an 
 
 Brainstorm mode is an explicit discovery stage for ideas that need clarification and research. Ask to enter it, develop the ideas, then explicitly exit and select an idea for planning. Exiting does not start implementation automatically.
 
-Gauntlet mode adds an approved quality bar and independent criticism of work units. It is a separate delivery choice, with human-controlled merges, rather than a synonym for “try harder.” Read [work modes and delivery](https://github.com/TimothyMeadows/Hephaera/wiki/Work-Modes-and-Delivery) before choosing it for a substantial effort.
+Gauntlet mode adds an approved quality bar and independent criticism of work units. It is a separate delivery choice, with separate review and merge evidence, rather than a synonym for “try harder.” Read [work modes and delivery](https://github.com/TimothyMeadows/Hephaera/wiki/Work-Modes-and-Delivery) before choosing it for a substantial effort.
 
 ## Keep useful memory, not a chat dump
 

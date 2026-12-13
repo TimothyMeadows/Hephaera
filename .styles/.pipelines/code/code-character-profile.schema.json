@@ -175,8 +175,8 @@
           "items": { "$ref": "#/$defs/id" }
         },
         "independentReview": { "const": true },
-        "maxGateAttempts": { "type": "integer", "minimum": 1 },
-        "repeatedFailureLimit": { "type": "integer", "minimum": 1 }
+        "maxGateAttempts": { "type": ["integer", "null"], "minimum": 1 },
+        "repeatedFailureLimit": { "type": ["integer", "null"], "minimum": 1 }
       }
     },
     "gates": {
@@ -467,8 +467,8 @@
       "additionalProperties": false,
       "required": ["id", "type", "packetPath", "packetSha256", "observedAnswer"],
       "properties": {
-        "id": { "$ref": "#/$defs/id" },
-        "type": { "enum": ["agent", "human"] },
+        "id": { "$ref": "#/$defs/nonEmpty" },
+        "type": { "enum": ["model", "agent", "human"] },
         "packetPath": { "$ref": "#/$defs/relativePath" },
         "packetSha256": { "$ref": "#/$defs/sha256" },
         "observedAnswer": { "$ref": "#/$defs/nonEmpty" }

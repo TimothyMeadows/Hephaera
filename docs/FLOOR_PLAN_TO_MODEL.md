@@ -2,9 +2,11 @@
 
 `FLOOR_PLAN_TO_MODEL` produces detailed, unfurnished building architecture from an explicitly dimensioned design. Design floors individually, review the whole architectural package, then construct and verify editable Blender source and portable visual/collision models.
 
-Included in stable `5.2.0`. Follow [package installation and managed updates](INSTALLER.md), then explicitly initialize/build the recorded Bubo runtime before construction. A package download or source merge does not update an existing pinned host; native tool readiness and human model acceptance remain separate.
+Included in stable `5.2.0`. Follow [package installation and managed updates](INSTALLER.md), then explicitly initialize/build the recorded Bubo runtime before construction. A package download or source merge does not update an existing pinned host; native tool readiness and final model review remain separate.
 
 For a practical start, use the [example walkthrough](../examples/floor-plan-to-model/README.md). The [wiki reference](../wiki/Floor-Plan-to-Model.md) explains design and review decisions, and the [command argument reference](../commands/BUBO_ARGUMENTS.md#floor-plan-to-model) is the host interface authority.
+
+For automated quality review use `human: false` and embed the real reviewer receipt in `modelReview`. The full design subject is `whole-building-design/<designFingerprint>`. After export and independent import, use `independent-model/<viewsSha256>` for the final model review. Return failures to the worker and review the revised package. Historical human decisions remain identifiable.
 
 ## Scope and ownership
 
@@ -109,16 +111,16 @@ The command has no actor/recipe/toolchain flags, setup, generation, promotion or
 
 Whole-building approval covers every dimensioned floor, roof, all four elevations, the principal section and sections through vertical connections. Review room sizes, wall thicknesses, openings, floor elevations, roof geometry, stairs and their relation across storeys. Acceptance of one floor or screenshot cannot approve the complete building.
 
-Whole-design evidence uses `bubo-floor-plan-review/v1`: `kind`, `decision`, `human`, `reviewer`, `reason`, `asset`, `version`, `planSha256`, `designFingerprint` and `reviewedArtifacts`. Bind the actual user decision to the current fingerprint and complete drawing-hash dictionary. The command records supplied evidence; it does not authenticate a human or create their approval.
+Whole-design evidence uses `bubo-floor-plan-review/v1`: `kind`, `decision`, `human`, `reviewer`, `reason`, `asset`, `version`, `planSha256`, `designFingerprint` and `reviewedArtifacts`. Bind the model decision to the current fingerprint and complete drawing-hash dictionary. The command records supplied evidence; it does not authenticate a human or create their approval.
 
 After construction/export, inspect the delivered package and independent import reports. Required rendered model views are `storeys + stairs + 6`: every floor, four cardinal exteriors, roof, principal section and every stair section. A source `.blend` render does not demonstrate the delivered GLB.
 
 Model-review fields and exact artifact binding are defined in the package schema's `modelReview` definition. They include package SHA, both verification SHAs, complete view-index SHA, reviewer/role/reason and all reviewed artifact hashes. The two decisions are separate:
 
-- `independent-model` uses `human:false`, a reviewer distinct from the sealed model author and no inherited human decision.
-- `human-model` uses `human:true` and the current approved independent-review hash. A rejection or stale independent decision cannot authorize it.
+- `independent-model` uses `human:false`, a reviewer distinct from the sealed model author and the current reviewed views.
+- Historical `human-model` records retain their original signers. A rejection or stale independent decision cannot authorize it.
 
-Technical verification, independent review, human model acceptance and game/runtime acceptance are separate. Engineering fixtures may exercise these protocols with explicitly synthetic assertions; those are not human approval of a production building.
+Technical verification, final independent model review and game/runtime acceptance each use their own evidence. Engineering fixtures may exercise these protocols with explicitly synthetic assertions; those are not human approval of a production building.
 
 ## Outputs and measured traversal
 

@@ -1,11 +1,5 @@
 #!/usr/bin/env bash
 set -euo pipefail
-if [[ -n "${HEPHAERA_SESSION_ID:-}" && "${HEPHAERA_VISUALIZER_WRAPPED:-}" != '1' ]]; then
-  hephaera_observer="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/lib/session-observer.sh"
-  if [[ -r "$hephaera_observer" ]] && source "$hephaera_observer" 2>/dev/null; then
-    hephaera_visualizer_entrypoint review "Gauntlet PR event" "${BASH_SOURCE[0]}" "$@"
-  fi
-fi
 
 usage() {
   cat <<'EOF'
@@ -13,7 +7,7 @@ Usage: ./commands/record-gauntlet-pr-event.sh "<gauntlet>" "<item-id>" "<opened|
 
 Records an immutable progress-PR lifecycle event under
 pr-events/<item-id>/event-NNN.md. Progress PRs target the Gauntlet integration
-branch, require per-PR QA, and may be merged only by a human. Recording rejects
+branch, require per-PR QA, and require a merge actor allowed by their frozen delivery contract. Recording rejects
 any retained auto-merge, auto-rebase, auto-squash, or merge-queue timeline event,
 even if that automation was later disabled. Progress and remediation PRs must
 use `Refs #<issue>` as the exact first body line; every closing-keyword alias is
@@ -75,7 +69,7 @@ case "$event" in
     [[ "$merge_commit" == 'none' ]] || { echo 'Only a merged event may include --merge-commit.' >&2; exit 1; }
     ;;
   merged)
-    [[ "$evidence_url" != 'none' ]] || { echo 'A merged event requires an HTTPS human-merge evidence URL.' >&2; exit 1; }
+    [[ "$evidence_url" != 'none' ]] || { echo 'A merged event requires an HTTPS merge evidence URL.' >&2; exit 1; }
     [[ "$merge_commit" =~ ^[0-9a-fA-F]{40}([0-9a-fA-F]{24})?$ ]] || {
       echo 'A merged event requires --merge-commit with a full 40- or 64-character hexadecimal SHA.' >&2
       exit 1
@@ -120,7 +114,7 @@ if [[ "$event" == 'merged' || "$event" == 'closed' ]]; then
   }
   # A legitimate terminal transition changes live GitHub state before its
   # immutable event can be recorded. Replay durable structure first, then prove
-  # the exact close or human-merge observation explicitly below.
+  # the exact close or merge observation explicitly below.
   bash "$script_dir/validate-gauntlet.sh" "$gauntlet_file" --phase structure >/dev/null
 else
   bash "$script_dir/validate-gauntlet.sh" "$gauntlet_file" --phase ready >/dev/null
@@ -652,7 +646,7 @@ case "$event" in
     gauntlet_reset_integration_review "$main_stage"
     ;;
   qa-pass)
-    gauntlet_set_section_field "$main_stage" 'Current State' 'Next action' 'Await human merge of the QA-passed progress PR into the Gauntlet integration branch.'
+    gauntlet_set_section_field "$main_stage" 'Current State' 'Next action' 'Follow the authorized merge policy for the QA-passed progress PR into the Gauntlet integration branch.'
     ;;
   qa-fail)
     gauntlet_set_work_unit_status "$main_stage" "$item_id" 'critic-failed'

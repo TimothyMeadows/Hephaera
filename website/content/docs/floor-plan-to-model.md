@@ -34,7 +34,7 @@ Use FLOOR_PLAN_TO_MODEL for an unfurnished two-storey hall, following our STYLE.
 
 Keep the entrance, east windows, straight stair, landings and upper slab opening explicit. Use the example's player envelope as a starting point; ask me about any mismatch with our game. Agree on materials, detail, tolerances and finite work/output/process budgets before approval.
 
-Show both dimensioned floors, the roof, all four elevations, the principal section and the stair section together. Wait for my approval of that complete design before construction. Deliver the editable model and separate visual/collision exports in staging, with independent review and a separate human model review. Leave game integration for a later task.
+Show both dimensioned floors, the roof, all four elevations, the principal section and the stair section together. Have the review model check that complete design before construction. Deliver the editable model and separate visual/collision exports in staging, with final independent model review. Leave game integration for a later task.
 ```
 
 Selecting this pipeline for the task leaves the project's default pipeline and engine unchanged. New style contracts still default to `PROOF_TO_MODEL`. Ordinary dimension-driven planning needs no image-generation provider or `MEDIA.md`; generating inspiration images is a separately authorized media task.
@@ -52,7 +52,7 @@ Selecting this pipeline for the task leaves the project's default pipeline and e
 
 The agent keeps stable IDs for floors, rooms, walls, openings and stairs throughout these stages. Reference pictures can guide appearance; the dimensioned source remains authoritative.
 
-[![Illustrative workflow from brief and dimensioned plan through whole-building approval, construction, export checks, independent and human model review, then separate game integration.](../../assets/guides/floor-plan/design-to-reviewed-package.svg)](../../assets/guides/floor-plan/design-to-reviewed-package.svg)
+[![Illustrative workflow from brief and dimensioned plan through whole-building approval, construction, export checks, independent model review, then separate game integration.](../../assets/guides/floor-plan/design-to-reviewed-package.svg)](../../assets/guides/floor-plan/design-to-reviewed-package.svg)
 
 *Illustrative workflow. Approval of the drawings, technical checks, model acceptance and game acceptance are separate decisions. A source revision returns to design review.*
 
@@ -90,7 +90,7 @@ After design approval, construction builds the floors, walls, doors/windows, sta
 
 The two-storey, one-stair hall needs **nine delivered-model views**: two floors, four exterior directions, the roof, the principal section and the stair section. These views come from the imported delivered visual GLB. A screenshot of the source Blender scene cannot replace them.
 
-Review the views alongside the drawings. Check entrances and windows, stair/slab alignment, door pivots, material assignments and whether collision geometry preserves the spaces people should move through. Ask what measured or import evidence supports a claimed pass. A technical pass, independent model review and your human model acceptance are recorded separately.
+Review the views alongside the drawings. Check entrances and windows, stair/slab alignment, door pivots, material assignments and whether collision geometry preserves the spaces people should move through. Ask what measured or import evidence supports a claimed pass. A technical pass, independent model review and your final model review are recorded separately.
 
 ## Know what is in the handoff
 

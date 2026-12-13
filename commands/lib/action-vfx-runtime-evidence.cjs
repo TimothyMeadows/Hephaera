@@ -71,10 +71,14 @@ async function admitOwned(root, value) {
     fail('A complete native action export is required for selected-engine evidence.');
   if (state.engine?.effectiveEngine !== 'THREEJS') fail('The selected action v2 engine bridge is unavailable.');
   const approvals = {};
-  if (value.mode === 'runtime') for (const kind of ['action', 'independent', 'human']) {
-    const matches = (state.approvals || []).filter(item => item.kind === kind);
-    if (matches.length !== 1) fail('Runtime mode requires current native action, independent and human approvals.');
-    approvals[kind] = { path: matches[0].evidence, sha256: matches[0].evidenceHash };
+  if (value.mode === 'runtime') {
+    const retained = state.approvals || [];
+    const finalKind = retained.some(item => item.kind === 'final-model') ? 'final-model' : 'human';
+    for (const kind of ['action', 'independent', finalKind]) {
+      const matches = retained.filter(item => item.kind === kind);
+      if (matches.length !== 1) fail('Runtime mode requires current native action, independent and final acceptance records.');
+      approvals[kind] = { path: matches[0].evidence, sha256: matches[0].evidenceHash };
+    }
   }
   const info = runtime.verified(), options = host.parse(['--root', root, '--manifest', value.manifest]);
   const prepared = host.contextFor('model-to-action', 'validate', options, info);
@@ -126,7 +130,8 @@ async function admitOwned(root, value) {
     modelSha256: modelReference.sha256, effectClosureSha256: declaration.effectClosureSha256,
     runtimeBuildSha256: state.runtimeBuildSha256, nativeVerification: referenceOnly(nativeVerification),
     hostContext: referenceOnly(hostContext), manifest: referenceOnly(manifest),
-    ...(value.mode === 'runtime' ? { runtimeAcceptance: approvals.independent, humanAcceptance: approvals.human } : {})
+    ...(value.mode === 'runtime' ? { runtimeAcceptance: approvals.independent,
+      ...(approvals['final-model'] ? { modelAcceptance: approvals['final-model'] } : { humanAcceptance: approvals.human }) } : {})
   };
   const admissionReceipt = save(root, ownership.folder + '/action-vfx-admission.json', JSON.stringify(nativeAdmission, null, 2) + '\n');
   return { nativeAdmission, packageBytes, modelBytes, effectSources, admissionReceipt };

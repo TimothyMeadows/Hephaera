@@ -126,11 +126,11 @@ const technical=context=>evidence.technical(evidenceSpec,context);
 function validateTechnicalReport(report,context){const expected=technical(context);same(report,expected,'Current MUSIC technical report');if(expected.status!=='passed')fail('Current authoritative MUSIC technical acceptance is unavailable or failed.');return report;}
 function reviewBase(review,context,kind){
   object(review,'MUSIC review');const record=context.state?.asset||context.state;validateBrief(context.brief,{root:context.root,task:record?.task});
-  if(review.schemaVersion!=='hephaera-media-review/v1')fail('Unsupported MUSIC review schema.');
+  if(!['hephaera-media-review/v1','hephaera-media-review/v2'].includes(review.schemaVersion))fail('Unsupported MUSIC review schema.');
   if(context.status?.assetSha256&&review.assetSha256!==context.status.assetSha256)fail('MUSIC review names another current asset fingerprint.');
   if(context.candidate)same(review.outputs,candidateData(context.candidate).outputs,'MUSIC reviewed output set');
   if(review.kind!==kind||!['accepted','rejected'].includes(review.verdict))fail('Explicit matching MUSIC review kind/verdict required.');
-  text(review.reviewer,'MUSIC reviewer',160);text(review.reason,'MUSIC review reason',4096);typed(review.sourceEvidence,'human review source');if(context.root)readIdentity(context.root,review.sourceEvidence);
+  text(review.reviewer,'MUSIC reviewer',160);text(review.reason,'MUSIC review reason',4096);typed(review.sourceEvidence,'review source');if(context.root)readIdentity(context.root,review.sourceEvidence);
   if(review.verdict==='accepted'){
     const criteria=object(review.criteria,'MUSIC review criteria'),required=kind==='content'?['listenedEntireOutput','matchesBrief','intendedVocalContentReviewed','artifactsAcceptable','headTailAccepted']:['targetPlaybackReviewed','loadDisposeReviewed','spatializationReviewed'];
     if(kind==='content'&&context.brief.kind==='supplied-lyrics')required.push('everySuppliedLineReviewed');

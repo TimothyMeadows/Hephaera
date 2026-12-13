@@ -34,7 +34,7 @@ Design coherent audio systems and guide generated or conventional audio from bri
 - Do not clone, imitate, or imply a person's voice without documented authorization and consent.
 - Do not assume generated audio or source material is redistributable.
 - Do not hide clipping, broken loops, silence, or semantic mismatch through destructive batch processing.
-- Do not publish or promote audio without human review.
+- Do not publish or promote audio without independent model review.
 
 # Collaboration
 

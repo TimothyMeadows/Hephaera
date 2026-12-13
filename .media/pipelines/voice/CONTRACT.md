@@ -22,6 +22,6 @@ Keep immutable task/domain/asset/version state and exact input/request/settings/
 
 ## Review And Promotion
 
-Require complete exact-output human listening for spoken text, pronunciation, artifacts and preset/reference match. Technical metadata is not acoustic acceptance. Separate current selected-engine playback/load/disposal/spatialization evidence and current task/purpose distribution/public-disclosure permission gate runtime handoff. Cloned outputs additionally require an exact recording/output-bound disclosure grant separate from local/QA consent. Rehash every nested source at handoff/promotion. Require separate explicit promotion authorization for exact outputs/target with no overwrite; source delivery grants no asset promotion or private disclosure.
+Require complete exact-output listening by an audio-capable reviewer for spoken text, pronunciation, artifacts and preset/reference match. Technical metadata is not acoustic acceptance. Separate current selected-engine playback/load/disposal/spatialization evidence and current task/purpose distribution/public-disclosure permission gate runtime handoff. Cloned outputs additionally require an exact recording/output-bound disclosure grant separate from local/QA consent. Rehash every nested source at handoff/promotion. Require separate explicit promotion authorization for exact outputs/target with no overwrite; source delivery grants no asset promotion or private disclosure.
 
 {{DEFINITION}}

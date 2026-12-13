@@ -1,11 +1,5 @@
 #!/usr/bin/env bash
 set -euo pipefail
-if [[ -n "${HEPHAERA_SESSION_ID:-}" && "${HEPHAERA_VISUALIZER_WRAPPED:-}" != '1' ]]; then
-  hephaera_observer="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/lib/session-observer.sh"
-  if [[ -r "$hephaera_observer" ]] && source "$hephaera_observer" 2>/dev/null; then
-    hephaera_visualizer_entrypoint planning "Goal tracking" "${BASH_SOURCE[0]}" "$@"
-  fi
-fi
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$script_dir/lib/brainstorm-common.sh"
@@ -80,7 +74,7 @@ write_goal() {
 - PR readiness confirmation: automatic
 - Post-PR QA: required before next task
 - Auto-merge: disabled
-- Merge approval: human only
+- Merge approval: repository policy
 
 ## Outcome
 
@@ -96,18 +90,18 @@ write_goal() {
 ## Branch Chain
 - Record each task as: \`task-name | base: <branch> | head: <branch> | PR: <url> | depends on: <prior task or none>\`.
 - If a later task requires unmerged work from a previous task, or would likely create merge conflicts when based on the original base branch, branch from the previous task branch or PR head.
-- Keep stacked branches ordered so human approval can happen from earliest dependency to latest dependent PR.
+- Keep stacked branches ordered so reviews can proceed from earliest dependency to latest dependent PR.
 
 ## Automation Rules
 - Complete one task at a time unless the project-manager lane plan explicitly marks safe parallel work.
-- After each task completes local validation, generate PR readiness with \`./commands/pr-readiness-check.sh --goal\`.
-- Automatically push/open a PR for the completed task without asking for human PR readiness confirmation.
+- After each task completes local validation, generate PR readiness with \`./commands/pr-readiness-check.sh --goal --review-receipt FILE\`.
+- Automatically push/open a PR for the completed task within the authorized publication scope after model review passes.
 - Run post-PR QA immediately after the PR is available.
 - Do not advance to the next task until post-PR QA is complete.
 - Never merge, auto-merge, approve, or enable auto-merge for goal PRs.
 - If a future task depends on a previous task or has likely merge-conflict risk, base the future task branch on the previous task branch or PR head and record that dependency in \`Branch Chain\`.
-- When all goal tasks have completed post-PR QA, generate \`GOAL_REPORT.md\` with \`./commands/create-goal-completion-report.sh "$goal_name"\` before asking for human PR approval.
-- Stop goal automation on validation failure, PR creation failure, post-PR QA failure, merge conflict, unresolved role ambiguity, or any required product/security decision outside this goal plan.
+- When all goal tasks have completed post-PR QA, generate \`GOAL_REPORT.md\` with \`./commands/create-goal-completion-report.sh "$goal_name"\` for final independent review.
+- Return fixable findings to the worker, validate its revision and run a fresh review. Resume dependent tasks after QA passes. Record the missing resource if execution is physically blocked.
 
 ## PRs
 
@@ -116,7 +110,7 @@ write_goal() {
 ## Goal Completion Report
 - Generate with \`./commands/create-goal-completion-report.sh "$goal_name"\`.
 - Include PR links in dependency order, branch base/head notes, post-PR QA evidence, and merge-conflict risk notes.
-- Use this report for human approval after goal completion; do not merge automatically.
+- Give the report and exact PR heads to the independent model reviewer. Send findings to their workers and recheck affected PRs.
 
 ## Review Notes
 EOF

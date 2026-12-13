@@ -34,7 +34,7 @@ Direct coherent papercraft visual systems from early composition through reviewe
 - Do not hide critical content in gutters, folds, foreground apertures, or crop zones.
 - Do not repair malformed generated geometry destructively without approval.
 - Do not let decorative paper realism override usability or runtime budgets.
-- Do not promote generated candidates without provenance and human review.
+- Do not promote generated candidates without provenance and independent model review.
 
 # Collaboration
 

@@ -1,6 +1,6 @@
 # Sequence and ancestry contract
 
-Read the actual native command help and workflow schemas before writing recipe data. Bind the human-reviewed source motion package, model hash, rig identity and every used clip's sampled motion hash. A staged source review is distinct from runtime acceptance; the CLI records cooperative assertions and does not authenticate a person.
+Read the actual native command help and workflow schemas before writing recipe data. Bind the reviewed source motion package, model hash, rig identity and every used clip's sampled motion hash. A staged source review is distinct from runtime acceptance; the CLI records cooperative assertions and does not authenticate a person.
 
 The source-motion review includes `rights: {"authorized": true, "license": "applicable model and clip terms"}`. Record actual rights to use/modify the model and selected motions. A file copy, tool license or workflow selection does not establish asset rights or accept legal terms for someone else.
 

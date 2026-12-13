@@ -55,6 +55,24 @@ test('complete validation rejects longer and Unicode-adjacent identifiers', t =>
   assert.throws(() => f.check('$createModel', source('createModel')), /recorded factory export/);
 });
 
+test('final CODE review binds exact source and views at the public recording boundary', t => {
+  const f = fixture(t);
+  const last = f.manifest.passes.at(-1);
+  Object.assign(last, {status:'active', attempts:0, reviews:[]});
+  f.check('createModel', source('createModel'), 'base');
+  const cli = (...args) => cp.execFileSync(process.execPath, [require.resolve('../commands/lib/code-model-cli.cjs'), 'record', f.root,
+    'manifest.json', '--pass', last.id, '--evidence', 'front=proof.txt', ...args], {encoding:'utf8'}).trim();
+  const subject = cli('--review-subject');
+  assert.match(subject, /^[a-f0-9]{64}$/);
+  fs.writeFileSync(path.join(f.root, 'receipt.json'), JSON.stringify({schemaVersion:'hephaera-model-review/v1', subject,
+    workers:[{id:'worker',model:'fixture',effort:'low'}], reviewer:{id:'critic',model:'fixture',effort:'medium',mode:'higher-effort'},
+    verdict:'pass',summary:'Synthetic fixture verification',findings:[]}));
+  cli('--decision','pass','--summary','Final fixture verification','--model-review','receipt.json');
+  assert.doesNotThrow(()=>validateManifest(f.root, 'manifest.json', 'complete'));
+  fs.appendFileSync(path.join(f.root, 'model.js'), '\n// another candidate');
+  assert.throws(()=>validateManifest(f.root, 'manifest.json', 'complete'), /stale/);
+});
+
 test('invalid and oversized factory identifiers fail before complete-source checks', t => {
   const f = fixture(t);
   for (const name of ['', 'bad.name', 'a|b', 'with space', 'A'.repeat(129), {}, 123])

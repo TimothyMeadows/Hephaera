@@ -374,7 +374,7 @@ function recordCandidate(options) {
 function evidence(state,observed,name,schema) {
   if (!observed.candidate) fail('A staged candidate is required.');
   const ref=identity(state.root,name), value=document(state.root,ref.path);
-  if (value.schemaVersion!==schema || value.assetSha256!==observed.fingerprint) fail('Evidence names a different candidate or policy version.');
+  if (!(Array.isArray(schema) ? schema.includes(value.schemaVersion) : value.schemaVersion === schema) || value.assetSha256!==observed.fingerprint) fail('Evidence names a different candidate or policy version.');
   equal(value.outputs,observed.candidate.data.outputs,'Evidence must bind every exact current output.');
   return {ref,value};
 }
@@ -392,13 +392,23 @@ function engineIdentity(root) {
   return {engine:selected.effectiveEngine,sha256:digest({engine:selected.effectiveEngine,contractSha256:selected.contractSha256,
     definitionSha256:selected.definitionSha256,registrySha256:selected.registrySha256})};
 }
+function mediaReviewSubject(domain, review) {
+  const {reviewer, reason, verdict, sourceEvidence, ...packet} = review;
+  // Outcomes and reviewer identity are supplied by the review invocation. The
+  // brief, outputs, checks and runtime target/evidence identify its input.
+  return digest({domain, packet});
+}
 function recordReview(options) {
   return mutate(options,(state,observed)=>{
-    const {ref,value}=evidence(state,observed,options.review,'hephaera-media-review/v1');
+    const {ref,value}=evidence(state,observed,options.review,['hephaera-media-review/v1','hephaera-media-review/v2']);
     if (!['content','runtime'].includes(value.kind) || !['accepted','rejected'].includes(value.verdict)) fail('Explicit review kind and verdict required.');
     text(value.reviewer,'reviewer');text(value.reason,'review reason',4096);
     const sourceEvidence=identity(state.root,value.sourceEvidence);
-    if (sourceEvidence.path===ref.path) fail('Review cannot cite itself as human source evidence.');
+    if (sourceEvidence.path===ref.path) fail('Review cannot cite itself as source evidence.');
+    if (value.schemaVersion === 'hephaera-media-review/v2') {
+      const receipt = require('./model-review.cjs').validateReview(document(state.root,sourceEvidence.path), mediaReviewSubject(state.asset.domain,value));
+      if (receipt.reviewer.id !== value.reviewer || (receipt.verdict === 'pass') !== (value.verdict === 'accepted')) fail('Model reviewer identity and verdict must match the source decision.');
+    }
     if (value.kind==='runtime') equal(value.engine,engineIdentity(state.root),'Runtime review must bind the current selected engine identity.');
     return append(state,'review',{evidence:ref,sourceEvidence,references:typedReferences(state.root,value),kind:value.kind,verdict:value.verdict,assetSha256:observed.fingerprint});
   });
@@ -469,4 +479,4 @@ function promotionTransaction(options,action) {
   });
 }
 module.exports={init,load,status,nativeId,statePath,nativeRequest,dispatch,recordCandidate,recordTechnical,recordReview,
-  admitHandoff,admitPromotion,engineIdentity,identity,promotionTransaction};
+  admitHandoff,admitPromotion,engineIdentity,identity,promotionTransaction,mediaReviewSubject};

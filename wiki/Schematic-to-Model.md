@@ -33,7 +33,7 @@ Initialization, validation and preview need no Blender. Native construction/expo
 
 ## Worked device: prepare, approve and build
 
-Use the licensed native `examples-v2/device.json` for an opening-enclosure exercise. The [practical guide](https://github.com/TimothyMeadows/Hephaera/blob/main/website/content/docs/schematic-to-model.md) introduces its brief and millimetre dimensions. The authoritative source is the [pinned v2 device design](https://github.com/TimothyMeadows/Bubo/blob/7ab99a9f12761095e5a3ee5cfb37d2a679b026a7/resources/schematic-to-model/examples-v2/device.json), rather than a second geometry copy in these docs. It is a simplified procedural QA fixture with no real human asset acceptance.
+Use the licensed native `examples-v2/device.json` for an opening-enclosure exercise. The [practical guide](https://github.com/TimothyMeadows/Hephaera/blob/main/website/content/docs/schematic-to-model.md) introduces its brief and millimetre dimensions. The authoritative source is the [pinned v2 device design](https://github.com/TimothyMeadows/Bubo/blob/7ab99a9f12761095e5a3ee5cfb37d2a679b026a7/resources/schematic-to-model/examples-v2/device.json), rather than a second geometry copy in these docs. It is a simplified procedural QA fixture with no real asset quality acceptance.
 
 The shell is 0.8 × 0.5 × 0.2 m with an open cavity; its separate 0.03 m-thick lid starts at Z = 0.2 m. Battery and motor shapes are idealized internal components. There are six definitions, seven physical occurrences and three independent rigid drivers. One screw definition supplies two occurrences. The hierarchy and transforms are explicit even when rigid geometry is reused:
 
@@ -86,7 +86,7 @@ Expected preparation output is `.hephaera/.cache/tasks/sm/example-inputs/box/v1/
 
 Review six dimensioned orthographic views, `device-internal-section`, every independent part sheet, exploded assembly, hierarchical BOM and connection diagram, plus `assembly-details.svg` and `flex-rigs.svg`. Check the seven-occurrence inventory, real bores/counterbores and authored coarse thread, hinge interfaces, both screw ranges/pitch, named electrical ownership, wire policy, contact boxes and explicit simplifications. The source uses a 0.000001 m linear tolerance and 0.01° angular tolerance; passing the design validator does not prove those values survive native construction and portable export.
 
-Obtain actual human approval of the exact complete artifact set. Save `bubo-schematic-review/v1` evidence under the task's review folder, with `kind: whole-assembly-design`, actual `decision`, `human: true`, reviewer/reason, asset/version, exact design SHA-256/fingerprint and the complete `reviewedArtifacts` mapping. Copy current identities from the real preview; do not invent hashes or use a synthetic QA approval.
+Review the complete artifact set with an independent model. Save `bubo-schematic-review/v1` evidence under the task's review folder, with `kind: whole-assembly-design`, actual `decision`, `human: false`, the embedded `modelReview` receipt, reviewer/reason, asset/version, exact design SHA-256/fingerprint and the complete `reviewedArtifacts` mapping. Copy current identities from the real preview; do not invent hashes or use a synthetic QA approval.
 
 Only after that decision exists:
 
@@ -128,18 +128,13 @@ Expected results progress from verified per-definition `.blend`/binary prototype
 
 Use the exported `assembly.blend`, animation-free `assembly.glb`, drawings/design, metadata/BOM and separate `diagnostic-motion/` together with technical certificates and all `reviewArtifacts` reported by status. Check all seven actual occurrences, their materials/placement, local pivots, separate screw motion, opening preservation, owned wire skin and attachments, and the full sampled lid range. A single opened frame does not establish intermediate clearance or correct fastener travel.
 
-An independent reviewer distinct from `MODEL_AUTHOR_ID` reviews the current package, raw/re-import evidence and complete views. A real human model decision follows separately. Prepare evidence using `bubo-schematic-model-review/v1`, binding the exact current model/package, rest and diagnostic verification, view receipt and complete artifacts. Human evidence must reference the current approved independent-review hash. The supplied fixture's synthetic decisions cannot fill either real human acceptance record.
+An independent reviewer distinct from `MODEL_AUTHOR_ID` reviews the current package, raw/re-import evidence and complete views. Prepare evidence using `bubo-schematic-model-review/v1`, binding the exact current model/package, rest and diagnostic verification, view receipt and complete artifacts. Embed the reviewer’s actual receipt in `modelReview` and set `human: false`. The supplied fixture exercises the protocol only.
 
 ```bash
 bash .hephaera/commands/schematic-to-model.sh record \
   --manifest "$manifest" --kind independent-model \
   --reviewer INDEPENDENT_REVIEWER_ID \
   --evidence .hephaera/.cache/tasks/sm/reviews/independent-v1.json
-
-bash .hephaera/commands/schematic-to-model.sh record \
-  --manifest "$manifest" --kind human-model \
-  --reviewer HUMAN_REVIEWER_ID \
-  --evidence .hephaera/.cache/tasks/sm/reviews/human-model-v1.json
 
 bash .hephaera/commands/schematic-to-model.sh status --manifest "$manifest"
 ```
@@ -210,7 +205,7 @@ The canonical manifest is `.hephaera/.cache/tasks/<task>/schematic-to-model/<ass
 
 Preview emits six dimensioned orthographic drawings, every declared internal section, independent part sheets, an exploded assembly, connections and hierarchical BOM. V2 adds `assembly-details.svg` and `flex-rigs.svg`. Review every artifact together, including dimensions, local frames, inventory, interfaces, materials/detail, tolerances, limits and simplifications.
 
-Record actual human whole-package approval as `whole-assembly-design` using `bubo-schematic-review/v1`, the exact design/fingerprint and complete artifact mapping. Per-view approvals, a successful validator and synthetic fixture decisions do not grant real human whole-design acceptance. A revision changes the package identity and invalidates affected approval and dependent evidence.
+Record independent whole-package model approval as `whole-assembly-design` using `bubo-schematic-review/v1`, the exact design/fingerprint and complete artifact mapping. Per-view approvals, a successful validator and synthetic fixture decisions do not grant real human whole-design acceptance. A revision changes the package identity and invalidates affected approval and dependent evidence.
 
 Build each part definition before assembly. Independently reopened prototypes are checked for geometry, materials, dimensions, ownership and approved quantities. Later instances may share that verified geometry while retaining independent objects/transforms. Preserve approved part boundaries, openings, hardware and numerical policy; do not fuse components to pass a budget.
 
@@ -230,7 +225,7 @@ Native verification parses the actual portable bytes and independently imports r
 
 Review views cover six orthographic directions, two exterior angles, every declared internal section, an exploded view and every diagnostic sample. If no section was authored, a central inspection cut is a diagnostic image, not an approved design section. Technical/view certificates remain separate from sealed payloads and human decisions.
 
-`independent-model` uses `bubo-schematic-model-review/v1`, a reviewer distinct from the model author, `independent: true`, exact model/package/rest/diagnostic/views hashes and all current `reviewArtifacts`. Separate `human-model` evidence requires actual human judgment and the current independent-review identity. Technical success and synthetic fixtures never create that human decision or runtime acceptance.
+`independent-model` uses `bubo-schematic-model-review/v1`, a reviewer distinct from the model author, `independent: true`, exact model/package/rest/diagnostic/views hashes and all current `reviewArtifacts`. Use `human:false` and embed the model receipt on `independent-model/<viewsSha256>` for final model quality review. Historical `human-model` decisions keep their original provenance. Technical success and synthetic fixtures never create that human decision or runtime acceptance.
 
 ## Preserve-only animation handoff
 
@@ -260,4 +255,4 @@ For the worked enclosure, a request to make the lid thicker, change a screw pitc
 
 Ask status for the exact failed/stale operation rather than inferring progress from files left on disk. A review-view refresh changes the artifact mapping and needs fresh decisions. Immutable policy changes, including STYLE, rights, budgets, runtime or affected tools, need explicit refreshed ancestry even when the visible shape appears unchanged.
 
-The three prepared examples are an explicitly scoped wheeled platform, an opening electronic enclosure with separate hardware/wire, and a curved hull with rudder/bearing parts. Dedicated mechanism/flexible fixtures exercise additional families. Actual technical Blender/export evidence and automated synthetic review assertions remain distinct from real human production acceptance. These examples are not manufacturing designs, circuit simulations, finished animations or promoted game assets.
+The three prepared examples are an explicitly scoped wheeled platform, an opening electronic enclosure with separate hardware/wire, and a curved hull with rudder/bearing parts. Dedicated mechanism/flexible fixtures exercise additional families. Actual technical Blender/export evidence and automated synthetic review assertions remain distinct from real production quality acceptance. These examples are not manufacturing designs, circuit simulations, finished animations or promoted game assets.

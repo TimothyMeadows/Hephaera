@@ -18,11 +18,11 @@ Use [`build-floor-plan-models`](../../../skills/build-floor-plan-models/SKILL.md
 
 1. Initialize a new task-owned asset version with `init`. Preserve the original plan, current style and policy evidence. A revision creates a new version with `--parent-manifest`; never overwrite an approved design or rewrite its history.
 2. Run `validate` and `preview`. Present every dimensioned floor plan, the roof plan, exterior elevations and all required sections, including vertical connections. Review wall thickness, openings, floor elevations, stair/slab connections, clearances and required-room connectivity.
-3. Obtain the user's approval of that exact complete package and record the actual evidence with `record --kind whole-building-design`. Per-floor approval, a successful validator or a synthetic fixture decision does not approve the whole building. Any plan/package change invalidates affected approval and models.
+3. Obtain independent model review of the exact complete package and record the actual evidence with `record --kind whole-building-design`. Per-floor approval, a successful validator or a synthetic fixture decision does not approve the whole building. Any plan/package change invalidates affected approval and models.
 4. Use `doctor` to inspect declared prerequisites. Select an existing compatible Blender explicitly for `build`, `export` and `review`; ordinary production never installs software. Native memory enforcement currently requires supported 64-bit Windows. Report unavailable hosts or tools explicitly; declared capability is not executable readiness.
 5. Build detailed floors, ceilings, shared walls, doors/windows, stairs, landings, railings, roofs, facades, materials and trim while preserving approved dimensions. Use only Bubo's fixed, audited, hash-bound floor-plan Blender bundle on its declared repository-local working copies. This batch exception grants no arbitrary script/add-on execution and does not change standalone `BLENDER` connected-authoring policy.
 6. Export with an explicit model author, then render the complete exported-model review. Require separate clean-process imports of visual and collision GLBs and compare their measured geometry, openings, hierarchy, pivots, semantic inventory and material assignments to the approved design. Read the pinned [export contract](../../../runtime/bubo/resources/floor-plan-to-model/EXPORT.md) for exact package and review identities.
-7. Complete independent model review before separate human model acceptance. Record actual hash-bound evidence using `independent-model` and `human-model`; a technical pass or render cannot fabricate either decision. Keep current status, failed attempts, rejected reviews and interruption evidence.
+7. Record a final `independent-model` review with the actual model receipt for the verified package and its complete view set. Keep current status, failed attempts, rejected reviews and interruption evidence.
 
 ## Output Contract
 
@@ -37,7 +37,7 @@ Rooms remain empty. Curved architecture, automatic CAD/raster conversion, furnis
 - Validate the complete design and current whole-building approval before construction; reject conflicting dimensions, intersecting geometry, invalid connections, insufficient declared clearances and unreachable required rooms.
 - Compare actual exported geometry with approved dimensions, floor alignment, openings, hierarchy, pivots and materials. Independently import visual and collision exports; metadata alone does not prove a geometric match.
 - Review every floor, exterior elevation, roof and required section. Verify that collision proxies preserve entrances, rooms and stairwells, with declared door movement envelopes and measured clearances.
-- Test source/review invalidation, semantic reproducibility, finite resource limits, cancellation, interrupted attempts and path confinement. Preserve failed attempts and separate independent review, human model acceptance and later engine testing.
+- Test source/review invalidation, semantic reproducibility, finite resource limits, cancellation, interrupted attempts and path confinement. Preserve failed attempts and independent final model review and later engine testing.
 
 ## Role Fit
 

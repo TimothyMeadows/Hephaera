@@ -1,21 +1,17 @@
 #!/usr/bin/env bash
 set -euo pipefail
-if [[ -n "${HEPHAERA_SESSION_ID:-}" && "${HEPHAERA_VISUALIZER_WRAPPED:-}" != '1' ]]; then
-  hephaera_observer="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/lib/session-observer.sh"
-  if [[ -r "$hephaera_observer" ]] && source "$hephaera_observer" 2>/dev/null; then
-    hephaera_visualizer_entrypoint review "Gauntlet review" "${BASH_SOURCE[0]}" "$@"
-  fi
-fi
 
 usage() {
   cat <<'EOF'
-Usage: ./commands/record-gauntlet-round.sh "<gauntlet>" "<item-id>" "<verdict>" "<builder-id>" "<critic-id>" "<native-subagent|fresh-session>" "<critic-report.md>" --head-sha <sha> --builder-strategy <strategy> [--dry-run]
+Usage: ./commands/record-gauntlet-round.sh "<gauntlet>" "<item-id>" "<verdict>" "<builder-id>" "<critic-id>" "<native-subagent|fresh-session>" "<critic-report.md>" --head-sha <sha> --builder-strategy <strategy> [--review-receipt FILE] [--dry-run]
 
 Records immutable critic evidence as rounds/<item-id>/round-NNN.md and updates
 the Gauntlet work-unit state and round ledger only after all checks pass. Use the
 reserved item id "integration" for the final independent integration review.
 The critic report must inspect the supplied full commit SHA, and retries require
-a changed concrete builder strategy.
+a changed concrete builder strategy. For model-review contracts, a pass requires
+a receipt matching the builder, critic and this subject (lowercase SHA values):
+gauntlet/<gauntlet-name>/<item-id>/<head-sha>/<critic-report-sha256>.
 EOF
 }
 
@@ -26,12 +22,18 @@ invocation_dir="$(pwd)"
 dry_run=0
 head_sha=''
 builder_strategy=''
+review_receipt=''
 positional=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --head-sha)
       [[ $# -ge 2 ]] || { usage >&2; exit 1; }
       head_sha="$2"
+      shift 2
+      ;;
+    --review-receipt)
+      [[ $# -ge 2 && -z "$review_receipt" && -n "$2" && "$2" != --* ]] || { usage >&2; exit 1; }
+      review_receipt="$2"
       shift 2
       ;;
     --builder-strategy)
@@ -115,7 +117,15 @@ if [[ -d "$gauntlet_dir/rounds" ]]; then
   done < <(find "$gauntlet_dir/rounds" -type f -name 'round-*.md' -print)
 fi
 
+critic_report_hash="$(gauntlet_hash_file "$critic_report")"
 gauntlet_validate_critic_report "$critic_report" "$verdict" "$head_sha"
+if [[ "$verdict" == 'pass' ]] && gauntlet_model_review_contract "$gauntlet_file"; then
+  [[ -n "$review_receipt" ]] || { echo 'A passing round requires --review-receipt FILE from the independent reviewer.' >&2; exit 1; }
+  [[ "$review_receipt" == /* ]] || review_receipt="$invocation_dir/${review_receipt#./}"
+  hephaera_assert_project_path "$review_receipt" file
+elif [[ -n "$review_receipt" ]]; then
+  echo 'A passing round under a model-review contract consumes a review receipt.' >&2; exit 1
+fi
 quality_fingerprint="$(gauntlet_quality_bar_fingerprint "$gauntlet_file")"
 recorded_fingerprint="$(gauntlet_section_field "$gauntlet_file" 'Current State' 'Quality bar fingerprint')"
 if [[ ! "$recorded_fingerprint" =~ ^[0-9a-f]{64}$ \
@@ -345,8 +355,13 @@ cat > "$round_stage" <<EOF
 - Recorded at: $recorded_at
 
 EOF
-sed 's/\r$//' "$critic_report" >> "$round_stage"
-printf '\n' >> "$round_stage"
+if [[ -n "$review_receipt" ]]; then
+  node "$script_dir/lib/gauntlet-model-review.cjs" append "$round_stage" "$gauntlet_name" "$item_id" \
+    "$head_sha" "$builder_id" "$critic_id" "$critic_report" "$critic_report_hash" "$review_receipt"
+else
+  sed 's/\r$//' "$critic_report" >> "$round_stage"
+  printf '\n' >> "$round_stage"
+fi
 round_hash="$(gauntlet_hash_file "$round_stage")"
 
 cp "$gauntlet_file" "$main_stage"
@@ -371,7 +386,7 @@ if [[ "$item_id" == 'integration' ]]; then
     pass)
       gauntlet_set_section_field "$main_stage" 'Flow and Status' 'Status' 'running'
       gauntlet_set_section_field "$main_stage" 'Current State' 'Active work unit' 'none'
-      gauntlet_set_section_field "$main_stage" 'Current State' 'Next action' 'Generate the Gauntlet completion report and pass the human PR readiness gate.'
+      gauntlet_set_section_field "$main_stage" 'Current State' 'Next action' 'Generate the Gauntlet completion report and verify the independent review receipt for promotion.'
       ;;
     fail)
       gauntlet_reopen_active_units "$main_stage"

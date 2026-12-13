@@ -10,4 +10,4 @@ Profiles add minimum evidence:
 - `render-scene`: a camera matching the active-camera reference.
 - `simulation`: a simulation with a required cache and resolved bake state.
 
-`--require-clean` permits warnings but rejects errors, invalid topology, absent or external dependencies, unresolved required caches, and profile omissions. The full machine-checked contract is owned by `validate-blender-scene-report.sh`; human review remains required after validation.
+`--require-clean` permits warnings but rejects errors, invalid topology, absent or external dependencies, unresolved required caches, and profile omissions. The full machine-checked contract is owned by `validate-blender-scene-report.sh`; independent model review remains required after validation.

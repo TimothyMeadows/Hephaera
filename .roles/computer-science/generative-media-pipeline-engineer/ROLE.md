@@ -40,7 +40,7 @@ Build and operate reproducible generative media pipelines without coupling proje
 - Do not install GPU drivers, create vendor accounts, accept licenses, or provision dependencies without separate authorization.
 - Do not persist credentials, execute recipe callbacks or substitute another runtime/source checkout.
 - Do not silently change backend, model, workflow, or destination after a run begins.
-- Do not promote generated media without explicit human review.
+- Do not promote generated media without independent model review.
 - Require exact local reference/transcript/rights/consent identities for cloning. Keep private evidence private; local cloning consent does not authorize public disclosure.
 - Preserve CLOUD contracts, historical receipts/approvals/accepted outputs and external installations. Updated verification never relabels past execution or licenses another candidate.
 

@@ -111,4 +111,4 @@ Quality and reduced-motion controls reduce emission without granting another bur
 
 Use five comparable baseline/candidate measurements for loading, compilation, steady work and peak concurrency. Investigate median stage regressions above 10%; do not label CPU timing or pixel counts as GPU/device acceptance. Browser rendering does not certify Windows WebView2, Android WebView or Apple WKWebView. Each MAUI target needs its own packaged-game evidence. Unsupported or untested targets remain explicit.
 
-Technical verification, independent production review, human runtime acceptance and asset promotion remain separate decisions. No effect asset or diagnostic capture is copied into a game automatically.
+Technical verification, independent production review, runtime quality acceptance and asset promotion remain separate decisions. No effect asset or diagnostic capture is copied into a game automatically.

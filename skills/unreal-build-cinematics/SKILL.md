@@ -35,7 +35,7 @@ Native sequence/map assets, binding and playback contract, clock/restore/cancel 
 
 ## Boundaries
 
-Do not synthesize binary assets, enable optional rendering plugins, generate media, accept licenses or promote outputs implicitly. Existing art/media/provenance and human review gates still apply.
+Do not synthesize binary assets, enable optional rendering plugins, generate media, accept licenses or promote outputs implicitly. Existing art/media/provenance and independent review gates still apply.
 
 ## References
 
