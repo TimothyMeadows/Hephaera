@@ -190,7 +190,7 @@ Preserve each instance, local frame, pivot, material, interface and terminal own
 - `independent-model` requires `independent: true`, a reviewer distinct from the sealed author and no inherited independent-review hash.
 - Historical `human-model` decisions retain their original signers.
 
-Design approval, technical verification, final independent model review are distinct. Synthetic example decisions exercise the protocol and cannot establish actual human acceptance. None establishes game/runtime acceptance. Technical certificates, view receipts and decisions remain outside the sealed payload to avoid manifest hash cycles.
+Design approval, technical verification, final independent model review are distinct. Synthetic example decisions exercise the protocol and cannot establish actual quality acceptance. None establishes game/runtime acceptance. Technical certificates, view receipts and decisions remain outside the sealed payload to avoid manifest hash cycles.
 
 ## Continue with animation
 
@@ -225,4 +225,4 @@ node .hephaera/examples/schematic-to-model/prepare-example.cjs \
 
 Every flag is required. Choose `vehicle`, `device` or `vessel` and explicit allowances for the actual task; geometry checks range from 1 to 50,000,000. This changes only the copied example's current STYLE hash and `assemblyProfile.maxGeometryChecks`. Separate source validation/export/triangle/sampling budgets remain preserved and reported.
 
-The helper emits `design.json`, licensed `rights.json`, `budget.json`, `selection.json`, `BUBO-LICENSE.txt` and preparation provenance. Use the reported paths with `init`, then review the complete design before any construction. These inputs retain the pinned source's MIT notice and identity; they grant no human approval, native execution, installation, generation or promotion. The examples represent a bounded wheeled platform, an opening enclosure and a curved hull, rather than complete commercial products.
+The helper emits `design.json`, licensed `rights.json`, `budget.json`, `selection.json`, `BUBO-LICENSE.txt` and preparation provenance. Use the reported paths with `init`, then review the complete design before any construction. These inputs retain the pinned source's MIT notice and identity; they grant no review verdict, native execution, installation, generation or promotion. The examples represent a bounded wheeled platform, an opening enclosure and a curved hull, rather than complete commercial products.

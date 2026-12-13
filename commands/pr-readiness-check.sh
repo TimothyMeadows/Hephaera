@@ -84,7 +84,6 @@ fi
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$script_dir/lib/gauntlet-common.sh"
-hephaera_root="$HEPHAERA_ROOT"
 host_root="$HEPHAERA_PROJECT_ROOT_RESOLVED"
 output_dir="${HEPHAERA_REPORT_DIR:-$HEPHAERA_PROJECT_CACHE_DIR/reports}"
 gauntlet_execution_fingerprint='none'
@@ -342,11 +341,15 @@ mkdir -p "$output_dir"
 pushd "$repo_root" >/dev/null
 
 reviewed_sha=''
+review_evidence=''
 if [[ $gauntlet_progress_flow -eq 0 ]]; then
   if [[ $gauntlet_flow -eq 1 ]]; then reviewed_sha="$gauntlet_promotion_source_sha"
   else reviewed_sha="$(git rev-parse --verify HEAD^{commit})"; fi
   hephaera_assert_project_path "$review_receipt" file
-  node "$script_dir/lib/model-review.cjs" verify "$review_receipt" "$reviewed_sha" || exit 1
+  review_hash="$(gauntlet_hash_file "$review_receipt")"
+  node "$script_dir/lib/model-review.cjs" verify "$review_receipt" "$reviewed_sha" >&2
+  [[ "$review_hash" == "$(gauntlet_hash_file "$review_receipt")" ]] || { echo 'Review receipt changed during verification.' >&2; exit 1; }
+  review_evidence="- Review receipt: \`${review_receipt#"$host_root"/}\` (SHA-256 \`$review_hash\`)"
 fi
 
 repo_name="$(basename "$repo_root")"
@@ -378,7 +381,7 @@ if [[ -n "$validation_summary_file" ]]; then
 fi
 
 stamp="$(date -u +"%Y%m%d-%H%M%S")"
-report_file="$output_dir/pr-readiness-$stamp.md"
+report_file="$output_dir/pr-readiness-$stamp-$$.md"
 
 if [[ $goal_flow -eq 1 ]]; then
   checkpoint_heading="## Goal Flow Automation Checkpoint"
@@ -457,6 +460,11 @@ if [[ $gauntlet_flow -eq 1 || $gauntlet_progress_flow -eq 1 ]]; then
   fi
 fi
 
+if [[ $gauntlet_flow -eq 0 && $gauntlet_progress_flow -eq 0 && "$(git rev-parse --verify HEAD^{commit})" != "$reviewed_sha" ]]; then
+  echo 'The candidate HEAD changed. Review the new commit before publication.' >&2
+  exit 1
+fi
+set -o noclobber
 cat >"$report_file" <<EOF
 # PR Readiness Gate
 
@@ -474,6 +482,7 @@ cat >"$report_file" <<EOF
 - Gauntlet flow: \`$([[ $gauntlet_flow -eq 1 || $gauntlet_progress_flow -eq 1 ]] && printf 'enabled' || printf 'disabled')\`
 - Gauntlet progress publication: \`$([[ $gauntlet_progress_flow -eq 1 ]] && printf 'enabled' || printf 'disabled')\`
 $gauntlet_summary_fields
+$review_evidence
 
 ## Working Tree
 
@@ -503,6 +512,7 @@ $next_steps_heading
 
 $next_steps_body
 EOF
+set +o noclobber
 
 popd >/dev/null
 

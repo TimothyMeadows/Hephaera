@@ -10,8 +10,9 @@ the Gauntlet work-unit state and round ledger only after all checks pass. Use th
 reserved item id "integration" for the final independent integration review.
 The critic report must inspect the supplied full commit SHA, and retries require
 a changed concrete builder strategy. For model-review contracts, a pass requires
-a receipt matching the builder, critic and this subject (lowercase SHA values):
-gauntlet/<gauntlet-name>/<item-id>/<head-sha>/<critic-report-sha256>.
+a receipt matching the builder, critic and candidate returned before dispatch by
+validate-gauntlet.sh NAME --round-subject ITEM HEAD. Save the reviewer's complete
+returned critic report in receipt.summary and supply the same text as critic-report.md.
 EOF
 }
 
@@ -356,8 +357,8 @@ cat > "$round_stage" <<EOF
 
 EOF
 if [[ -n "$review_receipt" ]]; then
-  node "$script_dir/lib/gauntlet-model-review.cjs" append "$round_stage" "$gauntlet_name" "$item_id" \
-    "$head_sha" "$builder_id" "$critic_id" "$critic_report" "$critic_report_hash" "$review_receipt"
+  round_subject="$(gauntlet_round_review_subject "$gauntlet_name" "$item_id" "$head_sha" "$quality_fingerprint" "$unit_manifest_fingerprint" "$execution_fingerprint")"
+  node "$script_dir/lib/gauntlet-model-review.cjs" append "$round_stage" "$round_subject" "$builder_id" "$critic_id" "$critic_report" "$critic_report_hash" "$review_receipt"
 else
   sed 's/\r$//' "$critic_report" >> "$round_stage"
   printf '\n' >> "$round_stage"

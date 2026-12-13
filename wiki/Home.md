@@ -48,6 +48,6 @@ Replace placeholders with reviewed project values. A command shown in documentat
 
 ## Keep evidence honest
 
-Configuration, source validation, fixture tests, native execution, visual/listening review and target-device QA establish different things. Report unavailable checks explicitly. Selection never proves installation; a compiled package never proves device behavior; a technical report never supplies human acceptance. Preserve original sources, failed attempts, rights, consent and review ancestry.
+Configuration, source validation, fixture tests, native execution, visual/listening review and target-device QA establish different things. Report unavailable checks explicitly. Selection never proves installation; a compiled package never proves device behavior; a technical report never supplies quality acceptance. Preserve original sources, failed attempts, rights, consent and review ancestry.
 
 Wiki source is maintained in the repository's [wiki directory](https://github.com/TimothyMeadows/Hephaera/tree/main/wiki). Publishing it to GitHub's separate Wiki repository and deploying the website are explicit release operations; a local documentation build does not establish that either destination is live.

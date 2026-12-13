@@ -24,7 +24,7 @@ Start with inexpensive shapes. Review the whole action and the important layers 
 
 [![A cyan block-model caster releasing a red traveling effect with a short trail](../../assets/guides/vfx/caster-trail.png)](../../assets/guides/vfx/caster-trail.png)
 
-This is an actual engineering capture from an original skinned fixture. It shows attachment and travel, not finished game art. One frame cannot prove the complete action or human acceptance; review normal-speed playback and the important boundaries too.
+This is an actual engineering capture from an original skinned fixture. It shows attachment and travel, not finished game art. One frame cannot prove the complete action or quality acceptance; review normal-speed playback and the important boundaries too.
 
 ## Build reusable effects
 

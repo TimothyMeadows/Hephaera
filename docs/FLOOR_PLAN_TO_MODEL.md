@@ -120,7 +120,7 @@ Model-review fields and exact artifact binding are defined in the package schema
 - `independent-model` uses `human:false`, a reviewer distinct from the sealed model author and the current reviewed views.
 - Historical `human-model` records retain their original signers. A rejection or stale independent decision cannot authorize it.
 
-Technical verification, final independent model review and game/runtime acceptance each use their own evidence. Engineering fixtures may exercise these protocols with explicitly synthetic assertions; those are not human approval of a production building.
+Technical verification, final independent model review and game/runtime acceptance each use their own evidence. Engineering fixtures may exercise these protocols with explicitly synthetic assertions; they cannot approve a production building.
 
 ## Outputs and measured traversal
 

@@ -89,6 +89,6 @@ bash .hephaera/commands/resolve-media-pipeline.sh --modality ambience
 
 Resolvers and production receipts bind actual contract, definition, registry, source and tool hashes as applicable. A file name alone does not establish freshness. Changed policy or source bytes invalidate dependent evidence; a new version retains ancestry and receives the affected reviews again. Keep historical manifests unchanged.
 
-Before a contract change, identify affected consumers: source implementation, staged assets, engine integration, target review, packaging snapshots and publication checkpoints. Validate the new contract and the relevant consumers. Technical validation verifies structure and identity; it cannot select artistic intent, approve rights, supply consent or stand in for human acceptance.
+Before a contract change, identify affected consumers: source implementation, staged assets, engine integration, target review, packaging snapshots and publication checkpoints. Validate the new contract and the relevant consumers. Technical validation verifies structure and identity; it cannot select artistic intent, approve rights, supply consent or stand in for quality acceptance.
 
 Do not silently swap providers, engines, renderers, authoring backends or pipelines after failure. Preserve the failed state and report the concrete unavailable prerequisite. The source contract remains the place to resolve a deliberate project decision; task evidence records a bounded exception where the workflow supports one.

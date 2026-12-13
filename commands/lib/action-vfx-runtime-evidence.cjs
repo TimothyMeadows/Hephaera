@@ -73,7 +73,7 @@ async function admitOwned(root, value) {
   const approvals = {};
   if (value.mode === 'runtime') {
     const retained = state.approvals || [];
-    const finalKind = retained.some(item => item.kind === 'final-model') ? 'final-model' : 'human';
+    const finalKind = retained.findLast(item => item.kind === 'final-model' || item.kind === 'human')?.kind;
     for (const kind of ['action', 'independent', finalKind]) {
       const matches = retained.filter(item => item.kind === kind);
       if (matches.length !== 1) fail('Runtime mode requires current native action, independent and final acceptance records.');

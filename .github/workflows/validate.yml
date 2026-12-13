@@ -51,7 +51,7 @@ jobs:
         run: |
           set -x
           node --test tests/test-code-model-security.cjs tests/test-bubo-host-security.cjs tests/test-bubo-runtime-files.cjs tests/test-local-preview-tls.cjs
-          node --test tests/test-model-review.cjs
+          node --test tests/test-model-review.cjs tests/test-review-commit.cjs
           bash tests/test-model-review-delivery.sh
           node tests/test-code-character-evidence-security.cjs
           node tests/test-floor-plan-selection.cjs

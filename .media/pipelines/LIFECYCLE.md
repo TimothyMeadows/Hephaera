@@ -46,7 +46,7 @@ Retain explicit file references and hashes for the brief, rights, supplied lyric
 
 | Stage | Required result | Authority it does not grant |
 | --- | --- | --- |
-| Initialize and plan | Task-owned domain/asset/version, supported brief, source references and finite bounds | Model loading, installation, generation or human acceptance |
+| Initialize and plan | Task-owned domain/asset/version, supported brief, source references and finite bounds | Model loading, installation, generation or quality acceptance |
 | Status and doctor | Current configuration, evidence freshness and concrete unavailable prerequisites | Setup, inference or a successful installation claim from receipt presence |
 | Setup plan | Explicit pinned dependency/installation plan and applicable license prerequisites | Downloads, license acceptance or execution without separate authorization |
 | Generate or import | Explicit provider selection and authorization, current inputs, bounded execution or actual provider provenance, immutable staged outputs | Automatic listening acceptance, public disclosure or runtime promotion |
@@ -73,7 +73,7 @@ Domain validators remain responsible for applicable rights/consent, supported se
 | `dispatch(owner, payload)` | Uses the same separate owner and generation payload, with optional whitelisted `controls` and trusted internal `policyReferences`; requires `executionAvailable`, saves the native request/start event and invokes the existing Bubo adapter. Retained starts prevent a fresh rerun of the same version even after failure. |
 | `recordCandidate` | Takes a provider-neutral manifest path and explicit `LOCAL` or `CLOUD` provider. Reuses the existing manifest validator, binds every exact staged output and records pending review. Replacing that candidate requires a new version. |
 | `recordTechnical` | Imports an `hephaera-media-technical/v1` report with the current asset fingerprint, exact ordered output identities, explicit check verdicts/reasons and any measured output properties. Unavailable or failed checks cannot produce a passed report. |
-| `recordReview` | Imports an `hephaera-media-review/v1` content or runtime review with the current fingerprint/output set, accepted/rejected verdict, reviewer, reason and a distinct source-evidence file identity. Runtime review also binds the current engine identity. |
+| `recordReview` | Imports a `hephaera-media-review/v2` content or runtime review with the current fingerprint, ordered outputs, exact-subject model receipt and matching reviewer and verdict. Historical v1 decisions retain their original evidence. Runtime review also binds the current engine identity. |
 | `admitHandoff` | Requires current passed technical, accepted content and accepted runtime evidence. Validates target format/rate/channel/duration/byte budgets, measured outputs and a fresh scoped assets destination, then returns a plan with `promotion: false`. |
 | `admitPromotion` | Requires handoff admission plus an `hephaera-media-promotion/v1` authorization binding the current fingerprint, exact outputs and target, authorizer, reason and source evidence. Returns an admitted plan; it performs no runtime copy. |
 

@@ -25,7 +25,7 @@ For a dance pattern, chained combination or charge/cast sequence assembled from 
 5. Author declared motion or retarget explicitly mapped owned/cleared source clips. Keep original clip rights, rest-axis corrections and skeleton identity. Use targeted `author --revision JSON` when supported; preserve unaffected motion hashes and previous attempts rather than replacing the set silently.
 6. Bake, export and independently re-import actual channels, actions and bindings. Read [review-and-delivery.md](references/review-and-delivery.md) for full-range clip/transition review and separate motion, independent and runtime quality acceptance. Passing inventories or a midpoint still cannot accept a motion set.
 7. Read [engine-presentation.md](references/engine-presentation.md) for the selected engine handoff, controller ownership, speed parameters and warp/effect phases. Resolve compatible engine skills before APIs or native tooling; actual runtime results remain required.
-8. Validate current hashes and applicable evidence, retain failed/revised attempts, then promote only with explicit task authority and current independent/human acceptance. Missing prerequisites remain blocked/not-run; never fabricate native success or switch authoring/provider paths silently.
+8. Validate current hashes and applicable evidence, retain failed/revised attempts, then promote only with explicit task authority and current independent model acceptance. Missing prerequisites remain blocked/not-run; never fabricate native success or switch authoring/provider paths silently.
 
 ## Output
 

@@ -1,13 +1,13 @@
 {
-  "schemaVersion": "hephaera-media-review/v1",
+  "schemaVersion": "hephaera-media-review/v2",
   "assetSha256": "0000000000000000000000000000000000000000000000000000000000000000",
   "outputs": [],
   "kind": "runtime",
   "verdict": "rejected",
-  "reviewer": "Example only; no human listening occurred",
+  "reviewer": "replace-with-host-review-invocation-id",
   "reason": "Replace only after current selected-engine review, separate distribution and applicable cloned-output disclosure",
   "sourceEvidence": {
-    "path": "inputs/actual-human-listening-source.json",
+    "path": "inputs/runtime-model-receipt.json",
     "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
   },
   "criteria": {

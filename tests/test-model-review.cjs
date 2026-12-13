@@ -40,7 +40,7 @@ test('routes revision findings, reviews changed work and discards a stale pass',
       assert.deepEqual(receipt.findings, ['Add the missing input check']);
       return {subject: 'B', workers};
     },
-    currentSubject: async () => 'C',
+    currentSubject: async () => recorded.length === 1 ? 'A' : 'C',
     currentCandidate: async () => ({subject: 'C', workers})
   };
   assert.equal((await runReviewLoop(host, {subject: 'A', workers})).subject, 'C');

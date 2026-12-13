@@ -7,19 +7,22 @@ const {requirePass} = require('./model-review.cjs');
 const header = Buffer.from('\n## Model review receipt\n');
 const separator = Buffer.from('\n## Reviewed critic report\n');
 
-function check(bytes, receipt, name, item, head, builder, critic) {
-  const digest = crypto.createHash('sha256').update(bytes).digest('hex');
-  requirePass(receipt, `gauntlet/${name}/${item}/${head}/${digest}`, builder, critic);
-  return digest;
+function check(bytes, receipt, subject, builder, critic) {
+  requirePass(receipt, subject, builder, critic);
+  const normalized = text => text.replace(/\r\n/g, '\n').trim();
+  if (normalized(bytes.toString('utf8')) !== normalized(receipt.summary)) {
+    throw new Error('The critic report differs from the review returned by the selected invocation.');
+  }
 }
 
 try {
   const [operation, ...args] = process.argv.slice(2);
-  const [round, name, item, head, builder, critic, source, expectedHash, receiptFile] = args;
+  const [round, subject, builder, critic, source, expectedHash, receiptFile] = args;
   if (operation === 'append') {
     const bytes = fs.readFileSync(source);
     const receipt = JSON.parse(fs.readFileSync(receiptFile, 'utf8'));
-    if (check(bytes, receipt, name, item, head, builder, critic) !== expectedHash) {
+    check(bytes, receipt, subject, builder, critic);
+    if (crypto.createHash('sha256').update(bytes).digest('hex') !== expectedHash) {
       throw new Error('The critic report changed during review.');
     }
     fs.appendFileSync(round, Buffer.concat([header, Buffer.from(JSON.stringify(receipt)), separator, bytes]));
@@ -29,7 +32,7 @@ try {
     const end = bytes.indexOf(separator, start + header.length);
     if (start === -1 || end === -1) throw new Error('Missing retained model review receipt or critic report.');
     const receipt = JSON.parse(bytes.subarray(start + header.length, end).toString('utf8'));
-    check(bytes.subarray(end + separator.length), receipt, name, item, head, builder, critic);
+    check(bytes.subarray(end + separator.length), receipt, subject, builder, critic);
   } else if (operation === 'verify-plan') {
     const [file, subject, approver] = args;
     requirePass(JSON.parse(fs.readFileSync(file, 'utf8')), subject, undefined, approver);

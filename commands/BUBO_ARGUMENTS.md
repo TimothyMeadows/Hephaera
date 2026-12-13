@@ -113,7 +113,7 @@ Read `.hephaera/runtime/bubo/resources/schematic-to-model/EXPORT.md` and its des
 
 ## Review receipts and continuation
 
-`record` consumes an actual receipt, rather than treating the command as approval. Supply the workflow's current kind/fingerprint, reviewer, decision and reason, plus human/runtime evidence where applicable. Use `status` for current approval fingerprints and read the pinned manifest/package schemas. Hashes, a successful technical check or a fixture receipt cannot manufacture human approval.
+`record` consumes an actual receipt, rather than treating the command as approval. Supply the current kind, fingerprint, reviewer, decision, reason and domain evidence. Set `human: false` and embed the host's `modelReview` receipt. Its subject is `<kind>/<fingerprint>`. Use the current design fingerprint for design, motion package SHA for source-motion and views SHA for portable independent-model reviews. Proof, motion and action final approvals use `final-model`. Keep selected-engine captures and independent evidence where the workflow requires them. Use `status` to obtain current fingerprints. Record failures in the host review loop, feed findings to the builder, and submit a new review after correcting the candidate.
 
 Execution state and receipts stay under the canonical task cache, with immutable sources and failed/versioned attempts in `.art-staging/`. A changed runtime build or host selection requires a fresh asset version with retained source ancestry and refreshed affected reviews. Historical manifests and approvals remain unchanged. Generation, installation, license acceptance, voice consent and runtime promotion require their own applicable authorization and evidence.
 

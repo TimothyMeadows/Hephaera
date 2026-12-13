@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const schemaVersion = 'hephaera-model-review/v1';
 const efforts = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
 const validText = value => typeof value === 'string' && value.trim() === value && value.length > 0;
-const key = value => value.toLowerCase();
+const key = value => value.normalize('NFKC').toLowerCase();
 
 function checkProfile(profile, needsIdentity) {
   if (!profile || !validText(profile.model) || (needsIdentity && !validText(profile.id)) ||
@@ -67,26 +67,34 @@ function requirePass(receipt, subject, workerId, reviewerId) {
 // Host ports execute actual model calls and persist each round before any further work.
 async function runReviewLoop(host, initial) {
   let candidate = initial;
-  const seen = new Set();
+  const reviewers = new Set();
+  const contributors = new Set();
   for (;;) {
+    host.signal?.throwIfAborted();
+    checkWorkers(candidate.workers);
+    for (const worker of candidate.workers) {
+      if (reviewers.has(key(worker.id))) throw new Error('A reviewer cannot join the worker team in the same review loop.');
+      contributors.add(key(worker.id));
+    }
     const profile = selectReviewer(candidate.workers, await host.availableReviewers(candidate));
     const review = await host.review(candidate, profile);
     const receipt = validateReview({schemaVersion, subject: review.subject, workers: candidate.workers,
       reviewer: review.reviewer, verdict: review.verdict, summary: review.summary, findings: review.findings}, candidate.subject);
     if (profile.model !== receipt.reviewer.model || profile.effort !== receipt.reviewer.effort ||
-        profile.mode !== receipt.reviewer.mode || seen.has(key(receipt.reviewer.id))) {
+        profile.mode !== receipt.reviewer.mode || reviewers.has(key(receipt.reviewer.id)) || contributors.has(key(receipt.reviewer.id))) {
       throw new Error('Reviewer invocation did not match the selected fresh profile.');
     }
-    seen.add(key(receipt.reviewer.id));
+    reviewers.add(key(receipt.reviewer.id));
     await host.record(receipt);
-    if (receipt.verdict === 'pass') {
-      if (await host.currentSubject() === receipt.subject) return receipt;
+    host.signal?.throwIfAborted();
+    if (await host.currentSubject() !== receipt.subject) {
       candidate = await host.currentCandidate();
-    } else {
-      const revised = await host.revise(candidate, receipt);
-      if (revised.subject === receipt.subject) throw new Error('Worker must submit a changed candidate for a new review.');
-      candidate = revised;
+      continue;
     }
+    if (receipt.verdict === 'pass') return receipt;
+    const revised = await host.revise(candidate, receipt);
+    if (revised.subject === receipt.subject) throw new Error('Worker must submit a changed candidate for a new review.');
+    candidate = revised;
   }
 }
 

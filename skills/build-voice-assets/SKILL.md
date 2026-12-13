@@ -25,4 +25,4 @@ For the exact model review packet and receipt procedure, read [the shared review
 
 ## Output
 
-Return staged provenance and honest technical/content/target gaps. Public reports use nonidentifying summaries; private recordings, transcripts, conditioning, generated speech and their identifying hashes remain local. Source implementation or merge grants no real consent, generation, human acceptance, disclosure or promotion.
+Return staged provenance and honest technical/content/target gaps. Public reports use nonidentifying summaries; private recordings, transcripts, conditioning, generated speech and their identifying hashes remain local. Source implementation or merge grants no real consent, generation, quality acceptance, disclosure or promotion.

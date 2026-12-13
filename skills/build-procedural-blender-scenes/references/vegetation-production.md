@@ -22,6 +22,6 @@ Test still, representative and maximum agreed wind, including branch junctions a
 
 Review near, middle and far views for canopy volume, leaf distribution, silhouettes, alpha shimmer, normal response, overdraw and transitions. Build each LOD around what those views need; uniform decimation can collapse thin cards or remove the branches carrying the silhouette. Impostors or billboards require a selected engine/format path and real target evidence rather than an assumed universal exporter option.
 
-Deliver the plant master, approved variation inputs, atlas/mask provenance, LOD lineage and a representative grouped planting with measured target costs. Missing importer support, lost masks or unreviewed transition popping blocks the affected handoff. Source rights, geometry correctness, motion review and human acceptance remain separate checks.
+Deliver the plant master, approved variation inputs, atlas/mask provenance, LOD lineage and a representative grouped planting with measured target costs. Missing importer support, lost masks or unreviewed transition popping blocks the affected handoff. Source rights, geometry correctness, motion review and quality acceptance remain separate checks.
 
 The [Blender 4.5 attribute reference](https://docs.blender.org/manual/en/4.5/modeling/geometry_nodes/attributes_reference.html) explains storage domains and conversions. Runtime attribute semantics must be specified and tested with the selected consumer.

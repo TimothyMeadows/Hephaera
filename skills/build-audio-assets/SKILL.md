@@ -33,5 +33,5 @@ For the exact model review packet and receipt procedure, read [the shared review
 
 - Do not turn original QA consent, license metadata or an accepted historical sample into fresh generation/distribution permission.
 - Keep all started attempts and original outputs; changing task/workspace/provider never replenishes native allowances.
-- Do not fabricate human acceptance, analysis, CUDA readiness or driver-memory observations. Metadata hashes establish identity, not the truth of rights or acoustic judgment.
+- Do not fabricate quality acceptance, analysis, CUDA readiness or driver-memory observations. Metadata hashes establish identity, not the truth of rights or acoustic judgment.
 - Stop the selected execution path when unavailable; no silent provider, device, precision, backend or workflow fallback.

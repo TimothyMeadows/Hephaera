@@ -20,4 +20,4 @@ Review the full user flow with the selected engine owner: wallet choice, chain/a
 
 ## Output
 
-Return the exact source/configuration/tool/chain/target identities and an acceptance matrix with actual evidence, unknowns and independent findings. Keep contract correctness, bytecode correspondence, chain assurance, wallet/device QA, game quality, human acceptance and public release separate. Do not turn unavailable evidence into a simulated pass or inherit permission for signing, deployment, fees or publication.
+Return the exact source/configuration/tool/chain/target identities and an acceptance matrix with actual evidence, unknowns and independent findings. Keep contract correctness, bytecode correspondence, chain assurance, wallet/device QA, game quality, quality acceptance and public release separate. Do not turn unavailable evidence into a simulated pass or inherit permission for signing, deployment, fees or publication.

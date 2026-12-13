@@ -6,7 +6,7 @@ usage() {
 Usage: ./commands/build-originality-evidence.sh --subject PATH --reference PATH --output FILE
 
 Builds local similarity evidence from file hashes and normalized text tokens.
-The report is evidence for human review, not a legal conclusion.
+The report is evidence for independent model review, not a legal conclusion.
 EOF
 }
 
@@ -98,7 +98,7 @@ pairs.sort((a, b) => Number(b.exactHash) - Number(a.exactHash) || (b.tokenJaccar
 
 const lines = [
   '# Originality Evidence', '',
-  '> This report records mechanical similarity evidence for human review. It does not determine authorship, ownership, infringement, or legal status.', '',
+  '> This report records mechanical similarity evidence for independent model review. It does not determine authorship, ownership, infringement, or legal status.', '',
   '## Scope', '',
   `- Subject: \`${subject.root.replace(/`/g, '')}\``,
   `- Reference: \`${reference.root.replace(/`/g, '')}\``,

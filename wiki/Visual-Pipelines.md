@@ -86,7 +86,7 @@ Use the selected project-local copy at `assets/models/<library-id>/<source-relat
 
 ## Review and downstream work
 
-Validate budgets, transforms, dependencies, materials, topology and exports appropriate to the pipeline. Review actual views or complete motion ranges, then obtain independent and separate human acceptance where required. Runtime promotion remains an explicit operation on exact accepted bytes. [Animation and actions](Animation-and-Actions) and [reusable VFX/action v2](VFX-and-Action-v2) are downstream workflows; they preserve the selected primary pipeline, engine and source ancestry. VFX is not another primary STYLE selection.
+Validate budgets, transforms, dependencies, materials, topology and exports appropriate to the pipeline. Review actual views or complete motion ranges, then obtain independent and final model review as required. Runtime promotion remains an explicit operation on exact accepted bytes. [Animation and actions](Animation-and-Actions) and [reusable VFX/action v2](VFX-and-Action-v2) are downstream workflows; they preserve the selected primary pipeline, engine and source ancestry. VFX is not another primary STYLE selection.
 
 For reference-derived assets, record each source's identity, permitted contribution and incidental features that should not transfer. State which proportions, markings, materials or other properties must survive the set and what may change. Resolve conflicts before authoring. These notes do not add conditioning/edit inputs to a local generator or replace complete proof/design approval. See the [reference-contribution guidance](https://github.com/TimothyMeadows/Hephaera/blob/main/skills/plan-hybrid-game-assets/references/reference-contributions.md).
 

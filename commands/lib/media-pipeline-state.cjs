@@ -393,10 +393,10 @@ function engineIdentity(root) {
     definitionSha256:selected.definitionSha256,registrySha256:selected.registrySha256})};
 }
 function mediaReviewSubject(domain, review) {
-  const {reviewer, reason, verdict, sourceEvidence, ...packet} = review;
+  const {reviewer, reason, verdict, sourceEvidence, criteria, ...packet} = review;
   // Outcomes and reviewer identity are supplied by the review invocation. The
   // brief, outputs, checks and runtime target/evidence identify its input.
-  return digest({domain, packet});
+  return digest({domain, packet, checks:Object.keys(criteria ?? {}).sort()});
 }
 function recordReview(options) {
   return mutate(options,(state,observed)=>{

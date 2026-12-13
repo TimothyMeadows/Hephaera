@@ -1,0 +1,97 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const os = require('node:os');
+const crypto = require('node:crypto');
+const {execFileSync} = require('node:child_process');
+const {reviewCommit, parseEvents} = require('../commands/review-commit.cjs');
+
+const thread = crypto.randomUUID();
+const decision = {base: 'aaa', subject: 'bbb', verdict: 'pass', summary: 'Reviewed the full change.', findings: []};
+const events = [
+  {type: 'thread.started', thread_id: thread}, {type: 'turn.started'},
+  {type: 'item.completed', item: {type: 'agent_message', text: JSON.stringify(decision)}},
+  {type: 'turn.completed'}
+];
+const stream = list => list.map(value => JSON.stringify(value)).join('\n');
+
+test('uses host thread identity and final structured decision only after successful completion', () => {
+  assert.deepEqual(parseEvents(stream(events)), {id: thread, decision});
+  for (const invalid of [events.slice(0, -1), events.slice(1), [...events, {type: 'error'}],
+    [events[0], events[0], ...events.slice(1)], [events[0], events[1], {type: 'turn.failed'}],
+    [events[0], events[1], {type: 'item.completed', item: {type: 'agent_message', text: 'not JSON'}}, events[3]]]) {
+    assert.throws(() => parseEvents(stream(invalid)));
+  }
+});
+
+function fixture(t) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'commit-review-fixture-'));
+  t.after(() => fs.rmSync(root, {recursive: true, force: true}));
+  const git = (...args) => execFileSync('git', args, {cwd: root, encoding: 'utf8'}).trim();
+  git('init', '-q');
+  git('config', 'user.email', 'review@fixture.invalid');
+  git('config', 'user.name', 'Fixture');
+  git('config', 'commit.gpgsign', 'false');
+  git('config', 'core.autocrlf', 'false');
+  function commit(value) {
+    fs.writeFileSync(path.join(root, 'code.js'), value);
+    git('add', 'code.js');
+    git('commit', '-qm', 'candidate');
+    return git('rev-parse', 'HEAD');
+  }
+  const base = commit('export const count = 1;\n');
+  const head = commit('export const count = 2;\n');
+  const workers = [{id: 'fixture-builder', model: 'model', effort: 'medium'}];
+  fs.writeFileSync(path.join(root, 'workers.json'), JSON.stringify(workers));
+  fs.writeFileSync(path.join(root, 'criteria.txt'), 'The count must be two.');
+  const options = {root, workers: 'workers.json', criteria: 'criteria.txt', base, head, model: 'model',
+    effort: 'high', receipt: '.hephaera/.cache/tasks/example/reviews/round1.json'};
+  const host = {
+    catalog: () => ({models: [{slug: 'model', supported_reasoning_levels: [{effort: 'high'}]}]}),
+    review: () => ({id: thread, decision: {...decision, base, subject: head}})
+  };
+  return {root, options, host, commit, review: () => reviewCommit(options, () => host)};
+}
+
+test('reviews committed bytes despite dirty worktree and records an immutable pass or revision decision', t => {
+  const f = fixture(t);
+  fs.writeFileSync(path.join(f.root, 'code.js'), 'SECRET UNCOMMITTED NOTE');
+  const pass = f.host.review();
+  f.host.review = (profile, prompt) => {
+    assert.equal(profile.mode, 'higher-effort');
+    assert.ok(prompt.includes('const count = 2'));
+    assert.ok(!prompt.includes('SECRET UNCOMMITTED NOTE'));
+    return pass;
+  };
+  const current = f.review();
+  assert.equal(current.verdict, 'pass');
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(f.root, f.options.receipt))), {
+    ...pass.decision, schemaVersion: 'hephaera-model-review/v1', workers: [{id: 'fixture-builder', model: 'model', effort: 'medium'}],
+    reviewer: {id: thread, effort: 'high', model: 'model', mode: 'higher-effort'},
+    criteriaSha256: crypto.createHash('sha256').update('The count must be two.').digest('hex')
+  });
+  assert.throws(f.review, /already exists/);
+  f.options.receipt = '.hephaera/.cache/tasks/example/reviews/round2.json';
+  f.host.review = () => ({id: crypto.randomUUID(), decision: {...pass.decision, verdict: 'revise', findings: ['code.js needs coverage for zero.']}});
+  assert.equal(f.review().findings.length, 1);
+});
+
+test('refuses unsupported settings, equal effort, output escape, wrong subject and head drift', t => {
+  const f = fixture(t);
+  Object.assign(f.options, {model: 'unavailable'});
+  assert.throws(f.review, /does not advertise/);
+  Object.assign(f.options, {model: 'model', effort: 'medium'});
+  assert.throws(f.review, /higher effort/);
+  Object.assign(f.options, {effort: 'high', receipt: 'receipt.json'});
+  assert.throws(f.review, /beneath the relevant task/);
+  f.options.receipt = '.hephaera/.cache/tasks/x/round1.json';
+  const pass = f.host.review();
+  f.host.review = () => ({...pass, decision: {...pass.decision, subject: 'different'}});
+  assert.throws(f.review, /different commit range/);
+  f.host.review = () => { f.commit('export const count = 3;\n'); return pass; };
+  assert.throws(f.review, /no longer the current commit/);
+  assert.ok(!fs.existsSync(path.join(f.root, f.options.receipt)));
+});

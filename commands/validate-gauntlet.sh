@@ -3,10 +3,11 @@ set -euo pipefail
 
 usage() {
   cat <<'EOF'
-Usage: ./commands/validate-gauntlet.sh "<name|path>" [--phase ready|complete]
+Usage: ./commands/validate-gauntlet.sh "<name|path>" [--phase ready|complete | --review-subject | --round-subject ITEM HEAD]
 
 Validates the Gauntlet contract. The ready phase validates the approved execution
-contract needed for work. For a model-review contract, missing plan evidence
+contract needed for work. --review-subject and --round-subject print the candidate
+identity before reviewer dispatch. For a model-review contract, missing plan evidence
 prints the exact review subject and project-local receipt destination. The
 complete phase validates terminal state materialized
 by create-gauntlet-completion-report.sh: passed and PR-eligible status, a current
@@ -71,11 +72,22 @@ gauntlet_preflight_evidence_tree() {
 
 gauntlet_ref=''
 phase='structure'
+subject_mode=''
+subject_item=''
+subject_head=''
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --review-subject)
+      [[ -z "$subject_mode" && "$phase" == 'structure' ]] || { usage >&2; exit 1; }
+      subject_mode=plan
+      shift ;;
+    --round-subject)
+      [[ $# -ge 3 && -z "$subject_mode" && "$phase" == 'structure' ]] || { usage >&2; exit 1; }
+      subject_mode=round; subject_item="$2"; subject_head="${3,,}"
+      shift 3 ;;
     --phase)
-      [[ $# -ge 2 ]] || { usage >&2; exit 1; }
+      [[ $# -ge 2 && -z "$subject_mode" ]] || { usage >&2; exit 1; }
       phase="$2"
       shift 2
       ;;
@@ -109,6 +121,24 @@ esac
 gauntlet_file="$(gauntlet_resolve_file "$gauntlet_ref")"
 gauntlet_dir="$(cd "$(dirname "$gauntlet_file")" && pwd -P)"
 gauntlet_name="$(basename "$gauntlet_dir")"
+
+if [[ -n "$subject_mode" ]]; then
+  gauntlet_model_review_contract "$gauntlet_file" || { echo 'This Gauntlet retains its legacy delivery contract.' >&2; exit 1; }
+  if [[ "$subject_mode" == 'plan' ]]; then
+    plan_subject="$(gauntlet_plan_review_subject "$gauntlet_file" "$gauntlet_name")"
+    printf 'REVIEW_SUBJECT=%s\nREVIEW_RECEIPT=%s/plan-reviews/%s.json\n' "$plan_subject" "$gauntlet_dir" "$(gauntlet_hash_text "$plan_subject")"
+  else
+    gauntlet_validate_name "$subject_item" 'Round item'
+    gauntlet_validate_head_sha "$subject_head" 'Round commit'
+    gauntlet_assert_commit_object "$subject_head" 'Round commit'
+    if [[ "$subject_item" != 'integration' ]]; then gauntlet_unit_scope_fingerprint "$gauntlet_file" "$subject_item" >/dev/null; fi
+    review_bar="$(gauntlet_quality_bar_fingerprint "$gauntlet_file")"
+    review_manifest="$(gauntlet_unit_manifest_fingerprint "$gauntlet_file")"
+    review_execution="$(gauntlet_execution_contract_fingerprint "$gauntlet_file")"
+    printf 'REVIEW_SUBJECT=%s\n' "$(gauntlet_round_review_subject "$gauntlet_name" "$subject_item" "$subject_head" "$review_bar" "$review_manifest" "$review_execution")"
+  fi
+  exit 0
+fi
 
 required_headings=(
   'Flow and Status'
@@ -667,8 +697,8 @@ if [[ -d "$gauntlet_dir/rounds" ]]; then
     printf '%s\n' "${metadata_bar,,}" >> "$historical_bars"
     printf '%s\n' "$metadata_manifest" >> "$historical_manifests"
     if [[ "$metadata_verdict" == 'pass' ]] && gauntlet_model_review_contract "$gauntlet_file"; then
-      node "$script_dir/lib/gauntlet-model-review.cjs" verify "$round_file" "$gauntlet_name" \
-        "$item_dir" "$metadata_head_sha" "$builder_id" "$critic_id"
+      round_subject="$(gauntlet_round_review_subject "$gauntlet_name" "$item_dir" "$metadata_head_sha" "$metadata_bar" "$metadata_manifest" "$metadata_execution")"
+      node "$script_dir/lib/gauntlet-model-review.cjs" verify "$round_file" "$round_subject" "$builder_id" "$critic_id"
     fi
     gauntlet_validate_critic_report "$round_file" "$metadata_verdict" "$metadata_head_sha" || exit 1
     [[ "$critic_strategy_fingerprint" == "$GAUNTLET_CRITIC_NEXT_STRATEGY_FINGERPRINT" ]] || {
@@ -3520,7 +3550,7 @@ if [[ "$phase" == 'ready' || "$phase" == 'complete' ]]; then
     gauntlet_has_substance "$field_value" || { echo "Quality bar '$bar_field' must be substantive." >&2; exit 1; }
   done
   if gauntlet_model_review_contract "$gauntlet_file"; then
-    plan_subject="gauntlet/$gauntlet_name/plan/$execution_fingerprint/$quality_fingerprint/$unit_manifest_fingerprint"
+    plan_subject="$(gauntlet_plan_review_subject "$gauntlet_file" "$gauntlet_name")"
     plan_receipt="$gauntlet_dir/plan-reviews/$(gauntlet_hash_text "$plan_subject").json"
     hephaera_assert_project_path "$plan_receipt" file
     if [[ ! -f "$plan_receipt" ]]; then

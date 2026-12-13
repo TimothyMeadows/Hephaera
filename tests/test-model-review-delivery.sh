@@ -37,15 +37,16 @@ cd "$repo"
 source "$repo/commands/lib/gauntlet-common.sh"
 report="$project/critic.md"
 round="$project/round.md"
-printf 'Exact bytes of fixture review.\r\n' >"$report"
+printf 'Verified the fixture candidate.\r\n' >"$report"
 report_hash="$(gauntlet_hash_file "$report")"
-receipt_for "gauntlet/example/unit/$head/$report_hash"
-node "$round_review" append "$round" example unit "$head" worker critic "$report" "$report_hash" "$receipt"
-node "$round_review" verify "$round" example unit "$head" worker critic
-reject node "$round_review" verify "$round" example other-unit "$head" worker critic
-reject node "$round_review" verify "$round" example unit "$head" other-worker critic
+subject="$(gauntlet_round_review_subject example unit "$head" bar manifest contract)"
+receipt_for "$subject"
+node "$round_review" append "$round" "$subject" worker critic "$report" "$report_hash" "$receipt"
+node "$round_review" verify "$round" "$subject" worker critic
+reject node "$round_review" verify "$round" "other-unit" worker critic
+reject node "$round_review" verify "$round" "$subject" other-worker critic
 printf 'altered report' >>"$round"
-reject node "$round_review" verify "$round" example unit "$head" worker critic
+reject node "$round_review" verify "$round" "$subject" worker critic
 
 gauntlet_file="$project/Gauntlet.md"
 printf '## Delivery\n- Promotion PR readiness confirmation: independent model review\n' >"$gauntlet_file"
@@ -55,4 +56,35 @@ reject gauntlet_valid_merge_actor "$gauntlet_file" Mannequin false
 printf '## Delivery\n- Promotion PR readiness confirmation: human required\n' >"$gauntlet_file"
 gauntlet_valid_merge_actor "$gauntlet_file" User false
 reject gauntlet_valid_merge_actor "$gauntlet_file" Bot true
+gauntlet_dir="$project/.hephaera/.cache/gauntlets/example"
+mkdir -p "$gauntlet_dir"
+gauntlet_file="$gauntlet_dir/GAUNTLET.md"
+cat >"$gauntlet_file" <<'EOF'
+## Objective
+Test review subject stability.
+## Approved Quality Bar
+- Approval: pending
+- Approved by:
+- Approved at:
+- Frozen: no
+- Benchmark: The fixture executes.
+### Criteria
+- Review the candidate commit.
+## Work Units
+- [ ] unit | status: pending | title: Verify the fixture | scope: Inspect the changed fixture file
+### Unit History
+- No unit changes recorded.
+## Delivery
+- Promotion PR readiness confirmation: independent model review
+EOF
+plan_before="$(bash "$repo/commands/validate-gauntlet.sh" example --review-subject)"
+sed -e 's/^- Approved by:$/- Approved by: critic/' -e 's/^- Approval: pending$/- Approval: approved/' \
+  -e 's/^- Approved at:$/- Approved at: 2026-01-01T00:00:00Z/' -e 's/^- Frozen: no$/- Frozen: yes/' \
+  "$gauntlet_file" >"$project/approved.md"
+cp "$project/approved.md" "$gauntlet_file"
+[[ "$plan_before" == "$(bash "$repo/commands/validate-gauntlet.sh" example --review-subject)" ]] || fail 'The act of recording approval changed the candidate.'
+round_subject="$(bash "$repo/commands/validate-gauntlet.sh" example --round-subject unit "$head")"
+[[ "$round_subject" == REVIEW_SUBJECT=gauntlet/example/round/unit/"$head"/* ]] || fail 'Missing dispatchable round subject.'
+sed 's/Review the candidate commit/Review additional evidence/' "$project/approved.md" >"$gauntlet_file"
+[[ "$plan_before" != "$(bash "$repo/commands/validate-gauntlet.sh" example --review-subject)" ]] || fail 'Criteria revision reused the plan.'
 echo 'PASS: model-reviewed delivery, frozen legacy actors, stale and mismatched evidence.'

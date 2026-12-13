@@ -43,7 +43,7 @@ bash .hephaera/commands/floor-plan-to-model.sh status --manifest "$manifest"
 
 The preparer preserves the source license and creates exact plan, rights, budget and task-scoped selection records plus a preparation receipt. It changes only the style hash and explicitly chosen geometry-check allowance in the copied plan. The 4,000,000 checks, 600 seconds, 16 MiB log and 8 GiB committed-memory cap are deliberate example allowances selected before approval; inspect them for your machine and task. An existing destination is preserved rather than overwritten.
 
-Use the actual manifest returned by `init`; the variable shows the expected path for these IDs. Read the returned drawing paths. A successful preview means there is a complete drawing package to inspect. It creates no human approval, model or engine asset. Follow the entrance-to-upper-floor route across both plans and the stair section. Check that the real upper slab opening covers the flight and that clearances include the player body, railings and finishes.
+Use the actual manifest returned by `init`; the variable shows the expected path for these IDs. Read the returned drawing paths. A successful preview means there is a complete drawing package to inspect. It creates no review verdict, model or engine asset. Follow the entrance-to-upper-floor route across both plans and the stair section. Check that the real upper slab opening covers the flight and that clearances include the player body, railings and finishes.
 
 ### Move from drawings to a delivered package
 

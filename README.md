@@ -1189,7 +1189,9 @@ Do not fabricate progressive PR events for a Gauntlet started under the earlier 
 
 #### Work units and progress PRs
 
-For a passing critic round, supply `--review-receipt FILE` bound to `gauntlet/<gauntlet-name>/<item-id>/<head-sha>/<critic-report-sha256>`. Normal, Goal and promotion PR readiness take a receipt whose subject is the exact commit SHA.
+Run `validate-gauntlet.sh NAME --review-subject` on the proposed plan. Give the reviewer its `REVIEW_SUBJECT`, the objective, permissions, quality bar and unit manifest. Save the returned decision at `REVIEW_RECEIPT`. On a pass, record its actual reviewer ID and time, freeze the plan and run `validate-gauntlet.sh NAME --phase ready`.
+
+Before dispatching a unit or integration critic, run `validate-gauntlet.sh NAME --round-subject ITEM HEAD` and give the reviewer its `REVIEW_SUBJECT`. For a passing round, save the complete returned critic report to a file and to the receipt’s `summary`, then supply `--review-receipt FILE` when recording the round. Normal, Goal and promotion PR readiness take a receipt whose subject is the exact commit SHA.
 
 The lead derives the smallest work units that can be improved and judged independently. Each unit line freezes a stable ID, title, and inspectable scope/acceptance boundary. Each active unit gets one progress PR targeting `gauntlet/<name>` from `gauntlet-work/<name>/<item-id>`; later remediation or replacement cycles use `-remediation-N`. Builder/critic iterations normally update that open unit PR, so its comments show every failure and pass without creating throwaway PRs. A completed, closed, or causally superseded cycle gets a new PR. The separate `gauntlet-work/` namespace is required because Git cannot store `gauntlet/<name>` and a descendant branch beneath the same ref. Disjoint units may use separate branches and PRs in parallel. Coupled or dependent work waits until its prerequisite PR is merged, then starts from the resulting integration-branch state.
 
@@ -1242,7 +1244,7 @@ Create, validate, record, and report a Gauntlet with:
 ./commands/create-gauntlet-file.sh "<gauntlet-name>" "<Gauntlet Title>" --task "<task-name>" --dry-run
 ./commands/validate-gauntlet.sh "<gauntlet-name-or-path>" --phase ready
 bash ./commands/pr-readiness-check.sh --gauntlet-progress "<gauntlet>" "<item-id>" "<validation-summary-file>"
-./commands/record-gauntlet-round.sh "<gauntlet>" "<item-id>" "<pass|fail|blocked>" "<builder-id>" "<critic-id>" "<native-subagent|fresh-session>" "<critic-report.md>" --head-sha "<sha>" --builder-strategy "<strategy>" --dry-run
+./commands/record-gauntlet-round.sh "<gauntlet>" "<item-id>" "<pass|fail|blocked>" "<builder-id>" "<critic-id>" "<native-subagent|fresh-session>" "<critic-report.md>" --head-sha "<sha>" --builder-strategy "<strategy>" [--review-receipt FILE] --dry-run
 ./commands/record-gauntlet-pr-event.sh "<gauntlet>" "<item-id>" "<opened|qa-pass|qa-fail|merged|closed>" "<pr-url>" "<head-branch>" "<evidence-url|none>" --head-sha "<sha>" [--merge-commit "<sha>"] [--dry-run]
 ./commands/record-gauntlet-promotion-qa.sh "<gauntlet>" "<pass|fail>" "<promotion-pr-url>" "<evidence-url>" --head-sha "<sha>" [--affected-unit "<item-id>"]... [--dry-run]
 ./commands/comment-pr-qa-results.sh "<pr-url>" "<summary-file>" --gauntlet-verdict "<pass|fail>" --head-sha "<sha>" --gauntlet-source "<project-relative-round-or-completion-event>" [--gauntlet-affected-units "<none|comma-sorted-ids>"]
@@ -1302,6 +1304,25 @@ Import directly with:
 The worker records the exact candidate, acceptance criteria and verification evidence. Start a fresh independent adversarial review model when available. Otherwise choose a fresh reviewer at a supported reasoning effort strictly higher than the highest effort used by any contributing worker. The reviewer examines the artifact and returns a verdict with concrete findings. On a failure the workers revise it, rerun relevant checks and submit the new candidate to a fresh reviewer. Only a pass for the current candidate completes quality review. Capture a device measurement or other firsthand evidence when the reviewer needs one.
 
 The review adapter records a `hephaera-model-review/v1` receipt with the exact subject, contributing workers, reviewer invocation, model and effort, selection mode, verdict, summary and findings. A `revise` verdict includes actionable findings. A `pass` records the completed review with no outstanding findings. The host supplies actual invocation identities and advertised capabilities. Use `adversarial` only for a host-provided adversarial profile. When falling back to `higher-effort`, every worker’s actual effort must be known. An unavailable eligible reviewer is a capability blocker. Preserve completed work and resume the review when one becomes available.
+
+### Run a Codex commit review
+
+From the project root, use an authenticated Codex CLI with `debug models`, `exec --json`, `--ephemeral` and structured output support. The adapter checks the installed catalog for the selected model and reasoning effort, then launches a fresh read-only reviewer. Use this higher-effort path when the host has no available dedicated adversarial reviewer. See [Codex non-interactive mode](https://developers.openai.com/codex/noninteractive/).
+
+Record every contributing worker’s real invocation ID, model and effort in a JSON array. Place the actual acceptance criteria in a UTF-8 text file. The example below assumes both files are in the current task folder.
+
+```bash
+task=.hephaera/.cache/tasks/fix-counter
+head=$(git rev-parse HEAD)
+base=$(git merge-base origin/main HEAD)
+node .hephaera/commands/review-commit.cjs --root . --base "$base" --head "$head" \
+  --workers "$task/workers.json" --criteria "$task/criteria.txt" \
+  --model "$REVIEW_MODEL" --effort "$REVIEW_EFFORT" --receipt "$task/reviews/$head.json"
+```
+
+Choose the base for the actual delivery target so the reviewer sees the full change. The command sends the criteria and committed text patch to the configured Codex service. Use it for code eligible for that service. It excludes uncommitted files, limits the patch to 1 MiB, and reviews only the supplied text and context. Use a reviewer with access to the required artifacts for binary, device or private-media checks.
+
+Exit `0` records a pass. Exit `2` records a revision request and prints the findings for the worker. After the worker commits corrections, rerun on the new head and use a new receipt path. Exit `1` signals a configuration, evidence or host failure. Pass the accepted receipt to `pr-readiness-check.sh --review-receipt FILE` within the authorized delivery scope.
 
 ### Normal PR readiness gate
 

@@ -34,4 +34,4 @@
 - Fix scenario seed, geometry, spawn order, player loadout, AI rules, and timing source.
 - Assert legal transition order, threat caps, reaction windows, target validity, victory/reset cleanup, and absence of post-completion damage.
 - Test enemy removal, path failure, target loss, simultaneous phase completion, pause/resume, save/load where supported, and scene teardown.
-- Pair deterministic checks with representative playtests and captures; automation proves rules, while human review proves readability and counterplay.
+- Pair deterministic checks with representative playtests and captures. A reviewer tests readability and counterplay against the actual playtest evidence.

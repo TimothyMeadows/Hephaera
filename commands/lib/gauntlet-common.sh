@@ -359,6 +359,25 @@ gauntlet_model_review_contract() {
   [[ -n "${1:-}" && "$(gauntlet_section_field "$1" 'Delivery' 'Promotion PR readiness confirmation')" == 'independent model review' ]]
 }
 
+gauntlet_plan_review_subject() {
+  local file="$1" name="$2" terms terms_hash
+  # The reviewer invocation and approval time are known only after dispatch.
+  terms="$(gauntlet_extract_section "$file" 'Approved Quality Bar' | awk '
+    /^### / { criteria=1 }
+    !criteria && /^- (Approval|Approved by|Approved at|Frozen):/ { next }
+    { print }')"
+  terms_hash="$(gauntlet_hash_text "$terms")" || return 1
+  local execution manifest
+  execution="$(gauntlet_execution_contract_fingerprint "$file")" || return 1
+  manifest="$(gauntlet_unit_manifest_fingerprint "$file")" || return 1
+  printf 'gauntlet/%s/plan/%s/%s/%s\n' "$name" "$execution" "$terms_hash" "$manifest"
+}
+
+gauntlet_round_review_subject() {
+  # Name, unit, commit, approved bar, retained unit manifest and delivery contract.
+  printf 'gauntlet/%s/round/%s/%s/%s/%s/%s\n' "$1" "$2" "$3" "$4" "$5" "$6"
+}
+
 gauntlet_valid_merge_actor() {
   case "$2:$3" in
     User:false) return 0 ;;

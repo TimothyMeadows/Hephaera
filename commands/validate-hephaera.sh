@@ -13,7 +13,7 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-node --test ./tests/test-model-review.cjs
+node --test ./tests/test-model-review.cjs ./tests/test-review-commit.cjs
 bash ./tests/test-model-review-delivery.sh
 bash ./tests/test-hephaera-layout.sh
 bash ./tests/test-state-transition.sh

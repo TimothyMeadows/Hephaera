@@ -105,7 +105,7 @@ Brief presentation fields are `camera`, `viewDistanceMetres`, `modelRelativeSize
 
 Bindings use `{kind, path, sha256}` for `model`, `rig`, `clip`, `marker` or `transform`. File references use `{path, sha256}`. Visual environment contains `backend`, `driver`, `renderer`, hash-bound `scene`, `camera`, `settings` and `dependencies: [{role, path, sha256}]` covering backend, driver and renderer source identities. Visual artifacts use `{path, sha256, coverage}`; their union must cover the brief's requested coverage.
 
-Capture files stay local unless publication is separately authorized. Never upload game captures to an image service as part of asking for review. Container checks, file hashes and synthetic test packets establish no artistic quality, decoded-content validity, browser/MAUI performance or human acceptance.
+Capture files stay local unless publication is separately authorized. Never upload game captures to an image service as part of asking for review. Container checks, file hashes and synthetic test packets establish no artistic quality, decoded-content validity, browser/MAUI performance or quality acceptance.
 
 ## Native preparation and Three.js presentation
 
@@ -115,7 +115,7 @@ An optional `stage --production PROFILE` seals a data-only `hephaera-three-vfx-p
 
 Preparation records launch intent, actual native PID and close evidence. Recovery refuses a live or unknown child; a missing PID is not proof that nothing launched. Managed installer readers remain fenced after parent death until separate explicit quiescence recovery. No VFX recovery clears an installer lease or supplies that confirmation.
 
-Pure data staging does not import renderer packages and reports renderer readiness unverified. Actual selected-engine construction fails when prerequisites are absent, without installation or fallback. Keep complete real captures and source/dependency correspondence in independent review evidence; human acceptance and promotion remain separate.
+Pure data staging does not import renderer packages and reports renderer readiness unverified. Actual selected-engine construction fails when prerequisites are absent, without installation or fallback. Keep complete real captures and source/dependency correspondence in independent review evidence; quality acceptance and promotion remain separate.
 
 ## Use an effect in a model action
 

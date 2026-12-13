@@ -80,7 +80,7 @@ Use these questions for the hall:
 
 If something is unclear, request a dimension or section. For example: “Show the upper slab opening in the stair section and confirm the headroom before I decide.” Approving the ground floor alone, or saying the design looks promising, does not approve the remaining package.
 
-An actual approval is recorded against the current plan and every reviewed drawing. The example supplies no human approval. A later change to either floor, an opening, roof, material or construction detail needs a new version and refreshed whole-design review.
+An actual approval is recorded against the current plan and every reviewed drawing. The example supplies no review verdict. A later change to either floor, an opening, roof, material or construction detail needs a new version and refreshed whole-design review.
 
 ## Check the tools, then inspect the delivered model
 
