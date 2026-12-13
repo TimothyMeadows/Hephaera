@@ -350,7 +350,7 @@ function recordCandidate(options) {
     for (const manifest of manifests) {
       const value=document(state.root,manifest.path);
       // Reuse the existing provider-neutral validator; no parallel manifest schema.
-      host.policyCommand('validate-media-generation-manifest.sh',['--project-root',state.root,runtime.projectPath(state.root,manifest.path)],state.root,false);
+      host.policyCommand('validate-media-generation-manifest.sh',[...(origin==='historical-import'?['--historical']:[]),'--project-root',state.root,runtime.projectPath(state.root,manifest.path)],state.root,false);
       if (value.modality!==expected || value.backend?.kind!==(options.provider==='LOCAL'?'local':'cloud-session')) fail('Candidate domain/provider differs from this asset.');
       if (started) {
         if (!value.runId.startsWith(state.asset.nativeRequestId+'-')) fail('Native candidate names another run identity.');
@@ -374,7 +374,7 @@ function recordCandidate(options) {
 function evidence(state,observed,name,schema) {
   if (!observed.candidate) fail('A staged candidate is required.');
   const ref=identity(state.root,name), value=document(state.root,ref.path);
-  if (!(Array.isArray(schema) ? schema.includes(value.schemaVersion) : value.schemaVersion === schema) || value.assetSha256!==observed.fingerprint) fail('Evidence names a different candidate or policy version.');
+  if (value.schemaVersion !== schema || value.assetSha256!==observed.fingerprint) fail('Evidence names a different candidate or policy version.');
   equal(value.outputs,observed.candidate.data.outputs,'Evidence must bind every exact current output.');
   return {ref,value};
 }
@@ -400,15 +400,13 @@ function mediaReviewSubject(domain, review) {
 }
 function recordReview(options) {
   return mutate(options,(state,observed)=>{
-    const {ref,value}=evidence(state,observed,options.review,['hephaera-media-review/v1','hephaera-media-review/v2']);
+    const {ref,value}=evidence(state,observed,options.review,'hephaera-media-review/v2');
     if (!['content','runtime'].includes(value.kind) || !['accepted','rejected'].includes(value.verdict)) fail('Explicit review kind and verdict required.');
     text(value.reviewer,'reviewer');text(value.reason,'review reason',4096);
     const sourceEvidence=identity(state.root,value.sourceEvidence);
     if (sourceEvidence.path===ref.path) fail('Review cannot cite itself as source evidence.');
-    if (value.schemaVersion === 'hephaera-media-review/v2') {
-      const receipt = require('./model-review.cjs').validateReview(document(state.root,sourceEvidence.path), mediaReviewSubject(state.asset.domain,value));
-      if (receipt.reviewer.id !== value.reviewer || (receipt.verdict === 'pass') !== (value.verdict === 'accepted')) fail('Model reviewer identity and verdict must match the source decision.');
-    }
+    const receipt = require('./model-review.cjs').validateReview(document(state.root,sourceEvidence.path), mediaReviewSubject(state.asset.domain,value));
+    if (receipt.reviewer.id !== value.reviewer || (receipt.verdict === 'pass') !== (value.verdict === 'accepted')) fail('Model reviewer identity and verdict must match the source decision.');
     if (value.kind==='runtime') equal(value.engine,engineIdentity(state.root),'Runtime review must bind the current selected engine identity.');
     return append(state,'review',{evidence:ref,sourceEvidence,references:typedReferences(state.root,value),kind:value.kind,verdict:value.verdict,assetSha256:observed.fingerprint});
   });

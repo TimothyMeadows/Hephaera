@@ -577,6 +577,8 @@ function validateProfile(root, profileValue, mode = 'base', profilePath = null) 
           if (receipts.length !== 1) fail('Model reviewer requires one model-review evidence file.');
           const subject = modelReviewSubject(gate.id, result.manifestContractSha256, result.profileContractSha256, result.sourceSha256, result.evidence);
           const receipt = require('./model-review.cjs').validateReview(readJson(relativeArtifact(root, receipts[0].path, 'Model decision').absolute, 'Model decision'), subject);
+          const reviewedBuilders = new Set(receipt.workers.map(worker => worker.id.normalize('NFKC').toLowerCase()));
+          if (profile.reviewPolicy.builderIds.some(builder => !reviewedBuilders.has(builder))) fail('Model receipt must cover every declared builder.');
           if (receipt.reviewer.id !== result.reviewer.id || (receipt.verdict === 'pass') !== (result.decision === 'pass')) fail('Model reviewer identity or decision differs from the receipt.');
         }
         if (!result.evidence.some((entry) => entry.kind === 'reviewer-packet' && entry.path === packet.relative)) fail(`${resultLabel} must include its reviewer packet as reviewer-packet evidence.`);
@@ -856,7 +858,7 @@ function record(root, values) {
       if (options['reviewer-type'] === 'model') requireString(options['reviewer-id'], '--reviewer-id');
       else requireId(options['reviewer-id'], '--reviewer-id');
       if (profile.reviewPolicy.builderIds.some(builder => builder === options['reviewer-id'].normalize('NFKC').toLowerCase())) fail('Reviewer identity overlaps an active builder identity.');
-      if (!['model', 'agent', 'human'].includes(options['reviewer-type'])) fail('--reviewer-type must be model, agent or human.');
+      if (options['reviewer-type'] !== 'model') fail('New reviewer decisions require --reviewer-type model and a model receipt.');
       requireString(options['reviewer-packet'], '--reviewer-packet');
       requireString(options['observed-answer'], '--observed-answer');
       const packet = relativeArtifact(root, options['reviewer-packet'], 'Reviewer packet');

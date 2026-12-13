@@ -2093,13 +2093,14 @@ project="$(new_project gauntlet-project)"
 initialize_fixture_commits "$project"
 write_fixture_review() {
   cat >"$1" <<EOF
-{"schemaVersion":"hephaera-model-review/v1","subject":"$2","workers":[{"id":"fixture-worker","model":"fixture","effort":"medium"}],"reviewer":{"id":"fixture-reviewer","model":"fixture","effort":"high","mode":"higher-effort"},"verdict":"pass","findings":[],"summary":"Fixture checks passed."}
+{"schemaVersion":"hephaera-model-review/v1","subject":"$2","base":"${3:-}","workers":[{"id":"fixture-worker","model":"fixture","effort":"medium"}],"reviewer":{"id":"fixture-reviewer","model":"fixture","effort":"high","mode":"higher-effort"},"verdict":"pass","findings":[],"summary":"Fixture checks passed."}
 EOF
 }
 promotion_review="$project/promotion-review.json"
 task_review="$project/task-review.json"
-write_fixture_review "$promotion_review" "$head_sha_7"
 base_commit_sha="$(git -C "$project" rev-parse refs/heads/main)"
+write_fixture_review "$promotion_review" "$head_sha_7" "$base_commit_sha"
+set_remote_ref "$project" main "$base_commit_sha"
 closing_reference_count="$(gauntlet_helper_value "$project" \
   gauntlet_github_closing_reference_count \
   $'Refs #101\nResolves #7, closes: example/hephaera-fixture#101' \
@@ -2286,9 +2287,39 @@ model_receipt="$(sed -n 's/^REVIEW_RECEIPT=//p' "$temp_root/model-plan-missing.l
 mkdir -p "$model_gauntlet/plan-reviews"
 write_fixture_review "$model_receipt" "$model_subject"
 run_for "$project" bash commands/validate-gauntlet.sh model-plan --phase ready >/dev/null
+printf '# Validation summary\nVerified the fixture artifact.\n' >"$project/progress-validation.md"
+run_for "$project" bash commands/record-gauntlet-pr-event.sh model-plan unit-1 opened \
+  'https://github.com/example/hephaera-fixture/pull/9901' gauntlet-work/model-plan/unit-1 none --head-sha "$head_sha_1" >/dev/null
+round_subject="$(run_for "$project" bash commands/validate-gauntlet.sh model-plan --round-subject unit-1 "$head_sha_1" | sed -n 's/^REVIEW_SUBJECT=//p')"
+for verdict in fail pass; do
+  model_report="$project/critic-$verdict.md"
+  write_critic_report "$model_report" "$verdict" artifact.txt "$head_sha_1" \
+    'The boundary requires a focused regression check.' 'Rework the boundary and run the focused regression check.'
+  round_receipt="$project/round-$verdict.json"
+  write_fixture_review "$round_receipt" "$round_subject"
+  node -e 'const fs=require("fs");const [file,report,verdict]=process.argv.slice(1);const r=JSON.parse(fs.readFileSync(file));r.summary=fs.readFileSync(report,"utf8").trim();if(verdict==="fail"){r.verdict="revise";r.findings=["Rework the boundary."]}fs.writeFileSync(file,JSON.stringify(r))' "$round_receipt" "$model_report" "$verdict"
+  args=(model-plan unit-1 "$verdict" fixture-worker fixture-reviewer native-subagent "$model_report"
+    --head-sha "$head_sha_1" --builder-strategy 'Implement the boundary and run the focused regression checks.')
+  expect_failure "$temp_root/no-model-$verdict.log" run_for "$project" bash commands/record-gauntlet-round.sh "${args[@]}"
+  # Copy the pre-round plan so each outcome can be replayed from the same opened event.
+  model_snapshot="$temp_root/model-before-round"
+  if [[ "$verdict" == fail ]]; then cp -R "$model_gauntlet" "$model_snapshot"; fi
+  run_for "$project" bash commands/record-gauntlet-round.sh "${args[@]}" --review-receipt "$round_receipt" >/dev/null
+  run_for "$project" bash commands/validate-gauntlet.sh model-plan --phase structure >/dev/null
+  expect_file "$model_gauntlet/rounds/unit-1/round-001.md"
+  if [[ "$verdict" == fail ]]; then
+    grep -Fq 'Rework the boundary.' "$model_gauntlet/rounds/unit-1/round-001.md" || fail 'Lost revision findings'
+    mv "$model_gauntlet" "$temp_root/model-failed-round"
+    cp -R "$model_snapshot" "$model_gauntlet"
+  fi
+done
 replace_line "$model_gauntlet/GAUNTLET.md" '- Benchmark: Local artifact quality contract version 1.' '- Benchmark: A revised fixture benchmark.'
 expect_failure "$temp_root/model-plan-stale.log" run_for "$project" bash commands/validate-gauntlet.sh model-plan --phase ready
 run_for "$project" bash commands/validate-gauntlet.sh fixture-gauntlet --phase ready >/dev/null
+if [[ "${1:-}" == --model-review ]]; then
+  echo 'PASS: model-reviewed Gauntlet plan and round recording/replay.'
+  exit 0
+fi
 run_for "$project" bash commands/validate-gauntlet.sh "$gauntlet_dir" --phase ready >/dev/null
 run_for "$project" bash commands/validate-gauntlet.sh "$gauntlet_file" --phase ready >/dev/null
 
@@ -5497,6 +5528,7 @@ run_for "$project" bash commands/create-gauntlet-completion-report.sh stopped-ga
 [[ "$stopped_hash" == "$(git hash-object "$stopped_dir/GAUNTLET.md")" ]] || fail 'completion dry-run changed Gauntlet state'
 run_for "$project" bash commands/create-gauntlet-completion-report.sh stopped-gauntlet --status stopped >/dev/null
 expect_file "$stopped_dir/GAUNTLET_REPORT.md"
+grep -Fq -- "Keep the Gauntlet stopped until the user directs it to resume." "$stopped_dir/GAUNTLET.md"
 [[ "$(completion_event_file_count "$stopped_dir")" == 0 ]] \
   || fail 'stopped report created a completion event'
 grep -Eiq 'PR eligible[^[:alnum:]]+no|not PR[- ]eligible|PR-ineligible' "$stopped_dir/GAUNTLET_REPORT.md" \
@@ -5507,6 +5539,7 @@ blocked_dir="$project/.hephaera/.cache/gauntlets/blocked-gauntlet"
 copy_gauntlet "$ready_snapshot" "$blocked_dir"
 run_for "$project" bash commands/create-gauntlet-completion-report.sh blocked-gauntlet --status blocked >/dev/null
 expect_file "$blocked_dir/GAUNTLET_REPORT.md"
+grep -Fq -- "Resume when the recorded blocker is resolved and the execution budget permits." "$blocked_dir/GAUNTLET.md"
 [[ "$(completion_event_file_count "$blocked_dir")" == 0 ]] \
   || fail 'blocked report created a completion event'
 grep -Eiq 'PR eligible[^[:alnum:]]+no|not PR[- ]eligible|PR-ineligible' "$blocked_dir/GAUNTLET_REPORT.md" \
@@ -8244,21 +8277,23 @@ numeric_latest="$(HEPHAERA_PROJECT_ROOT="$project" bash -c \
 
 echo '[7/8] preserving task, goal, progress, and promotion PR-readiness behavior'
 printf '# Validation Summary\n\nAll local Gauntlet fixture checks passed.\n' >"$project/validation-summary.md"
-write_fixture_review "$task_review" "$(git -C "$project" rev-parse HEAD)"
+git -C "$project" switch -q --detach "$head_sha_1"
+write_fixture_review "$task_review" "$head_sha_1" "$base_commit_sha"
 task_pr_output="$(HEPHAERA_REPORT_DIR="$project/.hephaera/.cache/reports/task" run_for "$project" \
-  bash commands/pr-readiness-check.sh --review-receipt "$task_review" gauntlet-parent "$project/validation-summary.md")"
+  bash commands/pr-readiness-check.sh --target main --review-receipt "$task_review" gauntlet-parent "$project/validation-summary.md")"
 grep -q '^USER_CONFIRMATION_REQUIRED=NO$' <<<"$task_pr_output" || fail 'task readiness requested a redundant confirmation'
 grep -q '^GOAL_FLOW_AUTOMATION=NO$' <<<"$task_pr_output" || fail 'task readiness enabled goal automation'
 
 goal_pr_output="$(HEPHAERA_REPORT_DIR="$project/.hephaera/.cache/reports/goal" run_for "$project" \
-  bash commands/pr-readiness-check.sh --goal --review-receipt "$task_review" gauntlet-parent "$project/validation-summary.md")"
+  bash commands/pr-readiness-check.sh --goal --target main --review-receipt "$task_review" gauntlet-parent "$project/validation-summary.md")"
 grep -q '^USER_CONFIRMATION_REQUIRED=NO$' <<<"$goal_pr_output" || fail 'goal readiness lost its automatic PR exception'
 grep -q '^GOAL_FLOW_AUTOMATION=YES$' <<<"$goal_pr_output" || fail 'goal readiness did not identify goal automation'
 
+git -C "$project" switch -q main
 sync_gauntlet_live_observations "$project" "$gauntlet_dir"
 gauntlet_pr_output="$(HEPHAERA_REPORT_DIR="$project/.hephaera/.cache/reports/gauntlet" run_for "$project" \
   bash commands/pr-readiness-check.sh --review-receipt "$promotion_review" --gauntlet fixture-gauntlet "$project/validation-summary.md")"
-grep -q '^USER_CONFIRMATION_REQUIRED=NO$' <<<"$gauntlet_pr_output" || fail 'Gauntlet promotion requested a redundant confirmation'
+grep -q '^USER_CONFIRMATION_REQUIRED=YES$' <<<"$gauntlet_pr_output" || fail 'Forgot frozen promotion confirmation'
 grep -q '^GOAL_FLOW_AUTOMATION=NO$' <<<"$gauntlet_pr_output" || fail 'Gauntlet readiness enabled goal automation'
 grep -q '^GAUNTLET_FLOW=YES$' <<<"$gauntlet_pr_output" || fail 'Gauntlet readiness did not identify Gauntlet mode'
 grep -q '^GAUNTLET_PROGRESS_AUTOMATION=NO$' <<<"$gauntlet_pr_output" \

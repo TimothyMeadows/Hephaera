@@ -50,7 +50,7 @@ Implement the agreed scope, run proportionate verification and record expected v
 Before any PR-related push or PR creation, summarize the completed result and validation and run the readiness gate:
 
 ```bash
-bash .hephaera/commands/pr-readiness-check.sh --review-receipt FILE TASK_OR_ISSUE VALIDATION_SUMMARY
+bash .hephaera/commands/pr-readiness-check.sh --target BRANCH --review-receipt FILE TASK_OR_ISSUE VALIDATION_SUMMARY
 ```
 
 The Task gate requires a passing independent model review of the current commit. Return findings to workers for revision and repeat review against each changed head. See [pr-readiness-gate](https://github.com/TimothyMeadows/Hephaera/blob/main/skills/pr-readiness-gate/SKILL.md).
@@ -67,7 +67,7 @@ Run `validate-gauntlet.sh NAME --review-subject` on the proposed plan. Give the 
 
 Progress branches use `gauntlet-work/<name>/<item-id>` and target the integration branch. Readiness records immutable publication checkpoints after observing real refs and authenticated GitHub state. Progress PR bodies begin with case-sensitive `Refs #<issue-number>` and include the exact emitted checkpoint marker. The final promotion PR uses `Closes #<issue-number>` and follows the approved delivery-base/current-default-branch contract.
 
-Before dispatching a unit or integration critic, run `validate-gauntlet.sh NAME --round-subject ITEM HEAD` and give the reviewer its `REVIEW_SUBJECT`. For a passing round, save the complete returned critic report to a file and to the receipt’s `summary`, then supply `--review-receipt FILE` when recording the round. The critic inspects the real artifact at the exact head SHA without the builder's justification. Builder and critic identities remain disjoint. Critic reports include artifact, bar comparison, guardrails, verdict, largest gap and next strategy. Failure returns the unit to a changed builder strategy; subsequent QA must bind the new actual head. A critic pass alone does not integrate a unit: PR QA must pass and an authorized repository actor must merge the exact reviewed head.
+Before dispatching a unit or integration critic, run `validate-gauntlet.sh NAME --round-subject ITEM HEAD` and give the reviewer its `REVIEW_SUBJECT`. For a passing or failed round, save the complete returned critic report to a file and to the receipt’s `summary`, then supply `--review-receipt FILE` when recording the round. A failed round retains the reviewer’s `revise` verdict and findings for the next worker. The critic inspects the real artifact at the exact head SHA without the builder's justification. Builder and critic identities remain disjoint. Critic reports include artifact, bar comparison, guardrails, verdict, largest gap and next strategy. Failure returns the unit to a changed builder strategy; subsequent QA must bind the new actual head. A critic pass alone does not integrate a unit: PR QA must pass and an authorized repository actor must merge the exact reviewed head.
 
 After all active units integrate, a fresh integration critic reviews the whole result. Final promotion requires a passing review of the integration head. Promotion-QA failure is recorded before affected units reopen for remediation. Read the [Gauntlet skill](https://github.com/TimothyMeadows/Hephaera/blob/main/skills/gauntlet-flow/SKILL.md) before operating its append-only ledgers; do not fabricate historical PR events or simplify its identity checks.
 

@@ -9,6 +9,7 @@ const engines=require('../commands/lib/engine-contract.cjs');
 const cache=path.basename(runtime.BASE)==='.hephaera'?path.join(runtime.BASE,'.cache'):path.join(runtime.BASE,'.hephaera/.cache');
 const evidence=path.join(cache,'tasks/hephaera-audio-pipeline/evidence/promotion-fixtures');fs.mkdirSync(evidence,{recursive:true});
 const root=fs.mkdtempSync(path.join(evidence,'owned-')),task='owned-promotion',observations=[];
+function writeReview(name,value){return write(name,require('./lib/model-review-fixture.cjs').mediaEvidence(root,name,'AUDIO',value));}
 function write(name,value){const file=path.join(root,name);fs.mkdirSync(path.dirname(file),{recursive:true});fs.writeFileSync(file,typeof value==='string'?value:JSON.stringify(value,null,2)+'\n');return name;}
 const ref=name=>state.identity(root,name),check=(value,message)=>{assert(value,message);observations.push(message);};
 const rejects=(action,pattern,message)=>{assert.throws(action,pattern,message);observations.push(message);};
@@ -39,7 +40,7 @@ function make(name,{count=1,destination='assets/audio/'+name}={}){
   const rights=ref(write('inputs/'+name+'.distribution.json',{sourceEvidence:leaf,fixture:true}));
   const target={directory:destination,codecs:['wav'],sampleRates:[44100],channels:[2],maxOutputBytes:4096,maxAudioSeconds:4};
   for(const kind of ['content','runtime']){
-    const review=write('inputs/'+name+'.'+kind+'.json',{schemaVersion:'hephaera-media-review/v1',assetSha256,outputs,kind,
+    const review=writeReview('inputs/'+name+'.'+kind+'.json',{schemaVersion:'hephaera-media-review/v2',assetSha256,outputs,kind,
       verdict:'accepted',reviewer:'Synthetic test only',reason:'Exercise ownership and copying, no actual acceptance',sourceEvidence:human,
       ...(kind==='runtime'?{engine:state.engineIdentity(root),target,rightsEvidence:rights}:{})});
     state.recordReview({...opts,review});
@@ -180,7 +181,7 @@ async function main(){
   try{fs.symlinkSync(path.join(root,'borrowed'),path.join(root,'assets','linked'),process.platform==='win32'?'junction':'dir');
     const review=state.load(aliased).events.find(event=>event.kind==='review'&&event.data.kind==='runtime');
     const payload=JSON.parse(fs.readFileSync(path.join(root,review.data.evidence.path),'utf8'));payload.target.directory='assets/linked/new';
-    write('inputs/alias-runtime.json',payload);state.recordReview({...aliased,review:'inputs/alias-runtime.json'});
+    writeReview('inputs/alias-runtime.json',payload);state.recordReview({...aliased,review:'inputs/alias-runtime.json'});
     rejects(()=>promotion.promote(args(aliased)),/symbolic|junction/,'Promotion rejects a linked target ancestor before copying');
   }catch(error){if(error.code!=='EPERM')throw error;observations.push('SKIP: link fixture unavailable on this host');}
   const corrupt=make('corrupt-claim-guard'),badClaim='.hephaera/.cache/media-promotions/claims/'+('f'.repeat(64))+'.json';

@@ -188,8 +188,8 @@ function initialize(root, baseline = BASE) {
     revisedManifest: '.hephaera/.cache/tasks/qa/vfx/owned-effect/v2/manifest.json' };
 }
 function review(root, staged, phase, reviewer = 'fixture-independent', verdict = 'accepted', name = phase + '-' + verdict) {
-  const source = write(root, 'inputs/reviews/' + name + '-notes.txt', 'Synthetic independent protocol assertion only. No actual visual review or human/runtime acceptance.\n');
-  const evidence = write(root, 'inputs/reviews/' + name + '.json', { schemaVersion: 'hephaera-vfx-review/v1', phase,
+  const source = write(root, 'inputs/reviews/' + name + '-receipt.json', require('./lib/model-review-fixture.cjs').modelReceipt(staged.reviewPacket.sha256, reviewer, verdict === 'accepted'));
+  const evidence = write(root, 'inputs/reviews/' + name + '.json', { schemaVersion: 'hephaera-vfx-review/v2', phase,
     reviewPacketSha256: staged.reviewPacket.sha256, reviewer, verdict, independenceConfirmed: true,
     sourceEvidence: ref(root, source), findings: 'Synthetic QA tests exact packet binding only; no production or human quality claim.' });
   return evidence;

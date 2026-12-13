@@ -2,9 +2,19 @@
 set -euo pipefail
 
 repo="$(cd "$(dirname "$0")/.." && pwd -P)"
-project="$(mktemp -d)"
+mkdir -p "$repo/.hephaera/.cache"
+project="$(mktemp -d "$repo/.hephaera/.cache/model-review-delivery.XXXXXX")"
 trap 'rm -rf "$project"' EXIT
-git -C "$project" init -q
+git -C "$project" init -q -b main
+git -C "$project" config user.name Fixture
+git -C "$project" config user.email fixture@example.invalid
+git -C "$project" commit --allow-empty -qm Base
+base="$(git -C "$project" rev-parse HEAD)"
+git -C "$project" switch -qc stacked
+git -C "$project" commit --allow-empty -qm Dependency
+stacked="$(git -C "$project" rev-parse HEAD)"
+git -C "$project" switch -qc worker
+git -C "$project" remote add origin "$project"
 git -C "$project" -c user.name=Fixture -c user.email=fixture@example.invalid commit --allow-empty -qm 'Fixture candidate'
 head="$(git -C "$project" rev-parse HEAD)"
 export HEPHAERA_PROJECT_ROOT="$project"
@@ -15,23 +25,29 @@ fail() { echo "$*" >&2; exit 1; }
 reject() { if "$@" >/dev/null 2>&1; then fail "Unexpected pass: $*"; fi; }
 receipt_for() {
   cat >"$receipt" <<EOF
-{"schemaVersion":"hephaera-model-review/v1","subject":"$1","workers":[{"id":"worker","model":"fixture","effort":"medium"}],"reviewer":{"id":"critic","model":"fixture","effort":"${2:-high}","mode":"higher-effort"},"verdict":"pass","findings":[],"summary":"Verified the fixture candidate."}
+{"schemaVersion":"hephaera-model-review/v1","subject":"$1","base":"${3:-$base}","workers":[{"id":"worker","model":"fixture","effort":"medium"}],"reviewer":{"id":"critic","model":"fixture","effort":"${2:-high}","mode":"higher-effort"},"verdict":"pass","findings":[],"summary":"Verified the fixture candidate."}
 EOF
 }
 
 reject bash "$readiness" task
 receipt_for "$head" medium
-reject bash "$readiness" task --review-receipt "$receipt"
+reject bash "$readiness" task --target main --review-receipt "$receipt"
 receipt_for "$head"
 for mode in task goal; do
-  flags=()
+  flags=(--target main)
   if [[ "$mode" == goal ]]; then flags+=(--goal); fi
   result="$(bash "$readiness" "${flags[@]}" --review-receipt "$receipt" task)"
+  grep -Fxq "REVIEWED_BASE_SHA=$base" <<<"$result"
   grep -Fxq "REVIEWED_SHA=$head" <<<"$result"
   grep -Fxq 'USER_CONFIRMATION_REQUIRED=NO' <<<"$result"
 done
-git -C "$project" -c user.name=Fixture -c user.email=fixture@example.invalid commit --allow-empty -qm 'Revised candidate'
 reject bash "$readiness" task --review-receipt "$receipt"
+reject bash "$readiness" task --target stacked --review-receipt "$receipt"
+receipt_for "$head" high "$stacked"
+reject bash "$readiness" task --target main --review-receipt "$receipt"
+bash "$readiness" task --target stacked --review-receipt "$receipt" >/dev/null
+git -C "$project" -c user.name=Fixture -c user.email=fixture@example.invalid commit --allow-empty -qm 'Revised candidate'
+reject bash "$readiness" task --target main --review-receipt "$receipt"
 
 cd "$repo"
 source "$repo/commands/lib/gauntlet-common.sh"
@@ -41,12 +57,12 @@ printf 'Verified the fixture candidate.\r\n' >"$report"
 report_hash="$(gauntlet_hash_file "$report")"
 subject="$(gauntlet_round_review_subject example unit "$head" bar manifest contract)"
 receipt_for "$subject"
-node "$round_review" append "$round" "$subject" worker critic "$report" "$report_hash" "$receipt"
-node "$round_review" verify "$round" "$subject" worker critic
-reject node "$round_review" verify "$round" "other-unit" worker critic
-reject node "$round_review" verify "$round" "$subject" other-worker critic
+node "$round_review" append "$round" "$subject" worker critic pass "$report" "$report_hash" "$receipt"
+node "$round_review" verify "$round" "$subject" worker critic pass
+reject node "$round_review" verify "$round" "other-unit" worker critic pass
+reject node "$round_review" verify "$round" "$subject" other-worker critic pass
 printf 'altered report' >>"$round"
-reject node "$round_review" verify "$round" "$subject" worker critic
+reject node "$round_review" verify "$round" "$subject" worker critic pass
 
 gauntlet_file="$project/Gauntlet.md"
 printf '## Delivery\n- Promotion PR readiness confirmation: independent model review\n' >"$gauntlet_file"

@@ -19,8 +19,8 @@ Before pushing or opening a PR within the authorized delivery scope, verify the 
 ## Commands
 
 ```bash
-./commands/pr-readiness-check.sh --review-receipt FILE TASK SUMMARY
-./commands/pr-readiness-check.sh --goal --review-receipt FILE TASK SUMMARY
+./commands/pr-readiness-check.sh --target BRANCH --review-receipt FILE TASK SUMMARY
+./commands/pr-readiness-check.sh --goal --target BRANCH --review-receipt FILE TASK SUMMARY
 ./commands/pr-readiness-check.sh --gauntlet-progress GAUNTLET ITEM SUMMARY
 ./commands/pr-readiness-check.sh --gauntlet --review-receipt FILE GAUNTLET SUMMARY
 ```

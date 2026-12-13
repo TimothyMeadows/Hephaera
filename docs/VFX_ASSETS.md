@@ -99,7 +99,7 @@ JSON uses exact fields and canonical project-relative forward-slash paths. Unkno
 | Rights | `schemaVersion: hephaera-vfx-rights/v1`, `origin: owned` or `licensed`, `holder`, hash-bound `permission`, exact source `inputs`, `media: null` |
 | Provenance, optional | `schemaVersion: hephaera-vfx-provenance/v1`, hash-bound `sources`, `notes` |
 | Visual packet | `schemaVersion: hephaera-vfx-visual/v1`, `environment`, hash-bound `artifacts` with coverage |
-| Independent review | `schemaVersion: hephaera-vfx-review/v1`, `phase`, `reviewPacketSha256`, `reviewer`, `verdict`, `independenceConfirmed`, separate hash-bound `sourceEvidence`, `findings` |
+| Independent review | `schemaVersion: hephaera-vfx-review/v2`, `phase`, `reviewPacketSha256`, `reviewer`, `verdict`, `independenceConfirmed`, separate hash-bound `sourceEvidence`, `findings` |
 
 Brief presentation fields are `camera`, `viewDistanceMetres`, `modelRelativeSize`, `attachments`, `events`, `occupiedRegions`, `clearRegions` and `blendingRequirements`. Budgets declare `maxParticles`, `maxSystems`, `maxTrailPoints`, `maxVertices`, `maxDrawCalls`, `maxLights`, `maxTextureBytes`, `maxOutputBytes`, `maxDurationSeconds`, `maxConcurrency`, `maxProcessingSeconds`, `maxCandidates` and `maxRevisions`. Accessibility declares `qualityVariants`, `reducedMotion`, `reducedFlash`, `contrast` and `colorIndependent`; targets declare `id`, `description`, `frameBudgetMs` and `memoryBudgetBytes`.
 

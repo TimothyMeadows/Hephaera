@@ -1683,7 +1683,7 @@ gauntlet_validate_critic_report() {
       gauntlet_fail "Critic report requires exactly one '## $heading' heading."
       return 1
     fi
-    current_line="$(grep -nF -m 1 -- "## $heading" "$report_file" | cut -d: -f1)"
+    current_line="$(awk -v target="## $heading" '{ sub(/\r$/, "") } $0 == target { print NR; exit }' "$report_file")"
     if [[ $current_line -le $previous_line ]]; then
       gauntlet_fail "Critic report headings are out of order at: ## $heading"
       return 1

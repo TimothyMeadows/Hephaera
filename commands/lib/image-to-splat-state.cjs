@@ -482,19 +482,13 @@ function createService(adapter = native, ports = {}) {
       if (!observed.subject) fail('A current complete review subject is required.');
       const ref = identity(state.root, input.evidence, 1048576), value = read(state.root, ref, 1048576);
       data(value, ['schemaVersion', 'kind', 'subjectSha256', 'accepted', 'reviewer', 'decisionEvidence', 'notes'], ['schemaVersion', 'kind', 'subjectSha256', 'accepted', 'reviewer', 'decisionEvidence', 'notes'], 'review decision');
-      if (value.schemaVersion !== 'hephaera-splat-review/v1' || !['independent', 'model-backend', 'human-backend'].includes(value.kind) || value.subjectSha256 !== observed.subject.data.subjectSha256 || typeof value.accepted !== 'boolean') fail('Exact current review kind, subject and explicit decision required.');
+      if (value.schemaVersion !== 'hephaera-splat-review/v1' || !['independent', 'model-backend'].includes(value.kind) || value.subjectSha256 !== observed.subject.data.subjectSha256 || typeof value.accepted !== 'boolean') fail('Exact current review kind, subject and explicit decision required.');
       text(value.reviewer, 'reviewer', 200); text(value.notes, 'review notes', 4096);
-      if (value.kind !== 'human-backend' && value.reviewer.normalize('NFKC').toLowerCase() === state.asset.creator.normalize('NFKC').toLowerCase()) fail('Independent reviewer must differ from the creator.');
+      if (value.reviewer.normalize('NFKC').toLowerCase() === state.asset.creator.normalize('NFKC').toLowerCase()) fail('Independent reviewer must differ from the creator.');
       const source = identity(state.root, value.decisionEvidence, 1048576);
       if (source.path === ref.path || source.path === observed.subject.data.packet.path) fail('A decision must cite separate actual source evidence, not itself or the review packet.');
-      if (value.kind === 'model-backend') {
-        const receipt = require('./model-review.cjs').validateReview(read(state.root, source, 1048576), value.subjectSha256);
-        if (receipt.reviewer.id !== value.reviewer || (receipt.verdict === 'pass') !== value.accepted) fail('Model reviewer identity and verdict must match the source decision.');
-      }
-      if (value.kind === 'human-backend' && value.accepted) {
-        const independent = [...state.events].reverse().find(event => event.kind === 'review-decision' && event.data.kind === 'independent');
-        if (!independent || !independent.data.accepted || independent.data.subjectSha256 !== value.subjectSha256) fail('Current independent acceptance precedes human backend acceptance.');
-      }
+      const receipt = require('./model-review.cjs').validateReview(read(state.root, source, 1048576), value.subjectSha256);
+      if (receipt.reviewer.id !== value.reviewer || (receipt.verdict === 'pass') !== value.accepted) fail('Model reviewer identity and verdict must match the source decision.');
       const event = append(state, 'review-decision', { kind: value.kind, accepted: value.accepted, reviewer: value.reviewer, subjectSha256: value.subjectSha256,
         evidence: ref, decisionEvidence: source, references: [ref, source] });
       return { schemaVersion: 'hephaera-splat-review-record/v1', manifest: state.manifest, event, kind: value.kind, accepted: value.accepted,

@@ -118,6 +118,17 @@ for modality in image music sfx voice; do
   cat > "$dir/manifest.json" <<EOF
 {"schemaVersion":1,"runId":"$modality-fixture","createdAt":"2026-07-25T12:00:00Z","backend":{"kind":"$backend_kind","provider":"$provider","capability":"$modality","toolVersion":$tool_version},"modality":"$modality","model":{"name":{"unavailable":true,"reason":"not disclosed"},"revision":{"unavailable":true,"reason":"not disclosed"},"digest":{"unavailable":true,"reason":"not disclosed"},"license":"provider terms reviewed"},"workflow":{"name":{"unavailable":true,"reason":"not disclosed"},"revision":{"unavailable":true,"reason":"not disclosed"},"digest":{"unavailable":true,"reason":"not disclosed"}},"generation":{"prompt":"generic fixture","negativePrompt":{"unavailable":true,"reason":"unsupported"},"parameters":{"unavailable":true,"reason":"unsupported"},"seed":{"unavailable":true,"reason":"unsupported"}},"inputs":[{"description":"text brief","source":"authorized fixture","rights":"owned fixture","consent":"confirmed"}],"outputs":[{"stagedPath":"candidate.bin","sha256":"$hash","status":"$status","runtimeTarget":"runtime/media"$rejection}],"runtime":{"destination":"runtime/media","budgets":{"sizeBytes":1000000}},"review":{"status":"$review","reviewer":$reviewer,"reviewedAt":$reviewed,"notes":"fixture review"}}
 EOF
+  if [[ "$review" != pending ]]; then
+    bash commands/validate-media-generation-manifest.sh --historical "$dir/manifest.json"
+    expect_failure "$dir/unsigned.log" bash commands/validate-media-generation-manifest.sh "$dir/manifest.json"
+    subject="$(bash commands/validate-media-generation-manifest.sh --review-subject "$dir/manifest.json")"
+    node - "$dir/manifest.json" "$subject" <<'RECEIPT'
+const fs=require('fs'), {modelReceipt}=require('./tests/lib/model-review-fixture.cjs');
+const file=process.argv[2], manifest=JSON.parse(fs.readFileSync(file));
+manifest.review.modelReview=modelReceipt(process.argv[3],manifest.review.reviewer,manifest.review.status==='accepted');
+fs.writeFileSync(file,JSON.stringify(manifest));
+RECEIPT
+  fi
   bash commands/validate-media-generation-manifest.sh "$dir/manifest.json"
 done
 echo "Checking native project-relative receipts and retained legacy resolution"

@@ -98,17 +98,20 @@ case "$completion_status" in
     bash "$script_dir/validate-gauntlet.sh" "$gauntlet_file" --phase ready >/dev/null
     resulting_status='passed'
     pr_eligible='yes'
-    next_action='Verify the model review receipt at the exact integrated commit, then run authorized publication and post-promotion QA.'
+    next_action='Verify the model review receipt for the exact promotion target and integrated commit, then run authorized publication and post-promotion QA.'
+    if [[ "$(gauntlet_section_field "$gauntlet_file" 'Delivery' 'Promotion PR readiness confirmation')" == 'human required' ]]; then
+      next_action='Verify the promotion range and obtain the confirmation required by the frozen delivery contract before publication.'
+    fi
     ;;
   stopped)
     resulting_status='stopped'
     pr_eligible='no'
-    next_action='Resume when the recorded blocker is resolved and the execution budget permits.'
+    next_action='Keep the Gauntlet stopped until the user directs it to resume.'
     ;;
   blocked)
     resulting_status='blocked'
     pr_eligible='no'
-    next_action='Resolve the recorded blocker before resuming; this blocked Gauntlet is not PR eligible.'
+    next_action='Resume when the recorded blocker is resolved and the execution budget permits.'
     ;;
 esac
 gauntlet_capture_source_hash "$gauntlet_file"
@@ -308,13 +311,14 @@ the promotion readiness check. Run:
 
 \`bash ./commands/pr-readiness-check.sh --gauntlet "$gauntlet_name" --review-receipt FILE\`
 
-Within the authorized publication scope, open the promotion PR against the
-verified default branch after review passes for the exact integrated commit.
+$next_action
 EOF
 else
   cat >> "$report_stage" <<EOF
 This Gauntlet ended as **$completion_status** and is not PR eligible. Do not push,
 open, merge, approve, or enable auto-merge for a Gauntlet PR from this report.
+
+$next_action
 EOF
 fi
 chmod 0644 "$report_stage"

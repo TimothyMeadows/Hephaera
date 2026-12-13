@@ -8,7 +8,7 @@ Usage: ./commands/record-code-model-review.sh MANIFEST.json --pass PASS --decisi
 Decisions: pass, revise-spec, revise-code, request-input, stop
 Options:
   --review-subject           Print subject hash for this pass, source and ordered evidence without recording
-  --model-review FILE        Independent model receipt on that subject
+  --model-review FILE        Required for a new passing decision; use an independent receipt on that subject
   --remaining-gaps TEXT
   --evidence VIEW=FILE    Repeatable; passing non-planar reviews require front and two orbit views
   --character-profile FILE

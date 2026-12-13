@@ -57,9 +57,10 @@ function technical(asset,selected,suffix='technical',extra={}) {
 }
 function review(asset,selected,kind='content',suffix='',extra={}) {
   const sourceEvidence=ref(write(`inputs/${asset.asset.nativeRequestId}.${kind}${suffix}.source.json`,{fixture:'Synthetic human-source metadata only; not a real user approval'}));
-  const value={schemaVersion:'hephaera-media-review/v1',assetSha256:state.status(options(asset)).assetSha256,outputs:selected.outputs,
+  const value={schemaVersion:'hephaera-media-review/v2',assetSha256:state.status(options(asset)).assetSha256,outputs:selected.outputs,
     kind,verdict:'accepted',reviewer:'Owned fixture identity; no human listening',reason:'Exercise explicit evidence plumbing only',sourceEvidence,...extra};
-  const file=write(`inputs/${asset.asset.nativeRequestId}.${kind}${suffix}.review.json`,value);
+  const file=`inputs/${asset.asset.nativeRequestId}.${kind}${suffix}.review.json`;
+  write(file,require('./lib/model-review-fixture.cjs').mediaEvidence(root,file,asset.asset.domain,value));
   state.recordReview({...options(asset),review:file});return {file,value};
 }
 async function main() {
@@ -150,11 +151,12 @@ async function main() {
     workers:[{id:'fixture-worker',model:'fixture',effort:'low'}],reviewer:{id:v2.reviewer,model:'fixture',mode:'higher-effort',effort:'high'},
     verdict:'pass',findings:[],summary:'Synthetic receipt fixture'});
   v2.sourceEvidence=ref(source);
+  rejects(()=>state.recordReview({...options(assets[0]),review:write('inputs/legacy-review.json',{...v2,schemaVersion:'hephaera-media-review/v1'})}),/different candidate or policy version/,'A fresh review cannot use the historical format');
   const v2file=write('inputs/content-model-review.json',v2);
   state.recordReview({...options(assets[0]),review:v2file});
   rejects(()=>state.recordReview({...options(assets[0]),review:write('inputs/v2-different-checks.json',{...v2,criteria:{}})}), /current candidate/,'Changed criteria invalidate the model receipt');
   rejects(()=>state.admitHandoff(options(assets[0])),/runtime/,'Content and technical review do not imply target acceptance');
-  const badReview=write('inputs/wrong-review.json',{schemaVersion:'hephaera-media-review/v1',assetSha256:'0'.repeat(64),outputs:selected.outputs});
+  const badReview=write('inputs/wrong-review.json',{schemaVersion:'hephaera-media-review/v2',assetSha256:'0'.repeat(64),outputs:selected.outputs});
   rejects(()=>state.recordReview({...options(assets[0]),review:badReview}),/different/,'Review for another fingerprint is rejected');
   engines.generate(root,'THREEJS',{inline:true});
   const target={directory:'assets/audio/owned-v1',codecs:['wav'],sampleRates:[24000],channels:[1],maxOutputBytes:4096,maxAudioSeconds:2};

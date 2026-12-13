@@ -3,11 +3,12 @@ set -euo pipefail
 
 usage() {
   cat <<'EOF'
-Usage: ./commands/validate-media-generation-manifest.sh [--project-root ROOT] [--review-subject] MANIFEST
+Usage: ./commands/validate-media-generation-manifest.sh [--project-root ROOT] [--review-subject | --historical] MANIFEST
 
 Validates a version-1 generated-media manifest, staged hashes, rights/consent,
 runtime budgets, rejection metadata, and review state. --review-subject prints the
 exact candidate hash for an independent model receipt in review.modelReview.
+--historical inspects legacy review records and grants no current acceptance.
 By default stagedPath is relative to the manifest directory. --project-root
 explicitly selects project-relative paths for native pipeline receipts and
 confines the manifest and every output to that real project without symlinks.
@@ -16,9 +17,11 @@ EOF
 manifest=''
 project_root=''
 review_subject=0
+historical=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -h|--help) usage; exit 0 ;;
+    --historical) historical=1; shift ;;
     --review-subject) review_subject=1; shift ;;
     --project-root)
       [[ $# -ge 2 && -n "$2" && "$2" != --* && -z "$project_root" ]] || { echo 'Missing or duplicate --project-root.' >&2; exit 1; }
@@ -27,6 +30,7 @@ while [[ $# -gt 0 ]]; do
     *) [[ -z "$manifest" ]] || { usage >&2; exit 1; }; manifest="$1"; shift ;;
   esac
 done
+[[ "$historical" == 0 || "$review_subject" == 0 ]] || { usage >&2; exit 1; }
 [[ -n "$manifest" ]] || { usage >&2; exit 1; }
 [[ -f "$manifest" ]] || { echo "Manifest not found: $manifest" >&2; exit 1; }
 [[ -z "$project_root" || -d "$project_root" ]] || { echo "Project root not found: $project_root" >&2; exit 1; }
@@ -68,7 +72,7 @@ if [[ "$node_bin" == *.exe && -n "$(command -v wslpath 2>/dev/null || true)" ]];
   [[ -z "$project_for_node" ]] || project_for_node="$(wslpath -w "$project_for_node")"
 fi
 
-"$node_bin" - "$manifest_for_node" "$schema_for_node" "$project_for_node" "$review_subject" <<'NODE'
+"$node_bin" - "$manifest_for_node" "$schema_for_node" "$project_for_node" "$review_subject" "$historical" <<'NODE'
 const fs=require('fs'), path=require('path'), crypto=require('crypto');
 const manifestPath=path.resolve(process.argv[2]);
 const projectArg=process.argv[4]||'';
@@ -163,6 +167,12 @@ if(d.review && (!value(d.review.reviewer)||!value(d.review.reviewedAt))) errors.
 if(d.review && typeof d.review.notes!=='string') errors.push('review.notes must be a string');
 if(d.review && d.review.status!=='pending' && (unavailable(d.review.reviewer)||unavailable(d.review.reviewedAt))) errors.push('completed review requires available reviewer and reviewedAt values');
 if(Array.isArray(d.outputs)&&d.outputs.some(x=>x.status==='promoted') && (!d.review||d.review.status!=='accepted')) errors.push('promoted outputs require accepted review');
+if (process.argv[6] !== '1' && process.argv[5] !== '1' && !d.review?.modelReview &&
+    (d.review?.status !== 'pending' || Array.isArray(d.outputs) && d.outputs.some(output => output.status !== 'staged')))
+  errors.push('Current media review decisions require review.modelReview.');
+if (process.argv[6] !== '1' && Array.isArray(d.outputs) && d.outputs.some(output =>
+    ['accepted','promoted'].includes(output.status) && d.review?.status !== 'accepted' ||
+    output.status === 'rejected' && d.review?.status !== 'rejected')) errors.push('Output decisions must match the reviewed verdict.');
 let subject;
 if (d.review?.modelReview !== undefined || process.argv[5] === '1') {
   const baseline = path.resolve(path.dirname(process.argv[3]), '../../..');
@@ -185,5 +195,6 @@ const serialized=JSON.stringify(d);
 if(/(api[_-]?key|access[_-]?token|hf[_-]?token)"?\s*:\s*"[^"{]{8,}/i.test(serialized)) errors.push('manifest appears to contain a persisted credential');
 if(errors.length){ errors.sort().forEach(x=>console.error(x)); process.exit(1); }
 if (process.argv[5] === '1') console.log(subject);
+else if (process.argv[6] === '1') console.log('Historical media record inspected.');
 else console.log(`Media generation manifest validation passed (${d.modality}, ${d.outputs.length} output(s)).`);
 NODE

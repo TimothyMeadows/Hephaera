@@ -14,7 +14,7 @@ Generation also retains immutable asset/brief/selected-contract references and d
 
 ## Automated content and runtime review
 
-For a model-backed content or runtime decision, prepare the domain’s `hephaera-media-review/v2` review packet. Run `review-subject --state ASSET_JSON --review REVIEW_JSON` with the domain command and give the returned subject and exact review evidence to a fresh reviewer. Use an adversarial review model when available, otherwise select a supported effort strictly above the workers’ effort. The reviewer must be able to inspect the full audio and any required target evidence within the permitted privacy boundary. Set `sourceEvidence` to the path and SHA-256 of its actual receipt. Record the reviewer identity and matching verdict. Send findings to the worker on rejection and review the revised subject. Preserve earlier decisions and attempts.
+For every new content or runtime decision, prepare the domainâ€™s `hephaera-media-review/v2` review packet. Run `review-subject --state ASSET_JSON --review REVIEW_JSON` with the domain command and give the returned subject and exact review evidence to a fresh reviewer. Use an adversarial review model when available, otherwise select a supported effort strictly above the workersâ€™ effort. The reviewer must be able to inspect the full audio and any required target evidence within the permitted privacy boundary. Set `sourceEvidence` to the path and SHA-256 of its actual receipt. Record the reviewer identity and matching verdict. Send findings to the worker on rejection and review the revised subject. Preserve earlier decisions and attempts.
 
 ## Ownership
 

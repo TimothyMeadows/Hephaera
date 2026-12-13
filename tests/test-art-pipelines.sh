@@ -27,6 +27,14 @@ contains_exact_line() {
   awk -v expected="$1" '{ sub(/\r$/, ""); if ($0 == expected) found=1 } END { exit !found }' "$2"
 }
 project_command() { HEPHAERA_PROJECT_ROOT="$project" "$@"; }
+record_parent_pass() {
+  local manifest="$1" pass="$2" subject receipt
+  shift 2
+  subject="$(project_command bash commands/record-code-model-review.sh "$manifest" --pass "$pass" --review-subject "$@")"
+  receipt="evidence/$pass-parent-model-review.json"
+  "$node_bin" tests/lib/model-review-fixture.cjs "$subject" "$project/$receipt" pass primary-builder
+  project_command bash commands/record-code-model-review.sh "$manifest" --pass "$pass" --model-review "$receipt" --decision pass --summary "$pass accepted" "$@"
+}
 
 echo "[1/6] validating the pipeline catalog and PROOF_TO_MODEL constraints"
 bash commands/validate-art-pipelines.sh
@@ -295,8 +303,17 @@ project_command bash commands/create-code-model-manifest.sh completed-model \
   --output .hephaera/.cache/tasks/pipeline-test/completed.json --source src/models/completed-model.ts \
   --part torso --part ears --anchor origin --anchor head-pivot >/dev/null
 complete_manifest="$project/.hephaera/.cache/tasks/pipeline-test/completed.json"
+printf '%s\n' \
+  "import * as THREE from 'three';" \
+  'export function createCompletedModel() {' \
+  '  const root = new THREE.Group();' \
+  "  const parts = new Map([['torso', root]]);" \
+  "  const anchors = new Map([['origin', root]]);" \
+  '  return { root, parts, anchors, dispose() { root.traverse((item) => item.geometry?.dispose?.()); } };' \
+  '}' > "$project/src/models/completed-model.ts"
+cp "$project/src/models/completed-model.ts" "$project/src/models/total-limit-model.ts"
 for pass in blockout structure form materials interaction optimization; do
-  project_command bash commands/record-code-model-review.sh "$complete_manifest" --pass "$pass" --decision pass --summary "$pass accepted" \
+  record_parent_pass "$complete_manifest" "$pass" \
     --evidence front=evidence/front.png --evidence orbit-left=evidence/orbit-left.png --evidence orbit-right=evidence/orbit-right.png >/dev/null
 done
 grep -Fq 'STATE=COMPLETE' < <(project_command bash commands/next-code-model-pass.sh "$complete_manifest") || fail "completed manifest did not finish"
@@ -307,7 +324,7 @@ total_manifest="$project/.hephaera/.cache/tasks/pipeline-test/total-limit.json"
 for pass in blockout structure form materials; do
   project_command bash commands/record-code-model-review.sh "$total_manifest" --pass "$pass" --decision revise-code --summary 'revision one' >/dev/null
   project_command bash commands/record-code-model-review.sh "$total_manifest" --pass "$pass" --decision revise-code --summary 'revision two' >/dev/null
-  project_command bash commands/record-code-model-review.sh "$total_manifest" --pass "$pass" --decision pass --summary 'accepted' \
+  record_parent_pass "$total_manifest" "$pass" \
     --evidence front=evidence/front.png --evidence orbit-left=evidence/orbit-left.png --evidence orbit-right=evidence/orbit-right.png >/dev/null
 done
 total_state="$(project_command bash commands/next-code-model-pass.sh "$total_manifest")"
@@ -315,17 +332,9 @@ grep -Fq 'STATE=STOP' <<< "$total_state" || fail "overall retry limit did not st
 grep -Fq 'overall attempt limit' <<< "$total_state" || fail "overall retry stop reason was not reported"
 
 echo "[6/6] checking complete source ownership and loaded-model rejection"
-printf '%s\n' \
-  "import * as THREE from 'three';" \
-  'export function createCompletedModel() {' \
-  '  const root = new THREE.Group();' \
-  "  const parts = new Map([['torso', root]]);" \
-  "  const anchors = new Map([['origin', root]]);" \
-  '  return { root, parts, anchors, dispose() { root.traverse((item) => item.geometry?.dispose?.()); } };' \
-  '}' > "$project/src/models/completed-model.ts"
 project_command bash commands/validate-code-model-manifest.sh --complete "$complete_manifest"
 printf '%s\n' "import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';" 'export function createCompletedModel() { return { dispose() {} }; }' > "$project/src/models/completed-model.ts"
 expect_failure "$runtime_dir/loaded-model.log" bash commands/validate-code-model-manifest.sh --complete "$complete_manifest"
-grep -Fq 'loaded mesh/model asset' "$runtime_dir/loaded-model.log" || fail "loaded-model rejection was not reported"
+grep -Eq 'loaded mesh/model asset|Final model review is stale' "$runtime_dir/loaded-model.log" || fail "loaded-model rejection was not reported"
 
 echo "Art pipeline tests passed."

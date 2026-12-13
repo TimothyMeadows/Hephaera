@@ -93,7 +93,7 @@ def main():
     def save(status):
         value = {'status': status, 'checks': checks, 'forms': forms, 'baselineHead': source_head,
             'selectedNativeRoot': str(native_root), 'fixture': str(run),
-            'sourceHashes': {name: sha(BASE / name) for name in ['tests/test-vfx-installed.py', 'tests/vfx-fixture.cjs',
+            'sourceHashes': {name: sha(BASE / name) for name in ['tests/test-vfx-installed.py', 'tests/vfx-fixture.cjs', 'tests/lib/model-review-fixture.cjs',
                 'commands/lib/vfx-assets.cjs', 'commands/lib/bubo-vfx-adapter.cjs', 'runtime/bubo.lock.json']},
             'scope': 'Actual committed clone/submodule shell wrapper, pinned native inspection and fixed PNG preparation/verification. '
                      'Synthetic captures/review decisions test protocol binding only; no real visual quality, '
@@ -127,7 +127,7 @@ def main():
     try:
         source_head = git(BASE, 'rev-parse', 'HEAD')
         check(not git(BASE, 'status', '--porcelain', '--untracked-files=no', environment=source_env), 'tracked source and native dependency are clean before acquisition')
-        for name in ['test-vfx-installed.py', 'test-vfx-assets.cjs', 'test-vfx-threejs-runtime.mjs', 'vfx-fixture.cjs']:
+        for name in ['test-vfx-installed.py', 'test-vfx-assets.cjs', 'test-vfx-threejs-runtime.mjs', 'vfx-fixture.cjs', 'lib/model-review-fixture.cjs']:
             committed = command(['git', 'show', source_head + ':tests/' + name]).stdout
             check(committed.replace('\r\n', '\n') == (BASE / 'tests' / name).read_text(encoding='utf-8'), 'executing test source is committed: ' + name)
         check(git(BASE, 'ls-tree', source_head, '--', 'commands/vfx-assets.sh').split()[0] == '100755', 'public VFX shell wrapper is committed executable')
@@ -286,6 +286,7 @@ def main():
             provisional = stage()
             record(provisional, reviewer=data['creator'], name='self-review', expected='independen|creator|distinct|author')
             record(provisional, name='wrong-packet', expected='packet|hash|mismatch|stale', mutate=lambda value: value.update(reviewPacketSha256='a' * 64))
+            record(provisional, name='legacy-new', expected='exact independent phase packet', mutate=lambda value: value.update(schemaVersion='hephaera-vfx-review/v1'))
             record(provisional, name='name-only', expected='sourceEvidence|required|missing|field', mutate=lambda value: value.pop('sourceEvidence'))
             record(provisional, verdict='rejected', name='rejected-retained')
             rejected_records = {file.relative_to(host).as_posix(): sha(file) for file in (host / Path(manifest).parent).rglob('*') if file.is_file()}
@@ -309,7 +310,7 @@ def main():
             forms[form].update(manifest=manifest, provisional=provisional, detailed=detailed)
             for name in ['STYLE.md', 'ENGINE.md', 'ARCHITECTURE.md', '.hephaera/.engine/THREEJS.md', '.hephaera/.engine/registry.json',
                          'inputs/brief.json', 'inputs/rights.json', 'inputs/permission.txt', 'inputs/effect-v2/textures/spark.png',
-                         'inputs/camera.json', 'inputs/captures/end.png', 'inputs/reviews/accepted-provisional-notes.txt',
+                         'inputs/camera.json', 'inputs/captures/end.png', 'inputs/reviews/accepted-provisional-receipt.json',
                          'inputs/bindings/model.glb', 'inputs/bindings/rig.json', 'inputs/bindings/clip.json',
                          'inputs/bindings/marker.json', 'inputs/bindings/transform.json',
                          'inputs/environment/backend.json', 'inputs/environment/driver.json', 'inputs/environment/renderer.json',
@@ -379,7 +380,7 @@ def main():
                     form + ': native preparation and detail retain exact consumed candidates with separate runtime/promotion gates')
                 for file in [source['requestPath'], *[item['path'] for item in source['sources']], prepared['preparation']['path'],
                              prepared['nativePreparation']['path'], prepared['package']['path'], atlas_file.relative_to(host).as_posix(),
-                             'inputs/camera.json', 'inputs/captures/start.png', 'inputs/reviews/' + source['asset'] + '-provisional-notes.txt',
+                             'inputs/camera.json', 'inputs/captures/start.png', 'inputs/reviews/' + source['asset'] + '-provisional-receipt.json',
                              'inputs/reviews/' + source['asset'] + '-detailed.json', '.hephaera/.engine/threejs/particles/three-vfx-runtime.mjs',
                              '.hephaera/.engine/threejs/particles/vfx-package.mjs', '.hephaera/commands/lib/bubo-vfx-adapter.cjs']:
                     mutate_and_reject(host / file)

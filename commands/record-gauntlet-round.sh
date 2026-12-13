@@ -9,9 +9,9 @@ Records immutable critic evidence as rounds/<item-id>/round-NNN.md and updates
 the Gauntlet work-unit state and round ledger only after all checks pass. Use the
 reserved item id "integration" for the final independent integration review.
 The critic report must inspect the supplied full commit SHA, and retries require
-a changed concrete builder strategy. For model-review contracts, a pass requires
+a changed concrete builder strategy. For model-review contracts, pass and fail require
 a receipt matching the builder, critic and candidate returned before dispatch by
-validate-gauntlet.sh NAME --round-subject ITEM HEAD. Save the reviewer's complete
+validate-gauntlet.sh NAME --round-subject ITEM HEAD. Use pass or revise respectively. Save the reviewer's complete
 returned critic report in receipt.summary and supply the same text as critic-report.md.
 EOF
 }
@@ -120,12 +120,12 @@ fi
 
 critic_report_hash="$(gauntlet_hash_file "$critic_report")"
 gauntlet_validate_critic_report "$critic_report" "$verdict" "$head_sha"
-if [[ "$verdict" == 'pass' ]] && gauntlet_model_review_contract "$gauntlet_file"; then
-  [[ -n "$review_receipt" ]] || { echo 'A passing round requires --review-receipt FILE from the independent reviewer.' >&2; exit 1; }
+if [[ "$verdict" != 'blocked' ]] && gauntlet_model_review_contract "$gauntlet_file"; then
+  [[ -n "$review_receipt" ]] || { echo 'Each pass or fail round requires --review-receipt FILE from its independent reviewer.' >&2; exit 1; }
   [[ "$review_receipt" == /* ]] || review_receipt="$invocation_dir/${review_receipt#./}"
   hephaera_assert_project_path "$review_receipt" file
 elif [[ -n "$review_receipt" ]]; then
-  echo 'A passing round under a model-review contract consumes a review receipt.' >&2; exit 1
+  echo 'Use a model receipt for a pass or fail under a model-review contract.' >&2; exit 1
 fi
 quality_fingerprint="$(gauntlet_quality_bar_fingerprint "$gauntlet_file")"
 recorded_fingerprint="$(gauntlet_section_field "$gauntlet_file" 'Current State' 'Quality bar fingerprint')"
@@ -358,7 +358,7 @@ cat > "$round_stage" <<EOF
 EOF
 if [[ -n "$review_receipt" ]]; then
   round_subject="$(gauntlet_round_review_subject "$gauntlet_name" "$item_id" "$head_sha" "$quality_fingerprint" "$unit_manifest_fingerprint" "$execution_fingerprint")"
-  node "$script_dir/lib/gauntlet-model-review.cjs" append "$round_stage" "$round_subject" "$builder_id" "$critic_id" "$critic_report" "$critic_report_hash" "$review_receipt"
+  node "$script_dir/lib/gauntlet-model-review.cjs" append "$round_stage" "$round_subject" "$builder_id" "$critic_id" "$verdict" "$critic_report" "$critic_report_hash" "$review_receipt"
 else
   sed 's/\r$//' "$critic_report" >> "$round_stage"
   printf '\n' >> "$round_stage"

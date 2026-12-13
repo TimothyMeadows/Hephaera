@@ -183,7 +183,7 @@ bash .hephaera/commands/image-to-splat.sh status --root "$PWD" --manifest "$MANI
 
 `review` supplies the exact current subject hash. A `hephaera-splat-review/v1` decision contains `kind` (`independent` or `model-backend` for automated review), that `subjectSha256`, boolean `accepted`, `reviewer`, `decisionEvidence: {path, sha256}` and explanatory `notes`. The independent reviewer must differ from the version's creator. Keep rejection evidence and explanatory caveats as well as accepted decisions.
 
-For `model-backend`, point `decisionEvidence` at the actual model receipt for that `subjectSha256` and record the same reviewer and verdict. Return findings on rejection and resubmit the revised subject. Status reports `modelBackend` separately from historical `human-backend` decisions. Game acceptance, public disclosure and promotion retain their own requirements.
+For both decision kinds, point `decisionEvidence` at the actual model receipt for that `subjectSha256` and record the same reviewer and verdict. Return findings on rejection and resubmit the revised subject. Status reports `modelBackend` separately from historical `human-backend` decisions. Game acceptance, public disclosure and promotion retain their own requirements.
 
 ## Revisions, historical outputs and continuation
 

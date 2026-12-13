@@ -24,6 +24,14 @@ expect_failure() {
   [[ $status -ne 0 ]] || fail "command unexpectedly succeeded: $*"
 }
 project_command() { HEPHAERA_PROJECT_ROOT="$project" "$@"; }
+record_parent_pass() {
+  local manifest="$1" pass="$2" subject receipt
+  shift 2
+  subject="$(project_command bash commands/record-code-model-review.sh "$manifest" --pass "$pass" --review-subject "$@")"
+  receipt="evidence/$pass-parent-model-review.json"
+  "$node_bin" tests/lib/model-review-fixture.cjs "$subject" "$project/$receipt" pass primary-builder
+  project_command bash commands/record-code-model-review.sh "$manifest" --pass "$pass" --model-review "$receipt" --decision pass --summary "$pass accepted" "$@"
+}
 
 echo "[1/5] creating a source-independent character profile"
 printf '{"name":"three","version":"0.180.0"}\n' > "$project/node_modules/three/package.json"
@@ -37,7 +45,7 @@ profile="$project/.hephaera/.cache/tasks/character-test/code-character.json"
 project_command bash commands/create-code-character-profile.sh test-character --manifest "$manifest" \
   --brief 'A friendly mechanical mascot whose ears define its identity' --intended-use 'runtime actor' \
   --output .hephaera/.cache/tasks/character-test/code-character.json --identity 'Friendly mechanical mascot with paired expressive ears' \
-  --signature-part left-ear --signature-part right-ear --builder primary-builder --max-gate-attempts 5 --repeated-failure-limit 2 >/dev/null
+  --signature-part left-ear --signature-part right-ear --builder primary-builder --builder secondary-builder --max-gate-attempts 5 --repeated-failure-limit 2 >/dev/null
 [[ -f "$profile" ]] || fail "character profile was not created"
 [[ ! -f "$project/src/models/test-character.ts" ]] || fail "profile creation unexpectedly authored source"
 project_command bash commands/validate-code-character-profile.sh --strict "$profile" >/dev/null
@@ -187,6 +195,13 @@ fs.writeFileSync(path.join(process.argv[2],'model-review.json'),JSON.stringify({
   workers:[{id:'primary-builder',model:'fixture',effort:'low'}],reviewer:{id:'independent-reviewer',model:'fixture',effort:'high',mode:'higher-effort'},
   verdict:'revise',summary:'Synthetic test decision',findings:['Separate the ears from the torso.']}));
 NODE
+expect_failure "$runtime_dir/missing-builder.log" bash commands/record-code-character-gate.sh "$profile" --evidence model-review=evidence/model-review.json \
+  --gate blockout-readability --decision revise-code --summary 'Ears merge into the torso' --failure-class silhouette-readability \
+  --strategy 'separate ear masses from the torso' --reviewer-id independent-reviewer --reviewer-type model \
+  --reviewer-packet evidence/blockout-packet-1.md --observed-answer 'Identity is present but the ears merge at target scale' \
+  --evidence reviewer-packet=evidence/blockout-packet-1.md --evidence render=evidence/blockout-1.txt
+grep -Fq "cover every declared builder" "$runtime_dir/missing-builder.log" || fail "missing builder was not detected"
+"$node_bin" tests/lib/model-review-fixture.cjs "$review_subject" "$project/evidence/model-review.json" revise primary-builder secondary-builder
 project_command bash commands/record-code-character-gate.sh "$profile" --evidence model-review=evidence/model-review.json \
   --gate blockout-readability --decision revise-code --summary 'Ears merge into the torso' --failure-class silhouette-readability \
   --strategy 'separate ear masses from the torso' --reviewer-id independent-reviewer --reviewer-type model \
@@ -234,16 +249,20 @@ catch(error) { if(process.platform!=='win32'||!['EPERM','EISDIR'].includes(error
 NODE
 printf 'input request packet\n' > "$project/evidence/blockout-input-packet.md"
 printf 'input request evidence\n' > "$project/evidence/blockout-input.txt"
+review_subject="$(project_command bash commands/validate-code-character-profile.sh "$profile" --model-review-subject --evidence reviewer-packet=evidence/blockout-input-packet.md --evidence render=evidence/blockout-input.txt)"
+"$node_bin" tests/lib/model-review-fixture.cjs "$review_subject" "$project/evidence/input-receipt.json" revise primary-builder secondary-builder
 project_command bash commands/record-code-character-gate.sh "$profile" \
   --gate blockout-readability --decision request-input --summary 'Presentation scale is unresolved' --failure-class missing-context \
-  --strategy 'ask for the target presentation scale' --reviewer-id independent-reviewer --reviewer-type agent \
+  --strategy 'ask for the target presentation scale' --reviewer-id independent-reviewer --reviewer-type model --evidence model-review=evidence/input-receipt.json \
   --reviewer-packet evidence/blockout-input-packet.md --observed-answer 'A scale decision is required' \
   --evidence reviewer-packet=evidence/blockout-input-packet.md --evidence render=evidence/blockout-input.txt >/dev/null
 printf 'resumed review packet\n' > "$project/evidence/blockout-resume-packet.md"
 printf 'resumed review evidence\n' > "$project/evidence/blockout-resume.txt"
+review_subject="$(project_command bash commands/validate-code-character-profile.sh "$profile" --model-review-subject --evidence reviewer-packet=evidence/blockout-resume-packet.md --evidence render=evidence/blockout-resume.txt)"
+"$node_bin" tests/lib/model-review-fixture.cjs "$review_subject" "$project/evidence/resume-receipt.json" revise primary-builder secondary-builder
 project_command bash commands/record-code-character-gate.sh "$profile" \
   --gate blockout-readability --decision revise-spec --summary 'Presentation scale is now frozen' --failure-class spec-updated \
-  --strategy 'incorporate the supplied presentation scale' --reviewer-id independent-reviewer --reviewer-type agent \
+  --strategy 'incorporate the supplied presentation scale' --reviewer-id independent-reviewer --reviewer-type model --evidence model-review=evidence/resume-receipt.json \
   --reviewer-packet evidence/blockout-resume-packet.md --observed-answer 'The supplied scale resolves the review question' \
   --evidence reviewer-packet=evidence/blockout-resume-packet.md --evidence render=evidence/blockout-resume.txt >/dev/null
 
@@ -260,7 +279,10 @@ for pass in blockout structure form materials interaction optimization; do
   record_args=("$profile" --gate "$gate" --decision pass --summary "$gate accepted" --strategy "validated $gate with frozen contextual evidence" --evidence "metric=evidence/$gate.txt")
   if [[ " $reviewer_gates " == *" $gate "* ]]; then
     printf '%s independent packet\n' "$gate" > "$project/evidence/$gate-packet.md"
-    record_args+=(--reviewer-id independent-reviewer --reviewer-type agent --reviewer-packet "evidence/$gate-packet.md"
+    review_subject="$(project_command bash commands/validate-code-character-profile.sh "$profile" --model-review-subject \
+      --evidence "metric=evidence/$gate.txt" --evidence "reviewer-packet=evidence/$gate-packet.md")"
+    "$node_bin" tests/lib/model-review-fixture.cjs "$review_subject" "$project/evidence/$gate-receipt.json" pass primary-builder secondary-builder
+    record_args+=(--reviewer-id independent-reviewer --reviewer-type model --evidence "model-review=evidence/$gate-receipt.json" --reviewer-packet "evidence/$gate-packet.md"
       --observed-answer "$gate is readable against the frozen question" --evidence "reviewer-packet=evidence/$gate-packet.md")
   else
     expect_failure "$runtime_dir/$gate-untrusted-pass.log" bash commands/record-code-character-gate.sh "$profile" \
@@ -271,7 +293,7 @@ for pass in blockout structure form materials interaction optimization; do
     record_args+=(--evidence "machine-report=evidence/$gate-browser.json")
   fi
   project_command bash commands/record-code-character-gate.sh "${record_args[@]}" >/dev/null
-  project_command bash commands/record-code-model-review.sh "$manifest" --pass "$pass" --decision pass --summary "$pass accepted" \
+  record_parent_pass "$manifest" "$pass" \
     --character-profile "$profile" --evidence front=evidence/parent-front.txt \
     --evidence orbit-left=evidence/parent-orbit-left.txt --evidence orbit-right=evidence/parent-orbit-right.txt >/dev/null
 done

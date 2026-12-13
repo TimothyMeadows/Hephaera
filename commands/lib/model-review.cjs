@@ -102,12 +102,21 @@ module.exports = {selectReviewer, validateReview, requirePass, runReviewLoop};
 
 if (require.main === module) {
   try {
-    const [command, file, subject, workerId, reviewerId] = process.argv.slice(2);
-    if (command !== 'verify' || ![3, 5].includes(process.argv.length - 2)) {
-      throw new Error('Usage: node model-review.cjs verify RECEIPT SUBJECT [WORKER_ID REVIEWER_ID]');
+    const [command, file, ...args] = process.argv.slice(2);
+    const review = () => JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (command === 'verify-range' && args.length === 2) {
+      const [base, head] = args;
+      const receipt = requirePass(review(), head);
+      if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(base) || base !== receipt.base || base === head) {
+        throw new Error('Review does not match the intended target base and candidate head.');
+      }
+      console.log('Model review passed for ' + base + '..' + head);
+    } else if (command === 'verify' && [1, 3].includes(args.length)) {
+      requirePass(review(), ...args);
+      console.log('Model review passed for ' + args[0]);
+    } else {
+      throw new Error('Usage: node model-review.cjs verify RECEIPT SUBJECT [WORKER_ID REVIEWER_ID] | verify-range RECEIPT BASE HEAD');
     }
-    requirePass(JSON.parse(fs.readFileSync(file, 'utf8')), subject, workerId, reviewerId);
-    console.log('Model review passed for ' + subject);
   } catch (error) {
     console.error(error.message);
     process.exitCode = 1;

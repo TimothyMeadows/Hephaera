@@ -535,6 +535,7 @@ function record(root, values) {
     for (const view of manifest.reviewPolicy.requiredViews) {
       if (!seenViews.has(view)) fail(`A passing review requires ${view} evidence.`);
     }
+    if (!modelReview) fail('New passing CODE decisions require --model-review.');
     if (options['character-profile']) {
       const { assertPassReady } = require('./code-character-cli.cjs');
       assertPassReady(root, options['character-profile'], result.located.relative, current.id);

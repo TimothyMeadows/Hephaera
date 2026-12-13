@@ -94,7 +94,7 @@ write_goal() {
 
 ## Automation Rules
 - Complete one task at a time unless the project-manager lane plan explicitly marks safe parallel work.
-- After each task completes local validation, generate PR readiness with \`./commands/pr-readiness-check.sh --goal --review-receipt FILE\`.
+- After each task completes local validation, generate PR readiness with \`./commands/pr-readiness-check.sh --goal --target BRANCH --review-receipt FILE\`.
 - Automatically push/open a PR for the completed task within the authorized publication scope after model review passes.
 - Run post-PR QA immediately after the PR is available.
 - Do not advance to the next task until post-PR QA is complete.

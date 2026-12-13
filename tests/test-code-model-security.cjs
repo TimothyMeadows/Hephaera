@@ -62,6 +62,7 @@ test('final CODE review binds exact source and views at the public recording bou
   f.check('createModel', source('createModel'), 'base');
   const cli = (...args) => cp.execFileSync(process.execPath, [require.resolve('../commands/lib/code-model-cli.cjs'), 'record', f.root,
     'manifest.json', '--pass', last.id, '--evidence', 'front=proof.txt', ...args], {encoding:'utf8'}).trim();
+  assert.throws(()=>cli('--decision','pass','--summary','Unreviewed'), /require --model-review/);
   const subject = cli('--review-subject');
   assert.match(subject, /^[a-f0-9]{64}$/);
   fs.writeFileSync(path.join(f.root, 'receipt.json'), JSON.stringify({schemaVersion:'hephaera-model-review/v1', subject,

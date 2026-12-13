@@ -21,7 +21,7 @@ function help() {
     + 'doctor --root ROOT [--manifest MANIFEST] (read-only runtime/capability metadata; no GPU probe or model load)\n'
     + 'validate|generate|verify-package|status --root ROOT --manifest MANIFEST (saved immutable request/settings/ownership; no replacement controls)\n'
     + 'review --root ROOT --manifest MANIFEST --packet REVIEW_PACKET_JSON (supplied local views; no renderer)\n'
-    + 'record --root ROOT --manifest MANIFEST --evidence DECISION_JSON (model-backend with exact-subject model receipt, independent, or historical human-backend decision)\n'
+    + 'record --root ROOT --manifest MANIFEST --evidence DECISION_JSON (independent or model-backend with exact-subject model receipt)\n'
     + 'setup|provision --root ROOT --task ID [--request NATIVE_SETUP_JSON] [--workspace CACHE_CHILD] [--media-state SHARED_CACHE_CHILD] [--media MEDIA_MD] [--selection LOCAL_JSON] [--platform-modules JSON] [--timeout SECONDS] [--max-log-bytes BYTES] [--max-private-bytes BYTES] [--execute]\n'
     + 'Provision always requires --request; setup without one is metadata-only. Setup/provision are dry-run unless separately authorized --execute is supplied. First generation requires reviewed project ledger registration, not inferred fresh history. No command installs implicitly, accepts licences, grants generation/GPU authority, resets attempts, supplies human approval or promotes assets. Read docs/IMAGE_TO_SPLAT.md and the pinned Bubo contract.';
 }

@@ -696,9 +696,9 @@ if [[ -d "$gauntlet_dir/rounds" ]]; then
     fi
     printf '%s\n' "${metadata_bar,,}" >> "$historical_bars"
     printf '%s\n' "$metadata_manifest" >> "$historical_manifests"
-    if [[ "$metadata_verdict" == 'pass' ]] && gauntlet_model_review_contract "$gauntlet_file"; then
+    if [[ "$metadata_verdict" != 'blocked' ]] && gauntlet_model_review_contract "$gauntlet_file"; then
       round_subject="$(gauntlet_round_review_subject "$gauntlet_name" "$item_dir" "$metadata_head_sha" "$metadata_bar" "$metadata_manifest" "$metadata_execution")"
-      node "$script_dir/lib/gauntlet-model-review.cjs" verify "$round_file" "$round_subject" "$builder_id" "$critic_id"
+      node "$script_dir/lib/gauntlet-model-review.cjs" verify "$round_file" "$round_subject" "$builder_id" "$critic_id" "$metadata_verdict"
     fi
     gauntlet_validate_critic_report "$round_file" "$metadata_verdict" "$metadata_head_sha" || exit 1
     [[ "$critic_strategy_fingerprint" == "$GAUNTLET_CRITIC_NEXT_STRATEGY_FINGERPRINT" ]] || {

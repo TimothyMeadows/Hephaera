@@ -7,7 +7,7 @@ const path = require('node:path');
 const os = require('node:os');
 const crypto = require('node:crypto');
 const {execFileSync} = require('node:child_process');
-const {reviewCommit, parseEvents} = require('../commands/review-commit.cjs');
+const {reviewCommit, parseEvents, codexHost} = require('../commands/review-commit.cjs');
 
 const thread = crypto.randomUUID();
 const decision = {base: 'aaa', subject: 'bbb', verdict: 'pass', summary: 'Reviewed the full change.', findings: []};
@@ -51,10 +51,51 @@ function fixture(t) {
     effort: 'high', receipt: '.hephaera/.cache/tasks/example/reviews/round1.json'};
   const host = {
     catalog: () => ({models: [{slug: 'model', supported_reasoning_levels: [{effort: 'high'}]}]}),
-    review: () => ({id: thread, decision: {...decision, base, subject: head}})
+    review: () => ({id: thread, decision: {...decision, base, patchBase: base, subject: head}})
   };
-  return {root, options, host, commit, review: () => reviewCommit(options, () => host)};
+  return {root, options, host, commit, git, review: () => reviewCommit(options, () => host)};
 }
+
+test('catalog discovery and inference retain the configured provider and disable host integrations', t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'review-provider-'));
+  t.after(() => fs.rmSync(directory, {recursive: true, force: true}));
+  const requests = [];
+  const host = codexHost(directory, 'private-host', {exe: 'codex', args: []}, (exe, args, options) => {
+    assert.equal(options.cwd, directory);
+    assert.ok(args.includes('model_provider="private-host"'));
+    assert.ok(!args.includes('--ignore-user-config'));
+    for (const disabled of ['plugins={}', 'notify=[]', 'hooks', 'apps', 'shell_tool']) assert.ok(args.includes(disabled));
+    if (args.includes('mcp')) {
+      return JSON.stringify([{name: 'fixture_tool', enabled: !args.includes('mcp_servers.fixture_tool.enabled=false')}]);
+    }
+    assert.ok(args.includes('mcp_servers.fixture_tool.enabled=false'));
+    requests.push(options.input);
+    return args.includes('debug') ? '{"models":[]}' : stream(events);
+  });
+  host.catalog();
+  host.review({model: 'model', effort: 'high'}, 'private fixture');
+  assert.deepEqual(requests, [undefined, 'private fixture']);
+});
+
+test('a diverged destination binds its exact tip and the source-side changes since the common ancestor', t => {
+  const f = fixture(t);
+  const {base: common, head} = f.options;
+  f.git('checkout', '-q', '--detach', common);
+  const target = f.commit('export const unrelated = true;\n');
+  f.git('checkout', '-q', '--detach', head);
+  f.options.base = target;
+  f.host.review = (profile, prompt) => {
+    const packet = JSON.parse(prompt.split('\n').at(-1));
+    assert.equal(packet.base, target);
+    assert.equal(packet.patchBase, common);
+    assert.ok(packet.patch.includes('const count = 2'));
+    assert.ok(!packet.patch.includes('const unrelated'));
+    return {id: thread, decision: {...decision, base: target, patchBase: common, subject: head}};
+  };
+  const receipt = f.review();
+  assert.equal(receipt.base, target);
+  assert.equal(receipt.patchBase, common);
+});
 
 test('requires the project root even when Git discovers a repository from a nested directory', t => {
   const f = fixture(t);
