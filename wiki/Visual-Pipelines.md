@@ -34,7 +34,7 @@ Both paths follow applicable `MEDIA.md` execution and provenance policy. Selecti
 
 CLOUD uses compatible generation actually exposed to the active session. LOCAL uses `use-bubo-local-generation`, `bubo-media.sh` and the pinned Bubo resources. Read-only discovery loads no model. Explicit setup is separate from generation and never silently installs drivers, downloads packages or accepts licenses. A selected-path failure stops for direction; another provider is not an automatic substitute.
 
-Keep generated originals and manifests in non-runtime staging. Record exact output hashes and current human decisions. Retain started attempts and rejected candidates. New task registration, a new workspace or a revised asset cannot reset the same approval's shared allowance. See [Media pipelines](Media-Pipelines) and [Bubo runtime](Bubo-Runtime).
+Keep generated originals and manifests in non-runtime staging. Record exact output hashes and the independent model review decisions for each candidate. Retain started attempts and rejected candidates. New task registration, a new workspace or a revised asset cannot reset the same approval's shared allowance. See [Media pipelines](Media-Pipelines) and [Bubo runtime](Bubo-Runtime).
 
 ## PROOF_TO_MODEL
 

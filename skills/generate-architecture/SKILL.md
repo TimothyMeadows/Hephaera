@@ -8,8 +8,8 @@ engines: [AGNOSTIC]
 Use when `../ARCHITECTURE.md` is missing or when the user wants to regenerate it after changing the repo architecture mix.
 
 ## Workflow
-1. If `../ARCHITECTURE.md` is missing, ask the user which templates from `./.architecture/` apply unless they already selected them. The existence of project context does not select an architecture.
-2. Support multiple templates for mixed-stack repositories.
+1. Honor the requested stack. Select registered templates using dependency manifests, build files, entry points and the requested deliverable. Use `MARKDOWN` for a documentation-only project. Preserve current selections and project notes on regeneration unless the requested change affects them.
+2. Combine templates for supported mixed stacks. Have an independent design reviewer resolve uncertainty that would materially change the implementation. Defer technology choices unrelated to the task.
 3. Record task-specific selection evidence under `<project-root>/.hephaera/.cache/tasks/<task>/` when a task exists; keep the authoritative contract at the project root.
 4. Generate `../ARCHITECTURE.md` from the selected templates using concise read directives by default (for example `Read \`./.hephaera/.architecture/DOTNET.md\` instructions`) to avoid oversized files.
 5. Use inline mode only when the user explicitly asks for fully embedded template content.

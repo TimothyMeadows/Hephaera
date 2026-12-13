@@ -71,7 +71,7 @@ For an original object, author its own complete design and accurate rights recor
 
 ## Approve, build and inspect
 
-After the user reviews the exact complete package, record their real decision using the schema in the [technical reference](../../docs/SCHEMATIC_TO_MODEL.md). This directory intentionally provides no pre-approved human receipt.
+Give the independent reviewer the complete package and the subject `whole-assembly-design/<designFingerprint>` from preview. Record the returned decision, reviewer ID and `modelReview` receipt with `human: false`. Return findings to the worker and review the revised package before building. The evidence format is in the [technical reference](../../docs/SCHEMATIC_TO_MODEL.md).
 
 ```bash
 bash .hephaera/commands/schematic-to-model.sh record \
@@ -92,10 +92,10 @@ Replace the executable placeholder with the selected existing absolute Windows p
 
 Review the editable assembly, canonical rest GLB, independent raw/re-import certificates, component inventory, pivots, owned skins and complete diagnostic motion. The review package includes six orthographic views, two exterior angles, every declared section, an exploded view and every diagnostic sample. Some tiny or occluded parts still need close or isolated inspection in the exact bound source/model; an exterior screenshot does not certify hidden motion. Sampled articulation does not prove continuous collision, arbitrary combined-driver behavior, circuit simulation, finished animation or game behavior.
 
-Independent model review can issue a current preserve-only `mechanical-assembly` handoff. Human model acceptance remains a separate decision. MODEL_TO_ANIMATION requires its own rig/motion reviews and later human runtime acceptance. Export and preparation copy no assets into a game and offer no promotion operation.
+Submit the reviewed views with subject `independent-model/<viewsSha256>`. A passing model review can issue a current preserve-only `mechanical-assembly` handoff. MODEL_TO_ANIMATION requires its own rig, motion and runtime reviews. Export and preparation copy no assets into a game and offer no promotion operation.
 
 ## Other cases and revisions
 
 Use `--case vehicle --asset cart` or `--case vessel --asset hull` with intentionally chosen budgets and a fresh destination. They use the same sequence and retain their own complete package identities.
 
-For a revised design, prepare a new version and initialize it with `--parent-manifest` pointing to the same asset's prior task-owned manifest. Keep originals, failed attempts, licensed sources and historical reviews. Approval and dependent model evidence must be refreshed for the exact revision. Never edit saved expected hashes, rebind an old handoff or treat synthetic backend QA decisions as the user's acceptance.
+For a revised design, prepare a new version and initialize it with `--parent-manifest` pointing to the same asset's prior task-owned manifest. Keep originals, failed attempts, licensed sources and historical reviews. Approval and dependent model evidence must be refreshed for the exact revision. Never edit saved expected hashes, rebind an old handoff or treat synthetic backend QA decisions as a production review.

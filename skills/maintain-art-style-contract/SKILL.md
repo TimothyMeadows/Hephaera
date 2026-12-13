@@ -9,7 +9,7 @@ Use when `../STYLE.md` is missing, stale, newly generated, or relevant to any vi
 
 ## Workflow
 1. Read `../STYLE.md` first when it exists; treat it as the authoritative project art contract.
-2. If `../STYLE.md` is missing or the user asks to change it, inspect `./.styles/INDEX.md` and `./.styles/.pipelines/INDEX.md`. Choose the smallest useful style set and default the primary pipeline to `PROOF_TO_MODEL` unless the user names another.
+2. If `../STYLE.md` is missing or the user asks to change it, inspect `./.styles/INDEX.md` and `./.styles/.pipelines/INDEX.md`. Match the smallest useful style set to named preferences and project evidence. Use `FLAT_MINIMALIST` for a new visual project without a style direction and `PROOF_TO_MODEL` for an unspecified new primary. Retain existing project selections when regenerating unless the requested change affects them.
 3. Generate or regenerate with `./commands/generate-style.sh [--pipeline PIPELINE] [--allow-pipeline PIPELINE ...] [--asset-library ID=ABSOLUTE_PATH ...] "<STYLE1>" ["STYLE2" ...]`; use `--inline` only when explicitly requested. Preserve configured libraries by default and clear them only on explicit request.
 4. Validate the generated contract with `./commands/validate-style-contract.sh`.
 5. During art production, check outputs against the active art style, resolved pipeline, and relevant role constraints.
@@ -24,7 +24,7 @@ For proof-to-3D work, retain `PROOF_TO_MODEL` and route to `build-proof-to-model
 - primary and allowed art pipelines
 - optional external asset-library ids and roots, without probing them during unrelated startup
 - any missing or conflicting style instructions
-- whether `STYLE.md` was generated, left unchanged, or needs user confirmation
+- contract changes, selection assumptions and any independent design review findings
 - validation command output summary
 - role handoff notes when style decisions affect game design, engineering, QA, or documentation
 

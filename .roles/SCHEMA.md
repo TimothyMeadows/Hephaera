@@ -121,7 +121,7 @@ Rules:
 - No spaces (use hyphen)
 - Alias conflicts across domains are allowed, but they must be resolvable through explicit domain-qualified disambiguation at activation time
 
-Role-name conflicts across domains are also allowed and must be handled through explicit domain-qualified disambiguation when ambiguous.
+For a cross-domain name collision, match the returned candidates to the task and activate the chosen domain-qualified ID. Preserve an explicitly requested domain and record consequential assumptions for independent review.
 
 ---
 

@@ -6,7 +6,7 @@ The current catalogs are [roles](https://github.com/TimothyMeadows/Hephaera/blob
 
 ## Resolve a role identity first
 
-Definitions live at `.roles/<domain>/<role>/ROLE.md`. Current domains include computer science and arts. A request may use an exact name, an indexed alias or a domain-qualified ID. Exact names take precedence over aliases. A unique unqualified match can resolve automatically; ambiguity requires a domain-qualified choice. Do not invent a missing role file.
+Definitions live at `.roles/<domain>/<role>/ROLE.md`. Current domains include computer science and arts. A request may use an exact name, an indexed alias or a domain-qualified ID. Exact names take precedence over aliases. Activate a unique unqualified match directly. When names collide, compare the returned roles with the task, select the best-fitting domain-qualified ID and resolve it explicitly. Do not invent a missing role file.
 
 For the role resolver, run from inside the installed baseline because it reads the local `.roles` catalog:
 

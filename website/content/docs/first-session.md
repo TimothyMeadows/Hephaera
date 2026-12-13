@@ -14,7 +14,7 @@ Read ./.hephaera/AGENTS.md and review this project's saved context. Tell me what
 
 A useful opening response identifies the host repository and relevant context. Hephaera starts with system memory, project rules, active work, and a repository map. It checks whether an earlier Brainstorm session is still active before starting a new delivery task.
 
-Project choices live in host-level files such as `ARCHITECTURE.md`, `ENGINE.md`, and, for visual work, `STYLE.md`. The agent may ask which templates fit if required choices have not been recorded. You do not need to choose every optional media workflow during setup. See [project setup](project-setup.md) for these decisions.
+Project choices live in host-level files such as `ARCHITECTURE.md`, `ENGINE.md`, and, for visual work, `STYLE.md`. For missing choices, the agent uses your instructions and project evidence, then obtains independent design review if uncertainty affects the implementation. You do not need to choose every optional media workflow during setup. See [project setup](project-setup.md) for these decisions.
 
 If the agent seems to be working in the wrong folder, stop application edits and check the resolved paths:
 

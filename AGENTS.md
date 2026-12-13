@@ -33,7 +33,7 @@ On Windows without a usable Bash runtime, run the PowerShell bootstrap described
 2. Run `./commands/create-host-ai-scaffold.sh` automatically when required files are missing. The command is idempotent, creates `.hephaera/.cache/`, and preserves project content outside the managed root `AGENTS.md` bootstrap block. It does not discover, import, or support previous install locations.
 3. Load all of `SYSTEM_MEMORY.md`. It has precedence over project memory and rules, but never over actual system, developer, or current user instructions.
 4. Run `./commands/brainstorm-mode.sh status` when the command is available. If `BRAINSTORM.md` is active, load all of it and restore Brainstorm mode before planning, task tracking, Goal, or Gauntlet selection; reconstitute its two researcher subagents before processing ideas.
-5. Review project `RULES.md`, `ENGINE.md`, `ARCHITECTURE.md`, `STYLE.md`, active task tracking, active goal or Gauntlet state, and open issues when present. Read `DEBUG.md` only for debugging work.
+5. Load existing contracts and task records. Resolve missing architecture or style when the work first needs it. Review project `RULES.md`, `ENGINE.md`, `ARCHITECTURE.md`, `STYLE.md`, active task tracking, active goal or Gauntlet state, and open issues when present. Read `DEBUG.md` only for debugging work.
 6. Run `./commands/query-project-context.sh --list-tags`, infer relevant tags from the request and active task, then query those tags with the default ranked limit before raw file searches.
 7. Run `./commands/repo-map-status.sh`. If the map is missing, empty, or stale, use `maintain-repository-map` before relying on it.
 8. Validate current memory formats before relying on them. Never load an old installation's memory as a fallback.
@@ -73,15 +73,15 @@ Architecture templates live in:
 - Read it and follow it as the authoritative architecture contract.
 
 ### When `../ARCHITECTURE.md` is missing
-- Ask the user which architecture templates in `./.architecture/` apply to the repository.
+- Use the user’s named stack first. Otherwise match registered templates to the task, dependency manifests, entry points, build files and deployed boundaries. Select `MARKDOWN` for a documentation-only project. In a fresh repository infer the requested stack from the deliverable, and defer unneeded technology choices.
 - Support selecting multiple templates for multi-architecture repositories.
-- After the user answers, generate `../ARCHITECTURE.md` with `./commands/generate-architecture.sh "<TEMPLATE1>" ["TEMPLATE2" ...]`.
+- When plausible choices would change the implementation, have the independent design reviewer compare the evidence and record the selected assumption in the task notes. Generate `../ARCHITECTURE.md` with `./commands/generate-architecture.sh "<TEMPLATE1>" ["TEMPLATE2" ...]`.
 - Default generation must use concise read directives (for example `Read \`./.hephaera/.architecture/DOTNET.md\` instructions`) instead of inlining template text.
 - Use `--inline` only when the user explicitly asks for fully embedded template content.
 - Once generated, use `../ARCHITECTURE.md` as the authoritative architecture contract.
 
 ### When regenerating architecture later
-- Ask the user again which templates apply.
+- Start with the current selections and preserve project-specific instructions. Apply named changes and adjustments supported by the current stack. Review consequential uncertainty using the same design review loop.
 - Regenerate `../ARCHITECTURE.md` with the same default read-directive mode unless inline output is explicitly requested.
 
 ## Game engine workflow
@@ -133,10 +133,10 @@ Registered pipelines are `CLOUD`, `LOCAL`, `PROOF_TO_MODEL`, `CODE`, `BLENDER`, 
 - Record prompt-override evidence below the active `.hephaera/.cache/tasks/<task>/` folder with `selectionSource: prompt` and the current style-contract hash.
 
 ### When `../STYLE.md` is missing
-- Ask the user which style templates in `./.styles/` apply to the repository, unless the user already named the desired style.
+- Honor named styles first. Match the visual brief, existing screens, assets and style references to registered templates. For a new visual project without direction use `FLAT_MINIMALIST` as a reversible starting point. Record the assumption. Use independent design review when plausible styles materially change the deliverable.
 - Support selecting multiple templates for mixed-style repositories.
 - Default the primary art pipeline to `PROOF_TO_MODEL` unless the user explicitly selects `CLOUD`, `LOCAL`, `CODE`, `BLENDER`, `FLOOR_PLAN_TO_MODEL` or `SCHEMATIC_TO_MODEL`.
-- After the user answers, generate `../STYLE.md` with `./commands/generate-style.sh [--pipeline PIPELINE] [--allow-pipeline PIPELINE ...] [--asset-library ID=ABSOLUTE_PATH ...] "<STYLE1>" ["STYLE2" ...]`.
+- Generate `../STYLE.md` from the selection with `./commands/generate-style.sh [--pipeline PIPELINE] [--allow-pipeline PIPELINE ...] [--asset-library ID=ABSOLUTE_PATH ...] "<STYLE1>" ["STYLE2" ...]`.
 - External asset libraries are optional. Never ask for or probe a library during startup or initial setup unless the user explicitly requests one.
 - Default generation must use concise read directives (for example `Read \`./.hephaera/.styles/ISOMETRIC_2_5D.md\` instructions`) instead of inlining template text.
 - Use `--inline` only when the user explicitly asks for fully embedded template content.
@@ -144,8 +144,8 @@ Registered pipelines are `CLOUD`, `LOCAL`, `PROOF_TO_MODEL`, `CODE`, `BLENDER`, 
 - Once generated, use `../STYLE.md` as the authoritative art style contract.
 
 ### When regenerating style later
-- Ask the user again which style templates apply unless they already named the replacement style set.
-- Ask which primary and allowed art pipelines apply unless they already named them; default the primary to `PROOF_TO_MODEL`.
+- Retain the current styles and project-specific instructions unless the requested changes or updated art direction call for a replacement.
+- Keep the existing primary and allowed alternatives during regeneration unless the user changes them. Use `PROOF_TO_MODEL` for a new contract without a selected primary.
 - Preserve configured external asset libraries during regeneration unless the user explicitly replaces or clears them.
 - Regenerate `../STYLE.md` with the same default read-directive mode unless inline output is explicitly requested.
 - Validate the regenerated contract with `./commands/validate-style-contract.sh`.
@@ -166,7 +166,7 @@ PROOF_TO_MODEL uses only its fixed, audited, hash-bound Blender batch scripts on
 
 Default finishing requires successful QuadriFlow. Explicit schemaVersion2 `rigid-parts` instead requires independently reviewed authored HIGH/LOW pairs, complete hash-bound repair/part/pivot ancestry, applicable material preservation or real grouped baking, per-part error and LOD0 limits, and supported native memory enforcement. Follow `./runtime/bubo/resources/proof-to-model/RIGID_PARTS.md`; never select it after solver failure automatically, relabel a proxy HIGH, reset attempts or inherit model or motion acceptance from technical input review.
 
-If a selected pipeline is unavailable or fails, stop and request direction. Never switch or fall back to a different pipeline silently.
+Diagnose failures and retry the selected pipeline within its resource limits. Continue independent work. If recovery requires intervention, report the missing prerequisite and the specific action needed. Switching pipelines requires a selection within the task’s authorized scope.
 
 ### Optional external asset libraries
 
@@ -177,7 +177,7 @@ If a selected pipeline is unavailable or fails, stop and request direction. Neve
 - Treat every configured library and all content beneath it as strictly read-only. Never edit, rename, delete, generate into, install into, or otherwise write beneath a library root.
 - Never load, import, execute, or use an asset directly from an external library. First copy the selected file or complete bundle with `./commands/copy-external-asset.sh` into `<project-root>/assets/models/<library-id>/...`.
 - Use only the repository-local copy as-is or as a modifiable template. Record task-local copy evidence when a task exists, and verify asset-level provenance, license, modification rights, format, budgets, selected pipeline, and architecture compatibility.
-- Do not follow symbolic links, overwrite an existing project asset, or allow source/destination path overlap. If a configured library is unavailable, stop and request direction instead of silently skipping the required search.
+- Do not follow symbolic links, overwrite an existing project asset, or allow source/destination path overlap. If a configured library is unavailable, recover its read-only access when possible and continue work independent of that search. Report the missing mount or access when it prevents the asset task.
 - An external library never relaxes pipeline boundaries: `PROOF_TO_MODEL` validates copied-model ancestry, rights and recipe evidence, and `CODE` may use a copied model only as template/reference evidence rather than its primary runtime mesh.
 
 ## Optional image-to-splat workflow
@@ -284,12 +284,12 @@ MEDIA.md remains the shared provider, authorization and provenance authority. Au
 - Do not generate it for unrelated tasks.
 - When the user configures a media pipeline, discover capabilities separately for image, music, sound effects, and voice.
 - For image generation, first resolve `CLOUD` or `LOCAL` through `STYLE.md` or the current prompt.
-- Inspect compatible cloud/session and local capabilities per modality. If both paths are viable and the pipeline is not already selected, ask the user to choose before generation.
+- Inspect compatible cloud/session and local capabilities per modality. If both paths are viable, follow the project’s privacy, rights, budget and provider settings. For planning, prefer available authorized local execution for private inputs. Use the existing permission for the selected execution and any transmission of inputs.
 - Generate the contract with `./commands/generate-media-contract.sh CLOUD [LOCAL]`, then validate it with `./commands/validate-media-contract.sh`.
 
 ### Generation and promotion boundaries
 
-- Never switch or fall back between `CLOUD` and `LOCAL` silently. Report a selected-pipeline failure and request direction.
+- Never switch or fall back between `CLOUD` and `LOCAL` silently. Diagnose and retry recoverable failures within the selected pipeline and the existing budget. Report a missing prerequisite if it requires intervention.
 - For LOCAL, keep setup dry-run unless explicitly authorized with `--execute`; generation never installs, downloads, accepts licenses or changes provider/device/precision. Images require actual STYLE selection evidence; audio requires MEDIA policy without an invented style or engine.
 - Retain one shared acceptance-state root per approval identity across tasks and workspace changes. Preserve started attempts, candidate/revision consumption and rejected evidence; a one-candidate-plus-one-revision allowance is never reset by registration, migration or a new workspace.
 - Keep generated outputs in a non-runtime staging location until a passing independent review of the exact outputs is recorded.
@@ -315,7 +315,7 @@ Role references may be:
 
 Resolution behavior:
 - If an unqualified role name or alias maps to exactly one role across all domains, activate it directly.
-- If an unqualified role name or alias maps to multiple roles across domains, pause and ask the user which domain-qualified role they mean before continuing.
+- For an ambiguous name or alias, inspect the resolver’s candidates and match the task’s domain and deliverable to their actual responsibilities. Resolve the selected domain-qualified ID and its capabilities. If several fit, select the narrowest relevant lens and record the assumption. Use independent design review if the choice materially affects the result.
 - If both an exact role-name match and alias match exist, prefer exact role-name match.
 - If no match exists, continue using normal Hephaera baseline behavior.
 - Prefer deterministic resolution with `./commands/resolve-role.sh` when available.
@@ -324,7 +324,7 @@ Resolution behavior:
 - Common aliases are listed in `./.roles/INDEX.md`
 - If the user provides a known alias, resolve it to the matching role name
 - Prefer exact role-name matches when both an alias and an exact role are present
-- If alias resolution is ambiguous across domains, ask for a domain-qualified role id before proceeding
+- Resolve an ambiguous alias using the candidate selection rule above.
 
 ### Multi-role composition
 Users may request more than one role, for example:
@@ -350,7 +350,7 @@ When multiple roles are requested:
 
 ### Guidance
 - Prefer exact role-name matches from `./.roles/INDEX.md`
-- If the user names a role ambiguously, ask which available role they want
+- Honor an explicitly named domain. Use task evidence to disambiguate unqualified roles.
 - Do not invent role files that do not exist unless the user explicitly asks to create one
 
 ## Work hierarchy and modes
@@ -469,7 +469,7 @@ For versioned native asset decisions, use the actual `modelReview` receipt and `
 - Once QA passes, record the result and continue remaining authorized work. Report the reviewed revision and any outstanding external dependency.
 
 ## Demand elegance (balanced)
-- For non-trivial changes, pause and ask whether there is a more elegant solution
+- For non-trivial changes, evaluate whether a simpler implementation meets the same requirements
 - If a fix feels hacky, re-evaluate and implement the elegant solution using everything learned so far
 - Skip over-engineering for simple, obvious fixes
 - Challenge your own work before presenting it

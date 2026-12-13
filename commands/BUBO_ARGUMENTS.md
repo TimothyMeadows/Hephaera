@@ -22,11 +22,11 @@ Use `proof-to-model.sh OPERATION` with common arguments above.
 | `review` | Optional `--blender EXECUTABLE --timeout SECONDS --gpu ID`. |
 | `reuse` | `--reuse-manifest FILE`; register and review the receiving asset before reuse. Input ancestry and affected reviews remain enforced. |
 | `validate`, `status` | No additional operation arguments. |
-| `promote` | `--destination assets/models/NAME`; requires current independent and separate human runtime acceptance. |
+| `promote` | `--destination assets/models/NAME`; requires current independent review and separate runtime acceptance through `final-model`. |
 
 Single-view diagnostic continuations require `--mode single-view-diagnostic` explicitly on applicable operations. They cannot complete six-view production or promote. Diagnostic `init --reuse-manifest FILE` remains subject to donor checks; multi-view init rejects that shortcut. Missing tools, models, rights, source evidence or selected-pipeline capability stop the operation.
 
-Pinned resources are under `.hephaera/runtime/bubo/resources/proof-to-model/`, including `recipes/static-prop.json`, `toolchain.json`, schemas and technical contracts. `PIPELINE.md` remains Hephaera policy; Bubo resources do not grant generation or human approval.
+Pinned resources are under `.hephaera/runtime/bubo/resources/proof-to-model/`, including `recipes/static-prop.json`, `toolchain.json`, schemas and technical contracts. `PIPELINE.md` remains Hephaera policy; generation requires its own authorization and quality decisions use the exact reviewed candidate.
 
 ## Model to animation
 
@@ -39,11 +39,11 @@ Use `model-to-animation.sh OPERATION` with common arguments.
 | `retarget` | `--motion-source GLB --mapping JSON`, with explicit cleared source clips and mapping. |
 | `record` | `--kind KIND --reviewer ID --evidence JSON`. |
 | `doctor`, `inspect`, `prepare`, `rig`, `bake`, `export`, `review`, `validate`, `status` | No additional operation arguments; use the selected recipe, tool and current manifest. |
-| `promote` | `--destination assets/models/NAME`; current rig, complete motion, independent and human runtime acceptance are required. |
+| `promote` | `--destination assets/models/NAME`; requires current rig, complete-motion and independent reviews, plus runtime acceptance through `final-model`. |
 
 Recipes, schemas, audited scripts and engine adapters live under `.hephaera/runtime/bubo/resources/model-to-animation/`. Read the Hephaera `MODEL_TO_ANIMATION` policy contract. No Adobe provider, implicit installation, skeleton substitution or automatic asset acceptance is permitted.
 
-For a schematic assembly, select `profile: "mechanical-assembly"` and `rig.mode: "preserve"` in the motion recipe, then pass the current `mechanicalHandoff` reported by schematic status as `--handoff`. Use that descriptor's exact canonical rest GLB as `--model`. The handoff binds the sealed package, design/numerical policy, component inventory, actual rest hierarchy and skins, provenance, current source states and technical/independent review. Native receiving verifies these identities and makes immutable copies; it preserves rigid parts and each independently owned flexible rig. Diagnostic readiness clips remain separate from selected production animation. This profile creates no replacement rig or parts and grants no inherited human motion/runtime approval. Read the pinned schematic `EXPORT.md` and motion schemas for the complete receiving contract.
+For a schematic assembly, select `profile: "mechanical-assembly"` and `rig.mode: "preserve"` in the motion recipe, then pass the current `mechanicalHandoff` reported by schematic status as `--handoff`. Use that descriptor's exact canonical rest GLB as `--model`. The handoff binds the sealed package, design/numerical policy, component inventory, actual rest hierarchy and skins, provenance, current source states and technical/independent review. Native receiving verifies these identities and makes immutable copies; it preserves rigid parts and each independently owned flexible rig. Diagnostic readiness clips remain separate from selected production animation. This profile creates no replacement rig or parts and requires fresh motion and runtime review. Read the pinned schematic `EXPORT.md` and motion schemas for the complete receiving contract.
 
 ## Model to action
 
@@ -54,7 +54,7 @@ Use `model-to-action.sh OPERATION` with common arguments.
 | `init` | `--motion-package JSON --recipe JSON --source-review JSON`; select existing Blender with `--blender EXECUTABLE` (default `blender`). The source review binds actual model, rig and clip identities and rights. |
 | `record` | `--kind KIND --reviewer ID --evidence JSON`. |
 | `doctor`, `inspect`, `compose`, `export`, `review`, `validate`, `status` | No additional operation arguments. |
-| `promote` | `--destination assets/models/NAME`; separate action, independent and human runtime acceptance must be current. |
+| `promote` | `--destination assets/models/NAME`; requires current action and independent reviews, plus runtime acceptance through `final-model`. |
 
 Action resources live under `.hephaera/runtime/bubo/resources/model-to-action/`. Initial composition requires in-place clips; missing clips/anchors or unsupported root extraction stop execution. Presentation cues never own authoritative targeting, movement or damage.
 
@@ -70,7 +70,7 @@ Use `floor-plan-to-model.sh OPERATION [--root PROJECT]`. The wrapper resolves th
 | `build` | `--manifest JSON --blender EXECUTABLE`; requires the exact approved whole-building design and construction-capable v2 plan. |
 | `export` | `--manifest JSON --blender EXECUTABLE --author ID`; requires the current successful construction and seals the model author's identity. |
 | `review` | `--manifest JSON --blender EXECUTABLE`; renders complete views of the current independently verified package. |
-| `record` | `--manifest JSON --kind whole-building-design\|independent-model\|human-model --reviewer ID --evidence JSON`; consumes an actual current review receipt. |
+| `record` | `--manifest JSON --kind whole-building-design\|independent-model\|human-model --reviewer ID --evidence JSON`; use `independent-model` for automated final review. The historical `human-model` kind keeps its original attribution. |
 
 The canonical manifest is `.hephaera/.cache/tasks/<task>/floor-plan-to-model/<asset>/<version>/manifest.json`. Native outputs stay in task-scoped non-runtime `.art-staging/`; state, policy and dispatch evidence stay in the canonical task cache. There is no setup, generation, engine-integration or promotion operation. Caller-provided execution context, runtime identities, output roots and unknown flags are rejected.
 
@@ -82,7 +82,7 @@ On Windows, use short project, task, asset and version paths. Before native mode
 
 Hephaera snapshots the exact rights, references, budget, STYLE and selection identities into an immutable policy envelope before native initialization. Continuation checks those retained hashes instead of adopting changed files. New plan/style/rights/budget or runtime identity requires a fresh version with retained ancestry and refreshed affected approval. Preserve previous failures and source/review evidence.
 
-The plan schemas, owned examples and fixed audited Blender bundle live in `.hephaera/runtime/bubo/resources/floor-plan-to-model/`. Read `CONSTRUCTION.md` and `EXPORT.md` there for modeling and package/review details. The export package contains editable Blender source, separate visual/collision GLBs, semantic metadata, the plan, approved drawings and provenance. Independent re-import checks and complete views precede independent review and separate human model acceptance. These gates grant no runtime acceptance or asset promotion; actual engine collision/movement testing belongs to later integration.
+The plan schemas, owned examples and fixed audited Blender bundle live in `.hephaera/runtime/bubo/resources/floor-plan-to-model/`. Read `CONSTRUCTION.md` and `EXPORT.md` there for modeling and package/review details. The export package contains editable Blender source, separate visual/collision GLBs, semantic metadata, the plan, approved drawings and provenance. Independent re-import checks and complete views precede the final `independent-model` review. These gates grant no runtime acceptance or asset promotion; actual engine collision/movement testing belongs to later integration.
 
 ## Schematic to model
 
@@ -98,7 +98,7 @@ Use `schematic-to-model.sh OPERATION [--root PROJECT]`. The wrapper resolves the
 | `prove-motion` | `--manifest JSON --blender ABSOLUTE_EXECUTABLE`; requires the latest current assembly and proves every declared diagnostic sample. |
 | `export` | `--manifest JSON --blender ABSOLUTE_EXECUTABLE --author ID`; seals the canonical assembly and separate diagnostic package after current readiness verification. |
 | `review` | `--manifest JSON --blender ABSOLUTE_EXECUTABLE`; renders the delivered exterior, sections, exploded inventory and complete diagnostic motion. |
-| `record` | `--manifest JSON --kind whole-assembly-design\|independent-model\|human-model --reviewer ID --evidence JSON`; consumes an actual exact-package decision. |
+| `record` | `--manifest JSON --kind whole-assembly-design\|independent-model\|human-model --reviewer ID --evidence JSON`; use `independent-model` for automated final review of the exact package. The historical `human-model` kind keeps its original attribution. |
 | `status` | `--manifest JSON`; revalidates design, parts, assembly and export evidence, including any retained selected executable. |
 
 The canonical manifest is `.hephaera/.cache/tasks/<task>/schematic-to-model/<asset>/<version>/manifest.json`. Native `parts.json`, `assembly.json` and `exports.json` remain writable sibling state; they are never reclassified as read-only inputs. Immutable originals, part artifacts, assembly attempts and packages stay under task-owned non-runtime `.art-staging/`. Unknown flags, caller-supplied execution identities and roots are rejected. There is no installation, generation, arbitrary-script, engine-integration or promotion operation.
@@ -109,7 +109,7 @@ Budget JSON has exactly `schemaVersion: "hephaera-schematic-budget/v1"`, `timeou
 
 Continuation checks exact saved hashes and the retained tool rather than adopting changed policy, input or executable bytes. A changed design, STYLE, rights, budget, tool or runtime requires explicit refreshed version ancestry and affected reviews. Keep prior attempts and decisions. Pure design steps remain available without an old modeling tool. Current native execution requires supported Windows aggregate committed-memory enforcement and an explicit existing absolute Blender path. Necessary Windows checks cover schematic prototypes, sampled geometry, nested export/reimport/review bundles and delivered drawings; they do not certify every SDK path. Long paths stop native jobs before launch, and doctor reports the unmet prerequisite without probing a withheld tool.
 
-Read `.hephaera/runtime/bubo/resources/schematic-to-model/EXPORT.md` and its design/construction contracts for native details. The sealed payload preserves every physical occurrence, local frame, pivot, material and owned skin alongside editable Blender, canonical rest GLB, approved schematics, BOM, metadata and provenance. Diagnostic GLB/motion evidence is labeled separately. Current technical verification and complete views precede independent review and separate human model acceptance. The reported mechanical handoff enables preserve-only downstream admission; it grants no finished animation, engine behavior or runtime asset acceptance.
+Read `.hephaera/runtime/bubo/resources/schematic-to-model/EXPORT.md` and its design/construction contracts for native details. The sealed payload preserves every physical occurrence, local frame, pivot, material and owned skin alongside editable Blender, canonical rest GLB, approved schematics, BOM, metadata and provenance. Diagnostic GLB/motion evidence is labeled separately. Current technical verification and complete views precede the final `independent-model` review. The reported mechanical handoff enables preserve-only downstream admission; it grants no finished animation, engine behavior or runtime asset acceptance.
 
 ## Review receipts and continuation
 
@@ -133,7 +133,7 @@ Use `image-to-splat.sh OPERATION [--root PROJECT]` for the optional explicit LOC
 | `doctor` | `--root PROJECT`; optionally `--manifest JSON` for the retained version. Metadata and advertised readiness do not load a model or certify installation/device behavior. |
 | `validate`, `generate`, `verify-package`, `status` | `--manifest JSON`; continuation keeps original native task/run/request, settings, process limits, source approval, workspace and shared state. |
 | `review` | `--manifest JSON --packet JSON`; binds supplied pre-rendered canonical/full-orbit views for every ordered density variant. It does not render them. |
-| `record` | `--manifest JSON --evidence JSON`; the exact subject-bound receipt names its reviewer and `independent` or `human-backend` kind. Actual human decisions remain separate from technical checks. |
+| `record` | `--manifest JSON --evidence JSON`; the exact subject-bound receipt names its reviewer and `independent` or `model-backend` kind. For `model-backend`, bind the reviewer and model verdict to the actual review subject. Historical `human-backend` decisions retain their original attribution. |
 | `setup`, `provision` | Explicit host `--task ID --request JSON --selection JSON --media MEDIA.md --workspace CACHE_CHILD --media-state CACHE_CHILD`, applicable process bounds and optional `--platform-modules JSON`; `--execute` is separately authorized and omitted for dry-run. Native request schemas distinguish provisioning from installation registration. |
 
 One immutable project-wide splat shared-root binding supplements the existing approval-root owner. Its first generation requires a `hephaera-splat-ledger-registration/v1` declaration naming the chosen root, explicit fresh/existing history, prior roots, operator and exact decision-evidence identity. Existing history retains exactly its original single root; different/multiple historical roots stop for separate reconciliation. No directory scan proves a fresh history, and old unregistered bindings are not upgraded silently. Changing task, approval, version or workspace cannot select fresh source ledgers. Preserve candidate/revision claims and original native task/approval identities; no operation here resets attempts or silently adopts historical standalone runs. A revision's source/style/catalog approval stays exact.

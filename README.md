@@ -694,7 +694,7 @@ Hephaera uses concise host-level contracts so agents do not have to rediscover f
 | Instrumental and supplied-lyric music | Optional `MUSIC.md` | `.media/pipelines/music/` | Track intent, exact lyrics/rights, full-track review, and target handoff |
 | Preset speech and consented cloning | Optional `VOICE.md` | `.media/pipelines/voice/` | Spoken content, local reference/consent, disclosure, and target handoff |
 
-When a required architecture or style contract is missing, Hephaera asks which templates apply and supports composing more than one. Default generation uses concise read directives rather than copying entire templates into the host file. Inline generation is opt-in.
+When a required contract is missing, Hephaera honors named templates and infers other selections from the stack, visual brief and existing assets. It can combine templates and sends consequential design uncertainty through independent review. Default generation uses concise read directives rather than copying entire templates into the host file. Inline generation is opt-in.
 
 The three media-domain contracts are optional and independent; configure only the workflows the project needs. They use shared `MEDIA.md` execution policy without selecting a visual style. Generation planning does not require an engine; selected-engine handoff requires current target evidence.
 
@@ -862,7 +862,7 @@ Use role game-designer and review the core loop, progression, and balance hypoth
 Use roles art-director + technical-3d-artist to review silhouette, material consistency, runtime budgets, and handoff evidence.
 ```
 
-If an unqualified name or alias is ambiguous across domains, Hephaera asks for the domain-qualified role. Exact role-name matches take precedence over aliases.
+For ambiguous names or aliases, Hephaera matches the resolver’s candidates to the task and resolves the selected domain-qualified role. Exact role-name matches take precedence over aliases.
 
 ### Multi-role composition
 
