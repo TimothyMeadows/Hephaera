@@ -173,4 +173,21 @@ round_subject="$(bash "$repo/commands/validate-gauntlet.sh" example --round-subj
 [[ "$round_subject" == REVIEW_SUBJECT=gauntlet/example/round/unit/"$head"/* ]] || fail 'Missing dispatchable round subject.'
 sed 's/Review the candidate commit/Review additional evidence/' "$project/approved.md" >"$gauntlet_file"
 [[ "$plan_before" != "$(bash "$repo/commands/validate-gauntlet.sh" example --review-subject)" ]] || fail 'Criteria revision reused the plan.'
+bar_marker='- Quality bar revision: quality-v2 | approved by: quality-critic | approved at: 2026-01-02T00:00:00Z'
+manifest_marker='- Unit manifest revision: units-v2 | approved by: manifest-critic | approved at: 2026-01-02T00:00:00Z'
+for last in bar manifest; do
+  awk -v bar="$bar_marker" -v manifest="$manifest_marker" -v last="$last" '
+    /- No unit changes recorded/ {
+      if (last == "bar") { print manifest; print bar } else { print bar; print manifest }
+      next
+    }
+    { print }
+  ' "$project/approved.md" >"$gauntlet_file"
+  issued="$(bash "$repo/commands/validate-gauntlet.sh" example --review-subject | sed -n '1p')"
+  if [[ "$last" == bar ]]; then
+    [[ "$issued" == */revision/bar/quality-v2 ]] || fail 'Bar revision identity was lost'
+  else
+    [[ "$issued" == */revision/manifest/units-v2 ]] || fail 'Manifest revision identity was lost'
+  fi
+done
 echo 'PASS: model-reviewed delivery, frozen legacy actors, stale and mismatched evidence.'

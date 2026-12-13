@@ -476,7 +476,6 @@ fi
 
 if gauntlet_model_review_contract "$gauntlet_file"; then
   gauntlet_preflight_evidence_tree "$gauntlet_dir/plan-reviews" 'Gauntlet plan review history'
-  gauntlet_preflight_evidence_tree "$gauntlet_dir/rounds" 'Gauntlet rounds'
   node "$script_dir/lib/gauntlet-model-review.cjs" verify-roles "$gauntlet_dir"
 fi
 round_count=0
