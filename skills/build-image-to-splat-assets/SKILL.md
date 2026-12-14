@@ -26,4 +26,6 @@ Use when the deliverable is a static Gaussian object whose complete intended vie
 
 Deliver the typed Gaussian package, original/configuration ancestry, verification and current review evidence. The Gaussian scene is the source artifact; it is not a detailed editable Blender mesh. The native pilot qualifies supplied-alpha RGBA inputs on a measured Windows/RTX 5080 profile only. Other segmentation paths, hosts and settings need their own evidence.
 
-Renderer integration, Spark/Three.js, packaged MAUI/device performance, physical scale, collision, animation, game acceptance, asset promotion and public disclosure remain separate operations. This skill grants no runtime installation or promotion authority.
+For a receiving project with an explicit THREEJS engine, run `image-to-splat.sh admit-threejs --root ROOT --manifest SAVED_MANIFEST --density COUNT` after current technical verification and both independent and model-backend passes. Give the host the read-only admission and exact selected PLY bytes. Keep the task cache and private inputs outside the game. The receiver guide covers local Spark workers, the host's frame/composer sequence and per-target MAUI tests. [Three.js splat receiver](../../.engine/threejs/splats/README.md)
+
+The host must calibrate physical scale and placement and verify occlusion, lifecycle and performance in the intended scene and on the target device. Collision, animation, runtime installation, promotion and distribution each require their own applicable evidence or authorization.

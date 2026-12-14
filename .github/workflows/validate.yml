@@ -132,3 +132,26 @@ jobs:
         run: |
           bash commands/test-bubo-runtime.sh host
           bash commands/test-bubo-runtime.sh media
+  splat-webgl:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24.15.0'
+      - name: Install locked browser fixture dependencies
+        run: npm ci --ignore-scripts --no-audit --no-fund --prefix tests/fixtures/threejs-splats
+      - name: Exercise real Spark, Quarks and FXAA with software WebGL2
+        run: node tests/test-threejs-splats-runtime.mjs --software --output .hephaera/.cache/tasks/unfinished-pr-work/evidence/windows-ci
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: splat-webgl-smoke
+          include-hidden-files: true
+          if-no-files-found: error
+          path: |
+            .hephaera/.cache/tasks/unfinished-pr-work/evidence/windows-ci/browser-result.json
+            .hephaera/.cache/tasks/unfinished-pr-work/evidence/windows-ci/cleanup.json
+            .hephaera/.cache/tasks/unfinished-pr-work/evidence/windows-ci/separate.png
+            .hephaera/.cache/tasks/unfinished-pr-work/evidence/windows-ci/occluded.png

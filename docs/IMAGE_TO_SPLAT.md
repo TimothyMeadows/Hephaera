@@ -59,6 +59,7 @@ Use `image-to-splat.sh` from the Hephaera installation. The host operations are:
 | `review` | Bind a supplied local view/evidence packet to the verified package; it does not render views |
 | `record` | Record an `independent` decision and a `model-backend` decision against the exact current review subject |
 | `status` | Inspect saved state, freshness, review decisions and continuation |
+| `admit-threejs` | Read the current reviewed version and return an admission for one exact Gaussian density in a THREEJS project |
 
 `init` identifies the host task, asset, version and creator. It takes `--request` for the prepared Bubo generation JSON and explicit `--media`, `--workspace` and `--media-state` inputs. Supply `--selection` for the task-local LOCAL override unless LOCAL is already the valid STYLE primary. Optional `--platform-modules` binds an exact reviewed platform-module manifest to the version. First-use `--ledger-registration` binds the reviewed history/decision receipt described below; it does not declare generation approval. A revision supplies its original `--parent-manifest`. Host version IDs do not replace the native task, source approval or shared ledger.
 
@@ -203,6 +204,19 @@ The native pilot used supplied-alpha 1024-square RGBA inputs on Windows x64 with
 
 Those results do not qualify real RGB/BiRefNet segmentation, other native hosts/settings or universal readiness. Five warm CPU reference-render repeats were distinct from the single sampled native inference per claimed attempt; they establish no five-run inference benchmark or actual engine/device frame budget.
 
-Deliver the Gaussian source/configuration package with technical and current review evidence in non-runtime staging. Three.js/Spark loading, mixed mesh/Quarks/postprocessing rendering, local workers/decoders, MAUI device behavior, collision/traversal, animation, game acceptance, promotion and release/disclosure are separate boundaries. No command in this workflow copies the result into a game.
+Keep the Gaussian source/configuration package with its technical and current review evidence in non-runtime staging. Use the read-only Three.js handoff below when the receiving project requests it. Collision, traversal, animation, game acceptance and distribution require their own evidence and permissions.
 
 The review subject reports `duplicateImageGroups` with `encodedImageSha256` and warnings when distinct camera/view records produce byte-identical render files. These are encoded-file identities, not decoded-pixel measurements. Declared view coverage is checked; actual rendering and source-versus-render fidelity still require independent visual review of the complete package.
+
+## Receive one reviewed density in Three.js
+
+The receiving host needs an explicit THREEJS `ENGINE.md`, current native construction verification, and accepted independent and model-backend decisions on the current review subject. Select the Gaussian count recorded in the package, for example 32,768. Run from the project root with the saved host manifest.
+
+```bash
+bash .hephaera/commands/image-to-splat.sh admit-threejs \
+  --root "$PWD" --manifest "$MANIFEST" --density 32768
+```
+
+The admission identifies the selected local PLY, its SHA-256 and byte length, Gaussian count, producer and review ancestry. Re-run admission when the candidate or evidence changes. Supply the descriptor and its exact PLY bytes to `createSplatRuntime` from `.hephaera/.engine/threejs/splats/splat-runtime.mjs`. The host controls local serving, calibrated placement, pixel and instance budgets, frame timing and disposal. The initial renderer uses the pinned Spark bundle with its embedded worker/decoder, the existing non-XR LDR WebGL2 scene, and a fixed density. For mixed mesh/Quarks scenes, update splats before the host's final render or composer pass.
+
+The desktop Edge smoke test exercised occlusion, transparency ordering, Quarks and composer rendering with two synthetic single-Gaussian inputs. See the receiver guide for its measured browser/GPU configuration and the checks needed for production densities and each packaged MAUI target. [Three.js splat receiver and example](../.engine/threejs/splats/README.md)

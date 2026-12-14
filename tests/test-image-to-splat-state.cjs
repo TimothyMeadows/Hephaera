@@ -18,7 +18,7 @@ const CANONICAL = ['front', 'right', 'back', 'left', 'top', 'bottom'];
 const media = '# MEDIA.md\nGenerated from Hephaera media pipeline templates:\n- CLOUD\n- LOCAL\n---\n'
   + ['Pipeline Availability', 'Capability Matrix', 'Destinations And Budgets', 'Rights, Consent, And Provenance', 'Review And Promotion'].map(x => '## ' + x + '\n').join('\n')
   + 'Image, music, sound-effect SFX and voice are separately declared. Require the user to choose a provider. Never switch or fall back between providers silently.\n';
-function fixture() {
+function fixture({ receiving = false } = {}) {
   const root = fs.mkdtempSync(path.join(cache, 'owned-')), task = 'splat-fixture', workspace = '.hephaera/.cache/splat-workspace', mediaState = '.hephaera/.cache/shared-state';
   const write = (name, value) => {
     const file = path.join(root, name); fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -26,6 +26,7 @@ function fixture() {
   };
   const ref = name => lifecycle.identity(root, name);
   const read = name => JSON.parse(fs.readFileSync(path.join(root, name), 'utf8'));
+  if (receiving) require('../commands/lib/engine-contract.cjs').generate(root, 'THREEJS', {inline:true});
   write('STYLE.md', fs.readFileSync(path.join(BASE, 'STYLE.md'))); write('MEDIA.md', media);
   write(`${'.hephaera/.cache/tasks/' + task}/TASK.md`, '# Synthetic lifecycle fixture; no production permission\n');
   write('inputs/source.png', 'OWNED SYNTHETIC nonimage input; no native image decoding');
@@ -47,7 +48,7 @@ function fixture() {
   const selection = `.hephaera/.cache/tasks/${task}/selection.json`;
   const budgets = { maxGaussians: 131072, maxInputBytes: 33554432, maxDecodedBytes: 33554432, maxHeaderBytes: 65536, timeoutSeconds: 60, maxLogBytes: 1048576, maxProcessMemoryBytes: 2147483648 };
   const request = { schemaVersion: 'bubo-splat-generation/v1', task, runId: 'owned-run', attemptKind: 'candidate',
-    request: { schemaVersion: 'bubo-splat-request/v1', backend: 'triposplat', styleSha256: ref('STYLE.md').sha256, input: ref('inputs/source.png'), gaussianCounts: [32768, 131072], seed: 42, budgets },
+    request: { schemaVersion: 'bubo-splat-request/v1', backend: 'triposplat', styleSha256: ref('STYLE.md').sha256, input: ref('inputs/source.png'), gaussianCounts: receiving ? [32768] : [32768, 131072], seed: 42, budgets },
     installation: ref('inputs/installation.json'), authorization: ref('inputs/approval.json'), settings: { steps: 20, guidance: 3, shift: 3, erodeRadius: 1 },
     limits: { maxInputPixels: 1048576, maxInputEdge: 1024, maxAspectRatio: 1, maxOutputBytes: 33554432, maxGpuAllocatedBytes: 2147483648, minGpuFreeBytes: 1073741824 } };
   write('inputs/generation.json', request);
@@ -64,13 +65,25 @@ function fixture() {
     const worker = write(output + '/worker-result.json', { fixture: 'SYNTHETIC; no real worker or Gaussian data' });
     const claim = write(claimPath, { fixture: 'SYNTHETIC claim, not a native attempt', task, runId: selected.runId });
     const variants = selected.request.gaussianCounts.map(count => {
-      const payload = write(output + '/gaussian-' + count + '.ply', 'SYNTHETIC nonPLY payload ' + count);
-      const artifact = write(output + '/artifact-' + count + '.json', { schemaVersion: 'bubo-splat-artifact/v1', payload: ref(payload), input: ref(source), gaussianCount: count,
-        ancestry: { requestSha256: ref(requestPath).sha256, runtimeBuildSha256: 'f'.repeat(64), resourceCatalogSha256: info.pinned.resourceCatalogSha256 }, styleSha256: selected.request.styleSha256 });
-      return { artifact: ref(artifact), payload: ref(payload), inspection: { fixture: 'SYNTHETIC only' } };
+      let bytes = 'SYNTHETIC nonPLY payload ' + count;
+      if (receiving) {
+        const names = 'x y z nx ny nz f_dc_0 f_dc_1 f_dc_2 opacity scale_0 scale_1 scale_2 rot_0 rot_1 rot_2 rot_3'.split(' ');
+        const header = Buffer.from(['ply', 'format binary_little_endian 1.0', 'element vertex ' + count,
+          ...names.map(name => 'property float ' + name), 'end_header', ''].join('\n'));
+        const rows = Buffer.alloc(count * 68);
+        for (let row = 0; row < count; row++) rows.writeFloatLE(1, row * 68 + 13 * 4);
+        bytes = Buffer.concat([header, rows]);
+      }
+      const payload = write(output + '/gaussian-' + count + '.ply', bytes), profile = 'triposplat-ply-sh0/v1';
+      const artifact = write(output + '/artifact-' + count + '.json', { schemaVersion: 'bubo-splat-artifact/v1', backend:'triposplat', profile,
+        payload: ref(payload), input: ref(source), gaussianCount: count,
+        ancestry: { requestSha256: ref(requestPath).sha256, runtimeBuildSha256: SHA(JSON.stringify(info.capability.build)), resourceCatalogSha256: info.pinned.resourceCatalogSha256 }, styleSha256: selected.request.styleSha256 });
+      const inspection = {schemaVersion:'bubo-splat-inspection-result/v1', profile, gaussianCount:count, sphericalHarmonicsDegree:0,
+        technicalOnly:true, fileBytes:Buffer.byteLength(bytes), decodedBytes:count*68, sha256:ref(payload).sha256};
+      return { artifact: ref(artifact), payload: ref(payload), inspection };
     });
     if (mode === 'partial') variants.pop();
-    const pkg = { schemaVersion: 'bubo-splat-package/v1', task, runId: selected.runId, catalogSha256: SHA(catalogBytes), runtimeBuildSha256: 'f'.repeat(64),
+    const pkg = { schemaVersion: 'bubo-splat-package/v1', task, runId: selected.runId, catalogSha256: SHA(catalogBytes), runtimeBuildSha256: SHA(JSON.stringify(info.capability.build)),
       resourceCatalogSha256: info.pinned.resourceCatalogSha256, installation: selected.installation, environmentSha256: 'e'.repeat(64), request: ref(retained), source: ref(source),
       workerResult: ref(worker), claim: ref(claim), candidateClaimSha256: null, variants, humanReview: 'pending', promotion: false };
     packageRef = ref(write(output + '/package.json', pkg)); return { ref: packageRef, value: pkg };
@@ -145,7 +158,51 @@ function fixture() {
     mode: value => { mode = value; }, extraReferences: value => { extraReferences = value; }, calls: () => calls, refs: () => policyRefs, options: () => forwarded, package: () => packageRef };
 }
 async function ready() { const f = fixture(), asset = f.init(); await f.service.generate(f.owner(asset)); await f.service.verifyPackage(f.owner(asset)); return { ...f, asset, selected: f.owner(asset) }; }
+async function receivingCases() {
+  const f = fixture({receiving:true}), asset = f.init(), owner = f.owner(asset);
+  const admit = (density = 32768) => f.service.admitThreejs(owner, {density});
+  rejects(admit, /verified and reviewed/, 'Unverified version cannot produce receiving metadata');
+  await f.service.generate(owner);
+  await f.service.verifyPackage(owner);
+  const review = f.service.review(owner, {packet:f.packet(asset)});
+  rejects(admit, /passing independent/, 'A packet alone cannot satisfy receiving admission');
+  const independent = f.decision(review, 'independent');
+  f.service.record(owner, {evidence:independent});
+  rejects(admit, /passing model-backend/, 'Receiving requires the current model backend decision');
+  const backend = f.decision(review, 'model-backend');
+  f.service.record(owner, {evidence:backend});
+  const before = f.service.load(owner).events.length, calls = f.calls();
+  const result = admit(), variant = f.read(f.package().path).variants[0];
+  assert.deepEqual(result, {schemaVersion:'hephaera-threejs-splat-admission/v1', manifest:f.ref(asset.manifest), package:f.package(),
+    artifact:variant.artifact, payload:{...variant.payload, bytes:variant.inspection.fileBytes}, gaussianCount:32768, profile:variant.inspection.profile,
+    reviewSubjectSha256:review.subjectSha256, producer:{revision:f.info.pinned.revision, buildSha256:SHA(JSON.stringify(f.info.capability.build)),
+    resourceCatalogSha256:f.info.pinned.resourceCatalogSha256}, reviews:{independent:f.ref(independent), modelBackend:f.ref(backend)}, engine:'THREEJS'}); checks++;
+  rejects(() => admit(131072), /absent/, 'An unselected density cannot be substituted');
+  check(f.calls() === calls && f.service.load(owner).events.length === before && !fs.existsSync(path.join(f.root,'assets')),
+    'Admission returns file identities without dispatch, event writes or promotion');
+  const legacyNotes = f.ref(f.write('review/historical-independent-notes.json', {summary:'Synthetic historical review without a model receipt.'}));
+  const legacyEvidence = f.ref(f.decision(review, 'independent', {decisionEvidence:legacyNotes}, 'historical-independent'));
+  const previous = f.service.load(owner).events.at(-1), sequence = previous.sequence + 1;
+  f.write(path.posix.dirname(previous.identity.path)+'/'+String(sequence).padStart(6,'0')+'.json', {
+    schemaVersion:'hephaera-splat-event/v1', sequence, manifestSha256:result.manifest.sha256, previousSha256:previous.identity.sha256,
+    kind:'review-decision', recordedAt:new Date().toISOString(), data:{kind:'independent', accepted:true, reviewer:'independent-reviewer',
+      subjectSha256:review.subjectSha256, evidence:legacyEvidence, decisionEvidence:legacyNotes, references:[legacyEvidence,legacyNotes]}});
+  check(f.service.status(owner).independent === true, 'Historical independent acceptance remains readable');
+  rejects(admit, /current candidate/, 'Historical notes cannot satisfy the receiving model-review requirement');
+  f.service.record(owner,{evidence:independent});
+  const bytes = fs.readFileSync(path.join(f.root,variant.payload.path));
+  f.write(variant.payload.path,Buffer.from('changed'));
+  rejects(admit, /stale/, 'Changed payload invalidates admission');
+  f.write(variant.payload.path,bytes);
+  const revise = require('./lib/model-review-fixture.cjs').modelReceipt(review.subjectSha256, 'synthetic-operator', false);
+  const changed = f.decision(review, 'model-backend', {accepted:false, decisionEvidence:f.ref(f.write('review/revise.json',revise))}, 'revision');
+  f.service.record(owner,{evidence:changed});
+  rejects(admit, /passing model-backend/, 'Latest revision request revokes earlier backend acceptance');
+  await f.service.verifyPackage(owner);
+  rejects(admit, /review packet must bind/, 'A repeated verification requires review of its current subject');
+}
 async function main() {
+  await receivingCases();
   const f = fixture(), a = f.init(), selected = f.owner(a);
   check(f.service.status(selected).stage === 'planned' && f.calls() === 0, 'initialization records planning without native execution');
   check(f.service.status(selected).runtimeAcceptance === false && f.service.status(selected).promotion === false, 'visual lifecycle grants no runtime acceptance or promotion');
@@ -153,6 +210,7 @@ async function main() {
   for (const invalid of [{ root: f.root }, { ...selected, request: 'other.json' }, Object.create(selected)]) rejects(() => f.service.status(invalid), /fields|plain data|protected/, 'continuation requires exact separate owner');
   let accessed = false; const bad = Object.defineProperty({ root: f.root }, 'manifest', { get() { accessed = true; return a.manifest; } });
   rejects(() => f.service.status(bad), /protected/, 'owner accessors rejected'); check(!accessed, 'ownership rejection never invokes an accessor');
+  rejects(() => f.service.admitThreejs(selected, {density:32768}), /explicit THREEJS/, 'Default THREEJS without an explicit engine contract cannot authorize receiving');
   const validated = await f.service.validate(selected); check(f.calls() === 1 && f.service.status(selected).technicalVerification === 'pending', 'request validation does not establish construction verification');
   check(!Object.hasOwn(validated.native, 'runtime') && !Object.hasOwn(f.read(validated.native.hostSplatDispatch.result.path), 'runtime'),
     'actual splat envelope shape without runtime is accepted and raw saved result stays unchanged');
