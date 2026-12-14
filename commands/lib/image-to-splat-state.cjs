@@ -256,17 +256,17 @@ function createService(adapter = native, ports = {}) {
         identity(state.root, ref, maximum);
       } catch { stale.push(reason); }
     }
-    let currentPolicy = null;
-    try { currentPolicy = policy(state.root, state.asset.task, state.asset.policy.selection, state.asset.policy.media); if (currentPolicy.fingerprint !== state.asset.policy.fingerprint) stale.push('selection-style-engine-or-media-changed'); }
-    catch { stale.push('selection-style-engine-or-media-invalid'); }
-    for (const ref of [...state.asset.references, state.asset.technicalRequest, ...(state.asset.parent ? [state.asset.parent] : [])]) check(ref, 'source-request-or-policy-reference-changed');
-    for (const event of state.events) for (const ref of event.data.references || []) check(ref, 'returned-or-review-evidence-changed');
     const generated = latest(state, 'generation-returned'), verified = latest(state, 'verification-returned');
     const subject = latest(state, 'review-packet'); let current = null;
     if (generated) {
       try { current = nativeSummary(); if (current.fingerprint !== generated.data.nativeIdentity.fingerprint) nativeStale.push('current-native-build-changed'); }
       catch { nativeStale.push('current-native-build-unavailable'); }
     }
+    for (const ref of [...state.asset.references, state.asset.technicalRequest, ...(state.asset.parent ? [state.asset.parent] : [])]) check(ref, 'source-request-or-policy-reference-changed');
+    for (const event of state.events) for (const ref of event.data.references || []) check(ref, 'returned-or-review-evidence-changed');
+    let currentPolicy = null;
+    try { currentPolicy = policy(state.root, state.asset.task, state.asset.policy.selection, state.asset.policy.media); if (currentPolicy.fingerprint !== state.asset.policy.fingerprint) stale.push('selection-style-engine-or-media-changed'); }
+    catch { stale.push('selection-style-engine-or-media-invalid'); }
     return { stale: [...new Set(stale)], nativeStale: [...new Set(nativeStale)], currentPolicy, currentNative: current, generated, verified, subject };
   }
   function fresh(state, requireNative = true) {
@@ -350,6 +350,10 @@ function createService(adapter = native, ports = {}) {
     // The native splat envelope intentionally has no runtime field. Its exact
     // admitted build is retained by the trusted adapter as an immutable receipt;
     // do not enrich or rewrite the raw native response to invent that field.
+    runtime.syntax(context.projectRoot);
+    const contextRoot = path.normalize(context.projectRoot);
+    if (!runtime.samePath(path.parse(contextRoot).root, path.parse(state.root).root)
+        || !runtime.samePath(path.resolve(contextRoot), state.root)) fail('Native ' + operation + ' context belongs to another project root.');
     const producerBuild = build.capabilities?.build;
     if (context.task !== state.asset.task || context.policy?.pipeline !== 'LOCAL' || context.policy?.styleSha256 !== state.asset.policy.style.sha256
         || build.schemaVersion !== 'bubo-build/v1' || build.sourceDirty !== false || build.sourceRevision !== current.revision || !equal(current.build, producerBuild)
@@ -358,6 +362,21 @@ function createService(adapter = native, ports = {}) {
     return { references: [...new Map([...refs, ...contextReferences.map(({ path, sha256 }) => ({ path, sha256 }))].map(ref => [ref.path, ref])).values()],
       contextReferences, nativeIdentity: current, dispatch };
   }
+  function verifyPackageInventory(root, packageRef, value) {
+    const output = path.posix.dirname(packageRef.path);
+    const files = [packageRef, value.source, value.request, value.workerResult, ...value.variants.flatMap(variant => [variant.artifact, variant.payload])];
+    const expected = new Set(files.map(file => path.posix.basename(file.path)));
+    if (expected.size !== files.length || files.some(file => path.posix.dirname(file.path) !== output))
+      fail('Package files are missing, aliased or outside immutable staging.');
+    const directory = fs.opendirSync(full(root, output));
+    try {
+      let entry;
+      while ((entry = directory.readSync()) !== null) {
+        if (!entry.isFile() || !expected.delete(entry.name)) fail('Package inventory is incomplete or contains extra files.');
+      }
+      if (expected.size) fail('Package inventory is incomplete or contains extra files.');
+    } finally { directory.closeSync(); }
+  }
   function packageData(state, packageRef) {
     const ref = identity(state.root, packageRef, 65536), value = read(state.root, ref, 65536), request = read(state.root, state.asset.request, 65536);
     const output = state.asset.workspace + '/staging/image-to-splat/' + state.asset.task + '/' + state.asset.runId;
@@ -365,10 +384,7 @@ function createService(adapter = native, ports = {}) {
         || value.request?.sha256 !== state.asset.request.sha256 || value.source?.sha256 !== state.asset.source.sha256 || !equal(value.installation, request.installation)
         || value.humanReview !== 'pending' || value.promotion !== false || !Array.isArray(value.variants) || value.variants.length !== request.request.gaussianCounts.length) fail('Returned package differs from the exact owned request/version.');
     const refs = [ref, ...references(state.root, value)];
-    const names = [value.source, value.request, value.workerResult, ...value.variants.flatMap(variant => [variant.artifact, variant.payload])].map(item => item.path);
-    if (new Set(names).size !== names.length || names.some(name => path.posix.dirname(name) !== output)) fail('Package files are missing, aliased or outside immutable staging.');
-    const actual = fs.readdirSync(full(state.root, output)).sort(), expected = ['package.json', ...names.map(name => path.posix.basename(name))].sort();
-    if (!equal(actual, expected)) fail('Package inventory is incomplete or contains extra files.');
+    verifyPackageInventory(state.root, ref, value);
     if (!equal(read(state.root, value.request, 65536), request)) fail('Retained native request differs from lifecycle request.');
     value.variants.forEach((variant, index) => {
       const count = request.request.gaussianCounts[index], artifact = read(state.root, variant.artifact, 65536);
@@ -378,6 +394,91 @@ function createService(adapter = native, ports = {}) {
           || artifact.ancestry?.resourceCatalogSha256 !== value.resourceCatalogSha256 || artifact.styleSha256 !== state.asset.policy.style.sha256) fail('Complete ordered package variant ancestry differs.');
     });
     return { ref, value, references: [...new Map(refs.map(item => [item.path, item])).values()] };
+  }
+  function verifyGeneration(state, result, checked, dispatch) {
+    if (result?.schemaVersion !== 'bubo-splat-generation-result/v1' || result.status !== 'generated-staged'
+        || result.technicalOnly !== true || result.humanReview !== 'pending' || result.runtimeAcceptance !== false || result.promotion !== false)
+      fail('Native generation grants technical staging only.');
+    if (!equal(result.manifest, checked.ref) || result.outputs !== checked.value.variants.length || result.requestSha256 !== state.asset.request.sha256
+        || checked.value.catalogSha256 !== dispatch.catalog.sha256) fail('Native generation result differs from its complete package.');
+  }
+  function distinctReviews(first, second) {
+    if (first.reviewer.normalize('NFKC').toLowerCase() === second.reviewer.normalize('NFKC').toLowerCase()
+        || first.decisionEvidence.sha256 === second.decisionEvidence.sha256)
+      fail('Independent and model-backend gates require separate model invocations and receipts.');
+  }
+  function verifyConstruction(result, variants) {
+    if (result?.schemaVersion !== 'bubo-splat-package-verification/v1' || result.valid !== true || result.technicalOnly !== true
+        || result.constructionRecordsVerified !== true || result.humanReview !== 'pending' || result.runtimeAcceptance !== false
+        || result.promotion !== false || result.gpuUsed !== false) fail('Actual native construction verification is required.');
+    if (result.variants !== variants.length) fail('Native verification omits a density variant.');
+  }
+  function reviewSubject(state, verified, packageRef, packet, references, duplicateImageGroups) {
+    return digest({ manifest: state.identity, policySha256: state.asset.policy.fingerprint, package: packageRef,
+      verification: verified.identity, packet, references, duplicateImageGroups });
+  }
+  function admitThreejs(options, payload) {
+    const { density } = data(payload, ['density'], ['density'], 'THREEJS receiving selection');
+    if (![32768, 131072].includes(density)) fail('Select density 32768 or 131072.');
+    const state = load(options);
+    const writing = () => fs.existsSync(full(state.root, state.directory + '/.write-lock'));
+    if (writing()) fail('A splat lifecycle write is in progress.');
+    const observed = fresh(state);
+    const { generated, verified, subject, currentNative } = observed;
+    if (observed.currentPolicy.engine.effectiveEngine !== 'THREEJS' || !observed.currentPolicy.engine.contractSha256)
+      fail('Receiving requires an explicit THREEJS engine contract.');
+    if (!generated || !verified || !subject || !equal(verified.data.intent, latest(state, 'verification-intent')?.identity)
+        || !equal(verified.data.package, generated.data.package)) fail('A current verified and reviewed Gaussian package is required.');
+    const checked = packageData(state, generated.data.package);
+    const generation = read(state.root, generated.data.envelope);
+    const producer = envelope(state, 'generate', generation);
+    verifyGeneration(state, generation.data, checked, producer.dispatch);
+    const verification = read(state.root, verified.data.envelope);
+    const admitted = envelope(state, 'verify-package', verification);
+    verifyConstruction(verification.data, checked.value.variants);
+    if (!admitted.contextReferences.some(ref => ref.kind === 'input' && ref.path === checked.ref.path && ref.sha256 === checked.ref.sha256))
+      fail('Native construction verification must bind the exact package.');
+    const buildSha256 = crypto.createHash('sha256').update(JSON.stringify(currentNative.build)).digest('hex');
+    if (checked.value.runtimeBuildSha256 !== buildSha256 || checked.value.resourceCatalogSha256 !== currentNative.resourceCatalogSha256)
+      fail('The reviewed Gaussian package belongs to a different producer.');
+    const subjectSha256 = reviewSubject(state, verified, checked.ref, subject.data.packet, subject.data.references, subject.data.duplicateImageGroups);
+    if (subjectSha256 !== subject.data.subjectSha256) fail('The review packet must bind the current native verification.');
+    function accepted(kind) {
+      const event = [...state.events].reverse().find(entry => entry.kind === 'review-decision' && entry.data.kind === kind && entry.data.subjectSha256 === subjectSha256);
+      if (!event || event.data.accepted !== true) fail('Current passing ' + kind + ' model review required.');
+      const decision = read(state.root, event.data.evidence, 1048576);
+      if (decision.schemaVersion !== 'hephaera-splat-review/v1' || decision.kind !== kind || decision.accepted !== true
+          || decision.subjectSha256 !== subjectSha256 || decision.reviewer !== event.data.reviewer || !equal(decision.decisionEvidence, event.data.decisionEvidence)
+          || decision.reviewer.normalize('NFKC').toLowerCase() === state.asset.creator.normalize('NFKC').toLowerCase()) fail('Review decision differs from its retained evidence.');
+      const receipt = read(state.root, decision.decisionEvidence, 1048576);
+      require('./model-review.cjs').requirePass(receipt, subjectSha256, undefined, decision.reviewer);
+      return event.data;
+    }
+    const independent = accepted('independent'), modelBackend = accepted('model-backend');
+    distinctReviews(independent, modelBackend);
+    const reviews = { independent: independent.evidence, modelBackend: modelBackend.evidence };
+    const request = read(state.root, state.asset.request, 65536);
+    const variant = checked.value.variants[request.request.gaussianCounts.indexOf(density)];
+    if (!variant) fail('The requested density is absent from the reviewed package.');
+    const artifact = read(state.root, variant.artifact, 65536), inspection = variant.inspection;
+    const profile = 'triposplat-ply-sh0/v1';
+    const bytes = fs.statSync(full(state.root, variant.payload.path)).size;
+    if (artifact.schemaVersion !== 'bubo-splat-artifact/v1' || artifact.profile !== profile || artifact.backend !== 'triposplat'
+        || inspection?.schemaVersion !== 'bubo-splat-inspection-result/v1' || inspection.profile !== profile
+        || inspection.gaussianCount !== density || inspection.sphericalHarmonicsDegree !== 0 || inspection.technicalOnly !== true
+        || inspection.sha256 !== variant.payload.sha256 || inspection.fileBytes !== bytes || inspection.decodedBytes !== density * 68
+        || bytes <= inspection.decodedBytes || bytes - inspection.decodedBytes > request.request.budgets.maxHeaderBytes)
+      fail('A native-inspected SH0 payload with the selected density and byte counts is required.');
+    const final = load(options);
+    if (!equal(final.identity, state.identity) || final.events.at(-1)?.identity.sha256 !== state.events.at(-1).identity.sha256 || writing())
+      fail('Splat lifecycle changed during receiving admission.');
+    fresh(final);
+    verifyPackageInventory(final.root, checked.ref, checked.value);
+    const nextEvent = final.directory + '/events/' + String(final.events.length + 1).padStart(6, '0') + '.json';
+    if (fs.existsSync(full(final.root, nextEvent)) || writing()) fail('Splat lifecycle changed during receiving admission.');
+    return { schemaVersion: 'hephaera-threejs-splat-admission/v1', manifest: state.identity, package: checked.ref, artifact: variant.artifact,
+      payload: { ...variant.payload, bytes }, gaussianCount: density, profile, reviewSubjectSha256: subjectSha256,
+      producer: { revision: currentNative.revision, buildSha256, resourceCatalogSha256: currentNative.resourceCatalogSha256 }, reviews, engine: 'THREEJS' };
   }
   function mutate(options, action) {
     const initial = load(options);
@@ -405,15 +506,11 @@ function createService(adapter = native, ports = {}) {
           const before = latest(state, 'native-before-launch'), started = latest(state, 'native-started'), closed = latest(state, 'native-closed');
           if (!before || !started || !closed || closed.data.status !== 0 || closed.data.launchState !== 'started'
               || !equal(before.data.intent, intent) || !equal(started.data.intent, intent) || !equal(closed.data.intent, intent)) fail('Successful generation requires complete owned native launch and close evidence.');
-          if (result.data?.schemaVersion !== 'bubo-splat-generation-result/v1' || result.data.status !== 'generated-staged' || result.data.technicalOnly !== true
-              || result.data.humanReview !== 'pending' || result.data.runtimeAcceptance !== false || result.data.promotion !== false) fail('Native generation grants technical staging only.');
-          packageInfo = packageData(state, result.data.manifest);
-          if (result.data.outputs !== packageInfo.value.variants.length || result.data.requestSha256 !== state.asset.request.sha256 || packageInfo.value.catalogSha256 !== checked.dispatch.catalog.sha256) fail('Native generation result differs from its complete package.');
+          packageInfo = packageData(state, result.data?.manifest);
+          verifyGeneration(state, result.data, packageInfo, checked.dispatch);
         } else if (operation === 'verify-package') {
-          if (result.data?.schemaVersion !== 'bubo-splat-package-verification/v1' || result.data.valid !== true || result.data.technicalOnly !== true
-              || result.data.constructionRecordsVerified !== true || result.data.humanReview !== 'pending' || result.data.runtimeAcceptance !== false || result.data.promotion !== false || result.data.gpuUsed !== false) fail('Actual native construction verification is required.');
           packageInfo = packageData(state, observed.generated.data.package);
-          if (result.data.variants !== packageInfo.value.variants.length) fail('Native verification omits a density variant.');
+          verifyConstruction(result.data, packageInfo.value.variants);
         } else if (result.data?.schemaVersion !== 'bubo-splat-request-validation/v1' || result.data.valid !== true || result.data.gpuUsed !== false) fail('Native request validation result differs.');
         const snapshot = put(state.root, state.directory + '/native/' + operation + '-' + crypto.randomUUID() + '.json', result);
         const refs = [snapshot, ...checked.references, ...(packageInfo ? packageInfo.references : [])];
@@ -468,8 +565,7 @@ function createService(adapter = native, ports = {}) {
       }
       const references = [...new Map(refs.map(ref => [ref.path, ref])).values()];
       const warnings = duplicateImageGroups.length ? ['Repeated encoded image-file hashes occur in distinct supplied view files. Review symmetry, camera records and coverage independently; declared metadata does not certify rendering.'] : [];
-      const subjectSha256 = digest({ manifest: state.identity, policySha256: state.asset.policy.fingerprint, package: checked.ref,
-        verification: observed.verified.identity, packet, references, duplicateImageGroups });
+      const subjectSha256 = reviewSubject(state, observed.verified, checked.ref, packet, references, duplicateImageGroups);
       const ref = append(state, 'review-packet', { packet, subjectSha256, references, duplicateImageGroups, warnings, coverage: value.coverage, caveats: value.caveats, calibratedFrame: false, displayRollDegrees: value.displayRollDegrees });
       return { schemaVersion: 'hephaera-splat-review-subject/v1', manifest: state.manifest, subjectSha256, event: ref, variants: value.variants.length,
         coverage: value.coverage, caveats: value.caveats, duplicateImageGroups, warnings, calibratedFrame: false, displayOnlyRollDegrees: value.displayRollDegrees, rendererVerified: false, runtimeAcceptance: false, promotion: false };
@@ -489,13 +585,18 @@ function createService(adapter = native, ports = {}) {
       if (source.path === ref.path || source.path === observed.subject.data.packet.path) fail('A decision must cite separate actual source evidence, not itself or the review packet.');
       const receipt = require('./model-review.cjs').validateReview(read(state.root, source, 1048576), value.subjectSha256);
       if (receipt.reviewer.id !== value.reviewer || (receipt.verdict === 'pass') !== value.accepted) fail('Model reviewer identity and verdict must match the source decision.');
+      if (value.accepted) {
+        const otherKind = value.kind === 'independent' ? 'model-backend' : 'independent';
+        const other = [...state.events].reverse().find(entry => entry.kind === 'review-decision' && entry.data.kind === otherKind && entry.data.subjectSha256 === value.subjectSha256);
+        if (other?.data.accepted) distinctReviews({reviewer:value.reviewer, decisionEvidence:source}, other.data);
+      }
       const event = append(state, 'review-decision', { kind: value.kind, accepted: value.accepted, reviewer: value.reviewer, subjectSha256: value.subjectSha256,
         evidence: ref, decisionEvidence: source, references: [ref, source] });
       return { schemaVersion: 'hephaera-splat-review-record/v1', manifest: state.manifest, event, kind: value.kind, accepted: value.accepted,
         subjectSha256: value.subjectSha256, sourceEvidenceRecorded: true, humanAuthenticityVerifiedByCode: false, runtimeAcceptance: false, promotion: false };
     });
   }
-  return { init, load, status, validate: options => dispatch(options, 'validate'), generate: options => dispatch(options, 'generate'),
+  return { init, load, status, admitThreejs, validate: options => dispatch(options, 'validate'), generate: options => dispatch(options, 'generate'),
     verifyPackage: options => dispatch(options, 'verify-package'), review, record };
 }
 const defaults = createService();

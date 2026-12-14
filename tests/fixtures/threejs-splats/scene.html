@@ -1,0 +1,21 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Three.js Gaussian renderer verification</title>
+<style>body{margin:0;background:#111}canvas{display:block}</style>
+<script type="importmap">
+{"imports":{
+  "three":"/deps/three/build/three.module.js",
+  "three/addons/":"/deps/three/examples/jsm/",
+  "@sparkjsdev/spark":"/deps/@sparkjsdev/spark/dist/spark.module.js",
+  "three.quarks":"/deps/three.quarks/dist/three.quarks.esm.js",
+  "quarks.core":"/deps/quarks.core/dist/quarks.core.esm.js",
+  "postprocessing":"/deps/postprocessing/build/index.js"
+}}
+</script>
+<script type="module">
+  window.review = {running:true};
+  import('./scene.mjs').then(m => m.review()).then(
+    result => { window.review = {result}; },
+    error => { window.review = {error:error.stack || String(error)}; }
+  );
+</script>

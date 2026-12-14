@@ -15,7 +15,7 @@ const rejected = async (action, expression) => { await assert.rejects(action, ex
 const calls = [];
 const state = {
   init: value => { calls.push({ operation: 'init', value }); return { manifest: 'saved/manifest.json', syntheticPort: true }; },
-  ...Object.fromEntries(['status', 'validate', 'generate', 'verifyPackage', 'review', 'record'].map(operation =>
+  ...Object.fromEntries(['status', 'validate', 'generate', 'verifyPackage', 'admitThreejs', 'review', 'record'].map(operation =>
     [operation, (owner, input) => { calls.push({ operation, owner, input }); return { operation, syntheticPort: true }; }]))
 };
 const parsedNativeCalls = [];
@@ -89,6 +89,13 @@ function shell(...args) {
     await runner.run([operation, ...ownerArgs]);
     assert.deepEqual(calls.at(-1), { operation: method, owner: { root, manifest: 'saved/manifest.json' }, input: undefined }); checks++;
   }
+  for (const density of ['32768', '131072']) {
+    await runner.run(['admit-threejs', ...ownerArgs, '--density', density]);
+    assert.deepEqual(calls.at(-1), { operation: 'admitThreejs', owner: { root, manifest: 'saved/manifest.json' }, input: { density: Number(density) } }); checks++;
+  }
+  await rejected(() => runner.run(['admit-threejs', ...ownerArgs]), /--density/);
+  for (const invalid of ['032768', '0x8000', '0', '-1', '65536', '3e4'])
+    await rejected(() => runner.run(['admit-threejs', ...ownerArgs, '--density', invalid]), /density/);
   await runner.run(['review', ...ownerArgs, '--packet', 'views/packet.json']);
   assert.deepEqual(calls.at(-1), { operation: 'review', owner: { root, manifest: 'saved/manifest.json' }, input: { packet: 'views/packet.json' } }); checks++;
   await runner.run(['record', ...ownerArgs, '--evidence', 'reviews/user.json']);

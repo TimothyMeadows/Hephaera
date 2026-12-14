@@ -10,18 +10,19 @@ const FIELDS = {
   init: ['root', 'task', 'asset', 'version', 'creator', 'request', 'selection', 'media', 'workspace', 'media-state', 'parent-manifest', 'platform-modules', 'ledger-registration'],
   doctor: ['root', 'manifest'],
   validate: ['root', 'manifest'], generate: ['root', 'manifest'],
-  'verify-package': ['root', 'manifest'], status: ['root', 'manifest'],
+  'admit-threejs': ['root', 'manifest', 'density'], 'verify-package': ['root', 'manifest'], status: ['root', 'manifest'],
   review: ['root', 'manifest', 'packet'], record: ['root', 'manifest', 'evidence']
 };
 const INIT_KEYS = { 'media-state': 'mediaState', 'parent-manifest': 'parentManifest', 'platform-modules': 'platformModules', 'ledger-registration': 'ledgerRegistration' };
 
 function help() {
-  return 'image-to-splat <init|doctor|validate|setup|provision|generate|verify-package|review|record|status> [unique --option value arguments]\n'
+  return 'image-to-splat <init|doctor|validate|setup|provision|generate|verify-package|review|record|status|admit-threejs> [unique --option value arguments]\n'
     + 'init --root ROOT --task ID --asset ID --version ID --creator ID --request GENERATION_JSON --media MEDIA_MD --workspace CACHE_CHILD --media-state SHARED_CACHE_CHILD [--selection LOCAL_JSON] [--parent-manifest MANIFEST] [--platform-modules JSON] [--ledger-registration JSON]\n'
     + 'doctor --root ROOT [--manifest MANIFEST] (read-only runtime/capability metadata; no GPU probe or model load)\n'
     + 'validate|generate|verify-package|status --root ROOT --manifest MANIFEST (saved immutable request/settings/ownership; no replacement controls)\n'
     + 'review --root ROOT --manifest MANIFEST --packet REVIEW_PACKET_JSON (supplied local views; no renderer)\n'
     + 'record --root ROOT --manifest MANIFEST --evidence DECISION_JSON (independent or model-backend with exact-subject model receipt)\n'
+    + 'admit-threejs --root ROOT --manifest MANIFEST --density 32768|131072 (read-only receipt for one reviewed Gaussian payload)\n'
     + 'setup|provision --root ROOT --task ID [--request NATIVE_SETUP_JSON] [--workspace CACHE_CHILD] [--media-state SHARED_CACHE_CHILD] [--media MEDIA_MD] [--selection LOCAL_JSON] [--platform-modules JSON] [--timeout SECONDS] [--max-log-bytes BYTES] [--max-private-bytes BYTES] [--execute]\n'
     + 'Provision always requires --request; setup without one is metadata-only. Setup/provision are dry-run unless separately authorized --execute is supplied. First generation requires reviewed project ledger registration, not inferred fresh history. No command installs implicitly, accepts licences, grants generation/GPU authority, resets attempts, supplies human approval or promotes assets. Read docs/IMAGE_TO_SPLAT.md and the pinned Bubo contract.';
 }
@@ -101,6 +102,11 @@ function createCommand({ state, native = adapter, metadata = runtime } = {}) {
       return service().init(input);
     }
     required(options, 'manifest');
+    if (operation === 'admit-threejs') {
+      required(options, 'density');
+      if (!['32768', '131072'].includes(options.density)) fail('Select density 32768 or 131072.');
+      return service().admitThreejs(owner(options), { density: Number(options.density) });
+    }
     if (operation === 'review') { required(options, 'packet'); return service().review(owner(options), { packet: options.packet }); }
     if (operation === 'record') { required(options, 'evidence'); return service().record(owner(options), { evidence: options.evidence }); }
     const method = { status: 'status', validate: 'validate', generate: 'generate', 'verify-package': 'verifyPackage' }[operation];
