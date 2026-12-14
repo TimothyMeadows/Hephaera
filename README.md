@@ -68,6 +68,7 @@ Each game project installs Hephaera in `.hephaera/`. Durable project memory, tas
   - [Native Web-Game Packaging](#native-web-game-packaging)
   - [Three.js Particles](#threejs-particles)
   - [Three.js Postprocessing](#threejs-postprocessing)
+  - [Image to splat](#image-to-splat)
   - [Web3 Game Assets](#web3-game-assets)
   - [Roles](#roles)
   - [Role, Skill, and Command Bindings](#role-skill-and-command-bindings)
@@ -811,6 +812,12 @@ bash .hephaera/commands/threejs-particles.sh scaffold --output src/engine/partic
 The workflow provides read-only npm dependency discovery and a reusable bounded scene/clock/resource owner with pause, reset, cancellation and disposal. The initial CPU-tested set is Three0.182.0 with `three.quarks`0.17.1 and `quarks.core`0.17.1. Selection never installs or upgrades packages; incompatible host locks and unsupported renderers require direction. Core WebGL integration does not imply WebGPU or actual MAUI/device rendering acceptance.
 
 Use the [particle integration guide](docs/THREEJS_PARTICLES.md) for exact dependency, ownership, lifecycle, accessibility and target checks. Metadata is not executable readiness. Pinned legacy Bubo particle samples retain their original implementations; current capability selection does not silently migrate their resources or approvals.
+
+## Image to splat
+
+Use the optional LOCAL image-to-splat workflow for a static visual prop. Pinned Bubo builds Gaussian PLY variants from one rights-cleared image. Verify the native package and review every density from all sides before loading one in a Three.js game. Hidden surfaces are inferred, and the host owns physical scale and collision. [Generation and Three.js handoff](docs/IMAGE_TO_SPLAT.md)
+
+The repeatable desktop example places an original procedural harbor beacon and succulent planter in a scene with opaque meshes, Quarks particles and postprocessing. Compare the 32,768- and 131,072-Gaussian profiles, inspect the captures and reproduce the measurements on a named GPU. The report identifies the separate native generation pilot and outstanding device coverage. [Worked example](examples/triposplat-acceptance/README.md) · [Acceptance report](docs/TRIPOSPLAT_ACCEPTANCE.md) · [Illustrated guide](website/content/docs/triposplat.md)
 
 ## Three.js Postprocessing
 

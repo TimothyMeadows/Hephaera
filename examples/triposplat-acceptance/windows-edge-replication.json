@@ -1,0 +1,3152 @@
+{
+  "schemaVersion": "hephaera-triposplat-example-benchmark/v1",
+  "scope": "Original deterministic synthetic SH0 Gaussian PLY renderer benchmark with fixture-only admission references. No TripoSplat inference or native asset approval.",
+  "boundary": "97ae4f42648f8b791bf014ff7c7f26bc31053d0f",
+  "head": "97ae4f42648f8b791bf014ff7c7f26bc31053d0f",
+  "profiles": {
+    "width": 800,
+    "height": 450,
+    "trials": 5,
+    "frames": 24,
+    "camera": {
+      "fov": 35,
+      "radius": 4.5,
+      "height": 1.05,
+      "azimuthRadians": 0.22,
+      "targetY": 0.02
+    },
+    "profiles": [
+      {
+        "id": "compact",
+        "gaussiansPerObject": 32768
+      },
+      {
+        "id": "dense",
+        "gaussiansPerObject": 131072
+      }
+    ]
+  },
+  "inputs": {
+    "examples/triposplat-acceptance/run.mjs": "9c0d59d5b97c929e553a0177c71c5e3df2bd59ca0db07749047ae7f4ee8e7999",
+    "examples/triposplat-acceptance/props.mjs": "84ef474deb693c3bf309c56f3e1c750bdca72efea11dec0cf9d6ba80f8dde7d5",
+    "examples/triposplat-acceptance/profiles.json": "72785f4c737145083472ff4e76339a588320a9f80810d7068566d1985ddcc33d",
+    "examples/triposplat-acceptance/scene.mjs": "6e95c27213a19796c455faea8b3e087cde1b89d8c548eadebf1beb20ce764d6b",
+    "examples/triposplat-acceptance/scene.html": "bf68ae70b386be190d9d24863586ea85761f3e78e1743249aea34059cf2e18f7",
+    "tests/lib/edge-review.cjs": "8f2553a4d86470956912a832821931d717293a1a1846fc526c20c297b1382eda",
+    "tests/fixtures/threejs-splats/package-lock.json": "b0e8e59d4d48e700c8a09d5c4734f0267f7ae1599b4914bfc31f0e4997afb659",
+    ".engine/threejs/splats/splat-runtime.mjs": "6aae1fad036116337dde805b70f5e3d6d7e327fee5a48411db41eb265182f5f4",
+    ".engine/threejs/splats/splat-ply-worker.mjs": "4a774bae1ea65eebbae4d92b33a07ab82bbcbc867dd8f8ed0e991fcc810bc704",
+    ".engine/threejs/particles/three-quarks-runtime.mjs": "f2addd9439f00af6d6a07de97de0c2711a9b0ff714db0a8f15f0d47b6a5cd083",
+    ".engine/threejs/postprocessing/postprocessing-runtime.mjs": "4c409a23e526fea6a37067e0692939d50c57dd33e6bfed06c0e222f54752b9dd"
+  },
+  "environment": {
+    "platform": "win32",
+    "release": "10.0.28000",
+    "architecture": "arm64",
+    "cpu": "NVIDIA RTX Spark N1X (6144-core GPU, 20-core CPU)",
+    "node": "v26.13.1",
+    "versions": {
+      "three": "0.182.0",
+      "@sparkjsdev/spark": "2.4.0",
+      "three.quarks": "0.17.1",
+      "quarks.core": "0.17.1",
+      "postprocessing": "6.39.5"
+    },
+    "edgeSha256": "0ef87f556e96a0d67e3386b50c5350c910d3c97c319b4167c7f3855c963260b6",
+    "browser": "Edg/159.0.4402.55",
+    "gpu": "ANGLE (NVIDIA, NVIDIA RTX Spark N1X (6144-core Blackwell RTX GPU) (0x00002E03) Direct3D11 vs_5_0 ps_5_0, D3D11)"
+  },
+  "timingsScope": "Fresh Edge process and browser profile for each trial, interleaved compact then dense. Clock starts after ES module and fixture manifest load, before WebGL context creation. Sequential PLY fetch and runtime.add include hash, decode and packing. First frame includes GPU completion. Subsequent 24 fixed-camera samples include matrices, particle and awaited splat update, composer submission, gl.finish and one-pixel readback. Synchronous completion timings include CPU and driver overhead; no display refresh or browser compositor timing.",
+  "trials": [
+    {
+      "profile": "compact",
+      "trial": 1,
+      "directory": "compact-1",
+      "resultSha256": "f6fa09d2f51f6a36440faf51b33abb0896303e39a168552e3ede96334c7e5eed",
+      "cleanupSha256": "ac7012402ee5b82d00b1213c8afac53ea2a63a27c887b7eba3e04e2abc33de24",
+      "captures": [
+        {
+          "path": "mixed.png",
+          "bytes": 90314,
+          "sha256": "10ac84bd3e5a3c8a73baef93dcd9cc675ff034443bdc7dc530cc2d3037815dcb",
+          "publishedPath": "website/assets/guides/triposplat/mixed-low.png"
+        },
+        {
+          "path": "beacon.png",
+          "bytes": 46342,
+          "sha256": "cdde4b9c0be97cb6f58fb419cae49113535d90e725685e69e77e7182be7b62e9",
+          "publishedPath": "website/assets/guides/triposplat/beacon-low.png"
+        },
+        {
+          "path": "planter.png",
+          "bytes": 57873,
+          "sha256": "dbafa19f7e35058033c950a6b4d37496f69e6fef492ec04be66ded2a0573cb33",
+          "publishedPath": "website/assets/guides/triposplat/planter-low.png"
+        }
+      ],
+      "browser": "Edg/159.0.4402.55",
+      "observed": {
+        "scope": "Original deterministic synthetic SH0 Gaussian PLY renderer benchmark with fixture-only admission references. No TripoSplat inference or native asset approval.",
+        "profile": {
+          "id": "compact",
+          "gaussiansPerObject": 32768
+        },
+        "trial": 1,
+        "identity": {
+          "gpu": "ANGLE (NVIDIA, NVIDIA RTX Spark N1X (6144-core Blackwell RTX GPU) (0x00002E03) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+          "vendor": "Google Inc. (NVIDIA)",
+          "webgl": "WebGL 2.0 (OpenGL ES 3.0 Chromium)",
+          "width": 800,
+          "height": 450
+        },
+        "assets": [
+          {
+            "id": "beacon",
+            "path": "fixture-only/beacon.ply",
+            "sha256": "b589fe2b0640202afc3e4e9d2009e547a80caea44873929983f39176dc227079",
+            "bytes": 2228639
+          },
+          {
+            "id": "planter",
+            "path": "fixture-only/planter.ply",
+            "sha256": "4d1c5fbfe74f72091d74a930b1fc5641dd7debc05135df96a1a0fa512ee9a671",
+            "bytes": 2228639
+          }
+        ],
+        "timings": {
+          "initializationMs": 351,
+          "perObjectLoadMs": [
+            {
+              "id": "beacon",
+              "fetchMs": 222,
+              "admitDecodePackMs": 210.69999998807907
+            },
+            {
+              "id": "planter",
+              "fetchMs": 208.80000001192093,
+              "admitDecodePackMs": 183.5999999642372
+            }
+          ],
+          "frames": [
+            {
+              "angle": 0.05694018992255456,
+              "updateMs": 36.19999998807907,
+              "renderSubmitMs": 6.300000011920929,
+              "gpuDrainMs": 5.600000023841858,
+              "frameMs": 48.10000002384186
+            },
+            {
+              "angle": 0.10999999999999999,
+              "updateMs": 19.5,
+              "renderSubmitMs": 5.200000047683716,
+              "gpuDrainMs": 6.5,
+              "frameMs": 31.200000047683716
+            },
+            {
+              "angle": 0.15556349186104043,
+              "updateMs": 27,
+              "renderSubmitMs": 3.899999976158142,
+              "gpuDrainMs": 4.399999976158142,
+              "frameMs": 35.299999952316284
+            },
+            {
+              "angle": 0.1905255888325765,
+              "updateMs": 29.900000035762787,
+              "renderSubmitMs": 5,
+              "gpuDrainMs": 4.800000011920929,
+              "frameMs": 39.700000047683716
+            },
+            {
+              "angle": 0.21250368178359502,
+              "updateMs": 17.400000035762787,
+              "renderSubmitMs": 3.799999952316284,
+              "gpuDrainMs": 5,
+              "frameMs": 26.19999998807907
+            },
+            {
+              "angle": 0.22,
+              "updateMs": 22.600000023841858,
+              "renderSubmitMs": 3.600000023841858,
+              "gpuDrainMs": 3.799999952316284,
+              "frameMs": 30
+            },
+            {
+              "angle": 0.21250368178359502,
+              "updateMs": 26.80000001192093,
+              "renderSubmitMs": 3.299999952316284,
+              "gpuDrainMs": 4.300000011920929,
+              "frameMs": 34.39999997615814
+            },
+            {
+              "angle": 0.1905255888325765,
+              "updateMs": 17.69999998807907,
+              "renderSubmitMs": 3.900000035762787,
+              "gpuDrainMs": 4.399999976158142,
+              "frameMs": 26
+            },
+            {
+              "angle": 0.15556349186104046,
+              "updateMs": 23.80000001192093,
+              "renderSubmitMs": 4,
+              "gpuDrainMs": 3.300000011920929,
+              "frameMs": 31.100000023841858
+            },
+            {
+              "angle": 0.10999999999999999,
+              "updateMs": 24.30000001192093,
+              "renderSubmitMs": 3.599999964237213,
+              "gpuDrainMs": 3.600000023841858,
+              "frameMs": 31.5
+            },
+            {
+              "angle": 0.056940189922554625,
+              "updateMs": 34.39999997615814,
+              "renderSubmitMs": 3.400000035762787,
+              "gpuDrainMs": 2.899999976158142,
+              "frameMs": 40.69999998807907
+            },
+            {
+              "angle": 2.694222958124177e-17,
+              "updateMs": 36.80000001192093,
+              "renderSubmitMs": 3.800000011920929,
+              "gpuDrainMs": 3.099999964237213,
+              "frameMs": 43.69999998807907
+            },
+            {
+              "angle": -0.05694018992255458,
+              "updateMs": 18.69999998807907,
+              "renderSubmitMs": 4.800000011920929,
+              "gpuDrainMs": 5.600000023841858,
+              "frameMs": 29.100000023841858
+            },
+            {
+              "angle": -0.10999999999999995,
+              "updateMs": 22.19999998807907,
+              "renderSubmitMs": 4,
+              "gpuDrainMs": 3.600000023841858,
+              "frameMs": 29.80000001192093
+            },
+            {
+              "angle": -0.15556349186104038,
+              "updateMs": 24.5,
+              "renderSubmitMs": 2.699999988079071,
+              "gpuDrainMs": 3.700000047683716,
+              "frameMs": 30.900000035762787
+            },
+            {
+              "angle": -0.19052558883257645,
+              "updateMs": 25.599999964237213,
+              "renderSubmitMs": 3.400000035762787,
+              "gpuDrainMs": 6.799999952316284,
+              "frameMs": 35.799999952316284
+            },
+            {
+              "angle": -0.21250368178359502,
+              "updateMs": 14.200000047683716,
+              "renderSubmitMs": 2.799999952316284,
+              "gpuDrainMs": 3.600000023841858,
+              "frameMs": 20.600000023841858
+            },
+            {
+              "angle": -0.22,
+              "updateMs": 17.299999952316284,
+              "renderSubmitMs": 2.800000011920929,
+              "gpuDrainMs": 3.199999988079071,
+              "frameMs": 23.299999952316284
+            },
+            {
+              "angle": -0.21250368178359505,
+              "updateMs": 23.30000001192093,
+              "renderSubmitMs": 2.600000023841858,
+              "gpuDrainMs": 3.099999964237213,
+              "frameMs": 29
+            },
+            {
+              "angle": -0.1905255888325765,
+              "updateMs": 13.800000011920929,
+              "renderSubmitMs": 3.5,
+              "gpuDrainMs": 3.699999988079071,
+              "frameMs": 21
+            },
+            {
+              "angle": -0.1555634918610405,
+              "updateMs": 21.299999952316284,
+              "renderSubmitMs": 2.800000011920929,
+              "gpuDrainMs": 2.900000035762787,
+              "frameMs": 27
+            },
+            {
+              "angle": -0.1100000000000001,
+              "updateMs": 26.299999952316284,
+              "renderSubmitMs": 4.200000047683716,
+              "gpuDrainMs": 3.099999964237213,
+              "frameMs": 33.59999996423721
+            },
+            {
+              "angle": -0.05694018992255474,
+              "updateMs": 15,
+              "renderSubmitMs": 3.299999952316284,
+              "gpuDrainMs": 4.800000011920929,
+              "frameMs": 23.099999964237213
+            },
+            {
+              "angle": -5.388445916248354e-17,
+              "updateMs": 16.69999998807907,
+              "renderSubmitMs": 3.100000023841858,
+              "gpuDrainMs": 3.399999976158142,
+              "frameMs": 23.19999998807907
+            }
+          ],
+          "loadMs": 825.0999999642372,
+          "firstFrame": {
+            "angle": 0,
+            "updateMs": 467.10000002384186,
+            "renderSubmitMs": 537.2999999523163,
+            "gpuDrainMs": 8.700000047683716,
+            "frameMs": 1013.1000000238419
+          },
+          "firstVisibleMs": 2190.2999999523163
+        },
+        "resources": {
+          "limits": {
+            "maxInstances": 2,
+            "maxBytes": 4457278,
+            "maxGaussians": 65536,
+            "maxPixels": 360000
+          },
+          "active": {
+            "instances": 2,
+            "loading": 0,
+            "bytes": 4457278,
+            "gaussians": 65536,
+            "contextLost": false,
+            "closed": false,
+            "drawBlock": null,
+            "limits": {
+              "maxInstances": 2,
+              "maxBytes": 4457278,
+              "maxGaussians": 65536,
+              "maxPixels": 360000
+            }
+          },
+          "three": {
+            "geometries": 7,
+            "textures": 10
+          },
+          "programs": 5,
+          "maxTextureSize": 16384,
+          "particleCount": 1
+        },
+        "observations": {
+          "visiblePixelsLeft": 12600,
+          "visiblePixelsRight": 16570,
+          "firstAgainstBaseline": 29170,
+          "rail": [
+            204,
+            152,
+            89,
+            255
+          ],
+          "withoutRail": [
+            178,
+            168,
+            158,
+            255
+          ],
+          "particle": [
+            255,
+            203,
+            89,
+            255
+          ]
+        },
+        "disposal": {
+          "instances": 0,
+          "loading": 0,
+          "bytes": 0,
+          "gaussians": 0,
+          "contextLost": false,
+          "closed": true,
+          "drawBlock": null,
+          "limits": {
+            "maxInstances": 2,
+            "maxBytes": 4457278,
+            "maxGaussians": 65536,
+            "maxPixels": 360000
+          }
+        },
+        "captures": [
+          {
+            "path": "mixed.png",
+            "bytes": 90314,
+            "sha256": "10ac84bd3e5a3c8a73baef93dcd9cc675ff034443bdc7dc530cc2d3037815dcb"
+          },
+          {
+            "path": "beacon.png",
+            "bytes": 46342,
+            "sha256": "cdde4b9c0be97cb6f58fb419cae49113535d90e725685e69e77e7182be7b62e9"
+          },
+          {
+            "path": "planter.png",
+            "bytes": 57873,
+            "sha256": "dbafa19f7e35058033c950a6b4d37496f69e6fef492ec04be66ded2a0573cb33"
+          }
+        ]
+      },
+      "browserRetired": true
+    },
+    {
+      "profile": "dense",
+      "trial": 1,
+      "directory": "dense-1",
+      "resultSha256": "ad4f1371e8eab7315b77989205f4db8861bd5084d99d8949e1534554f5d21301",
+      "cleanupSha256": "e260671f2c56b04fbd7a839f813ae4653892a8f1405991e0627debebbec38760",
+      "captures": [
+        {
+          "path": "mixed.png",
+          "bytes": 87410,
+          "sha256": "26c58412711c7645579bfb3cfb827112d0b169a56c6f4899230122c1a25c4799",
+          "publishedPath": "website/assets/guides/triposplat/mixed-high.png"
+        },
+        {
+          "path": "beacon.png",
+          "bytes": 45210,
+          "sha256": "2f14822a09e3be16a029a1aa58660f21437ee30b349edcae9f889b95f17afb06",
+          "publishedPath": "website/assets/guides/triposplat/beacon-high.png"
+        },
+        {
+          "path": "planter.png",
+          "bytes": 55979,
+          "sha256": "cea2838ae6149ad97062f0d83360492087b4e55d6eca92798859429faa6b080d",
+          "publishedPath": "website/assets/guides/triposplat/planter-high.png"
+        }
+      ],
+      "browser": "Edg/159.0.4402.55",
+      "observed": {
+        "scope": "Original deterministic synthetic SH0 Gaussian PLY renderer benchmark with fixture-only admission references. No TripoSplat inference or native asset approval.",
+        "profile": {
+          "id": "dense",
+          "gaussiansPerObject": 131072
+        },
+        "trial": 1,
+        "identity": {
+          "gpu": "ANGLE (NVIDIA, NVIDIA RTX Spark N1X (6144-core Blackwell RTX GPU) (0x00002E03) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+          "vendor": "Google Inc. (NVIDIA)",
+          "webgl": "WebGL 2.0 (OpenGL ES 3.0 Chromium)",
+          "width": 800,
+          "height": 450
+        },
+        "assets": [
+          {
+            "id": "beacon",
+            "path": "fixture-only/beacon.ply",
+            "sha256": "0b6af508387abf4a749bbfa6677d5c8ea656c51d3f069e556c607e26406be11c",
+            "bytes": 8913312
+          },
+          {
+            "id": "planter",
+            "path": "fixture-only/planter.ply",
+            "sha256": "5f7e3960cec465ceb9961f7580eb53ce7887730b9214b7784cd55cd961991f60",
+            "bytes": 8913312
+          }
+        ],
+        "timings": {
+          "initializationMs": 82.60000002384186,
+          "perObjectLoadMs": [
+            {
+              "id": "beacon",
+              "fetchMs": 328.60000002384186,
+              "admitDecodePackMs": 599.6999999880791
+            },
+            {
+              "id": "planter",
+              "fetchMs": 792.6000000238419,
+              "admitDecodePackMs": 417
+            }
+          ],
+          "frames": [
+            {
+              "angle": 0.05694018992255456,
+              "updateMs": 31.600000023841858,
+              "renderSubmitMs": 10.5,
+              "gpuDrainMs": 2.599999964237213,
+              "frameMs": 44.69999998807907
+            },
+            {
+              "angle": 0.10999999999999999,
+              "updateMs": 27.899999976158142,
+              "renderSubmitMs": 5.899999976158142,
+              "gpuDrainMs": 4.100000023841858,
+              "frameMs": 37.89999997615814
+            },
+            {
+              "angle": 0.15556349186104043,
+              "updateMs": 26.399999976158142,
+              "renderSubmitMs": 5.199999988079071,
+              "gpuDrainMs": 5.199999988079071,
+              "frameMs": 36.799999952316284
+            },
+            {
+              "angle": 0.1905255888325765,
+              "updateMs": 25.899999976158142,
+              "renderSubmitMs": 4.400000035762787,
+              "gpuDrainMs": 4.699999988079071,
+              "frameMs": 35
+            },
+            {
+              "angle": 0.21250368178359502,
+              "updateMs": 37.80000001192093,
+              "renderSubmitMs": 6.300000011920929,
+              "gpuDrainMs": 4.199999988079071,
+              "frameMs": 48.30000001192093
+            },
+            {
+              "angle": 0.22,
+              "updateMs": 30.399999976158142,
+              "renderSubmitMs": 5.200000047683716,
+              "gpuDrainMs": 3.599999964237213,
+              "frameMs": 39.19999998807907
+            },
+            {
+              "angle": 0.21250368178359502,
+              "updateMs": 24.100000023841858,
+              "renderSubmitMs": 4.699999988079071,
+              "gpuDrainMs": 2.5,
+              "frameMs": 31.30000001192093
+            },
+            {
+              "angle": 0.1905255888325765,
+              "updateMs": 22.80000001192093,
+              "renderSubmitMs": 4.600000023841858,
+              "gpuDrainMs": 3.5,
+              "frameMs": 30.900000035762787
+            },
+            {
+              "angle": 0.15556349186104046,
+              "updateMs": 27.80000001192093,
+              "renderSubmitMs": 4.699999988079071,
+              "gpuDrainMs": 4.399999976158142,
+              "frameMs": 36.89999997615814
+            },
+            {
+              "angle": 0.10999999999999999,
+              "updateMs": 31.80000001192093,
+              "renderSubmitMs": 4.199999988079071,
+              "gpuDrainMs": 6,
+              "frameMs": 42
+            },
+            {
+              "angle": 0.056940189922554625,
+              "updateMs": 30,
+              "renderSubmitMs": 5.600000023841858,
+              "gpuDrainMs": 4.300000011920929,
+              "frameMs": 39.90000003576279
+            },
+            {
+              "angle": 2.694222958124177e-17,
+              "updateMs": 30.30000001192093,
+              "renderSubmitMs": 7.300000011920929,
+              "gpuDrainMs": 4.399999976158142,
+              "frameMs": 42
+            },
+            {
+              "angle": -0.05694018992255458,
+              "updateMs": 33.80000001192093,
+              "renderSubmitMs": 4.399999976158142,
+              "gpuDrainMs": 3.900000035762787,
+              "frameMs": 42.10000002384186
+            },
+            {
+              "angle": -0.10999999999999995,
+              "updateMs": 31.599999964237213,
+              "renderSubmitMs": 3.5,
+              "gpuDrainMs": 6.900000035762787,
+              "frameMs": 42
+            },
+            {
+              "angle": -0.15556349186104038,
+              "updateMs": 21.19999998807907,
+              "renderSubmitMs": 3.400000035762787,
+              "gpuDrainMs": 5.399999976158142,
+              "frameMs": 30
+            },
+            {
+              "angle": -0.19052558883257645,
+              "updateMs": 25.80000001192093,
+              "renderSubmitMs": 6.300000011920929,
+              "gpuDrainMs": 3.299999952316284,
+              "frameMs": 35.39999997615814
+            },
+            {
+              "angle": -0.21250368178359502,
+              "updateMs": 21.400000035762787,
+              "renderSubmitMs": 5.099999964237213,
+              "gpuDrainMs": 7.700000047683716,
+              "frameMs": 34.200000047683716
+            },
+            {
+              "angle": -0.22,
+              "updateMs": 17.599999964237213,
+              "renderSubmitMs": 3.699999988079071,
+              "gpuDrainMs": 4.300000011920929,
+              "frameMs": 25.599999964237213
+            },
+            {
+              "angle": -0.21250368178359505,
+              "updateMs": 22.69999998807907,
+              "renderSubmitMs": 4.100000023841858,
+              "gpuDrainMs": 4.399999976158142,
+              "frameMs": 31.19999998807907
+            },
+            {
+              "angle": -0.1905255888325765,
+              "updateMs": 31.399999976158142,
+              "renderSubmitMs": 3.700000047683716,
+              "gpuDrainMs": 4.099999964237213,
+              "frameMs": 39.19999998807907
+            },
+            {
+              "angle": -0.1555634918610405,
+              "updateMs": 41.59999996423721,
+              "renderSubmitMs": 4.300000011920929,
+              "gpuDrainMs": 4,
+              "frameMs": 49.89999997615814
+            },
+            {
+              "angle": -0.1100000000000001,
+              "updateMs": 29.399999976158142,
+              "renderSubmitMs": 4.800000011920929,
+              "gpuDrainMs": 3.399999976158142,
+              "frameMs": 37.59999996423721
+            },
+            {
+              "angle": -0.05694018992255474,
+              "updateMs": 40.39999997615814,
+              "renderSubmitMs": 4.100000023841858,
+              "gpuDrainMs": 4.899999976158142,
+              "frameMs": 49.39999997615814
+            },
+            {
+              "angle": -5.388445916248354e-17,
+              "updateMs": 34.80000001192093,
+              "renderSubmitMs": 4.599999964237213,
+              "gpuDrainMs": 4.400000035762787,
+              "frameMs": 43.80000001192093
+            }
+          ],
+          "loadMs": 2137.900000035763,
+          "firstFrame": {
+            "angle": 0,
+            "updateMs": 491.5,
+            "renderSubmitMs": 546,
+            "gpuDrainMs": 4.5,
+            "frameMs": 1042
+          },
+          "firstVisibleMs": 3264.399999976158
+        },
+        "resources": {
+          "limits": {
+            "maxInstances": 2,
+            "maxBytes": 17826624,
+            "maxGaussians": 262144,
+            "maxPixels": 360000
+          },
+          "active": {
+            "instances": 2,
+            "loading": 0,
+            "bytes": 17826624,
+            "gaussians": 262144,
+            "contextLost": false,
+            "closed": false,
+            "drawBlock": null,
+            "limits": {
+              "maxInstances": 2,
+              "maxBytes": 17826624,
+              "maxGaussians": 262144,
+              "maxPixels": 360000
+            }
+          },
+          "three": {
+            "geometries": 7,
+            "textures": 10
+          },
+          "programs": 5,
+          "maxTextureSize": 16384,
+          "particleCount": 1
+        },
+        "observations": {
+          "visiblePixelsLeft": 12104,
+          "visiblePixelsRight": 15627,
+          "firstAgainstBaseline": 27731,
+          "rail": [
+            204,
+            152,
+            89,
+            255
+          ],
+          "withoutRail": [
+            175,
+            166,
+            156,
+            255
+          ],
+          "particle": [
+            255,
+            203,
+            89,
+            255
+          ]
+        },
+        "disposal": {
+          "instances": 0,
+          "loading": 0,
+          "bytes": 0,
+          "gaussians": 0,
+          "contextLost": false,
+          "closed": true,
+          "drawBlock": null,
+          "limits": {
+            "maxInstances": 2,
+            "maxBytes": 17826624,
+            "maxGaussians": 262144,
+            "maxPixels": 360000
+          }
+        },
+        "captures": [
+          {
+            "path": "mixed.png",
+            "bytes": 87410,
+            "sha256": "26c58412711c7645579bfb3cfb827112d0b169a56c6f4899230122c1a25c4799"
+          },
+          {
+            "path": "beacon.png",
+            "bytes": 45210,
+            "sha256": "2f14822a09e3be16a029a1aa58660f21437ee30b349edcae9f889b95f17afb06"
+          },
+          {
+            "path": "planter.png",
+            "bytes": 55979,
+            "sha256": "cea2838ae6149ad97062f0d83360492087b4e55d6eca92798859429faa6b080d"
+          }
+        ]
+      },
+      "browserRetired": true
+    },
+    {
+      "profile": "compact",
+      "trial": 2,
+      "directory": "compact-2",
+      "resultSha256": "a091c1085cbadd26e35e5788e0153402620491c04625bf73e6d6a82bd064802c",
+      "cleanupSha256": "e4a6670bc4a9e9cff75dcb75d09774fb3067faef927e8903fd154f902552a472",
+      "captures": [],
+      "browser": "Edg/159.0.4402.55",
+      "observed": {
+        "scope": "Original deterministic synthetic SH0 Gaussian PLY renderer benchmark with fixture-only admission references. No TripoSplat inference or native asset approval.",
+        "profile": {
+          "id": "compact",
+          "gaussiansPerObject": 32768
+        },
+        "trial": 2,
+        "identity": {
+          "gpu": "ANGLE (NVIDIA, NVIDIA RTX Spark N1X (6144-core Blackwell RTX GPU) (0x00002E03) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+          "vendor": "Google Inc. (NVIDIA)",
+          "webgl": "WebGL 2.0 (OpenGL ES 3.0 Chromium)",
+          "width": 800,
+          "height": 450
+        },
+        "assets": [
+          {
+            "id": "beacon",
+            "path": "fixture-only/beacon.ply",
+            "sha256": "b589fe2b0640202afc3e4e9d2009e547a80caea44873929983f39176dc227079",
+            "bytes": 2228639
+          },
+          {
+            "id": "planter",
+            "path": "fixture-only/planter.ply",
+            "sha256": "4d1c5fbfe74f72091d74a930b1fc5641dd7debc05135df96a1a0fa512ee9a671",
+            "bytes": 2228639
+          }
+        ],
+        "timings": {
+          "initializationMs": 87.10000002384186,
+          "perObjectLoadMs": [
+            {
+              "id": "beacon",
+              "fetchMs": 100.80000001192093,
+              "admitDecodePackMs": 207.5
+            },
+            {
+              "id": "planter",
+              "fetchMs": 537.0999999642372,
+              "admitDecodePackMs": 367.4000000357628
+            }
+          ],
+          "frames": [
+            {
+              "angle": 0.05694018992255456,
+              "updateMs": 30.5,
+              "renderSubmitMs": 8.600000023841858,
+              "gpuDrainMs": 2.300000011920929,
+              "frameMs": 41.40000003576279
+            },
+            {
+              "angle": 0.10999999999999999,
+              "updateMs": 27.899999976158142,
+              "renderSubmitMs": 4.900000035762787,
+              "gpuDrainMs": 3.399999976158142,
+              "frameMs": 36.19999998807907
+            },
+            {
+              "angle": 0.15556349186104043,
+              "updateMs": 22.100000023841858,
+              "renderSubmitMs": 3.899999976158142,
+              "gpuDrainMs": 3,
+              "frameMs": 29
+            },
+            {
+              "angle": 0.1905255888325765,
+              "updateMs": 18.900000035762787,
+              "renderSubmitMs": 2.699999988079071,
+              "gpuDrainMs": 3.100000023841858,
+              "frameMs": 24.700000047683716
+            },
+            {
+              "angle": 0.21250368178359502,
+              "updateMs": 16.700000047683716,
+              "renderSubmitMs": 3.5,
+              "gpuDrainMs": 2.399999976158142,
+              "frameMs": 22.600000023841858
+            },
+            {
+              "angle": 0.22,
+              "updateMs": 16.399999976158142,
+              "renderSubmitMs": 3.200000047683716,
+              "gpuDrainMs": 4.899999976158142,
+              "frameMs": 24.5
+            },
+            {
+              "angle": 0.21250368178359502,
+              "updateMs": 13.5,
+              "renderSubmitMs": 4.199999988079071,
+              "gpuDrainMs": 2.100000023841858,
+              "frameMs": 19.80000001192093
+            },
+            {
+              "angle": 0.1905255888325765,
+              "updateMs": 15.600000023841858,
+              "renderSubmitMs": 4.699999988079071,
+              "gpuDrainMs": 3.600000023841858,
+              "frameMs": 23.900000035762787
+            },
+            {
+              "angle": 0.15556349186104046,
+              "updateMs": 28.80000001192093,
+              "renderSubmitMs": 4.199999988079071,
+              "gpuDrainMs": 5.300000011920929,
+              "frameMs": 38.30000001192093
+            },
+            {
+              "angle": 0.10999999999999999,
+              "updateMs": 19.5,
+              "renderSubmitMs": 4,
+              "gpuDrainMs": 2.599999964237213,
+              "frameMs": 26.099999964237213
+            },
+            {
+              "angle": 0.056940189922554625,
+              "updateMs": 25.5,
+              "renderSubmitMs": 3.899999976158142,
+              "gpuDrainMs": 3.199999988079071,
+              "frameMs": 32.59999996423721
+            },
+            {
+              "angle": 2.694222958124177e-17,
+              "updateMs": 18,
+              "renderSubmitMs": 3.700000047683716,
+              "gpuDrainMs": 2.899999976158142,
+              "frameMs": 24.600000023841858
+            },
+            {
+              "angle": -0.05694018992255458,
+              "updateMs": 11.600000023841858,
+              "renderSubmitMs": 5.5,
+              "gpuDrainMs": 3.599999964237213,
+              "frameMs": 20.69999998807907
+            },
+            {
+              "angle": -0.10999999999999995,
+              "updateMs": 20.899999976158142,
+              "renderSubmitMs": 3.100000023841858,
+              "gpuDrainMs": 6.699999988079071,
+              "frameMs": 30.69999998807907
+            },
+            {
+              "angle": -0.15556349186104038,
+              "updateMs": 12.5,
+              "renderSubmitMs": 2.900000035762787,
+              "gpuDrainMs": 3.399999976158142,
+              "frameMs": 18.80000001192093
+            },
+            {
+              "angle": -0.19052558883257645,
+              "updateMs": 14.099999964237213,
+              "renderSubmitMs": 3.200000047683716,
+              "gpuDrainMs": 3.199999988079071,
+              "frameMs": 20.5
+            },
+            {
+              "angle": -0.21250368178359502,
+              "updateMs": 21.30000001192093,
+              "renderSubmitMs": 3.199999988079071,
+              "gpuDrainMs": 11.099999964237213,
+              "frameMs": 35.59999996423721
+            },
+            {
+              "angle": -0.22,
+              "updateMs": 17.599999964237213,
+              "renderSubmitMs": 2.800000011920929,
+              "gpuDrainMs": 3.300000011920929,
+              "frameMs": 23.69999998807907
+            },
+            {
+              "angle": -0.21250368178359505,
+              "updateMs": 23.19999998807907,
+              "renderSubmitMs": 4.800000011920929,
+              "gpuDrainMs": 2.899999976158142,
+              "frameMs": 30.899999976158142
+            },
+            {
+              "angle": -0.1905255888325765,
+              "updateMs": 18.80000001192093,
+              "renderSubmitMs": 2.699999988079071,
+              "gpuDrainMs": 4,
+              "frameMs": 25.5
+            },
+            {
+              "angle": -0.1555634918610405,
+              "updateMs": 19.30000001192093,
+              "renderSubmitMs": 2.599999964237213,
+              "gpuDrainMs": 3.400000035762787,
+              "frameMs": 25.30000001192093
+            },
+            {
+              "angle": -0.1100000000000001,
+              "updateMs": 12.799999952316284,
+              "renderSubmitMs": 3.200000047683716,
+              "gpuDrainMs": 3.099999964237213,
+              "frameMs": 19.099999964237213
+            },
+            {
+              "angle": -0.05694018992255474,
+              "updateMs": 12.300000011920929,
+              "renderSubmitMs": 3.599999964237213,
+              "gpuDrainMs": 2.600000023841858,
+              "frameMs": 18.5
+            },
+            {
+              "angle": -5.388445916248354e-17,
+              "updateMs": 26.19999998807907,
+              "renderSubmitMs": 2.800000011920929,
+              "gpuDrainMs": 3.399999976158142,
+              "frameMs": 32.39999997615814
+            }
+          ],
+          "loadMs": 1212.800000011921,
+          "firstFrame": {
+            "angle": 0,
+            "updateMs": 485.7000000476837,
+            "renderSubmitMs": 526.1999999880791,
+            "gpuDrainMs": 11,
+            "frameMs": 1022.9000000357628
+          },
+          "firstVisibleMs": 2323.800000011921
+        },
+        "resources": {
+          "limits": {
+            "maxInstances": 2,
+            "maxBytes": 4457278,
+            "maxGaussians": 65536,
+            "maxPixels": 360000
+          },
+          "active": {
+            "instances": 2,
+            "loading": 0,
+            "bytes": 4457278,
+            "gaussians": 65536,
+            "contextLost": false,
+            "closed": false,
+            "drawBlock": null,
+            "limits": {
+              "maxInstances": 2,
+              "maxBytes": 4457278,
+              "maxGaussians": 65536,
+              "maxPixels": 360000
+            }
+          },
+          "three": {
+            "geometries": 7,
+            "textures": 10
+          },
+          "programs": 5,
+          "maxTextureSize": 16384,
+          "particleCount": 1
+        },
+        "observations": {
+          "visiblePixelsLeft": 12600,
+          "visiblePixelsRight": 16570,
+          "firstAgainstBaseline": 29170,
+          "rail": [
+            204,
+            152,
+            89,
+            255
+          ],
+          "withoutRail": [
+            178,
+            168,
+            158,
+            255
+          ],
+          "particle": [
+            255,
+            203,
+            89,
+            255
+          ]
+        },
+        "disposal": {
+          "instances": 0,
+          "loading": 0,
+          "bytes": 0,
+          "gaussians": 0,
+          "contextLost": false,
+          "closed": true,
+          "drawBlock": null,
+          "limits": {
+            "maxInstances": 2,
+            "maxBytes": 4457278,
+            "maxGaussians": 65536,
+            "maxPixels": 360000
+          }
+        },
+        "captures": []
+      },
+      "browserRetired": true
+    },
+    {
+      "profile": "dense",
+      "trial": 2,
+      "directory": "dense-2",
+      "resultSha256": "83085287eebc3821bb8366e457f115a14ce77548eab16c05900e11a81e29db5b",
+      "cleanupSha256": "785cf54c6ae7a7014355e890e9c22af87130409150d5c3f3c2c1ab95f481dc47",
+      "captures": [],
+      "browser": "Edg/159.0.4402.55",
+      "observed": {
+        "scope": "Original deterministic synthetic SH0 Gaussian PLY renderer benchmark with fixture-only admission references. No TripoSplat inference or native asset approval.",
+        "profile": {
+          "id": "dense",
+          "gaussiansPerObject": 131072
+        },
+        "trial": 2,
+        "identity": {
+          "gpu": "ANGLE (NVIDIA, NVIDIA RTX Spark N1X (6144-core Blackwell RTX GPU) (0x00002E03) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+          "vendor": "Google Inc. (NVIDIA)",
+          "webgl": "WebGL 2.0 (OpenGL ES 3.0 Chromium)",
+          "width": 800,
+          "height": 450
+        },
+        "assets": [
+          {
+            "id": "beacon",
+            "path": "fixture-only/beacon.ply",
+            "sha256": "0b6af508387abf4a749bbfa6677d5c8ea656c51d3f069e556c607e26406be11c",
+            "bytes": 8913312
+          },
+          {
+            "id": "planter",
+            "path": "fixture-only/planter.ply",
+            "sha256": "5f7e3960cec465ceb9961f7580eb53ce7887730b9214b7784cd55cd961991f60",
+            "bytes": 8913312
+          }
+        ],
+        "timings": {
+          "initializationMs": 84.80000001192093,
+          "perObjectLoadMs": [
+            {
+              "id": "beacon",
+              "fetchMs": 1329.5,
+              "admitDecodePackMs": 908.9000000357628
+            },
+            {
+              "id": "planter",
+              "fetchMs": 919,
+              "admitDecodePackMs": 255.39999997615814
+            }
+          ],
+          "frames": [
+            {
+              "angle": 0.05694018992255456,
+              "updateMs": 45.69999998807907,
+              "renderSubmitMs": 7.400000035762787,
+              "gpuDrainMs": 3.699999988079071,
+              "frameMs": 56.80000001192093
+            },
+            {
+              "angle": 0.10999999999999999,
+              "updateMs": 27.19999998807907,
+              "renderSubmitMs": 11,
+              "gpuDrainMs": 2.400000035762787,
+              "frameMs": 40.60000002384186
+            },
+            {
+              "angle": 0.15556349186104043,
+              "updateMs": 34.80000001192093,
+              "renderSubmitMs": 4.699999988079071,
+              "gpuDrainMs": 4.300000011920929,
+              "frameMs": 43.80000001192093
+            },
+            {
+              "angle": 0.1905255888325765,
+              "updateMs": 33,
+              "renderSubmitMs": 5.200000047683716,
+              "gpuDrainMs": 8.199999988079071,
+              "frameMs": 46.40000003576279
+            },
+            {
+              "angle": 0.21250368178359502,
+              "updateMs": 61.40000003576279,
+              "renderSubmitMs": 4.199999988079071,
+              "gpuDrainMs": 4.699999988079071,
+              "frameMs": 70.30000001192093
+            },
+            {
+              "angle": 0.22,
+              "updateMs": 54.799999952316284,
+              "renderSubmitMs": 4.700000047683716,
+              "gpuDrainMs": 5,
+              "frameMs": 64.5
+            },
+            {
+              "angle": 0.21250368178359502,
+              "updateMs": 60.89999997615814,
+              "renderSubmitMs": 4.899999976158142,
+              "gpuDrainMs": 3.900000035762787,
+              "frameMs": 69.69999998807907
+            },
+            {
+              "angle": 0.1905255888325765,
+              "updateMs": 63,
+              "renderSubmitMs": 4.900000035762787,
+              "gpuDrainMs": 5.300000011920929,
+              "frameMs": 73.20000004768372
+            },
+            {
+              "angle": 0.15556349186104046,
+              "updateMs": 65.90000003576279,
+              "renderSubmitMs": 4.599999964237213,
+              "gpuDrainMs": 3.800000011920929,
+              "frameMs": 74.30000001192093
+            },
+            {
+              "angle": 0.10999999999999999,
+              "updateMs": 56.89999997615814,
+              "renderSubmitMs": 5.899999976158142,
+              "gpuDrainMs": 3.700000047683716,
+              "frameMs": 66.5
+            },
+            {
+              "angle": 0.056940189922554625,
+              "updateMs": 61.10000002384186,
+              "renderSubmitMs": 4.199999988079071,
+              "gpuDrainMs": 4.100000023841858,
+              "frameMs": 69.40000003576279
+            },
+            {
+              "angle": 2.694222958124177e-17,
+              "updateMs": 57,
+              "renderSubmitMs": 4,
+              "gpuDrainMs": 4.199999988079071,
+              "frameMs": 65.19999998807907
+            },
+            {
+              "angle": -0.05694018992255458,
+              "updateMs": 50.5,
+              "renderSubmitMs": 3.800000011920929,
+              "gpuDrainMs": 4.099999964237213,
+              "frameMs": 58.39999997615814
+            },
+            {
+              "angle": -0.10999999999999995,
+              "updateMs": 58.5,
+              "renderSubmitMs": 4.299999952316284,
+              "gpuDrainMs": 4.700000047683716,
+              "frameMs": 67.5
+            },
+            {
+              "angle": -0.15556349186104038,
+              "updateMs": 55.40000003576279,
+              "renderSubmitMs": 3.699999988079071,
+              "gpuDrainMs": 5.5,
+              "frameMs": 64.60000002384186
+            },
+            {
+              "angle": -0.19052558883257645,
+              "updateMs": 66.40000003576279,
+              "renderSubmitMs": 4.199999988079071,
+              "gpuDrainMs": 4,
+              "frameMs": 74.60000002384186
+            },
+            {
+              "angle": -0.21250368178359502,
+              "updateMs": 44.5,
+              "renderSubmitMs": 5.300000011920929,
+              "gpuDrainMs": 5.299999952316284,
+              "frameMs": 55.09999996423721
+            },
+            {
+              "angle": -0.22,
+              "updateMs": 69.60000002384186,
+              "renderSubmitMs": 3.800000011920929,
+              "gpuDrainMs": 5.099999964237213,
+              "frameMs": 78.5
+            },
+            {
+              "angle": -0.21250368178359505,
+              "updateMs": 54.60000002384186,
+              "renderSubmitMs": 4.199999988079071,
+              "gpuDrainMs": 4,
+              "frameMs": 62.80000001192093
+            },
+            {
+              "angle": -0.1905255888325765,
+              "updateMs": 39,
+              "renderSubmitMs": 3.199999988079071,
+              "gpuDrainMs": 4.100000023841858,
+              "frameMs": 46.30000001192093
+            },
+            {
+              "angle": -0.1555634918610405,
+              "updateMs": 46.799999952316284,
+              "renderSubmitMs": 4,
+              "gpuDrainMs": 4.400000035762787,
+              "frameMs": 55.19999998807907
+            },
+            {
+              "angle": -0.1100000000000001,
+              "updateMs": 51.80000001192093,
+              "renderSubmitMs": 4.299999952316284,
+              "gpuDrainMs": 3.700000047683716,
+              "frameMs": 59.80000001192093
+            },
+            {
+              "angle": -0.05694018992255474,
+              "updateMs": 42.09999996423721,
+              "renderSubmitMs": 3.900000035762787,
+              "gpuDrainMs": 5,
+              "frameMs": 51
+            },
+            {
+              "angle": -5.388445916248354e-17,
+              "updateMs": 36,
+              "renderSubmitMs": 3.5,
+              "gpuDrainMs": 4.800000011920929,
+              "frameMs": 44.30000001192093
+            }
+          ],
+          "loadMs": 3412.800000011921,
+          "firstFrame": {
+            "angle": 0,
+            "updateMs": 481.69999998807907,
+            "renderSubmitMs": 538.1999999880791,
+            "gpuDrainMs": 4,
+            "frameMs": 1023.8999999761581
+          },
+          "firstVisibleMs": 4522.899999976158
+        },
+        "resources": {
+          "limits": {
+            "maxInstances": 2,
+            "maxBytes": 17826624,
+            "maxGaussians": 262144,
+            "maxPixels": 360000
+          },
+          "active": {
+            "instances": 2,
+            "loading": 0,
+            "bytes": 17826624,
+            "gaussians": 262144,
+            "contextLost": false,
+            "closed": false,
+            "drawBlock": null,
+            "limits": {
+              "maxInstances": 2,
+              "maxBytes": 17826624,
+              "maxGaussians": 262144,
+              "maxPixels": 360000
+            }
+          },
+          "three": {
+            "geometries": 7,
+            "textures": 10
+          },
+          "programs": 5,
+          "maxTextureSize": 16384,
+          "particleCount": 1
+        },
+        "observations": {
+          "visiblePixelsLeft": 12104,
+          "visiblePixelsRight": 15627,
+          "firstAgainstBaseline": 27731,
+          "rail": [
+            204,
+            152,
+            89,
+            255
+          ],
+          "withoutRail": [
+            175,
+            166,
+            156,
+            255
+          ],
+          "particle": [
+            255,
+            203,
+            89,
+            255
+          ]
+        },
+        "disposal": {
+          "instances": 0,
+          "loading": 0,
+          "bytes": 0,
+          "gaussians": 0,
+          "contextLost": false,
+          "closed": true,
+          "drawBlock": null,
+          "limits": {
+            "maxInstances": 2,
+            "maxBytes": 17826624,
+            "maxGaussians": 262144,
+            "maxPixels": 360000
+          }
+        },
+        "captures": []
+      },
+      "browserRetired": true
+    },
+    {
+      "profile": "compact",
+      "trial": 3,
+      "directory": "compact-3",
+      "resultSha256": "e6f45641ecd966188f8cc01250f7f6249075592813d21b3fc3bb030afca16ae4",
+      "cleanupSha256": "216f2471e6426c5d098aaab3085672c5bd0e85cd952d92f264673e35a196111c",
+      "captures": [],
+      "browser": "Edg/159.0.4402.55",
+      "observed": {
+        "scope": "Original deterministic synthetic SH0 Gaussian PLY renderer benchmark with fixture-only admission references. No TripoSplat inference or native asset approval.",
+        "profile": {
+          "id": "compact",
+          "gaussiansPerObject": 32768
+        },
+        "trial": 3,
+        "identity": {
+          "gpu": "ANGLE (NVIDIA, NVIDIA RTX Spark N1X (6144-core Blackwell RTX GPU) (0x00002E03) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+          "vendor": "Google Inc. (NVIDIA)",
+          "webgl": "WebGL 2.0 (OpenGL ES 3.0 Chromium)",
+          "width": 800,
+          "height": 450
+        },
+        "assets": [
+          {
+            "id": "beacon",
+            "path": "fixture-only/beacon.ply",
+            "sha256": "b589fe2b0640202afc3e4e9d2009e547a80caea44873929983f39176dc227079",
+            "bytes": 2228639
+          },
+          {
+            "id": "planter",
+            "path": "fixture-only/planter.ply",
+            "sha256": "4d1c5fbfe74f72091d74a930b1fc5641dd7debc05135df96a1a0fa512ee9a671",
+            "bytes": 2228639
+          }
+        ],
+        "timings": {
+          "initializationMs": 91.19999998807907,
+          "perObjectLoadMs": [
+            {
+              "id": "beacon",
+              "fetchMs": 114,
+              "admitDecodePackMs": 324.89999997615814
+            },
+            {
+              "id": "planter",
+              "fetchMs": 168,
+              "admitDecodePackMs": 402.19999998807907
+            }
+          ],
+          "frames": [
+            {
+              "angle": 0.05694018992255456,
+              "updateMs": 22.30000001192093,
+              "renderSubmitMs": 7.899999976158142,
+              "gpuDrainMs": 4.199999988079071,
+              "frameMs": 34.39999997615814
+            },
+            {
+              "angle": 0.10999999999999999,
+              "updateMs": 22.299999952316284,
+              "renderSubmitMs": 5.700000047683716,
+              "gpuDrainMs": 3.5,
+              "frameMs": 31.5
+            },
+            {
+              "angle": 0.15556349186104043,
+              "updateMs": 33.80000001192093,
+              "renderSubmitMs": 3.899999976158142,
+              "gpuDrainMs": 4.5,
+              "frameMs": 42.19999998807907
+            },
+            {
+              "angle": 0.1905255888325765,
+              "updateMs": 17.5,
+              "renderSubmitMs": 4.199999988079071,
+              "gpuDrainMs": 3.600000023841858,
+              "frameMs": 25.30000001192093
+            },
+            {
+              "angle": 0.21250368178359502,
+              "updateMs": 25.099999964237213,
+              "renderSubmitMs": 3.699999988079071,
+              "gpuDrainMs": 3.700000047683716,
+              "frameMs": 32.5
+            },
+            {
+              "angle": 0.22,
+              "updateMs": 25.399999976158142,
+              "renderSubmitMs": 4.400000035762787,
+              "gpuDrainMs": 2.800000011920929,
+              "frameMs": 32.60000002384186
+            },
+            {
+              "angle": 0.21250368178359502,
+              "updateMs": 22.69999998807907,
+              "renderSubmitMs": 3.300000011920929,
+              "gpuDrainMs": 3.399999976158142,
+              "frameMs": 29.399999976158142
+            },
+            {
+              "angle": 0.1905255888325765,
+              "updateMs": 28.80000001192093,
+              "renderSubmitMs": 4.100000023841858,
+              "gpuDrainMs": 4.899999976158142,
+              "frameMs": 37.80000001192093
+            },
+            {
+              "angle": 0.15556349186104046,
+              "updateMs": 17.899999976158142,
+              "renderSubmitMs": 3.800000011920929,
+              "gpuDrainMs": 3.800000011920929,
+              "frameMs": 25.5
+            },
+            {
+              "angle": 0.10999999999999999,
+              "updateMs": 17.69999998807907,
+              "renderSubmitMs": 3.099999964237213,
+              "gpuDrainMs": 3.700000047683716,
+              "frameMs": 24.5
+            },
+            {
+              "angle": 0.056940189922554625,
+              "updateMs": 17.100000023841858,
+              "renderSubmitMs": 3.899999976158142,
+              "gpuDrainMs": 4.700000047683716,
+              "frameMs": 25.700000047683716
+            },
+            {
+              "angle": 2.694222958124177e-17,
+              "updateMs": 17.099999964237213,
+              "renderSubmitMs": 3,
+              "gpuDrainMs": 3.400000035762787,
+              "frameMs": 23.5
+            },
+            {
+              "angle": -0.05694018992255458,
+              "updateMs": 17.80000001192093,
+              "renderSubmitMs": 3.399999976158142,
+              "gpuDrainMs": 4.5,
+              "frameMs": 25.69999998807907
+            },
+            {
+              "angle": -0.10999999999999995,
+              "updateMs": 12.600000023841858,
+              "renderSubmitMs": 2.800000011920929,
+              "gpuDrainMs": 3.199999988079071,
+              "frameMs": 18.600000023841858
+            },
+            {
+              "angle": -0.15556349186104038,
+              "updateMs": 13.5,
+              "renderSubmitMs": 2.700000047683716,
+              "gpuDrainMs": 3,
+              "frameMs": 19.200000047683716
+            },
+            {
+              "angle": -0.19052558883257645,
+              "updateMs": 14.599999964237213,
+              "renderSubmitMs": 3.300000011920929,
+              "gpuDrainMs": 6.800000011920929,
+              "frameMs": 24.69999998807907
+            },
+            {
+              "angle": -0.21250368178359502,
+              "updateMs": 15.399999976158142,
+              "renderSubmitMs": 3.699999988079071,
+              "gpuDrainMs": 3.100000023841858,
+              "frameMs": 22.19999998807907
+            },
+            {
+              "angle": -0.22,
+              "updateMs": 17.5,
+              "renderSubmitMs": 4.099999964237213,
+              "gpuDrainMs": 5.100000023841858,
+              "frameMs": 26.69999998807907
+            },
+            {
+              "angle": -0.21250368178359505,
+              "updateMs": 29.5,
+              "renderSubmitMs": 3,
+              "gpuDrainMs": 3.5,
+              "frameMs": 36
+            },
+            {
+              "angle": -0.1905255888325765,
+              "updateMs": 14.900000035762787,
+              "renderSubmitMs": 3.699999988079071,
+              "gpuDrainMs": 7.199999988079071,
+              "frameMs": 25.80000001192093
+            },
+            {
+              "angle": -0.1555634918610405,
+              "updateMs": 26.5,
+              "renderSubmitMs": 3,
+              "gpuDrainMs": 7.599999964237213,
+              "frameMs": 37.09999996423721
+            },
+            {
+              "angle": -0.1100000000000001,
+              "updateMs": 12.299999952316284,
+              "renderSubmitMs": 2.900000035762787,
+              "gpuDrainMs": 3.300000011920929,
+              "frameMs": 18.5
+            },
+            {
+              "angle": -0.05694018992255474,
+              "updateMs": 16.80000001192093,
+              "renderSubmitMs": 3.100000023841858,
+              "gpuDrainMs": 3.300000011920929,
+              "frameMs": 23.200000047683716
+            },
+            {
+              "angle": -5.388445916248354e-17,
+              "updateMs": 17.899999976158142,
+              "renderSubmitMs": 2.699999988079071,
+              "gpuDrainMs": 2.300000011920929,
+              "frameMs": 22.899999976158142
+            }
+          ],
+          "loadMs": 1009.1999999880791,
+          "firstFrame": {
+            "angle": 0,
+            "updateMs": 569.3000000119209,
+            "renderSubmitMs": 536.6999999880791,
+            "gpuDrainMs": 5.399999976158142,
+            "frameMs": 1111.3999999761581
+          },
+          "firstVisibleMs": 2212.899999976158
+        },
+        "resources": {
+          "limits": {
+            "maxInstances": 2,
+            "maxBytes": 4457278,
+            "maxGaussians": 65536,
+            "maxPixels": 360000
+          },
+          "active": {
+            "instances": 2,
+            "loading": 0,
+            "bytes": 4457278,
+            "gaussians": 65536,
+            "contextLost": false,
+            "closed": false,
+            "drawBlock": null,
+            "limits": {
+              "maxInstances": 2,
+              "maxBytes": 4457278,
+              "maxGaussians": 65536,
+              "maxPixels": 360000
+            }
+          },
+          "three": {
+            "geometries": 7,
+            "textures": 10
+          },
+          "programs": 5,
+          "maxTextureSize": 16384,
+          "particleCount": 1
+        },
+        "observations": {
+          "visiblePixelsLeft": 12600,
+          "visiblePixelsRight": 16570,
+          "firstAgainstBaseline": 29170,
+          "rail": [
+            204,
+            152,
+            89,
+            255
+          ],
+          "withoutRail": [
+            178,
+            168,
+            158,
+            255
+          ],
+          "particle": [
+            255,
+            203,
+            89,
+            255
+          ]
+        },
+        "disposal": {
+          "instances": 0,
+          "loading": 0,
+          "bytes": 0,
+          "gaussians": 0,
+          "contextLost": false,
+          "closed": true,
+          "drawBlock": null,
+          "limits": {
+            "maxInstances": 2,
+            "maxBytes": 4457278,
+            "maxGaussians": 65536,
+            "maxPixels": 360000
+          }
+        },
+        "captures": []
+      },
+      "browserRetired": true
+    },
+    {
+      "profile": "dense",
+      "trial": 3,
+      "directory": "dense-3",
+      "resultSha256": "5063655e43af3dac1ad320008cfc952a01cf19e5c490e20e4cb065c7ed18bb0d",
+      "cleanupSha256": "56fbf8bd1b785056b81114a9b59b8f729e3dad484074e6c29884dbb676797a7d",
+      "captures": [],
+      "browser": "Edg/159.0.4402.55",
+      "observed": {
+        "scope": "Original deterministic synthetic SH0 Gaussian PLY renderer benchmark with fixture-only admission references. No TripoSplat inference or native asset approval.",
+        "profile": {
+          "id": "dense",
+          "gaussiansPerObject": 131072
+        },
+        "trial": 3,
+        "identity": {
+          "gpu": "ANGLE (NVIDIA, NVIDIA RTX Spark N1X (6144-core Blackwell RTX GPU) (0x00002E03) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+          "vendor": "Google Inc. (NVIDIA)",
+          "webgl": "WebGL 2.0 (OpenGL ES 3.0 Chromium)",
+          "width": 800,
+          "height": 450
+        },
+        "assets": [
+          {
+            "id": "beacon",
+            "path": "fixture-only/beacon.ply",
+            "sha256": "0b6af508387abf4a749bbfa6677d5c8ea656c51d3f069e556c607e26406be11c",
+            "bytes": 8913312
+          },
+          {
+            "id": "planter",
+            "path": "fixture-only/planter.ply",
+            "sha256": "5f7e3960cec465ceb9961f7580eb53ce7887730b9214b7784cd55cd961991f60",
+            "bytes": 8913312
+          }
+        ],
+        "timings": {
+          "initializationMs": 84.39999997615814,
+          "perObjectLoadMs": [
+            {
+              "id": "beacon",
+              "fetchMs": 1169.300000011921,
+              "admitDecodePackMs": 476.5999999642372
+            },
+            {
+              "id": "planter",
+              "fetchMs": 286.80000001192093,
+              "admitDecodePackMs": 243.30000001192093
+            }
+          ],
+          "frames": [
+            {
+              "angle": 0.05694018992255456,
+              "updateMs": 43.30000001192093,
+              "renderSubmitMs": 6.699999988079071,
+              "gpuDrainMs": 4.600000023841858,
+              "frameMs": 54.60000002384186
+            },
+            {
+              "angle": 0.10999999999999999,
+              "updateMs": 35.89999997615814,
+              "renderSubmitMs": 8.699999988079071,
+              "gpuDrainMs": 4.900000035762787,
+              "frameMs": 49.5
+            },
+            {
+              "angle": 0.15556349186104043,
+              "updateMs": 31.80000001192093,
+              "renderSubmitMs": 4.600000023841858,
+              "gpuDrainMs": 3.599999964237213,
+              "frameMs": 40
+            },
+            {
+              "angle": 0.1905255888325765,
+              "updateMs": 28.899999976158142,
+              "renderSubmitMs": 5.600000023841858,
+              "gpuDrainMs": 5.699999988079071,
+              "frameMs": 40.19999998807907
+            },
+            {
+              "angle": 0.21250368178359502,
+              "updateMs": 45.5,
+              "renderSubmitMs": 2.800000011920929,
+              "gpuDrainMs": 4.600000023841858,
+              "frameMs": 52.90000003576279
+            },
+            {
+              "angle": 0.22,
+              "updateMs": 31.69999998807907,
+              "renderSubmitMs": 3.599999964237213,
+              "gpuDrainMs": 4.5,
+              "frameMs": 39.799999952316284
+            },
+            {
+              "angle": 0.21250368178359502,
+              "updateMs": 25.400000035762787,
+              "renderSubmitMs": 4.399999976158142,
+              "gpuDrainMs": 4.699999988079071,
+              "frameMs": 34.5
+            },
+            {
+              "angle": 0.1905255888325765,
+              "updateMs": 22.200000047683716,
+              "renderSubmitMs": 4.699999988079071,
+              "gpuDrainMs": 6,
+              "frameMs": 32.90000003576279
+            },
+            {
+              "angle": 0.15556349186104046,
+              "updateMs": 27.80000001192093,
+              "renderSubmitMs": 4.699999988079071,
+              "gpuDrainMs": 4.5,
+              "frameMs": 37
+            },
+            {
+              "angle": 0.10999999999999999,
+              "updateMs": 32.09999996423721,
+              "renderSubmitMs": 3.600000023841858,
+              "gpuDrainMs": 4.099999964237213,
+              "frameMs": 39.799999952316284
+            },
+            {
+              "angle": 0.056940189922554625,
+              "updateMs": 30.600000023841858,
+              "renderSubmitMs": 4.199999988079071,
+              "gpuDrainMs": 4.400000035762787,
+              "frameMs": 39.200000047683716
+            },
+            {
+              "angle": 2.694222958124177e-17,
+              "updateMs": 24.30000001192093,
+              "renderSubmitMs": 3.600000023841858,
+              "gpuDrainMs": 4,
+              "frameMs": 31.900000035762787
+            },
+            {
+              "angle": -0.05694018992255458,
+              "updateMs": 21.19999998807907,
+              "renderSubmitMs": 5.399999976158142,
+              "gpuDrainMs": 3.400000035762787,
+              "frameMs": 30
+            },
+            {
+              "angle": -0.10999999999999995,
+              "updateMs": 27.30000001192093,
+              "renderSubmitMs": 3.900000035762787,
+              "gpuDrainMs": 5.299999952316284,
+              "frameMs": 36.5
+            },
+            {
+              "angle": -0.15556349186104038,
+              "updateMs": 22.600000023841858,
+              "renderSubmitMs": 3.599999964237213,
+              "gpuDrainMs": 3.800000011920929,
+              "frameMs": 30
+            },
+            {
+              "angle": -0.19052558883257645,
+              "updateMs": 33.89999997615814,
+              "renderSubmitMs": 3.800000011920929,
+              "gpuDrainMs": 4.300000011920929,
+              "frameMs": 42
+            },
+            {
+              "angle": -0.21250368178359502,
+              "updateMs": 32,
+              "renderSubmitMs": 3.800000011920929,
+              "gpuDrainMs": 4.800000011920929,
+              "frameMs": 40.60000002384186
+            },
+            {
+              "angle": -0.22,
+              "updateMs": 31.400000035762787,
+              "renderSubmitMs": 3.399999976158142,
+              "gpuDrainMs": 3.800000011920929,
+              "frameMs": 38.60000002384186
+            },
+            {
+              "angle": -0.21250368178359505,
+              "updateMs": 27.099999964237213,
+              "renderSubmitMs": 3.5,
+              "gpuDrainMs": 3.800000011920929,
+              "frameMs": 34.39999997615814
+            },
+            {
+              "angle": -0.1905255888325765,
+              "updateMs": 19.5,
+              "renderSubmitMs": 3.800000011920929,
+              "gpuDrainMs": 4.900000035762787,
+              "frameMs": 28.200000047683716
+            },
+            {
+              "angle": -0.1555634918610405,
+              "updateMs": 31,
+              "renderSubmitMs": 4.300000011920929,
+              "gpuDrainMs": 7.399999976158142,
+              "frameMs": 42.69999998807907
+            },
+            {
+              "angle": -0.1100000000000001,
+              "updateMs": 28,
+              "renderSubmitMs": 3.899999976158142,
+              "gpuDrainMs": 4.199999988079071,
+              "frameMs": 36.09999996423721
+            },
+            {
+              "angle": -0.05694018992255474,
+              "updateMs": 23.19999998807907,
+              "renderSubmitMs": 3.600000023841858,
+              "gpuDrainMs": 3.399999976158142,
+              "frameMs": 30.19999998807907
+            },
+            {
+              "angle": -5.388445916248354e-17,
+              "updateMs": 34.80000001192093,
+              "renderSubmitMs": 3.599999964237213,
+              "gpuDrainMs": 4.100000023841858,
+              "frameMs": 42.5
+            }
+          ],
+          "loadMs": 2176,
+          "firstFrame": {
+            "angle": 0,
+            "updateMs": 457.89999997615814,
+            "renderSubmitMs": 519.5,
+            "gpuDrainMs": 8.400000035762787,
+            "frameMs": 985.8000000119209
+          },
+          "firstVisibleMs": 3247.300000011921
+        },
+        "resources": {
+          "limits": {
+            "maxInstances": 2,
+            "maxBytes": 17826624,
+            "maxGaussians": 262144,
+            "maxPixels": 360000
+          },
+          "active": {
+            "instances": 2,
+            "loading": 0,
+            "bytes": 17826624,
+            "gaussians": 262144,
+            "contextLost": false,
+            "closed": false,
+            "drawBlock": null,
+            "limits": {
+              "maxInstances": 2,
+              "maxBytes": 17826624,
+              "maxGaussians": 262144,
+              "maxPixels": 360000
+            }
+          },
+          "three": {
+            "geometries": 7,
+            "textures": 10
+          },
+          "programs": 5,
+          "maxTextureSize": 16384,
+          "particleCount": 1
+        },
+        "observations": {
+          "visiblePixelsLeft": 12104,
+          "visiblePixelsRight": 15627,
+          "firstAgainstBaseline": 27731,
+          "rail": [
+            204,
+            152,
+            89,
+            255
+          ],
+          "withoutRail": [
+            175,
+            166,
+            156,
+            255
+          ],
+          "particle": [
+            255,
+            203,
+            89,
+            255
+          ]
+        },
+        "disposal": {
+          "instances": 0,
+          "loading": 0,
+          "bytes": 0,
+          "gaussians": 0,
+          "contextLost": false,
+          "closed": true,
+          "drawBlock": null,
+          "limits": {
+            "maxInstances": 2,
+            "maxBytes": 17826624,
+            "maxGaussians": 262144,
+            "maxPixels": 360000
+          }
+        },
+        "captures": []
+      },
+      "browserRetired": true
+    },
+    {
+      "profile": "compact",
+      "trial": 4,
+      "directory": "compact-4",
+      "resultSha256": "69d8840b4e61e8d2c0edd8bf63b9329682ce2c510299941ed77fb39786869f8f",
+      "cleanupSha256": "ba9560e7322822fff954ccbc7bce9eed89bad83f09817639c538df568588b3b4",
+      "captures": [],
+      "browser": "Edg/159.0.4402.55",
+      "observed": {
+        "scope": "Original deterministic synthetic SH0 Gaussian PLY renderer benchmark with fixture-only admission references. No TripoSplat inference or native asset approval.",
+        "profile": {
+          "id": "compact",
+          "gaussiansPerObject": 32768
+        },
+        "trial": 4,
+        "identity": {
+          "gpu": "ANGLE (NVIDIA, NVIDIA RTX Spark N1X (6144-core Blackwell RTX GPU) (0x00002E03) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+          "vendor": "Google Inc. (NVIDIA)",
+          "webgl": "WebGL 2.0 (OpenGL ES 3.0 Chromium)",
+          "width": 800,
+          "height": 450
+        },
+        "assets": [
+          {
+            "id": "beacon",
+            "path": "fixture-only/beacon.ply",
+            "sha256": "b589fe2b0640202afc3e4e9d2009e547a80caea44873929983f39176dc227079",
+            "bytes": 2228639
+          },
+          {
+            "id": "planter",
+            "path": "fixture-only/planter.ply",
+            "sha256": "4d1c5fbfe74f72091d74a930b1fc5641dd7debc05135df96a1a0fa512ee9a671",
+            "bytes": 2228639
+          }
+        ],
+        "timings": {
+          "initializationMs": 100.10000002384186,
+          "perObjectLoadMs": [
+            {
+              "id": "beacon",
+              "fetchMs": 778.5999999642372,
+              "admitDecodePackMs": 355.9000000357628
+            },
+            {
+              "id": "planter",
+              "fetchMs": 158.80000001192093,
+              "admitDecodePackMs": 203
+            }
+          ],
+          "frames": [
+            {
+              "angle": 0.05694018992255456,
+              "updateMs": 33.60000002384186,
+              "renderSubmitMs": 12.099999964237213,
+              "gpuDrainMs": 5.600000023841858,
+              "frameMs": 51.30000001192093
+            },
+            {
+              "angle": 0.10999999999999999,
+              "updateMs": 19.899999976158142,
+              "renderSubmitMs": 4.800000011920929,
+              "gpuDrainMs": 4.199999988079071,
+              "frameMs": 28.899999976158142
+            },
+            {
+              "angle": 0.15556349186104043,
+              "updateMs": 16.400000035762787,
+              "renderSubmitMs": 3.899999976158142,
+              "gpuDrainMs": 2.5,
+              "frameMs": 22.80000001192093
+            },
+            {
+              "angle": 0.1905255888325765,
+              "updateMs": 16.700000047683716,
+              "renderSubmitMs": 3.899999976158142,
+              "gpuDrainMs": 4,
+              "frameMs": 24.600000023841858
+            },
+            {
+              "angle": 0.21250368178359502,
+              "updateMs": 14.800000011920929,
+              "renderSubmitMs": 5.800000011920929,
+              "gpuDrainMs": 3.800000011920929,
+              "frameMs": 24.400000035762787
+            },
+            {
+              "angle": 0.22,
+              "updateMs": 12.899999976158142,
+              "renderSubmitMs": 5.100000023841858,
+              "gpuDrainMs": 3.199999988079071,
+              "frameMs": 21.19999998807907
+            },
+            {
+              "angle": 0.21250368178359502,
+              "updateMs": 17.399999976158142,
+              "renderSubmitMs": 4.300000011920929,
+              "gpuDrainMs": 3.399999976158142,
+              "frameMs": 25.099999964237213
+            },
+            {
+              "angle": 0.1905255888325765,
+              "updateMs": 21.5,
+              "renderSubmitMs": 4.100000023841858,
+              "gpuDrainMs": 2.800000011920929,
+              "frameMs": 28.400000035762787
+            },
+            {
+              "angle": 0.15556349186104046,
+              "updateMs": 23.19999998807907,
+              "renderSubmitMs": 3.699999988079071,
+              "gpuDrainMs": 3.699999988079071,
+              "frameMs": 30.599999964237213
+            },
+            {
+              "angle": 0.10999999999999999,
+              "updateMs": 17.899999976158142,
+              "renderSubmitMs": 2.800000011920929,
+              "gpuDrainMs": 2.899999976158142,
+              "frameMs": 23.599999964237213
+            },
+            {
+              "angle": 0.056940189922554625,
+              "updateMs": 22.80000001192093,
+              "renderSubmitMs": 3.5,
+              "gpuDrainMs": 5.5,
+              "frameMs": 31.80000001192093
+            },
+            {
+              "angle": 2.694222958124177e-17,
+              "updateMs": 17,
+              "renderSubmitMs": 3.100000023841858,
+              "gpuDrainMs": 3.899999976158142,
+              "frameMs": 24
+            },
+            {
+              "angle": -0.05694018992255458,
+              "updateMs": 15.800000011920929,
+              "renderSubmitMs": 3.300000011920929,
+              "gpuDrainMs": 3,
+              "frameMs": 22.100000023841858
+            },
+            {
+              "angle": -0.10999999999999995,
+              "updateMs": 21.399999976158142,
+              "renderSubmitMs": 3.100000023841858,
+              "gpuDrainMs": 5.199999988079071,
+              "frameMs": 29.69999998807907
+            },
+            {
+              "angle": -0.15556349186104038,
+              "updateMs": 22.100000023841858,
+              "renderSubmitMs": 3.5,
+              "gpuDrainMs": 3.699999988079071,
+              "frameMs": 29.30000001192093
+            },
+            {
+              "angle": -0.19052558883257645,
+              "updateMs": 18.400000035762787,
+              "renderSubmitMs": 4.099999964237213,
+              "gpuDrainMs": 3.400000035762787,
+              "frameMs": 25.900000035762787
+            },
+            {
+              "angle": -0.21250368178359502,
+              "updateMs": 15.5,
+              "renderSubmitMs": 3.400000035762787,
+              "gpuDrainMs": 3.399999976158142,
+              "frameMs": 22.30000001192093
+            },
+            {
+              "angle": -0.22,
+              "updateMs": 17.80000001192093,
+              "renderSubmitMs": 3.800000011920929,
+              "gpuDrainMs": 4.800000011920929,
+              "frameMs": 26.400000035762787
+            },
+            {
+              "angle": -0.21250368178359505,
+              "updateMs": 25.799999952316284,
+              "renderSubmitMs": 3.400000035762787,
+              "gpuDrainMs": 1.899999976158142,
+              "frameMs": 31.099999964237213
+            },
+            {
+              "angle": -0.1905255888325765,
+              "updateMs": 16.69999998807907,
+              "renderSubmitMs": 2.300000011920929,
+              "gpuDrainMs": 3.099999964237213,
+              "frameMs": 22.099999964237213
+            },
+            {
+              "angle": -0.1555634918610405,
+              "updateMs": 18.19999998807907,
+              "renderSubmitMs": 4.300000011920929,
+              "gpuDrainMs": 3.800000011920929,
+              "frameMs": 26.30000001192093
+            },
+            {
+              "angle": -0.1100000000000001,
+              "updateMs": 15.5,
+              "renderSubmitMs": 2.899999976158142,
+              "gpuDrainMs": 3.200000047683716,
+              "frameMs": 21.600000023841858
+            },
+            {
+              "angle": -0.05694018992255474,
+              "updateMs": 30.799999952316284,
+              "renderSubmitMs": 3,
+              "gpuDrainMs": 2.900000035762787,
+              "frameMs": 36.69999998807907
+            },
+            {
+              "angle": -5.388445916248354e-17,
+              "updateMs": 25.5,
+              "renderSubmitMs": 2.5,
+              "gpuDrainMs": 3.099999964237213,
+              "frameMs": 31.099999964237213
+            }
+          ],
+          "loadMs": 1496.300000011921,
+          "firstFrame": {
+            "angle": 0,
+            "updateMs": 510.2000000476837,
+            "renderSubmitMs": 533.1999999880791,
+            "gpuDrainMs": 3.899999976158142,
+            "frameMs": 1047.300000011921
+          },
+          "firstVisibleMs": 2644.699999988079
+        },
+        "resources": {
+          "limits": {
+            "maxInstances": 2,
+            "maxBytes": 4457278,
+            "maxGaussians": 65536,
+            "maxPixels": 360000
+          },
+          "active": {
+            "instances": 2,
+            "loading": 0,
+            "bytes": 4457278,
+            "gaussians": 65536,
+            "contextLost": false,
+            "closed": false,
+            "drawBlock": null,
+            "limits": {
+              "maxInstances": 2,
+              "maxBytes": 4457278,
+              "maxGaussians": 65536,
+              "maxPixels": 360000
+            }
+          },
+          "three": {
+            "geometries": 7,
+            "textures": 10
+          },
+          "programs": 5,
+          "maxTextureSize": 16384,
+          "particleCount": 1
+        },
+        "observations": {
+          "visiblePixelsLeft": 12600,
+          "visiblePixelsRight": 16570,
+          "firstAgainstBaseline": 29170,
+          "rail": [
+            204,
+            152,
+            89,
+            255
+          ],
+          "withoutRail": [
+            178,
+            168,
+            158,
+            255
+          ],
+          "particle": [
+            255,
+            203,
+            89,
+            255
+          ]
+        },
+        "disposal": {
+          "instances": 0,
+          "loading": 0,
+          "bytes": 0,
+          "gaussians": 0,
+          "contextLost": false,
+          "closed": true,
+          "drawBlock": null,
+          "limits": {
+            "maxInstances": 2,
+            "maxBytes": 4457278,
+            "maxGaussians": 65536,
+            "maxPixels": 360000
+          }
+        },
+        "captures": []
+      },
+      "browserRetired": true
+    },
+    {
+      "profile": "dense",
+      "trial": 4,
+      "directory": "dense-4",
+      "resultSha256": "477eb6a33ade94a9a9ce2c666da0a68c66832e837614e20862f010f408bcc40f",
+      "cleanupSha256": "9acf763f5c504afb8c46388b89b7f680264ae0c272340fe1915a66aff7aaf42f",
+      "captures": [],
+      "browser": "Edg/159.0.4402.55",
+      "observed": {
+        "scope": "Original deterministic synthetic SH0 Gaussian PLY renderer benchmark with fixture-only admission references. No TripoSplat inference or native asset approval.",
+        "profile": {
+          "id": "dense",
+          "gaussiansPerObject": 131072
+        },
+        "trial": 4,
+        "identity": {
+          "gpu": "ANGLE (NVIDIA, NVIDIA RTX Spark N1X (6144-core Blackwell RTX GPU) (0x00002E03) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+          "vendor": "Google Inc. (NVIDIA)",
+          "webgl": "WebGL 2.0 (OpenGL ES 3.0 Chromium)",
+          "width": 800,
+          "height": 450
+        },
+        "assets": [
+          {
+            "id": "beacon",
+            "path": "fixture-only/beacon.ply",
+            "sha256": "0b6af508387abf4a749bbfa6677d5c8ea656c51d3f069e556c607e26406be11c",
+            "bytes": 8913312
+          },
+          {
+            "id": "planter",
+            "path": "fixture-only/planter.ply",
+            "sha256": "5f7e3960cec465ceb9961f7580eb53ce7887730b9214b7784cd55cd961991f60",
+            "bytes": 8913312
+          }
+        ],
+        "timings": {
+          "initializationMs": 91.89999997615814,
+          "perObjectLoadMs": [
+            {
+              "id": "beacon",
+              "fetchMs": 971.5,
+              "admitDecodePackMs": 534
+            },
+            {
+              "id": "planter",
+              "fetchMs": 859.6999999880791,
+              "admitDecodePackMs": 363.80000001192093
+            }
+          ],
+          "frames": [
+            {
+              "angle": 0.05694018992255456,
+              "updateMs": 52.700000047683716,
+              "renderSubmitMs": 10.099999964237213,
+              "gpuDrainMs": 4.300000011920929,
+              "frameMs": 67.10000002384186
+            },
+            {
+              "angle": 0.10999999999999999,
+              "updateMs": 43.59999996423721,
+              "renderSubmitMs": 5.300000011920929,
+              "gpuDrainMs": 4.5,
+              "frameMs": 53.39999997615814
+            },
+            {
+              "angle": 0.15556349186104043,
+              "updateMs": 36.69999998807907,
+              "renderSubmitMs": 5,
+              "gpuDrainMs": 3.399999976158142,
+              "frameMs": 45.09999996423721
+            },
+            {
+              "angle": 0.1905255888325765,
+              "updateMs": 33.10000002384186,
+              "renderSubmitMs": 5.300000011920929,
+              "gpuDrainMs": 5.399999976158142,
+              "frameMs": 43.80000001192093
+            },
+            {
+              "angle": 0.21250368178359502,
+              "updateMs": 38.19999998807907,
+              "renderSubmitMs": 10.5,
+              "gpuDrainMs": 6.700000047683716,
+              "frameMs": 55.40000003576279
+            },
+            {
+              "angle": 0.22,
+              "updateMs": 28.100000023841858,
+              "renderSubmitMs": 4.699999988079071,
+              "gpuDrainMs": 14.199999988079071,
+              "frameMs": 47
+            },
+            {
+              "angle": 0.21250368178359502,
+              "updateMs": 37.69999998807907,
+              "renderSubmitMs": 5.300000011920929,
+              "gpuDrainMs": 3.600000023841858,
+              "frameMs": 46.60000002384186
+            },
+            {
+              "angle": 0.1905255888325765,
+              "updateMs": 33,
+              "renderSubmitMs": 4.199999988079071,
+              "gpuDrainMs": 7.399999976158142,
+              "frameMs": 44.59999996423721
+            },
+            {
+              "angle": 0.15556349186104046,
+              "updateMs": 39.700000047683716,
+              "renderSubmitMs": 4.099999964237213,
+              "gpuDrainMs": 3.600000023841858,
+              "frameMs": 47.40000003576279
+            },
+            {
+              "angle": 0.10999999999999999,
+              "updateMs": 23.80000001192093,
+              "renderSubmitMs": 3.199999988079071,
+              "gpuDrainMs": 3.599999964237213,
+              "frameMs": 30.599999964237213
+            },
+            {
+              "angle": 0.056940189922554625,
+              "updateMs": 30.5,
+              "renderSubmitMs": 4.100000023841858,
+              "gpuDrainMs": 4.899999976158142,
+              "frameMs": 39.5
+            },
+            {
+              "angle": 2.694222958124177e-17,
+              "updateMs": 50.5,
+              "renderSubmitMs": 3.800000011920929,
+              "gpuDrainMs": 3.399999976158142,
+              "frameMs": 57.69999998807907
+            },
+            {
+              "angle": -0.05694018992255458,
+              "updateMs": 29.899999976158142,
+              "renderSubmitMs": 4.300000011920929,
+              "gpuDrainMs": 6.900000035762787,
+              "frameMs": 41.10000002384186
+            },
+            {
+              "angle": -0.10999999999999995,
+              "updateMs": 32.39999997615814,
+              "renderSubmitMs": 3.800000011920929,
+              "gpuDrainMs": 4,
+              "frameMs": 40.19999998807907
+            },
+            {
+              "angle": -0.15556349186104038,
+              "updateMs": 27.399999976158142,
+              "renderSubmitMs": 3.400000035762787,
+              "gpuDrainMs": 4.699999988079071,
+              "frameMs": 35.5
+            },
+            {
+              "angle": -0.19052558883257645,
+              "updateMs": 28.099999964237213,
+              "renderSubmitMs": 3.700000047683716,
+              "gpuDrainMs": 4.199999988079071,
+              "frameMs": 36
+            },
+            {
+              "angle": -0.21250368178359502,
+              "updateMs": 24.19999998807907,
+              "renderSubmitMs": 4.800000011920929,
+              "gpuDrainMs": 6.800000011920929,
+              "frameMs": 35.80000001192093
+            },
+            {
+              "angle": -0.22,
+              "updateMs": 21,
+              "renderSubmitMs": 10.199999988079071,
+              "gpuDrainMs": 3.5,
+              "frameMs": 34.69999998807907
+            },
+            {
+              "angle": -0.21250368178359505,
+              "updateMs": 28.5,
+              "renderSubmitMs": 3.599999964237213,
+              "gpuDrainMs": 6.200000047683716,
+              "frameMs": 38.30000001192093
+            },
+            {
+              "angle": -0.1905255888325765,
+              "updateMs": 30.400000035762787,
+              "renderSubmitMs": 5.799999952316284,
+              "gpuDrainMs": 4.400000035762787,
+              "frameMs": 40.60000002384186
+            },
+            {
+              "angle": -0.1555634918610405,
+              "updateMs": 36.5,
+              "renderSubmitMs": 4.699999988079071,
+              "gpuDrainMs": 5.300000011920929,
+              "frameMs": 46.5
+            },
+            {
+              "angle": -0.1100000000000001,
+              "updateMs": 42.09999996423721,
+              "renderSubmitMs": 4.600000023841858,
+              "gpuDrainMs": 4.100000023841858,
+              "frameMs": 50.80000001192093
+            },
+            {
+              "angle": -0.05694018992255474,
+              "updateMs": 27.80000001192093,
+              "renderSubmitMs": 4.199999988079071,
+              "gpuDrainMs": 3.800000011920929,
+              "frameMs": 35.80000001192093
+            },
+            {
+              "angle": -5.388445916248354e-17,
+              "updateMs": 33.19999998807907,
+              "renderSubmitMs": 3.800000011920929,
+              "gpuDrainMs": 14.599999964237213,
+              "frameMs": 51.59999996423721
+            }
+          ],
+          "loadMs": 2729.100000023842,
+          "firstFrame": {
+            "angle": 0,
+            "updateMs": 485.5,
+            "renderSubmitMs": 538.4000000357628,
+            "gpuDrainMs": 7.199999988079071,
+            "frameMs": 1031.1000000238419
+          },
+          "firstVisibleMs": 3853.099999964237
+        },
+        "resources": {
+          "limits": {
+            "maxInstances": 2,
+            "maxBytes": 17826624,
+            "maxGaussians": 262144,
+            "maxPixels": 360000
+          },
+          "active": {
+            "instances": 2,
+            "loading": 0,
+            "bytes": 17826624,
+            "gaussians": 262144,
+            "contextLost": false,
+            "closed": false,
+            "drawBlock": null,
+            "limits": {
+              "maxInstances": 2,
+              "maxBytes": 17826624,
+              "maxGaussians": 262144,
+              "maxPixels": 360000
+            }
+          },
+          "three": {
+            "geometries": 7,
+            "textures": 10
+          },
+          "programs": 5,
+          "maxTextureSize": 16384,
+          "particleCount": 1
+        },
+        "observations": {
+          "visiblePixelsLeft": 12104,
+          "visiblePixelsRight": 15627,
+          "firstAgainstBaseline": 27731,
+          "rail": [
+            204,
+            152,
+            89,
+            255
+          ],
+          "withoutRail": [
+            175,
+            166,
+            156,
+            255
+          ],
+          "particle": [
+            255,
+            203,
+            89,
+            255
+          ]
+        },
+        "disposal": {
+          "instances": 0,
+          "loading": 0,
+          "bytes": 0,
+          "gaussians": 0,
+          "contextLost": false,
+          "closed": true,
+          "drawBlock": null,
+          "limits": {
+            "maxInstances": 2,
+            "maxBytes": 17826624,
+            "maxGaussians": 262144,
+            "maxPixels": 360000
+          }
+        },
+        "captures": []
+      },
+      "browserRetired": true
+    },
+    {
+      "profile": "compact",
+      "trial": 5,
+      "directory": "compact-5",
+      "resultSha256": "0ad39bb11dec941f9af3d6583643f6351f83d824382709f94fd8e7af5bef22cd",
+      "cleanupSha256": "6ef5fc5080602cfee624ce1e99be69d43d17e438bca25f266b19a151f9567424",
+      "captures": [],
+      "browser": "Edg/159.0.4402.55",
+      "observed": {
+        "scope": "Original deterministic synthetic SH0 Gaussian PLY renderer benchmark with fixture-only admission references. No TripoSplat inference or native asset approval.",
+        "profile": {
+          "id": "compact",
+          "gaussiansPerObject": 32768
+        },
+        "trial": 5,
+        "identity": {
+          "gpu": "ANGLE (NVIDIA, NVIDIA RTX Spark N1X (6144-core Blackwell RTX GPU) (0x00002E03) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+          "vendor": "Google Inc. (NVIDIA)",
+          "webgl": "WebGL 2.0 (OpenGL ES 3.0 Chromium)",
+          "width": 800,
+          "height": 450
+        },
+        "assets": [
+          {
+            "id": "beacon",
+            "path": "fixture-only/beacon.ply",
+            "sha256": "b589fe2b0640202afc3e4e9d2009e547a80caea44873929983f39176dc227079",
+            "bytes": 2228639
+          },
+          {
+            "id": "planter",
+            "path": "fixture-only/planter.ply",
+            "sha256": "4d1c5fbfe74f72091d74a930b1fc5641dd7debc05135df96a1a0fa512ee9a671",
+            "bytes": 2228639
+          }
+        ],
+        "timings": {
+          "initializationMs": 96.10000002384186,
+          "perObjectLoadMs": [
+            {
+              "id": "beacon",
+              "fetchMs": 710.2000000476837,
+              "admitDecodePackMs": 393.5
+            },
+            {
+              "id": "planter",
+              "fetchMs": 203.29999995231628,
+              "admitDecodePackMs": 356.60000002384186
+            }
+          ],
+          "frames": [
+            {
+              "angle": 0.05694018992255456,
+              "updateMs": 26.100000023841858,
+              "renderSubmitMs": 6.699999988079071,
+              "gpuDrainMs": 2,
+              "frameMs": 34.80000001192093
+            },
+            {
+              "angle": 0.10999999999999999,
+              "updateMs": 27.599999964237213,
+              "renderSubmitMs": 6.300000011920929,
+              "gpuDrainMs": 3.5,
+              "frameMs": 37.39999997615814
+            },
+            {
+              "angle": 0.15556349186104043,
+              "updateMs": 21.5,
+              "renderSubmitMs": 5.600000023841858,
+              "gpuDrainMs": 3,
+              "frameMs": 30.100000023841858
+            },
+            {
+              "angle": 0.1905255888325765,
+              "updateMs": 25.19999998807907,
+              "renderSubmitMs": 3.699999988079071,
+              "gpuDrainMs": 3.399999976158142,
+              "frameMs": 32.299999952316284
+            },
+            {
+              "angle": 0.21250368178359502,
+              "updateMs": 16.099999964237213,
+              "renderSubmitMs": 4.900000035762787,
+              "gpuDrainMs": 4.399999976158142,
+              "frameMs": 25.399999976158142
+            },
+            {
+              "angle": 0.22,
+              "updateMs": 17.5,
+              "renderSubmitMs": 9.699999988079071,
+              "gpuDrainMs": 2.800000011920929,
+              "frameMs": 30
+            },
+            {
+              "angle": 0.21250368178359502,
+              "updateMs": 18.399999976158142,
+              "renderSubmitMs": 3.600000023841858,
+              "gpuDrainMs": 3.699999988079071,
+              "frameMs": 25.69999998807907
+            },
+            {
+              "angle": 0.1905255888325765,
+              "updateMs": 22.899999976158142,
+              "renderSubmitMs": 3.400000035762787,
+              "gpuDrainMs": 1.5,
+              "frameMs": 27.80000001192093
+            },
+            {
+              "angle": 0.15556349186104046,
+              "updateMs": 16,
+              "renderSubmitMs": 3.800000011920929,
+              "gpuDrainMs": 5.199999988079071,
+              "frameMs": 25
+            },
+            {
+              "angle": 0.10999999999999999,
+              "updateMs": 22.599999964237213,
+              "renderSubmitMs": 3,
+              "gpuDrainMs": 2.800000011920929,
+              "frameMs": 28.399999976158142
+            },
+            {
+              "angle": 0.056940189922554625,
+              "updateMs": 13.199999988079071,
+              "renderSubmitMs": 3.399999976158142,
+              "gpuDrainMs": 4.200000047683716,
+              "frameMs": 20.80000001192093
+            },
+            {
+              "angle": 2.694222958124177e-17,
+              "updateMs": 16.19999998807907,
+              "renderSubmitMs": 2.899999976158142,
+              "gpuDrainMs": 3.300000011920929,
+              "frameMs": 22.399999976158142
+            },
+            {
+              "angle": -0.05694018992255458,
+              "updateMs": 20.599999964237213,
+              "renderSubmitMs": 3.300000011920929,
+              "gpuDrainMs": 5.100000023841858,
+              "frameMs": 29
+            },
+            {
+              "angle": -0.10999999999999995,
+              "updateMs": 19.5,
+              "renderSubmitMs": 2.799999952316284,
+              "gpuDrainMs": 2,
+              "frameMs": 24.299999952316284
+            },
+            {
+              "angle": -0.15556349186104038,
+              "updateMs": 19.399999976158142,
+              "renderSubmitMs": 3.600000023841858,
+              "gpuDrainMs": 3.699999988079071,
+              "frameMs": 26.69999998807907
+            },
+            {
+              "angle": -0.19052558883257645,
+              "updateMs": 14.699999988079071,
+              "renderSubmitMs": 2.800000011920929,
+              "gpuDrainMs": 2.699999988079071,
+              "frameMs": 20.19999998807907
+            },
+            {
+              "angle": -0.21250368178359502,
+              "updateMs": 12.300000011920929,
+              "renderSubmitMs": 3.199999988079071,
+              "gpuDrainMs": 2.900000035762787,
+              "frameMs": 18.400000035762787
+            },
+            {
+              "angle": -0.22,
+              "updateMs": 22.600000023841858,
+              "renderSubmitMs": 2.799999952316284,
+              "gpuDrainMs": 3.5,
+              "frameMs": 28.899999976158142
+            },
+            {
+              "angle": -0.21250368178359505,
+              "updateMs": 24.400000035762787,
+              "renderSubmitMs": 3.199999988079071,
+              "gpuDrainMs": 3.399999976158142,
+              "frameMs": 31
+            },
+            {
+              "angle": -0.1905255888325765,
+              "updateMs": 16.19999998807907,
+              "renderSubmitMs": 3.600000023841858,
+              "gpuDrainMs": 3.399999976158142,
+              "frameMs": 23.19999998807907
+            },
+            {
+              "angle": -0.1555634918610405,
+              "updateMs": 13.699999988079071,
+              "renderSubmitMs": 3.300000011920929,
+              "gpuDrainMs": 5.399999976158142,
+              "frameMs": 22.399999976158142
+            },
+            {
+              "angle": -0.1100000000000001,
+              "updateMs": 24,
+              "renderSubmitMs": 3.200000047683716,
+              "gpuDrainMs": 9.799999952316284,
+              "frameMs": 37
+            },
+            {
+              "angle": -0.05694018992255474,
+              "updateMs": 17.799999952316284,
+              "renderSubmitMs": 3,
+              "gpuDrainMs": 3.800000011920929,
+              "frameMs": 24.599999964237213
+            },
+            {
+              "angle": -5.388445916248354e-17,
+              "updateMs": 24.80000001192093,
+              "renderSubmitMs": 2.899999976158142,
+              "gpuDrainMs": 3.400000035762787,
+              "frameMs": 31.100000023841858
+            }
+          ],
+          "loadMs": 1663.6000000238419,
+          "firstFrame": {
+            "angle": 0,
+            "updateMs": 611,
+            "renderSubmitMs": 544.5999999642372,
+            "gpuDrainMs": 5.900000035762787,
+            "frameMs": 1161.5
+          },
+          "firstVisibleMs": 2922.300000011921
+        },
+        "resources": {
+          "limits": {
+            "maxInstances": 2,
+            "maxBytes": 4457278,
+            "maxGaussians": 65536,
+            "maxPixels": 360000
+          },
+          "active": {
+            "instances": 2,
+            "loading": 0,
+            "bytes": 4457278,
+            "gaussians": 65536,
+            "contextLost": false,
+            "closed": false,
+            "drawBlock": null,
+            "limits": {
+              "maxInstances": 2,
+              "maxBytes": 4457278,
+              "maxGaussians": 65536,
+              "maxPixels": 360000
+            }
+          },
+          "three": {
+            "geometries": 7,
+            "textures": 10
+          },
+          "programs": 5,
+          "maxTextureSize": 16384,
+          "particleCount": 1
+        },
+        "observations": {
+          "visiblePixelsLeft": 12600,
+          "visiblePixelsRight": 16570,
+          "firstAgainstBaseline": 29170,
+          "rail": [
+            204,
+            152,
+            89,
+            255
+          ],
+          "withoutRail": [
+            178,
+            168,
+            158,
+            255
+          ],
+          "particle": [
+            255,
+            203,
+            89,
+            255
+          ]
+        },
+        "disposal": {
+          "instances": 0,
+          "loading": 0,
+          "bytes": 0,
+          "gaussians": 0,
+          "contextLost": false,
+          "closed": true,
+          "drawBlock": null,
+          "limits": {
+            "maxInstances": 2,
+            "maxBytes": 4457278,
+            "maxGaussians": 65536,
+            "maxPixels": 360000
+          }
+        },
+        "captures": []
+      },
+      "browserRetired": true
+    },
+    {
+      "profile": "dense",
+      "trial": 5,
+      "directory": "dense-5",
+      "resultSha256": "07424e41c35dbcbb61908c0a55bda2f6019f2a168b83e1f81f39c2f2d358f720",
+      "cleanupSha256": "29bd57279fbb597b7e7689eeb0b7c7cdea13425969d130e39a897496b60bd630",
+      "captures": [],
+      "browser": "Edg/159.0.4402.55",
+      "observed": {
+        "scope": "Original deterministic synthetic SH0 Gaussian PLY renderer benchmark with fixture-only admission references. No TripoSplat inference or native asset approval.",
+        "profile": {
+          "id": "dense",
+          "gaussiansPerObject": 131072
+        },
+        "trial": 5,
+        "identity": {
+          "gpu": "ANGLE (NVIDIA, NVIDIA RTX Spark N1X (6144-core Blackwell RTX GPU) (0x00002E03) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+          "vendor": "Google Inc. (NVIDIA)",
+          "webgl": "WebGL 2.0 (OpenGL ES 3.0 Chromium)",
+          "width": 800,
+          "height": 450
+        },
+        "assets": [
+          {
+            "id": "beacon",
+            "path": "fixture-only/beacon.ply",
+            "sha256": "0b6af508387abf4a749bbfa6677d5c8ea656c51d3f069e556c607e26406be11c",
+            "bytes": 8913312
+          },
+          {
+            "id": "planter",
+            "path": "fixture-only/planter.ply",
+            "sha256": "5f7e3960cec465ceb9961f7580eb53ce7887730b9214b7784cd55cd961991f60",
+            "bytes": 8913312
+          }
+        ],
+        "timings": {
+          "initializationMs": 81.19999998807907,
+          "perObjectLoadMs": [
+            {
+              "id": "beacon",
+              "fetchMs": 1319.5,
+              "admitDecodePackMs": 793.8000000119209
+            },
+            {
+              "id": "planter",
+              "fetchMs": 1101.5,
+              "admitDecodePackMs": 424.89999997615814
+            }
+          ],
+          "frames": [
+            {
+              "angle": 0.05694018992255456,
+              "updateMs": 43.60000002384186,
+              "renderSubmitMs": 6.5,
+              "gpuDrainMs": 4.599999964237213,
+              "frameMs": 54.69999998807907
+            },
+            {
+              "angle": 0.10999999999999999,
+              "updateMs": 53.80000001192093,
+              "renderSubmitMs": 5.5,
+              "gpuDrainMs": 4,
+              "frameMs": 63.30000001192093
+            },
+            {
+              "angle": 0.15556349186104043,
+              "updateMs": 35.19999998807907,
+              "renderSubmitMs": 4.400000035762787,
+              "gpuDrainMs": 3.699999988079071,
+              "frameMs": 43.30000001192093
+            },
+            {
+              "angle": 0.1905255888325765,
+              "updateMs": 37.59999996423721,
+              "renderSubmitMs": 4.199999988079071,
+              "gpuDrainMs": 4.100000023841858,
+              "frameMs": 45.89999997615814
+            },
+            {
+              "angle": 0.21250368178359502,
+              "updateMs": 31.899999976158142,
+              "renderSubmitMs": 5.100000023841858,
+              "gpuDrainMs": 3.899999976158142,
+              "frameMs": 40.89999997615814
+            },
+            {
+              "angle": 0.22,
+              "updateMs": 38.80000001192093,
+              "renderSubmitMs": 4.099999964237213,
+              "gpuDrainMs": 4.900000035762787,
+              "frameMs": 47.80000001192093
+            },
+            {
+              "angle": 0.21250368178359502,
+              "updateMs": 27.099999964237213,
+              "renderSubmitMs": 4.600000023841858,
+              "gpuDrainMs": 4.300000011920929,
+              "frameMs": 36
+            },
+            {
+              "angle": 0.1905255888325765,
+              "updateMs": 43.40000003576279,
+              "renderSubmitMs": 4.5,
+              "gpuDrainMs": 3.599999964237213,
+              "frameMs": 51.5
+            },
+            {
+              "angle": 0.15556349186104046,
+              "updateMs": 33.39999997615814,
+              "renderSubmitMs": 4.600000023841858,
+              "gpuDrainMs": 6.899999976158142,
+              "frameMs": 44.89999997615814
+            },
+            {
+              "angle": 0.10999999999999999,
+              "updateMs": 29.19999998807907,
+              "renderSubmitMs": 3.400000035762787,
+              "gpuDrainMs": 3.699999988079071,
+              "frameMs": 36.30000001192093
+            },
+            {
+              "angle": 0.056940189922554625,
+              "updateMs": 44.60000002384186,
+              "renderSubmitMs": 4.699999988079071,
+              "gpuDrainMs": 4,
+              "frameMs": 53.30000001192093
+            },
+            {
+              "angle": 2.694222958124177e-17,
+              "updateMs": 40.30000001192093,
+              "renderSubmitMs": 3.600000023841858,
+              "gpuDrainMs": 3.5,
+              "frameMs": 47.40000003576279
+            },
+            {
+              "angle": -0.05694018992255458,
+              "updateMs": 29.099999964237213,
+              "renderSubmitMs": 4,
+              "gpuDrainMs": 4.5,
+              "frameMs": 37.59999996423721
+            },
+            {
+              "angle": -0.10999999999999995,
+              "updateMs": 34.59999996423721,
+              "renderSubmitMs": 4.400000035762787,
+              "gpuDrainMs": 4.5,
+              "frameMs": 43.5
+            },
+            {
+              "angle": -0.15556349186104038,
+              "updateMs": 42.09999996423721,
+              "renderSubmitMs": 4,
+              "gpuDrainMs": 4.900000035762787,
+              "frameMs": 51
+            },
+            {
+              "angle": -0.19052558883257645,
+              "updateMs": 36.5,
+              "renderSubmitMs": 4.800000011920929,
+              "gpuDrainMs": 4.399999976158142,
+              "frameMs": 45.69999998807907
+            },
+            {
+              "angle": -0.21250368178359502,
+              "updateMs": 38.30000001192093,
+              "renderSubmitMs": 2.099999964237213,
+              "gpuDrainMs": 3.800000011920929,
+              "frameMs": 44.19999998807907
+            },
+            {
+              "angle": -0.22,
+              "updateMs": 27,
+              "renderSubmitMs": 3.899999976158142,
+              "gpuDrainMs": 3.5,
+              "frameMs": 34.39999997615814
+            },
+            {
+              "angle": -0.21250368178359505,
+              "updateMs": 22.80000001192093,
+              "renderSubmitMs": 5.599999964237213,
+              "gpuDrainMs": 5.900000035762787,
+              "frameMs": 34.30000001192093
+            },
+            {
+              "angle": -0.1905255888325765,
+              "updateMs": 19.80000001192093,
+              "renderSubmitMs": 3.699999988079071,
+              "gpuDrainMs": 7.5,
+              "frameMs": 31
+            },
+            {
+              "angle": -0.1555634918610405,
+              "updateMs": 24.30000001192093,
+              "renderSubmitMs": 3.5,
+              "gpuDrainMs": 4.699999988079071,
+              "frameMs": 32.5
+            },
+            {
+              "angle": -0.1100000000000001,
+              "updateMs": 29,
+              "renderSubmitMs": 5.300000011920929,
+              "gpuDrainMs": 5.600000023841858,
+              "frameMs": 39.90000003576279
+            },
+            {
+              "angle": -0.05694018992255474,
+              "updateMs": 26.900000035762787,
+              "renderSubmitMs": 3.599999964237213,
+              "gpuDrainMs": 4.400000035762787,
+              "frameMs": 34.90000003576279
+            },
+            {
+              "angle": -5.388445916248354e-17,
+              "updateMs": 35.89999997615814,
+              "renderSubmitMs": 4.400000035762787,
+              "gpuDrainMs": 3.799999952316284,
+              "frameMs": 44.09999996423721
+            }
+          ],
+          "loadMs": 3639.699999988079,
+          "firstFrame": {
+            "angle": 0,
+            "updateMs": 533,
+            "renderSubmitMs": 516.8000000119209,
+            "gpuDrainMs": 6.400000035762787,
+            "frameMs": 1056.2000000476837
+          },
+          "firstVisibleMs": 4778.299999952316
+        },
+        "resources": {
+          "limits": {
+            "maxInstances": 2,
+            "maxBytes": 17826624,
+            "maxGaussians": 262144,
+            "maxPixels": 360000
+          },
+          "active": {
+            "instances": 2,
+            "loading": 0,
+            "bytes": 17826624,
+            "gaussians": 262144,
+            "contextLost": false,
+            "closed": false,
+            "drawBlock": null,
+            "limits": {
+              "maxInstances": 2,
+              "maxBytes": 17826624,
+              "maxGaussians": 262144,
+              "maxPixels": 360000
+            }
+          },
+          "three": {
+            "geometries": 7,
+            "textures": 10
+          },
+          "programs": 5,
+          "maxTextureSize": 16384,
+          "particleCount": 1
+        },
+        "observations": {
+          "visiblePixelsLeft": 12104,
+          "visiblePixelsRight": 15627,
+          "firstAgainstBaseline": 27731,
+          "rail": [
+            204,
+            152,
+            89,
+            255
+          ],
+          "withoutRail": [
+            175,
+            166,
+            156,
+            255
+          ],
+          "particle": [
+            255,
+            203,
+            89,
+            255
+          ]
+        },
+        "disposal": {
+          "instances": 0,
+          "loading": 0,
+          "bytes": 0,
+          "gaussians": 0,
+          "contextLost": false,
+          "closed": true,
+          "drawBlock": null,
+          "limits": {
+            "maxInstances": 2,
+            "maxBytes": 17826624,
+            "maxGaussians": 262144,
+            "maxPixels": 360000
+          }
+        },
+        "captures": []
+      },
+      "browserRetired": true
+    }
+  ]
+}

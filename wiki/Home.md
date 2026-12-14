@@ -27,6 +27,7 @@ Select security patch `5.2.1` after confirming publication; it retains floor-pla
 | [Floor plan to model](Floor-Plan-to-Model) | Whole-building design approval, detailed empty-room construction and portable model review |
 | [Schematic to model](Schematic-to-Model) | Complete mechanical schematics, independent components, assembled articulation and portable model review |
 | [Proof to model](Proof-to-Model) | Source classification, six approved views, reconstruction and measured Blender finishing |
+| [Image to splat](Image-to-Splat) | Static Gaussian props, native package verification, Three.js admission and repeatable desktop measurements |
 | [Animation and actions](Animation-and-Actions) | Model readiness, real clips, action composition and presentation ownership |
 | [VFX and action v2](VFX-and-Action-v2) | Reusable layered effects, exact action timing, shared Scene ownership and receiving evidence |
 | [Web-game packaging](Web-Game-Packaging) | MAUI hosts and explicit Windows, macOS, Android and iOS packages |
