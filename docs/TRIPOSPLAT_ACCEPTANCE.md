@@ -49,7 +49,7 @@ Both props produced visible pixels in the mixed scene in every trial. Removing t
 
 An independent model passed the six exact captures for use as desktop renderer examples. It found both silhouettes and their main features readable at either density. The compact planter had softer, mottled overlaps between leaves. The dense view separated more leaf tips and made the beacon’s lantern supports clearer. It saw the rail in front of both bases and the particle marker in the composed views.
 
-The evidence bundle binds each input payload, browser executable, fixture and renderer module to its SHA-256. The recorded Git head identifies the receiver baseline. The input digests identify the actual example and runtime bytes used during execution. Published PNG hashes identify the exact captured bytes. The fixture source and screenshots are original material under the repository’s MIT license. Historical human backend decisions apply to the native pilot alone. The technical observations here and the independent review of this delivery have their own scope.
+The evidence bundle binds each input payload, browser executable, fixture and renderer module to its SHA-256. The recorded Git head identifies the receiver baseline. The input digests identify the actual example and runtime bytes used during execution. To verify the exact source bytes, use the example’s Windows checkout and hash instructions. Published PNG hashes identify the exact captured bytes. The fixture source and screenshots are original material under the repository’s MIT license. Historical human backend decisions apply to the native pilot alone. [Reproduce the source hashes](../examples/triposplat-acceptance/README.md#run-from-a-maintainer-checkout)
 
 ## Device scope
 

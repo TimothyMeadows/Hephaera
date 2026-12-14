@@ -6,6 +6,21 @@ This example creates an original harbor beacon and succulent planter under the r
 
 Use a Windows host with a supported Edge installation and hardware WebGL2. Use the fixture lockfile to reproduce the JavaScript package versions. Run from the repository root.
 
+To reproduce the published source hashes, use a fresh Windows checkout with Git's `core.autocrlf=true`. For example, run `git -c core.autocrlf=true clone https://github.com/TimothyMeadows/Hephaera.git hephaera-benchmark` and run the following commands from that new directory. Git pins the files in this example to LF and checks out the other measured renderer and harness files with the Windows conversion used in both campaigns. For a historical run, use the revision that published its measurements. [Publication PR](https://github.com/TimothyMeadows/Hephaera/pull/267)
+
+```bash
+node --input-type=module <<'JS'
+import {createHash} from 'node:crypto';
+import {readFileSync} from 'node:fs';
+const {inputs} = JSON.parse(readFileSync('examples/triposplat-acceptance/windows-edge-results.json'));
+for (const [file, expected] of Object.entries(inputs)) {
+  const actual = createHash('sha256').update(readFileSync(file)).digest('hex');
+  if (actual !== expected) throw new Error('Different checkout bytes: ' + file);
+}
+console.log('All frozen input hashes match.');
+JS
+```
+
 ```bash
 npm ci --ignore-scripts --prefix tests/fixtures/threejs-splats
 node examples/triposplat-acceptance/run.mjs
