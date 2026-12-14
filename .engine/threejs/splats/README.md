@@ -46,6 +46,8 @@ Set positive integer limits for simultaneous instances, total encoded input byte
 
 For direct rendering call `renderer.render(scene, camera)` after the awaited update. With the baseline composer, update the host camera, meshes and Quarks, await the splat update, then call the composer once for the frame. The scene RenderPass includes the splats and FXAA processes the composed image. The default framebuffer and offscreen targets both need a depth attachment. The physical viewport and target dimensions must fit the device and pixel limits. If a draw fails these checks, the runtime skips the splats and records the reason in `inspect().drawBlock`. [Postprocessing runtime](../postprocessing/README.md)
 
+If Spark's sort or GPU readback fails, await `dispose()` before creating a replacement runtime. Disposal cancels the local PLY workers and waits for any submitted GPU readback to retire before releasing the shared renderer. When removal invalidates a frame during sorting, submit another update before drawing.
+
 **Transparent Quarks particles and splats do not interleave by depth.** Spark sorts Gaussians within its draw. Quarks renders its particles in a separate draw. In the hardware smoke test, a half-opacity magenta particle overlapped a green splat against blue at the center pixel. With the camera at Z = 4 and the splat at Z = 0, moving the particle from Z = +0.5 to Z = −0.5 left that pixel at RGBA `[187, 165, 207, 255]` in both positions. The particle composited over the splat in both cases. Stage overlapping effects with this draw order in mind. Scenes that require correct particle/splat interleaving need a different composition technique and their own pixel checks.
 
 ## Browser and packaged-device checks

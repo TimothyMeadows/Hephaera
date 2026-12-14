@@ -122,7 +122,8 @@ export function createSplatRuntime({THREE, Spark, renderer, scene, timer, limits
       || !(timer instanceof THREE.Timer) || typeof Spark?.SplatMesh !== 'function'
       || !(Spark?.SparkRenderer?.prototype instanceof THREE.Mesh)
       || !(Spark?.SplatGenerator?.prototype instanceof THREE.Object3D)
-      || !(Spark.SplatMesh?.prototype instanceof Spark.SplatGenerator) || typeof Spark.PackedSplats !== 'function')
+      || !(Spark.SplatMesh?.prototype instanceof Spark.SplatGenerator) || typeof Spark.PackedSplats !== 'function'
+      || typeof Spark.SparkRenderer.prototype.readbackDepth !== 'function')
     throw new Error('Supply the pinned Spark module and the existing Three.js renderer, scene and timer.');
   if (owners.has(renderer) || owners.has(scene))
     throw new Error('Only one Spark runtime may own this renderer or scene.');
@@ -136,7 +137,16 @@ export function createSplatRuntime({THREE, Spark, renderer, scene, timer, limits
   const textureSize = gl.getParameter(gl.MAX_TEXTURE_SIZE);
   if (textureSize < 4096) throw new Error('Spark requires a 4096-wide ordering texture.');
   verifyDevice(THREE, renderer, gl, textureSize, limits);
+  const pendingReadbacks = new Set();
   class SceneSplatRenderer extends Spark.SparkRenderer {
+    async readbackDepth(options) {
+      requireReady();
+      // Keep the borrowed context until Spark's actual Three.js pixel readback retires.
+      const readback = super.readbackDepth(options);
+      pendingReadbacks.add(readback);
+      try { return await readback; } finally { pendingReadbacks.delete(readback); }
+    }
+
     onBeforeRender(drawRenderer, drawScene, camera) {
       try {
         requireReady();
@@ -178,6 +188,7 @@ export function createSplatRuntime({THREE, Spark, renderer, scene, timer, limits
   let contextualLoss = false;
   let closing = false;
   let frame;
+  let rendererWork;
   let shutdown;
   let preparedCamera;
   let sceneRevision = 0;
@@ -269,17 +280,20 @@ export function createSplatRuntime({THREE, Spark, renderer, scene, timer, limits
         throw new Error('Splat update requires one host perspective or orthographic camera.');
       verifyScene();
       const revision = sceneRevision;
-      frame = bounded(spark.update({scene, camera}), lifetime.signal, operationTimeoutMs, 'Spark sort');
-      await frame;
+      rendererWork = spark.update({scene, camera});
+      frame = bounded(rendererWork, lifetime.signal, operationTimeoutMs, 'Spark sort');
+      try { await frame; } catch (error) {
+        // Spark can leave sorting latched after a readback or worker failure.
+        void dispose();
+        throw error;
+      }
       requireReady();
       if (revision !== sceneRevision) throw new Error('Splat scene changed during the frame. Update again before drawing.');
       preparedCamera = camera;
       spark.visible = true;
-    } catch (error) {
-      if (error.message === 'Spark sort timed out.') void dispose();
-      throw error;
     } finally {
       frame = undefined;
+      if (!closing) rendererWork = undefined;
     }
   }
 
@@ -290,9 +304,11 @@ export function createSplatRuntime({THREE, Spark, renderer, scene, timer, limits
     spark.removeFromParent();
     renderer.domElement.removeEventListener('webglcontextlost', loseContext);
     for (const entry of instances) entry.group?.removeFromParent();
+    const pending = [rendererWork, ...loading];
     shutdown = (async () => {
+      await Promise.allSettled(pendingReadbacks);
       spark.dispose();
-      await Promise.allSettled([frame, ...loading]);
+      await Promise.allSettled(pending);
       for (const entry of instances) release(entry);
       owners.delete(renderer);
       owners.delete(scene);

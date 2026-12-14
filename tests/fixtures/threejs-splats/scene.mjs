@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import {decoderFailures, depthlessDefault, rejects, removeDuringSort, textureLimit} from './guards.mjs';
+import {decoderFailures, depthlessDefault, readbackFailures, rejects, removeDuringSort, textureLimit} from './guards.mjs';
 import * as Spark from '@sparkjsdev/spark';
 import * as Quarks from 'three.quarks';
 import * as Postprocessing from 'postprocessing';
@@ -189,6 +189,7 @@ export async function review() {
     const decoder = await decoderFailures(host,a);
     verifyConvention();
     const depthless = await depthlessDefault(a,limits);
+    const readback = await readbackFailures(host,camera,a);
     const recreated = createSplatRuntime(host);
     try {
       const lost = new Promise(resolve => renderer.domElement.addEventListener('webglcontextlost', resolve, {once:true}));
@@ -198,7 +199,7 @@ export async function review() {
       check(gl.isContextLost() && recreated.inspect().contextLost, 'Context loss did not retire the runtime');
     } finally { await recreated.dispose(); }
     return {identity, scope:'Synthetic one-Gaussian SH0 PLY per instance on this desktop browser',observations,
-      rejected,removal,decoder,lowTextureLimit,depthless,provokingVertexChecked:Boolean(provoking),finalState:runtime.inspect(),quarksParticleCount:emitter.stats().particles};
+      rejected,removal,decoder,readback,lowTextureLimit,depthless,provokingVertexChecked:Boolean(provoking),finalState:runtime.inspect(),quarksParticleCount:emitter.stats().particles};
   } finally {
     await runtime.dispose();
     composer.dispose();

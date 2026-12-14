@@ -105,6 +105,62 @@ export async function decoderFailures(host, asset) {
   return results;
 }
 
+export async function readbackFailures(host, camera, asset) {
+  const renderer = host.renderer, read = renderer.readRenderTargetPixelsAsync;
+  const results = {};
+  for (const fault of ['disposeDuringRead','failedRead']) {
+    const started = Promise.withResolvers(), release = Promise.withResolvers();
+    const runtime = createSplatRuntime(host);
+    let replacement;
+    try {
+      await runtime.add(asset.admission,asset.bytes);
+      renderer.readRenderTargetPixelsAsync = async function(...args) {
+        const pixels = read.apply(this,args);
+        started.resolve();
+        const [value] = await Promise.all([pixels,release.promise]);
+        if (fault === 'failedRead') throw Error('Injected Spark depth readback failure');
+        return value;
+      };
+      const updated = runtime.update(camera).then(() => null,error => error.message);
+      await bounded(started.promise,'Spark GPU readback start');
+      if (fault === 'disposeDuringRead') {
+        let disposed = false;
+        const disposing = runtime.dispose().then(() => { disposed = true; });
+        results.canceledUpdate = await bounded(updated,'cancel update while GPU readback is pending');
+        await new Promise(resolve => setTimeout(resolve,30));
+        check(results.canceledUpdate && !disposed,'Disposal finished before GPU readback settled');
+        results.ownership = await rejects(() => {
+          replacement = createSplatRuntime({...host,scene:new THREE.Scene()});
+        },/own|renderer/i);
+        release.resolve();
+        await bounded(disposing,'drain held GPU readback');
+      } else {
+        release.resolve();
+        results.readFailure = await bounded(updated,'failed GPU readback');
+        check(/Injected Spark depth readback failure/.test(results.readFailure),'Spark did not surface failed readback');
+        results.retired = await rejects(() => runtime.update(camera),/closed|retir|recreat|fail/i);
+        check(runtime.inspect().closed,'Failed sort did not retire its runtime');
+        await bounded(runtime.dispose(),'drain failed GPU readback');
+      }
+      renderer.readRenderTargetPixelsAsync = read;
+      replacement = createSplatRuntime(host);
+      await replacement.add(asset.admission,asset.bytes);
+      await bounded(replacement.update(camera),'replacement GPU sort after '+fault);
+      renderer.render(host.scene,camera);
+      const gl = renderer.getContext(), center = new Uint8Array(4);
+      gl.readPixels(gl.drawingBufferWidth/2,gl.drawingBufferHeight/2,1,1,gl.RGBA,gl.UNSIGNED_BYTE,center);
+      check(center[0]>80 && center[1]<16,'Replacement did not draw red after '+fault+': '+center);
+      results[fault] = Array.from(center);
+    } finally {
+      release.resolve();
+      renderer.readRenderTargetPixelsAsync = read;
+      await replacement?.dispose();
+      await runtime.dispose();
+    }
+  }
+  return results;
+}
+
 export async function textureLimit(host) {
   // Simulate the reported limit only. No assertion here describes a physical 2048-only adapter.
   const gl = host.renderer.getContext(), get = gl.getParameter;

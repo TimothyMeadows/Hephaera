@@ -203,17 +203,25 @@ async function receivingCases() {
   const copiedOwner = {root:copiedRoot,manifest:owner.manifest};
   check(f.service.load(copiedOwner).identity.sha256 === result.manifest.sha256,'Copied native evidence remains readable at its historical identity');
   rejects(() => f.service.admitThreejs(copiedOwner,{density:32768}), /generate context belongs to another project root/, 'Copying a fully reviewed project cannot transfer native producer authority');
-  for (const name of ['ENGINE.md', f.read(independent).decisionEvidence.path]) {
-    const original = fs.readFileSync(path.join(f.root,name)), openDirectory = fs.opendirSync;
+  const extra = path.posix.dirname(result.package.path) + '/unexpected-at-handoff.txt';
+  for (const [name, error] of [['ENGINE.md', /evidence is stale/], [f.read(independent).decisionEvidence.path, /evidence is stale/], [extra, /Package inventory/]]) {
+    const file = path.join(f.root,name), original = name === extra ? null : fs.readFileSync(file);
+    const openDirectory = fs.opendirSync;
     let walks = 0;
     try {
       fs.opendirSync = function(directory,...args) {
-        if (path.basename(directory) === 'events' && ++walks === 2) f.write(name,Buffer.concat([original,Buffer.from('\n')]));
+        if (path.basename(directory) === 'events' && ++walks === 2)
+          f.write(name,original === null ? 'Unexpected package file' : Buffer.concat([original,Buffer.from('\n')]));
         return openDirectory.call(fs,directory,...args);
       };
-      rejects(admit, /evidence is stale/, 'Evidence edited during the final journal walk invalidates handoff: '+name);
-    } finally {fs.opendirSync = openDirectory; f.write(name,original);}
+      rejects(admit, error, 'A change during the final journal walk invalidates handoff: '+name);
+    } finally {
+      fs.opendirSync = openDirectory;
+      if (original !== null) f.write(name,original);
+      else if (fs.existsSync(file)) fs.unlinkSync(file);
+    }
   }
+  assert.deepEqual(admit(), result, 'Restoring the exact package inventory restores the original descriptor'); checks++;
   const legacyNotes = f.ref(f.write('review/historical-independent-notes.json', {summary:'Synthetic historical review without a model receipt.'}));
   const legacyEvidence = f.decision(review,'independent',{decisionEvidence:legacyNotes},'historical-independent');
   retainHistoricalDecision(legacyEvidence);

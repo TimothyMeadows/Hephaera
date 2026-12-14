@@ -362,6 +362,21 @@ function createService(adapter = native, ports = {}) {
     return { references: [...new Map([...refs, ...contextReferences.map(({ path, sha256 }) => ({ path, sha256 }))].map(ref => [ref.path, ref])).values()],
       contextReferences, nativeIdentity: current, dispatch };
   }
+  function verifyPackageInventory(root, packageRef, value) {
+    const output = path.posix.dirname(packageRef.path);
+    const files = [packageRef, value.source, value.request, value.workerResult, ...value.variants.flatMap(variant => [variant.artifact, variant.payload])];
+    const expected = new Set(files.map(file => path.posix.basename(file.path)));
+    if (expected.size !== files.length || files.some(file => path.posix.dirname(file.path) !== output))
+      fail('Package files are missing, aliased or outside immutable staging.');
+    const directory = fs.opendirSync(full(root, output));
+    try {
+      let entry;
+      while ((entry = directory.readSync()) !== null) {
+        if (!entry.isFile() || !expected.delete(entry.name)) fail('Package inventory is incomplete or contains extra files.');
+      }
+      if (expected.size) fail('Package inventory is incomplete or contains extra files.');
+    } finally { directory.closeSync(); }
+  }
   function packageData(state, packageRef) {
     const ref = identity(state.root, packageRef, 65536), value = read(state.root, ref, 65536), request = read(state.root, state.asset.request, 65536);
     const output = state.asset.workspace + '/staging/image-to-splat/' + state.asset.task + '/' + state.asset.runId;
@@ -369,10 +384,7 @@ function createService(adapter = native, ports = {}) {
         || value.request?.sha256 !== state.asset.request.sha256 || value.source?.sha256 !== state.asset.source.sha256 || !equal(value.installation, request.installation)
         || value.humanReview !== 'pending' || value.promotion !== false || !Array.isArray(value.variants) || value.variants.length !== request.request.gaussianCounts.length) fail('Returned package differs from the exact owned request/version.');
     const refs = [ref, ...references(state.root, value)];
-    const names = [value.source, value.request, value.workerResult, ...value.variants.flatMap(variant => [variant.artifact, variant.payload])].map(item => item.path);
-    if (new Set(names).size !== names.length || names.some(name => path.posix.dirname(name) !== output)) fail('Package files are missing, aliased or outside immutable staging.');
-    const actual = fs.readdirSync(full(state.root, output)).sort(), expected = ['package.json', ...names.map(name => path.posix.basename(name))].sort();
-    if (!equal(actual, expected)) fail('Package inventory is incomplete or contains extra files.');
+    verifyPackageInventory(state.root, ref, value);
     if (!equal(read(state.root, value.request, 65536), request)) fail('Retained native request differs from lifecycle request.');
     value.variants.forEach((variant, index) => {
       const count = request.request.gaussianCounts[index], artifact = read(state.root, variant.artifact, 65536);
@@ -461,6 +473,7 @@ function createService(adapter = native, ports = {}) {
     if (!equal(final.identity, state.identity) || final.events.at(-1)?.identity.sha256 !== state.events.at(-1).identity.sha256 || writing())
       fail('Splat lifecycle changed during receiving admission.');
     fresh(final);
+    verifyPackageInventory(final.root, checked.ref, checked.value);
     const nextEvent = final.directory + '/events/' + String(final.events.length + 1).padStart(6, '0') + '.json';
     if (fs.existsSync(full(final.root, nextEvent)) || writing()) fail('Splat lifecycle changed during receiving admission.');
     return { schemaVersion: 'hephaera-threejs-splat-admission/v1', manifest: state.identity, package: checked.ref, artifact: variant.artifact,
