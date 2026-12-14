@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import {decoderFailures, depthlessDefault, rejects, removeDuringSort, textureLimit} from './guards.mjs';
 import * as Spark from '@sparkjsdev/spark';
 import * as Quarks from 'three.quarks';
 import * as Postprocessing from 'postprocessing';
@@ -47,35 +48,47 @@ export async function review() {
   const timer = new THREE.Timer();
   const limits = {maxInstances:2,maxBytes:8192,maxGaussians:4,maxPixels:width*height};
   const engineSelection = {effectiveEngine:'THREEJS',particles:{package:'three.quarks'},postprocessing:{backend:'PMNDRS_POSTPROCESSING'}};
-  const runtime = createSplatRuntime({THREE,Spark,renderer,scene,timer,limits});
+  const host = {THREE,Spark,renderer,scene,timer,limits};
+  const provoking = gl.getExtension('WEBGL_provoking_vertex');
+  const verifyConvention = () => {
+    if (provoking) check(gl.getParameter(provoking.PROVOKING_VERTEX_WEBGL) === provoking.LAST_VERTEX_CONVENTION_WEBGL, 'Host provoking-vertex convention changed');
+  };
+  if (provoking) provoking.provokingVertexWEBGL(provoking.LAST_VERTEX_CONVENTION_WEBGL);
+  const runtime = createSplatRuntime(host);
+  verifyConvention();
   const particles = createThreeQuarksRuntime({THREE,Quarks,renderer,scene,engineSelection});
   const composer = createPostprocessingRuntime({THREE,Postprocessing,renderer,scene,camera,engineSelection});
   const anchor = new THREE.Group();
   anchor.position.set(0,.85,0);
   scene.add(anchor);
   const emitter = particles.createEmitter({id:'marker',kind:'burst',count:1,capacity:1,
-    lifetime:60,speed:0,size:.16,color:[1,0,1,1],parent:anchor,space:'local'});
+    lifetime:60,speed:0,size:.16,color:[1,0,1,.5],parent:anchor,space:'local'});
   const plane = new THREE.Mesh(new THREE.PlaneGeometry(.8,.8),new THREE.MeshBasicMaterial({color:0xffff00}));
   const observations = {};
   const pause = () => new Promise(resolve => setTimeout(resolve, 20));
-  function pixel(point) {
-    const ndc = new THREE.Vector3(...point).project(camera);
+  function pixel(point, activeCamera=camera) {
+    const ndc = new THREE.Vector3(...point).project(activeCamera);
     const buffer = new Uint8Array(4);
     gl.readPixels(Math.floor((ndc.x+1)*width/2),Math.floor((ndc.y+1)*height/2),1,1,gl.RGBA,gl.UNSIGNED_BYTE,buffer);
     return Array.from(buffer);
   }
-  async function observe(name, probes, accept) {
+  async function observe(name, probes, accept, activeCamera=camera) {
     const deadline = performance.now() + 4000;
     let samples;
     do {
       timer.update();
-      const delta = Math.min(timer.getDelta(), .1);
+      const frameDelta = timer.getDelta(), elapsed = timer.getElapsed();
+      const delta = Math.min(frameDelta, .1);
       particles.update(delta);
       scene.updateMatrixWorld(true);
-      camera.updateMatrixWorld(true);
-      await runtime.update(camera);
-      check(composer.render(delta), 'Composer did not render');
-      samples = probes.map(pixel);
+      activeCamera.updateMatrixWorld(true);
+      await runtime.update(activeCamera);
+      check(frameDelta === timer.getDelta() && elapsed === timer.getElapsed(), 'Spark advanced the borrowed host clock');
+      verifyConvention();
+      if (activeCamera === camera) check(composer.render(delta), 'Composer did not render');
+      else { renderer.clear(); renderer.render(scene,activeCamera); }
+      verifyConvention();
+      samples = probes.map(point => pixel(point,activeCamera));
       check(!gl.isContextLost() && gl.getError() === gl.NO_ERROR, 'WebGL error during ' + name);
       if (accept(...samples)) {
         observations[name] = samples;
@@ -94,11 +107,6 @@ export async function review() {
   const red = ([r,g,b]) => r > 80 && r > g + 55 && b > 15;
   const green = ([r,g,b]) => g > 80 && g > r + 55 && b > 15;
   const left = [-.75,0,0], right = [.75,0,0], middle = [0,0,0];
-  async function rejects(operation, pattern) {
-    try { await operation(); }
-    catch (error) { check(pattern.test(error.message), 'Unexpected rejection: ' + error.message); return error.message; }
-    throw Error('Expected rejection: ' + pattern);
-  }
   try {
     const a = await asset([1,0,0]), b = await asset([0,1,0]);
     const corrupt = a.bytes.slice();
@@ -120,13 +128,52 @@ export async function review() {
     scene.add(plane);
     await observe('occluded', [left,right], (l,r) => l[0]>220 && l[1]>220 && l[2]<16 && green(r));
     plane.removeFromParent();
+    second.object.position.set(0,0,0);
+    // With these pinned transparent batches the half-alpha particle draws over the
+    // green Gaussian at either depth. Per-Gaussian sorting cannot interleave Quarks.
+    const mixed = ([r,g,b]) => Math.abs(r-187)<8 && Math.abs(g-165)<8 && Math.abs(b-207)<8;
+    for (const [name,z] of [['particleInFront',.5],['particleBehind',-.5]]) {
+      anchor.position.set(0,0,z);
+      await observe(name,[middle],mixed);
+      const position = emitter.emitter.getWorldPosition(new THREE.Vector3());
+      check(Math.abs(position.z-z)<1e-6, 'Particle emitter did not change depth');
+    }
+    anchor.position.set(0,.85,0);
     first.object.position.set(0,0,.35);
     second.object.position.set(0,0,-.35);
     await observe('redInFront',[middle], ([r,g]) => r>g+40 && g>15);
     first.object.position.z = -.35;
     second.object.position.z = .35;
     await observe('greenInFront',[middle], ([r,g]) => g>r+40 && r>15);
-    second.dispose();
+    const ortho = new THREE.OrthographicCamera(6,10,1.5,-1.5,.1,20);
+    first.object.position.set(8,0,-2);
+    second.object.position.set(7.8,0,-2.2);
+    await observe('offAxisOrthoRedNear',[[7.9,0,-2]],([r,g]) => r>g+25 && g>25,ortho);
+    first.object.position.z = -2.2;
+    second.object.position.z = -2;
+    await observe('offAxisOrthoGreenNear',[[7.9,0,-2]],([r,g]) => g>r+25 && r>25,ortho);
+    first.object.position.set(0,0,-.35);
+    second.object.position.set(0,0,.35);
+    await observe('perspectiveRestored',[middle], ([r,g]) => g>r+40 && r>15);
+    for (const [kind,w,depthBuffer,pattern] of [
+      ['oversizedTarget',width*2,true,/pixel|budget|viewport|size/i],
+      ['noDepthTarget',width,false,/depth/i]
+    ]) {
+      const target = new THREE.WebGLRenderTarget(w,height,{depthBuffer});
+      try {
+        renderer.setRenderTarget(target);
+        renderer.render(scene,camera);
+        rejected[kind] = runtime.inspect().drawBlock;
+        check(pattern.test(rejected[kind]), 'Missing draw block for '+kind);
+        const center = new Uint8Array(4);
+        renderer.readRenderTargetPixels(target,w/2,height/2,1,1,center);
+        check(blue(center),'Blocked target drew splats: '+center);
+      } finally { renderer.setRenderTarget(null); target.dispose(); }
+      await observe('recovered_'+kind,[middle], ([r,g]) => g>r+40 && r>15);
+      check(runtime.inspect().drawBlock === null,'Corrected target retained draw block for '+kind);
+    }
+    const removal = await removeDuringSort({runtime,camera,handle:second,
+      render:() => composer.render(.01),read:() => pixel(middle)});
     await observe('oneRemoved',[middle], value => red(value) && value[1]<16);
     first.dispose();
     await observe('allRemoved',[middle,left,right], (...c) => c.every(blue));
@@ -136,7 +183,13 @@ export async function review() {
     await runtime.dispose();
     check(runtime.inspect().closed && runtime.inspect().instances === 0 && renderer.getContext() === gl && !gl.isContextLost(), 'Host context or ownership changed after disposal');
     check(composer.render(.01) && blue(pixel(middle)), 'Host composer failed after splat disposal');
-    const recreated = createSplatRuntime({THREE,Spark,renderer,scene,timer,limits});
+    verifyConvention();
+    const lowTextureLimit = await textureLimit(host);
+    verifyConvention();
+    const decoder = await decoderFailures(host,a);
+    verifyConvention();
+    const depthless = await depthlessDefault(a,limits);
+    const recreated = createSplatRuntime(host);
     try {
       const lost = new Promise(resolve => renderer.domElement.addEventListener('webglcontextlost', resolve, {once:true}));
       renderer.forceContextLoss();
@@ -145,7 +198,7 @@ export async function review() {
       check(gl.isContextLost() && recreated.inspect().contextLost, 'Context loss did not retire the runtime');
     } finally { await recreated.dispose(); }
     return {identity, scope:'Synthetic one-Gaussian SH0 PLY per instance on this desktop browser',observations,
-      rejected,finalState:runtime.inspect(),quarksParticleCount:emitter.stats().particles};
+      rejected,removal,decoder,lowTextureLimit,depthless,provokingVertexChecked:Boolean(provoking),finalState:runtime.inspect(),quarksParticleCount:emitter.stats().particles};
   } finally {
     await runtime.dispose();
     composer.dispose();

@@ -256,17 +256,17 @@ function createService(adapter = native, ports = {}) {
         identity(state.root, ref, maximum);
       } catch { stale.push(reason); }
     }
-    let currentPolicy = null;
-    try { currentPolicy = policy(state.root, state.asset.task, state.asset.policy.selection, state.asset.policy.media); if (currentPolicy.fingerprint !== state.asset.policy.fingerprint) stale.push('selection-style-engine-or-media-changed'); }
-    catch { stale.push('selection-style-engine-or-media-invalid'); }
-    for (const ref of [...state.asset.references, state.asset.technicalRequest, ...(state.asset.parent ? [state.asset.parent] : [])]) check(ref, 'source-request-or-policy-reference-changed');
-    for (const event of state.events) for (const ref of event.data.references || []) check(ref, 'returned-or-review-evidence-changed');
     const generated = latest(state, 'generation-returned'), verified = latest(state, 'verification-returned');
     const subject = latest(state, 'review-packet'); let current = null;
     if (generated) {
       try { current = nativeSummary(); if (current.fingerprint !== generated.data.nativeIdentity.fingerprint) nativeStale.push('current-native-build-changed'); }
       catch { nativeStale.push('current-native-build-unavailable'); }
     }
+    for (const ref of [...state.asset.references, state.asset.technicalRequest, ...(state.asset.parent ? [state.asset.parent] : [])]) check(ref, 'source-request-or-policy-reference-changed');
+    for (const event of state.events) for (const ref of event.data.references || []) check(ref, 'returned-or-review-evidence-changed');
+    let currentPolicy = null;
+    try { currentPolicy = policy(state.root, state.asset.task, state.asset.policy.selection, state.asset.policy.media); if (currentPolicy.fingerprint !== state.asset.policy.fingerprint) stale.push('selection-style-engine-or-media-changed'); }
+    catch { stale.push('selection-style-engine-or-media-invalid'); }
     return { stale: [...new Set(stale)], nativeStale: [...new Set(nativeStale)], currentPolicy, currentNative: current, generated, verified, subject };
   }
   function fresh(state, requireNative = true) {
@@ -350,6 +350,10 @@ function createService(adapter = native, ports = {}) {
     // The native splat envelope intentionally has no runtime field. Its exact
     // admitted build is retained by the trusted adapter as an immutable receipt;
     // do not enrich or rewrite the raw native response to invent that field.
+    runtime.syntax(context.projectRoot);
+    const contextRoot = path.normalize(context.projectRoot);
+    if (!runtime.samePath(path.parse(contextRoot).root, path.parse(state.root).root)
+        || !runtime.samePath(path.resolve(contextRoot), state.root)) fail('Native ' + operation + ' context belongs to another project root.');
     const producerBuild = build.capabilities?.build;
     if (context.task !== state.asset.task || context.policy?.pipeline !== 'LOCAL' || context.policy?.styleSha256 !== state.asset.policy.style.sha256
         || build.schemaVersion !== 'bubo-build/v1' || build.sourceDirty !== false || build.sourceRevision !== current.revision || !equal(current.build, producerBuild)
@@ -379,6 +383,18 @@ function createService(adapter = native, ports = {}) {
     });
     return { ref, value, references: [...new Map(refs.map(item => [item.path, item])).values()] };
   }
+  function verifyGeneration(state, result, checked, dispatch) {
+    if (result?.schemaVersion !== 'bubo-splat-generation-result/v1' || result.status !== 'generated-staged'
+        || result.technicalOnly !== true || result.humanReview !== 'pending' || result.runtimeAcceptance !== false || result.promotion !== false)
+      fail('Native generation grants technical staging only.');
+    if (!equal(result.manifest, checked.ref) || result.outputs !== checked.value.variants.length || result.requestSha256 !== state.asset.request.sha256
+        || checked.value.catalogSha256 !== dispatch.catalog.sha256) fail('Native generation result differs from its complete package.');
+  }
+  function distinctReviews(first, second) {
+    if (first.reviewer.normalize('NFKC').toLowerCase() === second.reviewer.normalize('NFKC').toLowerCase()
+        || first.decisionEvidence.sha256 === second.decisionEvidence.sha256)
+      fail('Independent and model-backend gates require separate model invocations and receipts.');
+  }
   function verifyConstruction(result, variants) {
     if (result?.schemaVersion !== 'bubo-splat-package-verification/v1' || result.valid !== true || result.technicalOnly !== true
         || result.constructionRecordsVerified !== true || result.humanReview !== 'pending' || result.runtimeAcceptance !== false
@@ -402,6 +418,9 @@ function createService(adapter = native, ports = {}) {
     if (!generated || !verified || !subject || !equal(verified.data.intent, latest(state, 'verification-intent')?.identity)
         || !equal(verified.data.package, generated.data.package)) fail('A current verified and reviewed Gaussian package is required.');
     const checked = packageData(state, generated.data.package);
+    const generation = read(state.root, generated.data.envelope);
+    const producer = envelope(state, 'generate', generation);
+    verifyGeneration(state, generation.data, checked, producer.dispatch);
     const verification = read(state.root, verified.data.envelope);
     const admitted = envelope(state, 'verify-package', verification);
     verifyConstruction(verification.data, checked.value.variants);
@@ -421,9 +440,11 @@ function createService(adapter = native, ports = {}) {
           || decision.reviewer.normalize('NFKC').toLowerCase() === state.asset.creator.normalize('NFKC').toLowerCase()) fail('Review decision differs from its retained evidence.');
       const receipt = read(state.root, decision.decisionEvidence, 1048576);
       require('./model-review.cjs').requirePass(receipt, subjectSha256, undefined, decision.reviewer);
-      return event.data.evidence;
+      return event.data;
     }
-    const reviews = { independent: accepted('independent'), modelBackend: accepted('model-backend') };
+    const independent = accepted('independent'), modelBackend = accepted('model-backend');
+    distinctReviews(independent, modelBackend);
+    const reviews = { independent: independent.evidence, modelBackend: modelBackend.evidence };
     const request = read(state.root, state.asset.request, 65536);
     const variant = checked.value.variants[request.request.gaussianCounts.indexOf(density)];
     if (!variant) fail('The requested density is absent from the reviewed package.');
@@ -439,6 +460,9 @@ function createService(adapter = native, ports = {}) {
     const final = load(options);
     if (!equal(final.identity, state.identity) || final.events.at(-1)?.identity.sha256 !== state.events.at(-1).identity.sha256 || writing())
       fail('Splat lifecycle changed during receiving admission.');
+    fresh(final);
+    const nextEvent = final.directory + '/events/' + String(final.events.length + 1).padStart(6, '0') + '.json';
+    if (fs.existsSync(full(final.root, nextEvent)) || writing()) fail('Splat lifecycle changed during receiving admission.');
     return { schemaVersion: 'hephaera-threejs-splat-admission/v1', manifest: state.identity, package: checked.ref, artifact: variant.artifact,
       payload: { ...variant.payload, bytes }, gaussianCount: density, profile, reviewSubjectSha256: subjectSha256,
       producer: { revision: currentNative.revision, buildSha256, resourceCatalogSha256: currentNative.resourceCatalogSha256 }, reviews, engine: 'THREEJS' };
@@ -469,10 +493,8 @@ function createService(adapter = native, ports = {}) {
           const before = latest(state, 'native-before-launch'), started = latest(state, 'native-started'), closed = latest(state, 'native-closed');
           if (!before || !started || !closed || closed.data.status !== 0 || closed.data.launchState !== 'started'
               || !equal(before.data.intent, intent) || !equal(started.data.intent, intent) || !equal(closed.data.intent, intent)) fail('Successful generation requires complete owned native launch and close evidence.');
-          if (result.data?.schemaVersion !== 'bubo-splat-generation-result/v1' || result.data.status !== 'generated-staged' || result.data.technicalOnly !== true
-              || result.data.humanReview !== 'pending' || result.data.runtimeAcceptance !== false || result.data.promotion !== false) fail('Native generation grants technical staging only.');
-          packageInfo = packageData(state, result.data.manifest);
-          if (result.data.outputs !== packageInfo.value.variants.length || result.data.requestSha256 !== state.asset.request.sha256 || packageInfo.value.catalogSha256 !== checked.dispatch.catalog.sha256) fail('Native generation result differs from its complete package.');
+          packageInfo = packageData(state, result.data?.manifest);
+          verifyGeneration(state, result.data, packageInfo, checked.dispatch);
         } else if (operation === 'verify-package') {
           packageInfo = packageData(state, observed.generated.data.package);
           verifyConstruction(result.data, packageInfo.value.variants);
@@ -550,6 +572,11 @@ function createService(adapter = native, ports = {}) {
       if (source.path === ref.path || source.path === observed.subject.data.packet.path) fail('A decision must cite separate actual source evidence, not itself or the review packet.');
       const receipt = require('./model-review.cjs').validateReview(read(state.root, source, 1048576), value.subjectSha256);
       if (receipt.reviewer.id !== value.reviewer || (receipt.verdict === 'pass') !== value.accepted) fail('Model reviewer identity and verdict must match the source decision.');
+      if (value.accepted) {
+        const otherKind = value.kind === 'independent' ? 'model-backend' : 'independent';
+        const other = [...state.events].reverse().find(entry => entry.kind === 'review-decision' && entry.data.kind === otherKind && entry.data.subjectSha256 === value.subjectSha256);
+        if (other?.data.accepted) distinctReviews({reviewer:value.reviewer, decisionEvidence:source}, other.data);
+      }
       const event = append(state, 'review-decision', { kind: value.kind, accepted: value.accepted, reviewer: value.reviewer, subjectSha256: value.subjectSha256,
         evidence: ref, decisionEvidence: source, references: [ref, source] });
       return { schemaVersion: 'hephaera-splat-review-record/v1', manifest: state.manifest, event, kind: value.kind, accepted: value.accepted,

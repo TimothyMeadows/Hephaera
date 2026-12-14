@@ -100,7 +100,7 @@ function fixture({ receiving = false } = {}) {
     for (const name of ['STYLE.md', 'MEDIA.md', selection, 'inputs/retained-ledger-registration.json', 'inputs/retained-ledger-decision.txt']) admit(name, 'policy');
     for (const value of controls.policyReferences) if (!admitted.has(value.path)) admit(value, 'policy');
     for (const value of extraReferences) admit(value, value.kind);
-    const context = write(folder + '/host-context.json', { schemaVersion: 'bubo-host-context/v1', projectRoot: root, task,
+    const context = write(folder + '/host-context.json', { schemaVersion: 'bubo-host-context/v1', projectRoot: mode === 'foreign-' + operation ? path.dirname(root) : root, task,
       policy: { pipeline: 'LOCAL', styleSha256: request.request.styleSha256 }, references: [...admitted.values()] });
     if (operation === 'generate') {
       if (mode === 'before-launch-failure') throw new Error('SYNTHETIC blocked before native launch');
@@ -180,13 +180,43 @@ async function receivingCases() {
   rejects(() => admit(131072), /absent/, 'An unselected density cannot be substituted');
   check(f.calls() === calls && f.service.load(owner).events.length === before && !fs.existsSync(path.join(f.root,'assets')),
     'Admission returns file identities without dispatch, event writes or promotion');
+  const duplicate = f.decision(review,'model-backend',{reviewer:'independent-reviewer',decisionEvidence:f.read(independent).decisionEvidence},'reused-invocation');
+  rejects(() => f.service.record(owner,{evidence:duplicate}), /separate model invocations/, 'Fresh backend decisions cannot reuse the independent model receipt');
+  function retainHistoricalDecision(evidence) {
+    const {kind,reviewer,decisionEvidence} = f.read(evidence);
+    const previous = f.service.load(owner).events.at(-1), sequence = previous.sequence + 1;
+    f.write(path.posix.dirname(previous.identity.path)+'/'+String(sequence).padStart(6,'0')+'.json', {
+      schemaVersion:'hephaera-splat-event/v1', sequence, manifestSha256:result.manifest.sha256, previousSha256:previous.identity.sha256,
+      kind:'review-decision', recordedAt:new Date().toISOString(), data:{kind, accepted:true, reviewer,
+        subjectSha256:review.subjectSha256, evidence:f.ref(evidence), decisionEvidence, references:[f.ref(evidence),decisionEvidence]}});
+  }
+  retainHistoricalDecision(duplicate);
+  check(f.service.status(owner).modelBackend === true, 'Historical shared reviewer decision stays readable');
+  rejects(admit, /separate model invocations/, 'Separate historical wrappers for one model invocation cannot admit a package');
+  const aliasReceipt = require('./lib/model-review-fixture.cjs').modelReceipt(review.subjectSha256,'INDEPENDENT-REVIEWER',true);
+  const alias = f.decision(review,'model-backend',{reviewer:aliasReceipt.reviewer.id,
+    decisionEvidence:f.ref(f.write('review/alias-receipt.json',aliasReceipt))},'alias-invocation');
+  rejects(() => f.service.record(owner,{evidence:alias}), /separate model invocations/, 'A different receipt for a case-equivalent invocation cannot fill the other gate');
+  f.service.record(owner,{evidence:backend});
+  const copiedRoot = fs.mkdtempSync(path.join(cache,'copy-'));
+  fs.cpSync(f.root,copiedRoot,{recursive:true});
+  const copiedOwner = {root:copiedRoot,manifest:owner.manifest};
+  check(f.service.load(copiedOwner).identity.sha256 === result.manifest.sha256,'Copied native evidence remains readable at its historical identity');
+  rejects(() => f.service.admitThreejs(copiedOwner,{density:32768}), /generate context belongs to another project root/, 'Copying a fully reviewed project cannot transfer native producer authority');
+  for (const name of ['ENGINE.md', f.read(independent).decisionEvidence.path]) {
+    const original = fs.readFileSync(path.join(f.root,name)), openDirectory = fs.opendirSync;
+    let walks = 0;
+    try {
+      fs.opendirSync = function(directory,...args) {
+        if (path.basename(directory) === 'events' && ++walks === 2) f.write(name,Buffer.concat([original,Buffer.from('\n')]));
+        return openDirectory.call(fs,directory,...args);
+      };
+      rejects(admit, /evidence is stale/, 'Evidence edited during the final journal walk invalidates handoff: '+name);
+    } finally {fs.opendirSync = openDirectory; f.write(name,original);}
+  }
   const legacyNotes = f.ref(f.write('review/historical-independent-notes.json', {summary:'Synthetic historical review without a model receipt.'}));
-  const legacyEvidence = f.ref(f.decision(review, 'independent', {decisionEvidence:legacyNotes}, 'historical-independent'));
-  const previous = f.service.load(owner).events.at(-1), sequence = previous.sequence + 1;
-  f.write(path.posix.dirname(previous.identity.path)+'/'+String(sequence).padStart(6,'0')+'.json', {
-    schemaVersion:'hephaera-splat-event/v1', sequence, manifestSha256:result.manifest.sha256, previousSha256:previous.identity.sha256,
-    kind:'review-decision', recordedAt:new Date().toISOString(), data:{kind:'independent', accepted:true, reviewer:'independent-reviewer',
-      subjectSha256:review.subjectSha256, evidence:legacyEvidence, decisionEvidence:legacyNotes, references:[legacyEvidence,legacyNotes]}});
+  const legacyEvidence = f.decision(review,'independent',{decisionEvidence:legacyNotes},'historical-independent');
+  retainHistoricalDecision(legacyEvidence);
   check(f.service.status(owner).independent === true, 'Historical independent acceptance remains readable');
   rejects(admit, /current candidate/, 'Historical notes cannot satisfy the receiving model-review requirement');
   f.service.record(owner,{evidence:independent});
@@ -198,6 +228,9 @@ async function receivingCases() {
   const changed = f.decision(review, 'model-backend', {accepted:false, decisionEvidence:f.ref(f.write('review/revise.json',revise))}, 'revision');
   f.service.record(owner,{evidence:changed});
   rejects(admit, /passing model-backend/, 'Latest revision request revokes earlier backend acceptance');
+  f.mode('foreign-verify-package');
+  await rejected(() => f.service.verifyPackage(owner), /verify-package context belongs to another project root/, 'A foreign verifier cannot create a current technical receipt');
+  f.mode('normal');
   await f.service.verifyPackage(owner);
   rejects(admit, /review packet must bind/, 'A repeated verification requires review of its current subject');
 }

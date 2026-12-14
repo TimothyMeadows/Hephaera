@@ -84,7 +84,7 @@ async function withEdgeReview({edge, source, modules, fixture, assets, output, s
       } finally { fs.closeSync(fd); }
       requests.push({path:pathname,bytes:bytes.length,sha256:hash(bytes)});
       res.setHeader('Content-Type', ({'.html':'text/html','.js':'text/javascript','.mjs':'text/javascript','.json':'application/json','.png':'image/png'})[path.extname(file)] || 'application/octet-stream');
-      res.setHeader('Content-Security-Policy', sparkWorkers ? "default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; worker-src blob:; connect-src 'self' data:; img-src 'self' data:; style-src 'self' 'unsafe-inline'" : "default-src 'self'; script-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'");
+      res.setHeader('Content-Security-Policy', sparkWorkers ? "default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; worker-src 'self' blob:; connect-src 'self' data:; img-src 'self' data:; style-src 'self' 'unsafe-inline'" : "default-src 'self'; script-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'");
       res.end(bytes);
     } catch { res.statusCode = 404; res.end('Unavailable local review resource'); }
   });

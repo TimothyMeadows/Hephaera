@@ -2,10 +2,7 @@ export const VERIFIED_VERSIONS = Object.freeze({three: '0.182.0', spark: '2.4.0'
 
 const owners = new WeakMap();
 const sha256 = /^[a-f0-9]{64}$/;
-const plyProperties = new Set([
-  'x', 'y', 'z', 'nx', 'ny', 'nz', 'f_dc_0', 'f_dc_1', 'f_dc_2',
-  'opacity', 'scale_0', 'scale_1', 'scale_2', 'rot_0', 'rot_1', 'rot_2', 'rot_3'
-]);
+const decodedStride = 14;
 const ceilings = Object.freeze({
   maxInstances: 16, maxBytes: 128 * 1024 * 1024, maxGaussians: 1_500_000, maxPixels: 4096 * 2160
 });
@@ -49,53 +46,131 @@ function payloadFrom(admission, bytes) {
   return {sha256: payload.sha256, bytes: payload.bytes, gaussianCount};
 }
 
-// Check the allocation envelope before handing the trusted host's bytes to Spark.
-function verifyPlyEnvelope(bytes, gaussianCount) {
-  const header = new TextDecoder().decode(bytes.subarray(0, 64 * 1024));
-  const end = /(?:^|\n)end_header\r?\n/.exec(header);
-  if (!end) throw new Error('Splat PLY header exceeds its receiving bound or is incomplete.');
-  const offset = end.index + end[0].length;
-  const lines = header.slice(0, offset).trimEnd().split(/\r?\n/);
-  const [magic, format, ...declarations] = lines;
-  const layout = declarations.slice(0, -1).filter(line => !line.startsWith('comment '));
-  const vertex = /^element +vertex +([0-9]+)$/.exec(layout.shift() ?? '');
-  const properties = layout.map(line => /^property +(float|float32) +([a-z0-9_]+)$/.exec(line)?.[2]);
-  if (magic !== 'ply' || format !== 'format binary_little_endian 1.0' || /[^\x20-\x7e\r\n]/.test(header.slice(0, offset))
-      || Number(vertex?.[1]) !== gaussianCount || properties.length !== plyProperties.size
-      || new Set(properties).size !== plyProperties.size || properties.some(name => !plyProperties.has(name))
-      || bytes.byteLength !== offset + gaussianCount * properties.length * Float32Array.BYTES_PER_ELEMENT)
-    throw new Error('Splat PLY layout or Gaussian count differs from its admitted SH0 profile.');
+function bounded(operation, signal, timeout, label) {
+  return new Promise((resolve, reject) => {
+    const stopped = () => finish(reject, signal.reason);
+    const deadline = setTimeout(() => finish(reject, new Error(`${label} timed out.`)), timeout);
+    function finish(settle, value) {
+      clearTimeout(deadline);
+      signal.removeEventListener('abort', stopped);
+      settle(value);
+    }
+    signal.addEventListener('abort', stopped, {once: true});
+    operation.then(value => finish(resolve, value), error => finish(reject, error));
+    if (signal.aborted) stopped();
+  });
 }
 
-function verifyDevice(THREE, renderer, gl, limits) {
+async function decodePly(entry, original, signal, timeout) {
+  const worker = new Worker(new URL('./splat-ply-worker.mjs', import.meta.url), {type: 'module'});
+  try {
+    const pending = new Promise((resolve, reject) => {
+      worker.onmessage = ({data}) => {
+        if (data?.error) reject(new Error(data.error));
+        else resolve(data?.decoded);
+      };
+      worker.onerror = event => {
+        event.preventDefault();
+        reject(new Error('Local splat decoder worker failed.'));
+      };
+      worker.onmessageerror = () => reject(new Error('Invalid response from local splat decoder worker.'));
+      const bytes = new Uint8Array(original);
+      worker.postMessage({bytes, gaussianCount: entry.gaussianCount, sha256: entry.sha256}, [bytes.buffer]);
+    });
+    const decoded = await bounded(pending, signal, timeout, 'Local splat decoder');
+    if (!(decoded instanceof Float32Array) || decoded.length !== entry.gaussianCount * decodedStride)
+      throw new Error('Local splat decoder returned an unexpected payload.');
+    return decoded;
+  } finally {
+    worker.terminate();
+  }
+}
+
+function pack(THREE, Spark, values, count) {
+  const packed = new Spark.PackedSplats({maxSplats: count});
+  const position = new THREE.Vector3(), scale = new THREE.Vector3();
+  const rotation = new THREE.Quaternion(), color = new THREE.Color();
+  try {
+    for (let offset = 0; offset < values.length; offset += decodedStride) {
+      position.fromArray(values, offset);
+      scale.fromArray(values, offset + 3);
+      rotation.fromArray(values, offset + 6);
+      color.fromArray(values, offset + 11);
+      packed.pushSplat(position, scale, rotation, values[offset + 10], color);
+    }
+    return packed;
+  } catch (error) {
+    packed.dispose();
+    throw error;
+  }
+}
+
+function verifyPixels(width, height, textureSize, limits) {
+  if (width < 1 || height < 1 || width > textureSize || height > textureSize || width * height > limits.maxPixels)
+    throw new Error('The drawing buffer or render target exceeds the splat device pixel budget.');
+}
+
+function verifyDevice(THREE, renderer, gl, textureSize, limits) {
   if (contextFor(renderer) !== gl || renderer.xr?.isPresenting
       || renderer.outputColorSpace !== THREE.SRGBColorSpace || renderer.toneMapping !== THREE.NoToneMapping)
     throw new Error('The host WebGL2 renderer must retain its admitted non-XR LDR profile.');
-  const {drawingBufferWidth: width, drawingBufferHeight: height} = gl;
-  const textureSize = gl.getParameter(gl.MAX_TEXTURE_SIZE);
-  if (textureSize < 2048 || width < 1 || height < 1 || width > textureSize || height > textureSize
-      || width * height > limits.maxPixels)
-    throw new Error('The drawing buffer exceeds the splat device pixel budget.');
+  verifyPixels(gl.drawingBufferWidth, gl.drawingBufferHeight, textureSize, limits);
 }
 
-export function createSplatRuntime({THREE, Spark, renderer, scene, timer, limits: requested}) {
+export function createSplatRuntime({THREE, Spark, renderer, scene, timer, limits: requested, operationTimeoutMs = 15000}) {
   if (THREE?.REVISION !== '182' || !(renderer instanceof THREE.WebGLRenderer) || !(scene instanceof THREE.Scene)
       || !(timer instanceof THREE.Timer) || typeof Spark?.SplatMesh !== 'function'
       || !(Spark?.SparkRenderer?.prototype instanceof THREE.Mesh)
       || !(Spark?.SplatGenerator?.prototype instanceof THREE.Object3D)
-      || !(Spark.SplatMesh.prototype instanceof Spark.SplatGenerator) || Spark?.SplatFileType?.PLY !== 'ply')
+      || !(Spark.SplatMesh?.prototype instanceof Spark.SplatGenerator) || typeof Spark.PackedSplats !== 'function')
     throw new Error('Supply the pinned Spark module and the existing Three.js renderer, scene and timer.');
   if (owners.has(renderer) || owners.has(scene))
     throw new Error('Only one Spark runtime may own this renderer or scene.');
   if (!globalThis.crypto?.subtle || typeof Worker !== 'function' || typeof WebAssembly !== 'object')
     throw new Error('Splat loading requires a secure browser context with Web Crypto, workers and WebAssembly.');
+  if (!Number.isInteger(operationTimeoutMs) || operationTimeoutMs < 50 || operationTimeoutMs > 60000)
+    throw new Error('Splat operation timeout must be between 50 and 60000 milliseconds.');
 
   const limits = limitsFor(requested);
   const gl = contextFor(renderer);
-  verifyDevice(THREE, renderer, gl, limits);
-  const spark = new Spark.SparkRenderer({
-    renderer, timer, autoUpdate: false, enableLod: false, enableDriveLod: false, enableLodFetching: false
-  });
+  const textureSize = gl.getParameter(gl.MAX_TEXTURE_SIZE);
+  if (textureSize < 4096) throw new Error('Spark requires a 4096-wide ordering texture.');
+  verifyDevice(THREE, renderer, gl, textureSize, limits);
+  class SceneSplatRenderer extends Spark.SparkRenderer {
+    onBeforeRender(drawRenderer, drawScene, camera) {
+      try {
+        requireReady();
+        if (drawRenderer !== renderer || drawScene !== scene || camera !== preparedCamera)
+          throw new Error('Draw requires the borrowed renderer, scene and prepared camera.');
+        const target = renderer.getRenderTarget();
+        if (target) verifyPixels(target.width, target.height, textureSize, limits);
+        const [, , width, height] = gl.getParameter(gl.VIEWPORT);
+        verifyPixels(width, height, textureSize, limits);
+        if (gl.getParameter(gl.DEPTH_BITS) === 0) throw new Error('Splat compositing requires a depth attachment.');
+      } catch (error) {
+        // Leave the rest of the host draw and Three.js render stack intact.
+        drawBlock = error.message;
+        this.geometry.instanceCount = 0;
+        return;
+      }
+      drawBlock = null;
+      super.onBeforeRender(drawRenderer, drawScene, camera);
+    }
+  }
+  const clockView = {update() {}, getElapsed: () => timer.getElapsed(), getDelta: () => timer.getDelta()};
+  const extension = gl.getExtension('WEBGL_provoking_vertex');
+  const convention = extension && gl.getParameter(extension.PROVOKING_VERTEX_WEBGL);
+  let spark;
+  try {
+    spark = new SceneSplatRenderer({
+      renderer, timer: clockView, autoUpdate: false, sortRadial: false,
+      enableLod: false, enableDriveLod: false, enableLodFetching: false
+    });
+  } finally {
+    if (extension) extension.provokingVertexWEBGL(convention);
+  }
+  spark.visible = false;
+  const lifetime = new AbortController();
   const instances = new Set();
   const loading = new Set();
   let activeBytes = 0;
@@ -104,9 +179,13 @@ export function createSplatRuntime({THREE, Spark, renderer, scene, timer, limits
   let closing = false;
   let frame;
   let shutdown;
+  let preparedCamera;
+  let sceneRevision = 0;
+  let drawBlock = null;
   function loseContext() {
     contextualLoss = true;
     spark.visible = false;
+    lifetime.abort(new Error('Splat runtime requires recreation after context loss.'));
   }
   function verifyScene() {
     const owned = new Set([...instances].map(entry => entry.object));
@@ -124,14 +203,19 @@ export function createSplatRuntime({THREE, Spark, renderer, scene, timer, limits
 
   function requireReady() {
     if (closing || contextualLoss) throw new Error('Splat runtime is closed or requires recreation after context loss.');
-    verifyDevice(THREE, renderer, gl, limits);
+    verifyDevice(THREE, renderer, gl, textureSize, limits);
   }
 
   function release(entry) {
     if (!instances.delete(entry)) return;
+    if (entry.group) {
+      sceneRevision += 1;
+      spark.visible = false;
+    }
     entry.group?.removeFromParent();
     entry.object?.removeFromParent();
-    entry.object?.dispose();
+    if (entry.object) entry.object.dispose();
+    else entry.packed?.dispose();
     activeBytes -= entry.bytes;
     activeGaussians -= entry.gaussianCount;
     if (!closing && entry.group) spark.clearSplats();
@@ -139,14 +223,11 @@ export function createSplatRuntime({THREE, Spark, renderer, scene, timer, limits
 
   async function decode(entry, original) {
     try {
-      const bytes = new Uint8Array(original);
-      verifyPlyEnvelope(bytes, entry.gaussianCount);
-      const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
-      if (Array.from(digest, value => value.toString(16).padStart(2, '0')).join('') !== entry.sha256)
-        throw new Error('Splat PLY bytes differ from the reviewed hash.');
+      const values = await decodePly(entry, original, lifetime.signal, operationTimeoutMs);
       requireReady();
+      entry.packed = pack(THREE, Spark, values, entry.gaussianCount);
       entry.object = new Spark.SplatMesh({
-        fileBytes: bytes, fileType: Spark.SplatFileType.PLY, maxSplats: entry.gaussianCount,
+        splats: entry.packed,
         lod: false, enableLod: false, editable: false, raycastable: false
       });
       await entry.object.initialized;
@@ -157,6 +238,7 @@ export function createSplatRuntime({THREE, Spark, renderer, scene, timer, limits
       object.add(entry.object);
       scene.add(object);
       entry.group = object;
+      sceneRevision += 1;
       return Object.freeze({object, dispose: () => release(entry)});
     } catch (error) {
       release(entry);
@@ -186,10 +268,16 @@ export function createSplatRuntime({THREE, Spark, renderer, scene, timer, limits
       if (!(camera instanceof THREE.PerspectiveCamera || camera instanceof THREE.OrthographicCamera))
         throw new Error('Splat update requires one host perspective or orthographic camera.');
       verifyScene();
-      frame = spark.update({scene, camera});
+      const revision = sceneRevision;
+      frame = bounded(spark.update({scene, camera}), lifetime.signal, operationTimeoutMs, 'Spark sort');
       await frame;
       requireReady();
+      if (revision !== sceneRevision) throw new Error('Splat scene changed during the frame. Update again before drawing.');
+      preparedCamera = camera;
       spark.visible = true;
+    } catch (error) {
+      if (error.message === 'Spark sort timed out.') void dispose();
+      throw error;
     } finally {
       frame = undefined;
     }
@@ -198,6 +286,7 @@ export function createSplatRuntime({THREE, Spark, renderer, scene, timer, limits
   function dispose() {
     if (shutdown) return shutdown;
     closing = true;
+    lifetime.abort(new Error('Splat runtime closed while an operation was pending.'));
     spark.removeFromParent();
     renderer.domElement.removeEventListener('webglcontextlost', loseContext);
     for (const entry of instances) entry.group?.removeFromParent();
@@ -214,6 +303,6 @@ export function createSplatRuntime({THREE, Spark, renderer, scene, timer, limits
   return Object.freeze({
     add, update, dispose,
     inspect: () => ({instances: instances.size, loading: loading.size, bytes: activeBytes,
-      gaussians: activeGaussians, contextLost: contextualLoss, closed: closing, limits: {...limits}})
+      gaussians: activeGaussians, contextLost: contextualLoss, closed: closing, drawBlock, limits: {...limits}})
   });
 }

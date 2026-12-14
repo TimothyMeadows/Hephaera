@@ -210,13 +210,13 @@ The review subject reports `duplicateImageGroups` with `encodedImageSha256` and 
 
 ## Receive one reviewed density in Three.js
 
-The receiving host needs an explicit THREEJS `ENGINE.md`, current native construction verification, and accepted independent and model-backend decisions on the current review subject. Select the Gaussian count recorded in the package, for example 32,768. Run from the project root with the saved host manifest.
+The receiving host needs an explicit THREEJS `ENGINE.md`, current native construction verification bound to its canonical project root, and accepted independent and model-backend decisions from distinct model invocations with separate receipts on the current review subject. Select the Gaussian count recorded in the package, for example 32,768. Run from the project root with the saved host manifest.
 
 ```bash
 bash .hephaera/commands/image-to-splat.sh admit-threejs \
   --root "$PWD" --manifest "$MANIFEST" --density 32768
 ```
 
-The admission identifies the selected local PLY, its SHA-256 and byte length, Gaussian count, producer and review ancestry. Re-run admission when the candidate or evidence changes. Supply the descriptor and its exact PLY bytes to `createSplatRuntime` from `.hephaera/.engine/threejs/splats/splat-runtime.mjs`. The host controls local serving, calibrated placement, pixel and instance budgets, frame timing and disposal. The initial renderer uses the pinned Spark bundle with its embedded worker/decoder, the existing non-XR LDR WebGL2 scene, and a fixed density. For mixed mesh/Quarks scenes, update splats before the host's final render or composer pass.
+The admission identifies the selected local PLY, its SHA-256 and byte length, Gaussian count, producer and review ancestry. Re-run admission when the candidate or evidence changes. Supply the descriptor and its exact PLY bytes to `createSplatRuntime` from `.hephaera/.engine/threejs/splats/splat-runtime.mjs`. The host controls local serving, calibrated placement, pixel and instance budgets, frame timing and disposal. The initial renderer uses a local SH0 PLY decoding worker and the pinned Spark bundle, the existing non-XR LDR WebGL2 scene, and a fixed density. For mixed mesh/Quarks scenes, update splats before the host's final render or composer pass.
 
-The desktop Edge smoke test exercised occlusion, transparency ordering, Quarks and composer rendering with two synthetic single-Gaussian inputs. See the receiver guide for its measured browser/GPU configuration and the checks needed for production densities and each packaged MAUI target. [Three.js splat receiver and example](../.engine/threejs/splats/README.md)
+The desktop Edge smoke test verified opaque mesh occlusion and ordering between two synthetic single-Gaussian inputs. A transparent Quarks particle remained visible over the splat when moved behind it at the same pixel. Games that require interleaved particle and Gaussian transparency must account for the separate draws. The receiver guide records the measured colors, browser and GPU, plus the checks needed for production densities and each packaged MAUI target. [Three.js splat receiver and example](../.engine/threejs/splats/README.md)
