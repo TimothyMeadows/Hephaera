@@ -15,7 +15,8 @@ test('wiki images validate their exact raw URL, alt text and local public bytes'
 
 test('all detailed-reference pages and source anchors resolve locally', async () => {
   const result = await checkWiki();
-  assert.equal(result.pages, 21);
+  assert.equal(result.pages, 22);
+  assert.ok(result.names.includes('Image-to-Splat.md'));
   assert.ok(result.names.includes('Web3-Game-Assets.md'));
   assert.ok(result.names.includes('Floor-Plan-to-Model.md'));
   assert.ok(result.names.includes('Schematic-to-Model.md'));
@@ -32,12 +33,13 @@ test('wiki preparation is read-only and rejects a foreign publication origin', a
   const plan = await publishWiki(folder);
   assert.equal(plan.execute, false);
   assert.equal(plan.preserveOtherPages, true);
-  assert.equal(plan.files.length, 21);
+  assert.equal(plan.files.length, 22);
+  assert.ok(plan.files.includes('Image-to-Splat.md'));
   assert.ok(plan.files.includes('Floor-Plan-to-Model.md'));
   assert.ok(plan.files.includes('Schematic-to-Model.md'));
   assert.ok(plan.files.includes('VFX-and-Action-v2.md'));
   assert.equal(typeof plan.sourceDirty, 'boolean');
-  assert.equal(plan.sourceFiles.length, 21);
+  assert.equal(plan.sourceFiles.length, 22);
   assert.ok(plan.sourceFiles.every(file => /^[a-f0-9]{64}$/.test(file.sha256)));
   assert.deepEqual((await fs.readdir(folder)).sort(), before);
   execFileSync('git', ['-C', folder, 'config', 'remote.origin.url', 'https://github.com/another-owner/unrelated.wiki.git']);

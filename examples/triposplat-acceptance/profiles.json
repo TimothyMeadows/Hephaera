@@ -1,0 +1,11 @@
+{
+  "width": 800,
+  "height": 450,
+  "trials": 5,
+  "frames": 24,
+  "camera": {"fov": 35, "radius": 4.5, "height": 1.05, "azimuthRadians": 0.22, "targetY": 0.02},
+  "profiles": [
+    {"id": "compact", "gaussiansPerObject": 32768},
+    {"id": "dense", "gaussiansPerObject": 131072}
+  ]
+}
