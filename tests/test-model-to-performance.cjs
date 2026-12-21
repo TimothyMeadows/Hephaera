@@ -77,7 +77,7 @@ function fixture(t, response = {}, capability = true) {
   const pinned = { revision, resourceCatalogSha256, apiVersion: 2 };
   const info = { pinned, capability: { apiVersions: [2], ...(capability ? { performance: {
     schemaVersions: { request: 'bubo-performance-request/v1' },
-    operations: ['doctor', 'setup', 'init', 'inspect', 'compose', 'prepare-rig', 'bake', 'export', 'verify-package'], backends: []
+    operations: ['doctor', 'setup', 'init', 'inspect', 'compose', 'prepare-rig', 'bake', 'export', 'validate', 'verify-package'], backends: []
   } } : {}) } };
   const calls = [];
   const native = createAdapter({ metadata: { verified: () => info, dependency: () => info }, lease: (_root, work) => work(),
@@ -106,7 +106,7 @@ function fixture(t, response = {}, capability = true) {
           data.rigReceipt = save(output + '/rig-receipt.json', { inspection: data.inspection });
           data.review = { kind: 'rig', subject: 'rig/' + data.inspection.sha256 };
         }
-        if (['bake', 'export', 'verify-package'].includes(operation)) {
+        if (['bake', 'export', 'verify-package'].includes(operation) || operation === 'validate' && request.bakeReceipt) {
           data.stage = 'baked';
           const stage = prepared.context.roots.staging, portable = stage + '/portable';
           const glb = save(portable + '/performance.glb', 'synthetic receiving fixture');
@@ -116,6 +116,8 @@ function fixture(t, response = {}, capability = true) {
           data.package = save(portable + '/package.json', { schemaVersion: 'hephaera-performance-package/v1',
             rigFingerprint: '3'.repeat(64), clip: 'PerformanceFace', clock, channels: [], glb: portableRef(glb), bindings: portableRef(bindings) });
           data.verification = save(prepared.context.roots.staging + '/verification.json', { valid: true });
+          data.bakeReceipt = request.bakeReceipt || save(output + '/bake-receipt.json',
+            { package: data.package, verification: data.verification });
           data.valid = true;
         }
       }
@@ -308,6 +310,15 @@ test('bake requires the exact independently reviewed rig and keeps the Blender s
   assert.deepEqual(f.calls.at(-1).context.tools[0], { ...blender, kind: 'blender' });
   await f.later('verify-package');
   assert.deepEqual(f.calls.at(-1).context.references.find(ref => ref.path === review.path), { ...review, kind: 'review' });
+  assert.deepEqual(f.calls.at(-1).request.bakeReceipt, baked.bakeReceipt);
+  assert.deepEqual(f.calls.at(-1).context.references.find(ref => ref.path === baked.bakeReceipt.path),
+    { ...baked.bakeReceipt, kind:'input' });
+  assert.deepEqual((await f.later('validate')).bakeReceipt, baked.bakeReceipt);
+  assert.deepEqual((await bake()).bakeReceipt, baked.bakeReceipt);
+  const retainedBytes = fs.readFileSync(f.file(baked.bakeReceipt.path));
+  f.save(baked.bakeReceipt.path, { tampered:true });
+  await assert.rejects(f.later('verify-package'), /input changed/);
+  f.save(baked.bakeReceipt.path, retainedBytes);
   const cli = (operation, ...args) => run([operation, '--root', f.root, '--manifest', initialized.manifest.path, ...args], f.native);
   const evidenceRoot = scope.taskRoot + '/runtime-evidence/';
   const selectedEngine = read(f.root, scope.host + '/state.json').policy.engine;

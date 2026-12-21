@@ -166,6 +166,7 @@ def native_fixture(host, base, blender, cli, task):
     manifest = initialized["manifest"]["path"]
     prepared = cli("prepare-rig", "--manifest", manifest)
     subject = prepared["review"]["subject"]
+    assert cli("validate", "--manifest", manifest)["valid"] is True
     assert cli("review", "--manifest", manifest)["subject"] == subject
     # Test the review envelope only. The synthetic receipt is never production approval.
     rig_review = host / f".hephaera/.cache/tasks/{task}/fixture-rig-review.json"
@@ -186,6 +187,7 @@ def native_fixture(host, base, blender, cli, task):
     exported = cli("export", "--manifest", manifest)
     validation = cli("verify-package", "--manifest", manifest)
     assert exported["package"] == baked["package"] == validation["package"]
+    assert cli("validate", "--manifest", manifest)["bakeReceipt"] == baked["bakeReceipt"]
     assert cli("status", "--manifest", manifest)["stage"] == "baked"
     return {entry: baked[entry] for entry in ("blend", "package", "verification")}
 

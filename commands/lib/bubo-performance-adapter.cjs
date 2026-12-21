@@ -68,6 +68,7 @@ function stateDetail(root, selected) {
     const baked = stageReceipt(root, selected, 'bake');
     if (baked) {
       status.package = persistedIdentity(root, baked.package);
+      status.bakeReceipt = persistedIdentity(root, baked.receipt);
       status.stage = 'baked';
     }
     const { latest } = require('./performance-release.cjs');
@@ -132,6 +133,11 @@ function nativeAuthoring(root, selected, operation, admitted, options, add, requ
   const { source, blender, authorization, bodyClip, audio } = admitted.authoring;
   const tool = verifyBlender(blender);
   if (operation === 'prepare-rig' || operation === 'bake') Object.assign(request, { source, blender: tool.path, authorization });
+  if (baked && ['bake', 'export', 'verify-package', 'validate'].includes(operation)) {
+    request.bakeReceipt = add(baked.receipt);
+    if (request.bakeReceipt.path !== selected.output + '/bake-receipt.json')
+      fail('The retained bake receipt belongs to another performance version.');
+  }
   if (operation === 'prepare-rig' || operation === 'validate' && !baked) return { tool };
   if (!rig) fail('Run prepare-rig and obtain an independent review of its exact inspection before baking.');
   const inspection = persistedIdentity(root, rig.inspection);
@@ -177,7 +183,8 @@ function prepare(root, selected, operation, admitted, manifest, parentManifest, 
     roots: { state: selected.output, staging: selected.staging, tools: [], inputs, outputs: [] },
     policy: admitted.policy, references: [...scope.values()].map(({ limit, ...ref }) => ref), tools: tool ? [tool] : [],
     budgets: admitted.budgets, permissions: { provisioning: false, promotion: false } };
-  return { root, task: selected.task, stateRoot: dispatch, context, options, scope, requestRef, requestId, tool, review, rigDecision };
+  return { root, task: selected.task, stateRoot: dispatch, context, options, scope, requestRef, requestId, tool, review, rigDecision,
+    bakeReceipt: request.bakeReceipt };
 }
 
 function checkedResult(prepared, selected, operation, result, launched) {
@@ -210,11 +217,15 @@ function checkedResult(prepared, selected, operation, result, launched) {
     if (!inspection.path.startsWith(selected.staging + '/') || receipt.path !== selected.output + '/rig-receipt.json'
         || result.data.review?.subject !== 'rig/' + inspection.sha256) fail('Native rig evidence differs from the allocated version or review subject.');
   }
-  if (['bake', 'export', 'verify-package'].includes(operation)) {
+  if (['bake', 'export', 'verify-package'].includes(operation) || operation === 'validate' && prepared.bakeReceipt) {
     const output = [persistedIdentity(root, result.data.blend, pipeline.BINARY_LIMIT), persistedIdentity(root, result.data.package),
       persistedIdentity(root, result.data.verification)];
-    if (result.data.valid !== true || !output.every(ref => ref.path.startsWith(selected.staging + '/')))
+    const receipt = persistedIdentity(root, result.data.bakeReceipt);
+    if (result.data.valid !== true || !output.every(ref => ref.path.startsWith(selected.staging + '/'))
+        || receipt.path !== selected.output + '/bake-receipt.json')
       fail('Native output escaped the allocated candidate or task directory.');
+    if (prepared.bakeReceipt && !equal(prepared.bakeReceipt, receipt))
+      fail('Native verification returned a different bake receipt from the previously admitted result.');
   }
   return result.data;
 }
@@ -345,7 +356,9 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
         if (operation === 'init') write(root, selected.host + '/init-result.json', { manifest: data.manifest, requestId: prepared.requestId });
         if (operation === 'compose') retainStage(root, selected, 'composition', { curves: data.curves, composition: data.composition });
         if (operation === 'prepare-rig') retainStage(root, selected, 'rig', { inspection: data.inspection, receipt: data.rigReceipt });
-        if (operation === 'bake') retainStage(root, selected, 'bake', { rigReview: prepared.review, blend: data.blend, package: data.package });
+        if (operation === 'bake') retainStage(root, selected, 'bake', {
+          rigReview: prepared.review, blend: data.blend, package: data.package, receipt: data.bakeReceipt
+        });
         return data;
       } finally {
         fs.rmdirSync(lock);

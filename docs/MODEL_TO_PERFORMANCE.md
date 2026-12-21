@@ -65,6 +65,8 @@ A session that exposes model and worker invocations can use `runReviewLoop` in `
 
 Pass `--parent-manifest` with a new `--version` to retain the old candidate and immutable ancestry. Reuse unchanged authorized imported tracks when adjusting an authored expression. A changed audio take needs new articulation and review. Review the actual export with final audio at both close-up and gameplay distances when the installed toolchain supports the round trip.
 
+The host retains the exact bake receipt returned by the native run. Export, baked validation and package verification re-admit that receipt and the original authored artifacts. If a receipt drifts, start a fresh version with the required source and review evidence.
+
 Task state and private dispatcher receipts live below `.hephaera/.cache/tasks/<task>/`. The version manifest and composition are held in `model-to-performance/<asset>/<version>/`. Native candidate staging is allocated under `.art-staging/model-to-performance/<task>/<asset>/<version>/`. Explicit eligible promotion and verified engine playback govern what reaches game assets.
 
 ## Runtime acceptance and promotion
