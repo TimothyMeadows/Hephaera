@@ -282,20 +282,51 @@ test('runtime audio checks approved bytes and protected VOICE ownership before o
     assert.notEqual(file, protectedFile, 'private runtime candidate must not be opened for hashing');
     return hash(file);
   });
-  const guard = t.mock.method(voiceHandoff, 'assertNoProtectedVoiceReference', (root, ref) => {
+  let protectedCalls = 0;
+  const guard = voiceHandoff.assertNoProtectedVoiceReference;
+  t.mock.method(voiceHandoff, 'assertNoProtectedVoiceReference', (root, ref) => {
     assert.equal(root, f.root);
-    assert.equal(ref.path, protectedPath);
-    throw new Error('Protected VOICE cloning reference');
+    if (ref?.path === protectedPath) {
+      protectedCalls++;
+      throw new Error('Protected VOICE cloning reference');
+    }
+    guard(root, ref);
   });
   const evidence = (name, sha256) => f.save(f.scope.host + '/' + name + '.json', {
     ...f.observations, audioFile:{path:protectedPath, sha256}
   });
   const changed = evidence('wrong-digest', 'f'.repeat(64));
   await assert.rejects(f.call('review', {'runtime-evidence':changed.path}, f.adapter), /different audio bytes/);
-  assert.equal(guard.mock.callCount(), 0);
+  assert.equal(protectedCalls, 0);
   const same = evidence('matching-digest', f.observations.audioFile.sha256);
   await assert.rejects(f.call('review', {'runtime-evidence':same.path}, f.adapter), /Protected VOICE cloning reference/);
-  assert.equal(guard.mock.callCount(), 1);
+  assert.equal(protectedCalls, 1);
+});
+
+test('every supplied runtime observation is checked for clone protection before hashing', async t => {
+  const f = releaseFixture(t);
+  const privateFile = f.save(f.scope.host + '/protected-clone.txt', 'Synthetic private source');
+  const absolute = path.join(f.root, privateFile.path);
+  const hash = runtimeFiles.hash;
+  const guard = voiceHandoff.assertNoProtectedVoiceReference;
+  t.mock.method(runtimeFiles, 'hash', file => {
+    assert.notEqual(file, absolute, 'private observation must not be opened for hashing');
+    return hash(file);
+  });
+  t.mock.method(voiceHandoff, 'assertNoProtectedVoiceReference', (root, ref) => {
+    if ((typeof ref === 'string' ? ref : ref?.path) === privateFile.path)
+      throw new Error('Protected VOICE observation fixture');
+    guard(root, ref);
+  });
+  await assert.rejects(f.call('review', {'runtime-evidence':privateFile.path}, f.adapter), /Protected VOICE observation/);
+  const cases = [{...f.observations, build:privateFile},
+    ...Object.keys(f.observations.artifacts).map(name => ({
+      ...f.observations, artifacts:{...f.observations.artifacts, [name]:privateFile}
+    }))];
+  for (const [index, observation] of cases.entries()) {
+    const ref = f.save(f.scope.host + '/private-observation-' + index + '.json', observation);
+    await assert.rejects(f.call('review', {'runtime-evidence':ref.path}, f.adapter), /Protected VOICE observation/);
+  }
 });
 
 test('promotion rejects a retained pass event whose real review rejected the candidate', async t => {
@@ -376,6 +407,54 @@ test('post-publication verification preserves a destination directory replaced b
   await assert.rejects(f.promote(destination, grant), /Published performance inventory changed/);
   assert.equal(fs.readFileSync(path.join(target, 'other-owner.txt'), 'utf8'), 'do not move');
   assert.deepEqual(fs.readdirSync(displaced).sort(), ['bindings.json', 'package.json', 'performance.glb']);
+});
+
+test('mutation during publication receipt creation withdraws the owned receipt and output', async t => {
+  const f = releaseFixture(t);
+  const approved = await f.review('reviewer-one');
+  const destination = 'assets/models/smith';
+  const grant = f.grantFor(destination, (await approved.record()).decision);
+  const target = path.join(f.root, destination);
+  const link = fs.linkSync;
+  let linked = false;
+  t.mock.method(fs, 'linkSync', (from, to) => {
+    link(from, to);
+    if (to.endsWith('-published.json')) {
+      linked = true;
+      fs.writeFileSync(path.join(target, 'performance.glb'), 'changed while receipt was committed');
+    }
+  });
+  await assert.rejects(f.promote(destination, grant), /Published performance inventory changed|Performance input changed/);
+  assert.equal(linked, true);
+  assert.equal(fs.existsSync(target), false);
+  const [recovery] = fs.readdirSync(path.dirname(target));
+  assert.equal(fs.readFileSync(path.join(path.dirname(target), recovery, 'performance.glb'), 'utf8'), 'changed while receipt was committed');
+  assert.ok(!fs.readdirSync(path.join(f.root, f.scope.host, 'promotion')).some(name => name.endsWith('-published.json')));
+});
+
+test('rollback restores a concurrent replacement moved by the final rename', async t => {
+  const f = releaseFixture(t);
+  const approved = await f.review('reviewer-one');
+  const destination = 'assets/models/smith';
+  const grant = f.grantFor(destination, (await approved.record()).decision);
+  const target = path.join(f.root, destination);
+  const original = path.join(path.dirname(target), 'displaced-owned');
+  const rename = fs.renameSync;
+  let replaced = false;
+  t.mock.method(fs, 'renameSync', (from, to) => {
+    if (!replaced && from === target) {
+      replaced = true;
+      rename(target, original);
+      fs.mkdirSync(target);
+      fs.writeFileSync(path.join(target, 'owned-by-other.txt'), 'keep at destination');
+    }
+    rename(from, to);
+    if (!replaced && to === target) fs.writeFileSync(path.join(to, 'force-rollback.txt'), 'trigger inventory failure');
+  });
+  await assert.rejects(f.promote(destination, grant), /Published performance inventory changed/);
+  assert.equal(replaced, true);
+  assert.equal(fs.readFileSync(path.join(target, 'owned-by-other.txt'), 'utf8'), 'keep at destination');
+  assert.equal(fs.existsSync(path.join(original, 'performance.glb')), true);
 });
 
 test('final publication rechecks file membership and change metadata after hashing', async t => {

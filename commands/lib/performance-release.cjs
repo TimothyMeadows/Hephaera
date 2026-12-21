@@ -51,6 +51,7 @@ function portable(root, selected, approved) {
 }
 
 function observedRuntime(root, selected, evidence, candidate, native, state, brief) {
+  voiceHandoff.assertNoProtectedVoiceReference(root, evidence);
   const ref = taskFile(root, selected, evidence);
   const value = fields(read(root, ref), ['schemaVersion', 'qualification', 'manifest', 'package', 'clip', 'clock',
     'engine', 'build', 'device', 'checks', 'timing', 'artifacts'], ['audio', 'audioFile'], 'runtime evidence');
@@ -71,6 +72,9 @@ function observedRuntime(root, selected, evidence, candidate, native, state, bri
       || !Number.isFinite(timing.displayFramesPerSecond) || timing.displayFramesPerSecond <= 0 || timing.displayFramesPerSecond > 1000)
     fail('Runtime timing requires measured drift, refresh rate and observation count.');
   fields(value.artifacts, artifactNames, [], 'runtime artifacts');
+  for (const file of [value.build, ...artifactNames.map(name => value.artifacts[name])]) {
+    voiceHandoff.assertNoProtectedVoiceReference(root, file);
+  }
   const artifacts = artifactNames.map(name => retainedTaskFile(root, selected, value.artifacts[name], BINARY_LIMIT));
   const build = retainedTaskFile(root, selected, value.build);
   if (new Set([ref, build, ...artifacts].map(file => file.path)).size !== artifacts.length + 2)
@@ -100,6 +104,7 @@ function observationFingerprint(packageSha256, observation) {
 }
 
 function priorObservationFingerprint(root, selected, packet) {
+  voiceHandoff.assertNoProtectedVoiceReference(root, packet.evidence);
   return observationFingerprint(packet.package.sha256, read(root, retainedTaskFile(root, selected, packet.evidence)));
 }
 
@@ -368,12 +373,47 @@ function cleanStage(root, folder, owner, copies) {
 }
 
 function publishedReceipt(root, selected, intent, owner) {
-  checkInventory(root, intent.destination, intent.output, 'Published performance inventory changed.', owner);
+  const failure = 'Published performance inventory changed.';
+  checkInventory(root, intent.destination, intent.output, failure, owner);
   const name = selected.host + '/promotion/' + intent.transaction + '-published.json';
-  if (!fs.existsSync(projectFile(root, name))) return write(root, name, intent);
-  const ref = identity(root, name);
-  if (!equal(read(root, ref), intent)) fail('Retained performance publication receipt changed.');
-  return ref;
+  const receipt = projectFile(root, name);
+  const existing = fileStat(receipt);
+  if (existing) {
+    const ref = identity(root, name);
+    if (!equal(read(root, ref), intent)) fail('Retained performance publication receipt changed.');
+    checkInventory(root, intent.destination, intent.output, failure, owner);
+    if (!sameChangeState(fileStat(receipt), existing)) fail('Retained performance publication receipt changed during verification.');
+    return ref;
+  }
+
+  const pending = write(root, name + '-' + crypto.randomUUID() + '.pending', intent);
+  const pendingFile = projectFile(root, pending.path);
+  const receiptOwner = fileStat(pendingFile);
+  function retireOwned(file, filePath) {
+    const entry = fileStat(file);
+    if (sameEntry(entry, receiptOwner) && runtime.hash(projectFile(root, filePath)) === pending.sha256
+        && sameChangeState(fileStat(file), entry)) fs.unlinkSync(file);
+  }
+  let linked = false;
+  try {
+    if (!equal(read(root, pending), intent) || !sameEntry(fileStat(pendingFile), receiptOwner))
+      fail('The pending performance publication receipt changed.');
+    fs.linkSync(pendingFile, receipt);
+    linked = true;
+    const ref = persistedIdentity(root, { path: name, sha256: pending.sha256 });
+    if (!sameEntry(fileStat(receipt), receiptOwner)) fail('The publication receipt was replaced while committing.');
+    retireOwned(pendingFile, pending.path);
+    const recorded = fileStat(receipt);
+    checkInventory(root, intent.destination, intent.output, failure, owner);
+    if (!sameEntry(recorded, receiptOwner) || !sameChangeState(fileStat(receipt), recorded))
+      fail('The publication receipt changed during inventory verification.');
+    return ref;
+  } catch (error) {
+    if (linked) retireOwned(receipt, name);
+    throw error;
+  } finally {
+    retireOwned(pendingFile, pending.path);
+  }
 }
 
 async function promote(root, selected, options, nativeAdapter) {
@@ -458,7 +498,17 @@ async function promote(root, selected, options, nativeAdapter) {
         checkLibraryOverlap(recovery, renewed.state);
         if (!fileStat(recovery) && sameEntry(fileStat(currentTarget), owner)) {
           fs.renameSync(currentTarget, recovery);
-          cleanupPath = recoveryPath;
+          const withdrawn = fileStat(recovery);
+          if (sameEntry(withdrawn, owner)) cleanupPath = recoveryPath;
+          else {
+            // An uncooperative writer may have replaced the path during rename.
+            // Return that directory when the destination remains available.
+            if (withdrawn?.isDirectory() && !fileStat(currentTarget) && sameEntry(fileStat(recovery), withdrawn)) {
+              fs.renameSync(recovery, currentTarget);
+              if (!sameEntry(fileStat(currentTarget), withdrawn))
+                fail('The original destination changed during restoration of a concurrent writer’s directory.');
+            } else fail('A concurrent writer replaced the destination during withdrawal. Its directory is retained at ' + recoveryPath);
+          }
         }
       }
       throw error;
