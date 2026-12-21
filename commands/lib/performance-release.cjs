@@ -85,6 +85,22 @@ function observedRuntime(root, selected, evidence, candidate, native, state, bri
     && timing.maxDriftSamples <= maxDrift, audioFile };
 }
 
+function observationFingerprint(packageSha256, observation) {
+  const content = {
+    packageSha256, engine: observation.engine, build: observation.build.sha256, device: observation.device,
+    checks: observation.checks, timing: observation.timing,
+    artifacts: Object.fromEntries(artifactNames.map(name => [name, observation.artifacts[name].sha256])),
+    audio: observation.audioFile?.sha256 ?? null
+  };
+  return crypto.createHash('sha256').update(JSON.stringify(runtime.canonical(content))).digest('hex');
+}
+
+function priorObservationFingerprint(root, selected, subject) {
+  const sha256 = subject.slice('final-model/'.length);
+  const packet = read(root, { path: selected.host + '/runtime-review/' + sha256 + '.json', sha256 });
+  return observationFingerprint(packet.package.sha256, read(root, retainedTaskFile(root, selected, packet.evidence)));
+}
+
 async function rigSubject(root, selected, native) {
   const rig = read(root, selected.host + '/rig-result.json'), inspection = persistedIdentity(root, rig.inspection);
   if (!inspection.path.startsWith(selected.staging + '/')) fail('Rig inspection is outside the version staging root.');
@@ -189,10 +205,11 @@ async function withReleaseLock(root, selected, work) {
 
 async function review(root, selected, options, native) {
   if (!options['runtime-evidence']) return rigSubject(root, selected, native);
-  const { candidate, packet } = await runtimeSubject(root, selected, native, options['runtime-evidence']);
+  const { candidate, observed, packet } = await runtimeSubject(root, selected, native, options['runtime-evidence']);
   const reviewed = putPacket(root, selected, packet);
   return { kind: 'final-model', fingerprint: candidate.ref.sha256, subject: 'final-model/' + reviewed.sha256,
-    reviewedRuntimePath: reviewed.path, evidence: packet.evidence, qualification: packet.qualification, observedChecksPassed: packet.observedChecksPassed };
+    reviewedRuntimePath: reviewed.path, observationsFingerprint: observationFingerprint(candidate.ref.sha256, observed.value),
+    evidence: packet.evidence, qualification: packet.qualification, observedChecksPassed: packet.observedChecksPassed };
 }
 
 async function record(root, selected, options, native) {
@@ -211,15 +228,28 @@ async function record(root, selected, options, native) {
     fail('A final pass requires successful runtime checks.');
   const history = decisions(root, selected, options.kind);
   const retained = history.find(item => equal(item.value.evidence, evidence));
-  if (retained) return { decision: retained.ref, subject: subject.subject, verdict: value.modelReview.verdict };
+  if (retained) {
+    verifyRetainedDecision(retained, subject, value);
+    return { decision: retained.ref, subject: subject.subject, verdict: value.modelReview.verdict };
+  }
   if (history.length >= 512) fail('This version reached its retained review bound.');
   if (history.some(item => item.value.subject === subject.subject && item.value.verdict === 'revise'))
     fail('An independent revision verdict requires review of a changed exact subject.');
+  if (options.kind === 'final-model' && value.decision === 'approved'
+    && history.some(item => item.value.verdict === 'revise'
+      && priorObservationFingerprint(root, selected, item.value.subject) === subject.observationsFingerprint))
+    fail('An independent revision verdict requires changed candidate bytes or runtime observations.');
   if (history.some(item => item.value.reviewer === value.reviewer)) fail('Each review update requires a new independent invocation.');
   const name = String(history.length + 1).padStart(6, '0') + '.json';
   const ref = write(root, selected.host + '/decisions/' + options.kind + '/' + name,
     { previous: history.at(-1)?.ref ?? null, evidence, subject: subject.subject, reviewer: value.reviewer, verdict: value.modelReview.verdict });
   return { decision: ref, subject: subject.subject, verdict: value.modelReview.verdict };
+}
+
+function verifyRetainedDecision(retained, subject, value) {
+  if (retained.value.subject !== subject.subject || retained.value.reviewer !== value.reviewer
+      || retained.value.verdict !== value.modelReview.verdict)
+    fail('The retained performance review disagrees with its current independent decision.');
 }
 
 function promotionGrant(root, selected, authorization, destination, current, last) {
@@ -243,10 +273,41 @@ function promotionGrant(root, selected, authorization, destination, current, las
   return ref;
 }
 
-function publishedReceipt(root, selected, intent) {
-  const actual = fs.readdirSync(projectFile(root, intent.destination)).sort();
-  if (!equal(actual, portableNames)) fail('Published performance inventory changed.');
-  for (const file of intent.output) identity(root, file, BINARY_LIMIT);
+function fileStat(file) {
+  try { return fs.lstatSync(file, { bigint: true }); }
+  catch (error) { if (error.code !== 'ENOENT') throw error; return null; }
+}
+
+function sameEntry(actual, expected) {
+  return actual && expected && actual.ino !== 0n && actual.ino === expected.ino && actual.dev === expected.dev
+    && actual.birthtimeNs === expected.birthtimeNs;
+}
+
+function checkInventory(root, folder, output, message, owner) {
+  const directory = projectFile(root, folder);
+  if (owner && !sameEntry(fileStat(directory), owner)) fail(message);
+  if (!equal(fs.readdirSync(directory).sort(), portableNames)) fail(message);
+  for (const file of output) identity(root, file, BINARY_LIMIT);
+  if (owner && !sameEntry(fileStat(projectFile(root, folder)), owner)) fail(message);
+}
+
+function cleanStage(root, folder, owner, copies) {
+  const directory = projectFile(root, folder);
+  if (!sameEntry(fileStat(directory), owner)) return;
+  for (const [name, copy] of copies) {
+    const relative = folder + '/' + name;
+    const file = path.join(directory, name);
+    const current = fileStat(file);
+    if (!sameEntry(current, copy.stat) || current.size !== copy.stat.size || current.mtimeNs !== copy.stat.mtimeNs) continue;
+    const admitted = projectFile(root, relative);
+    if (runtime.hash(admitted) === copy.sha256 && sameEntry(fileStat(directory), owner)
+      && sameEntry(fileStat(admitted), current)) fs.unlinkSync(admitted);
+  }
+  if (sameEntry(fileStat(directory), owner) && !fs.readdirSync(directory).length) fs.rmdirSync(directory);
+}
+
+function publishedReceipt(root, selected, intent, owner) {
+  checkInventory(root, intent.destination, intent.output, 'Published performance inventory changed.', owner);
   const name = selected.host + '/promotion/' + intent.transaction + '-published.json';
   if (!fs.existsSync(projectFile(root, name))) return write(root, name, intent);
   const ref = identity(root, name);
@@ -268,8 +329,10 @@ async function promote(root, selected, options, nativeAdapter) {
     fail('Promotion requires current exact production engine evidence.');
   const subject = { kind: 'final-model', fingerprint: current.candidate.ref.sha256, subject: 'final-model/' + reviewed.sha256,
     reviewedRuntimePath: reviewed.path };
-  decision(root, selected, { reviewer: last.value.reviewer, evidence: last.value.evidence }, subject);
-  if (last.value.subject !== subject.subject) fail('The retained model approval subject is stale.');
+  const accepted = decision(root, selected, { reviewer: last.value.reviewer, evidence: last.value.evidence }, subject);
+  verifyRetainedDecision(last, subject, accepted.value);
+  if (accepted.value.decision !== 'approved' || accepted.value.modelReview.verdict !== 'pass')
+    fail('Promotion requires an approved decision from a passing independent model review.');
   const grant = promotionGrant(root, selected, options.authorization, destination, current, last);
   const target = projectFile(root, destination);
   function checkLibraryOverlap(file, state) {
@@ -297,35 +360,41 @@ async function promote(root, selected, options, nativeAdapter) {
   checkLibraryOverlap(stage, current.state);
   fs.mkdirSync(path.dirname(target), { recursive: true });
   fs.mkdirSync(projectFile(root, stagePath));
-  let published = false;
+  const owner = fileStat(stage);
+  const copies = new Map();
   try {
     for (const file of current.candidate.items) {
       const name = path.posix.basename(file.path);
       const staged = projectFile(root, stagePath + '/' + name);
       fs.copyFileSync(projectFile(root, file.path), staged, fs.constants.COPYFILE_EXCL);
+      copies.set(name, { stat: fileStat(staged), sha256: file.sha256 });
       identity(root, { path: stagePath + '/' + name, sha256: file.sha256 }, BINARY_LIMIT);
     }
     const renewed = await runtimeSubject(root, selected, nativeAdapter, packet.evidence);
     if (!equal(packet, renewed.packet) || !equal(current.candidate.items, renewed.candidate.items)) fail('Candidate changed while staging promotion.');
     promotionGrant(root, selected, grant, destination, renewed, last);
+    if (!equal(last.ref, decisions(root, selected, 'final-model').at(-1)?.ref)) fail('Model review changed while staging promotion.');
     retainedTaskFile(root, selected, last.value.evidence);
     taskFile(root, selected, reviewed);
     checkLibraryOverlap(projectFile(root, destination), renewed.state);
     checkLibraryOverlap(projectFile(root, stagePath), renewed.state);
-    if (fs.existsSync(target)) fail('The runtime destination appeared during promotion.');
     if (!priorIntent) write(root, intentPath, intent);
+    const stagedOutput = output.map(file => ({ path: stagePath + '/' + path.posix.basename(file.path), sha256: file.sha256 }));
+    checkInventory(root, stagePath, stagedOutput, 'Staged performance inventory changed before publication.', owner);
+    if (fileStat(projectFile(root, destination))) fail('The runtime destination appeared during promotion.');
     fs.renameSync(stage, target);
-    published = true;
-    const receipt = publishedReceipt(root, selected, intent);
-    return { promoted: true, destination, output, receipt };
-  } finally {
-    if (!published && fs.existsSync(projectFile(root, stagePath))) {
-      for (const name of portableNames) {
-        const file = projectFile(root, stagePath + '/' + name);
-        if (fs.existsSync(file)) fs.unlinkSync(file);
-      }
-      if (!fs.readdirSync(stage).length) fs.rmdirSync(stage);
+    try {
+      const receipt = publishedReceipt(root, selected, intent, owner);
+      return { promoted: true, destination, output, receipt };
+    } catch (error) {
+      const currentTarget = projectFile(root, destination);
+      // Only move our original directory back. Unknown or changed contents stay there for recovery.
+      if (sameEntry(fileStat(currentTarget), owner) && !fileStat(projectFile(root, stagePath)))
+        fs.renameSync(currentTarget, stage);
+      throw error;
     }
+  } finally {
+    cleanStage(root, stagePath, owner, copies);
   }
 }
 
@@ -379,10 +448,12 @@ async function runReviewLoop(rootValue, initial, native, session) {
       if (!equal(replacement.parentManifest, prior)) fail('A correction must retain the exact previous performance manifest.');
       const next = await load(corrected);
       if (next.kind !== current.kind) fail('A revision cannot switch which quality decision it is resolving.');
+      if (next.kind === 'final-model' && next.observationsFingerprint === current.observationsFingerprint)
+        fail('An independent revision verdict requires changed candidate bytes or runtime observations.');
       current = next;
       return current;
     }
   }, current);
 }
 
-module.exports = { run, latest, runReviewLoop };
+module.exports = { run, latest, portable, runReviewLoop };

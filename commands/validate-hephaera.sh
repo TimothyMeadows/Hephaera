@@ -24,6 +24,7 @@ node ./tests/test-bubo-installation.cjs
 node ./tests/test-model-to-performance.cjs
 node ./tests/test-bubo-performance-context.cjs
 node ./tests/test-performance-release.cjs
+node --test ./tests/test-performance-voice-ownership.cjs
 node ./tests/test-bubo-host-context.cjs
 node ./tests/test-action-vfx-host-admission.cjs
 node ./tests/test-schematic-selection.cjs

@@ -154,12 +154,20 @@ def native_fixture(host, base, blender, cli, task):
         "purpose": purpose, "model": source_ref, "allowed": True, "evidence": ref(host / "inputs/rights.txt"),
     })
     accepted = put("source-acceptance.json", acceptance(source_ref))
+    relation = {"model": source_ref, "source": source_ref, "rig": rig, "bodyClip": "ForgeIdle"}
+    relation_bytes = json.dumps(relation, sort_keys=True, separators=(",", ":")).encode()
+    relation_review = acceptance(source_ref)["modelReview"]
+    relation_review["subject"] = "authoring-source/" + hashlib.sha256(relation_bytes).hexdigest()
+    correspondence = put("editable-correspondence.json", {
+        "schemaVersion": "hephaera-performance-authoring-correspondence/v1", **relation,
+        "reviewer": relation_review["reviewer"]["id"], "modelReview": relation_review,
+    })
     brief = put("brief.json", {
         "schemaVersion": "hephaera-performance-brief/v1", "mode": "directed", "model": source_ref,
         "recipe": recipe, "rights": rights, "purpose": purpose, "acceptance": {"model": accepted},
         "budgets": {"timeoutSeconds": 120, "maxLogBytes": 65536},
         "authoring": {"source": source_ref, "blender": {"path": str(blender), "sha256": digest(blender)},
-                      "authorization": grant, "bodyClip": "ForgeIdle"},
+                      "authorization": grant, "bodyClip": "ForgeIdle", "correspondence": correspondence},
     })
     initialized = cli("init", "--task", task, "--asset", "fixture-rig", "--version", "v1",
                       "--actor", "smith", "--brief", brief["path"])

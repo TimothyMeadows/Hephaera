@@ -1,5 +1,6 @@
 'use strict';
 
+const fs = require('node:fs');
 const path = require('node:path');
 const runtime = require('./bubo-runtime.cjs');
 const voice = require('./performance-voice-handoff.cjs');
@@ -114,6 +115,7 @@ function checkSpeechResult(root, selected, data, input) {
 }
 
 const nativeReceiptPath = /^\.hephaera\/\.cache\/tasks\/([a-z0-9][a-z0-9_-]{0,63})\/performance-inference\/audio2face\/attempts\/([a-f0-9]{32})\/receipt\.json$/;
+const nativeTrackPath = /^\.hephaera\/\.cache\/tasks\/[a-z0-9][a-z0-9_-]{0,63}\/performance-inference\/audio2face\/attempts\/[a-f0-9]{32}\/speech-track\.json$/i;
 const requestIdentity = /^perf-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 
 function nativeProofPath(receipt) {
@@ -164,4 +166,27 @@ function verifySpeechProof(root, add, receiptRef, receipt) {
     fail('Native speech ancestry differs from the verified take, request or protected context.');
 }
 
-module.exports = { MEDIA_STATE, SPEECH_BACKEND, locations, admitSpeech, checkSpeechResult, retainSpeech, verifySpeechProof };
+function isNativeTrack(root, file) {
+  if (nativeTrackPath.test(file.path)) return true;
+  const tasks = CACHE + '/tasks';
+  const directory = projectFile(root, tasks);
+  if (!fs.existsSync(directory)) return false;
+  // Read the retained host provenance envelopes only. Copies of native tracks
+  // keep their original authority even when their project paths are changed.
+  for (const task of fs.readdirSync(directory, { withFileTypes: true })) {
+    if (!task.isDirectory() || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(task.name)) continue;
+    const verified = locations(task.name).host + '/verified-speech';
+    const folder = projectFile(root, verified);
+    if (!fs.existsSync(folder)) continue;
+    for (const name of fs.readdirSync(folder)) {
+      if (!/^[a-f0-9]{32}\.json$/.test(name)) continue;
+      const proof = read(root, verified + '/' + name);
+      if (proof.schemaVersion !== 'hephaera-performance-verified-speech/v1' || !nativeTrackPath.test(proof.track?.path))
+        fail('Retained native speech provenance is invalid.');
+      if (proof.track.sha256 === file.sha256) return true;
+    }
+  }
+  return false;
+}
+
+module.exports = { MEDIA_STATE, SPEECH_BACKEND, locations, admitSpeech, checkSpeechResult, retainSpeech, verifySpeechProof, isNativeTrack };

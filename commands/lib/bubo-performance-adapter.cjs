@@ -67,8 +67,9 @@ function stateDetail(root, selected) {
     if (rig) status.rig = { inspection: persistedIdentity(root, rig.inspection), receipt: persistedIdentity(root, rig.receipt) };
     const baked = stageReceipt(root, selected, 'bake');
     if (baked) {
-      status.package = persistedIdentity(root, baked.package);
-      status.bakeReceipt = persistedIdentity(root, baked.receipt);
+      const verified = bakedInventory(root, selected, baked);
+      status.package = verified.package;
+      status.bakeReceipt = verified.receipt;
       status.stage = 'baked';
     }
     const { latest } = require('./performance-release.cjs');
@@ -106,6 +107,24 @@ function nextState(root, selected, info, operation) {
 function stageReceipt(root, selected, name) {
   const file = selected.host + '/' + name + '-result.json';
   return fs.existsSync(projectFile(root, file)) ? read(root, file) : null;
+}
+
+function bakedInventory(root, selected, baked) {
+  const receipt = persistedIdentity(root, baked.receipt);
+  const value = read(root, receipt);
+  if (receipt.path !== selected.output + '/bake-receipt.json'
+      || value.schemaVersion !== 'bubo-performance-bake-receipt/v1' || value.manifest?.path !== selected.manifest
+      || !equal(value.blend, baked.blend) || !equal(value.package, baked.package)
+      || baked.verification && !equal(value.verification, baked.verification))
+    fail('The baked inventory differs from the original native receipt.');
+  persistedIdentity(root, value.manifest);
+  for (const [artifact, limit] of [[value.blend, pipeline.BINARY_LIMIT], [value.authoredGlb, pipeline.BINARY_LIMIT],
+    [value.authoredBindings, JSON_LIMIT], [value.verification, JSON_LIMIT]]) {
+    if (!artifact?.path?.startsWith(selected.staging + '/')) fail('The baked artifact escaped its staging version.');
+    persistedIdentity(root, artifact, limit);
+  }
+  const packageRef = require('./performance-release.cjs').portable(root, selected, baked).ref;
+  return { receipt, package: packageRef, blend: value.blend, verification: value.verification };
 }
 
 function verifyBlender(selection) {
@@ -157,7 +176,7 @@ function nativeAuthoring(root, selected, operation, admitted, options, add, requ
     review = add(baked.rigReview, 'review');
   }
   requireRigDecision(root, selected, review, inspection.sha256);
-  return { tool, review, rigDecision: retained?.ref ?? null };
+  return { tool, review, rigDecision: retained?.ref ?? null, retainedBake: request.bakeReceipt && baked };
 }
 
 function prepare(root, selected, operation, admitted, manifest, parentManifest, info, command) {
@@ -172,7 +191,7 @@ function prepare(root, selected, operation, admitted, manifest, parentManifest, 
     if (parentManifest) request.parentManifest = add(parentManifest);
   }
   else request.manifest = manifest;
-  const { tool, review, rigDecision } = nativeAuthoring(root, selected, operation, admitted, command, add, request);
+  const { tool, review, rigDecision, retainedBake } = nativeAuthoring(root, selected, operation, admitted, command, add, request);
   const dispatch = selected.host + '/dispatch/' + requestId;
   const requestRef = write(root, dispatch + '/request.json', request);
   add(requestRef);
@@ -184,7 +203,7 @@ function prepare(root, selected, operation, admitted, manifest, parentManifest, 
     policy: admitted.policy, references: [...scope.values()].map(({ limit, ...ref }) => ref), tools: tool ? [tool] : [],
     budgets: admitted.budgets, permissions: { provisioning: false, promotion: false } };
   return { root, task: selected.task, stateRoot: dispatch, context, options, scope, requestRef, requestId, tool, review, rigDecision,
-    bakeReceipt: request.bakeReceipt };
+    bakeReceipt: request.bakeReceipt, retainedBake };
 }
 
 function checkedResult(prepared, selected, operation, result, launched) {
@@ -218,14 +237,16 @@ function checkedResult(prepared, selected, operation, result, launched) {
         || result.data.review?.subject !== 'rig/' + inspection.sha256) fail('Native rig evidence differs from the allocated version or review subject.');
   }
   if (['bake', 'export', 'verify-package'].includes(operation) || operation === 'validate' && prepared.bakeReceipt) {
-    const output = [persistedIdentity(root, result.data.blend, pipeline.BINARY_LIMIT), persistedIdentity(root, result.data.package),
-      persistedIdentity(root, result.data.verification)];
-    const receipt = persistedIdentity(root, result.data.bakeReceipt);
-    if (result.data.valid !== true || !output.every(ref => ref.path.startsWith(selected.staging + '/'))
-        || receipt.path !== selected.output + '/bake-receipt.json')
-      fail('Native output escaped the allocated candidate or task directory.');
-    if (prepared.bakeReceipt && !equal(prepared.bakeReceipt, receipt))
+    if (result.data.valid !== true) fail('Native verification did not validate the candidate.');
+    const received = { receipt: result.data.bakeReceipt, package: result.data.package, blend: result.data.blend,
+      verification: result.data.verification };
+    if (prepared.bakeReceipt && !equal(prepared.bakeReceipt, received.receipt))
       fail('Native verification returned a different bake receipt from the previously admitted result.');
+    if (prepared.retainedBake && (!equal(prepared.retainedBake.package, received.package)
+        || !equal(prepared.retainedBake.blend, received.blend)
+        || prepared.retainedBake.verification && !equal(prepared.retainedBake.verification, received.verification)))
+      fail('Native verification substituted a retained package, editable source or verification artifact.');
+    bakedInventory(root, selected, received);
   }
   return result.data;
 }
@@ -357,7 +378,7 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
         if (operation === 'compose') retainStage(root, selected, 'composition', { curves: data.curves, composition: data.composition });
         if (operation === 'prepare-rig') retainStage(root, selected, 'rig', { inspection: data.inspection, receipt: data.rigReceipt });
         if (operation === 'bake') retainStage(root, selected, 'bake', {
-          rigReview: prepared.review, blend: data.blend, package: data.package, receipt: data.bakeReceipt
+          rigReview: prepared.review, blend: data.blend, package: data.package, verification: data.verification, receipt: data.bakeReceipt
         });
         return data;
       } finally {

@@ -4,9 +4,116 @@ const voice = require('./voice-pipeline.cjs');
 const media = require('./media-pipeline-state.cjs');
 const modelReview = require('./model-review.cjs');
 const fs = require('node:fs');
+const runtime = require('./bubo-runtime.cjs');
 const { fields, persistedRead, persistedIdentity, equal, fail, JSON_LIMIT, BINARY_LIMIT, ident, projectFile, currentExpiry } = require('./performance-pipeline.cjs');
 
-function grantFor(root, task, purpose, audio) {
+const TASKS = '.hephaera/.cache/tasks';
+const SHA256 = /^[a-f0-9]{64}$/;
+const ID = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}$/;
+const VOICE_STATE = /^\.hephaera\/\.cache\/tasks\/[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}\/media\/voice\/[a-f0-9]{64}\/[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}\/asset\.json$/;
+const voiceMetadataError = () => fail('Cannot establish VOICE ownership from malformed or incomplete managed state.');
+
+function storedPath(name) {
+  if (typeof name !== 'string' || !name || name.includes('\\') || name.includes(':')
+      || name.split('/').some(part => !part || part === '.' || part === '..')) voiceMetadataError();
+  runtime.syntax(name);
+  // Match identical bytes and path aliases consistently even across imported worktrees.
+  return name.toLowerCase();
+}
+
+function storedReference(ref) {
+  fields(ref, ['path', 'sha256'], [], 'VOICE ownership identity');
+  if (typeof ref.sha256 !== 'string' || !SHA256.test(ref.sha256)) voiceMetadataError();
+  return storedPath(ref.path);
+}
+
+function voiceOwnership(root) {
+  const paths = new Set(), hashes = new Set(), directories = new Set(), states = new Map();
+  let entries = 0;
+  function* children(relative, optional) {
+    const folder = projectFile(root, relative);
+    let handle;
+    try { handle = fs.opendirSync(folder); }
+    catch (error) { if (optional && error.code === 'ENOENT') return; throw error; }
+    try {
+      let entry;
+      while ((entry = handle.readSync()) !== null) {
+        if (++entries > 65_536) fail('VOICE ownership scan exceeds its entry bound.');
+        if (entry.isSymbolicLink()) voiceMetadataError();
+        yield entry;
+      }
+    } finally { handle.closeSync(); }
+  }
+  function keep(ref) {
+    paths.add(storedReference(ref));
+    hashes.add(ref.sha256);
+  }
+  function keepFiles(files, minimum = 1) {
+    if (!Array.isArray(files) || files.length < minimum || files.length > 128) voiceMetadataError();
+    for (const ref of files) keep(ref);
+  }
+  function keepTarget(target) {
+    const directory = storedPath(target?.directory);
+    if (!directory.startsWith('assets/')) voiceMetadataError();
+    directories.add(directory);
+  }
+  for (const task of children(TASKS, true)) {
+    if (!task.isDirectory()) continue;
+    const voiceFolder = TASKS + '/' + task.name + '/media/voice';
+    for (const asset of children(voiceFolder, true)) {
+      if (!ID.test(task.name) || !asset.isDirectory() || !SHA256.test(asset.name)) voiceMetadataError();
+      const assetFolder = voiceFolder + '/' + asset.name;
+      for (const version of children(assetFolder, false)) {
+        if (!version.isDirectory() || !ID.test(version.name)) voiceMetadataError();
+        const stateFile = assetFolder + '/' + version.name + '/asset.json';
+        const state = media.load({ root, stateFile });
+        if (state.asset.domain !== 'VOICE' || !voice.modalities.includes(state.asset.modality)) voiceMetadataError();
+        states.set(stateFile, state.identity.sha256);
+        const staging = storedPath(state.asset.stagingRoot);
+        directories.add(staging);
+        if (!Array.isArray(state.asset.references) || state.asset.references.length > 128) voiceMetadataError();
+        if (state.asset.modality === 'consented-cloning') keepFiles(state.asset.references, 1);
+        for (const { kind, data } of state.events) {
+          if (kind === 'candidate') keepFiles(data?.outputs);
+          if (!kind.startsWith('promotion-')) continue;
+          keepTarget(data?.target);
+          keepFiles(data?.outputs);
+          if (kind === 'promotion-started') directories.add(storedPath(data.stagingDirectory));
+          if (kind === 'promotion-completed') {
+            if (storedPath(data.runtimeDirectory) !== storedPath(data.target.directory)) voiceMetadataError();
+            keepFiles(data.runtimeOutputs);
+          }
+        }
+      }
+    }
+  }
+  const claims = '.hephaera/.cache/media-promotions/claims';
+  for (const claimEntry of children(claims, true)) {
+    if (!claimEntry.isFile() || !/^[a-f0-9]{64}\.json$/.test(claimEntry.name)) voiceMetadataError();
+    const claim = runtime.json(projectFile(root, claims + '/' + claimEntry.name), JSON_LIMIT);
+    const owner = storedReference(claim?.state);
+    if (claim.schemaVersion !== 'hephaera-media-target-claim/v1'
+        || !/^\.hephaera\/\.cache\/tasks\/[^/]+\/media\/(audio|music|voice)\/[^/]+\/[^/]+\/asset\.json$/.test(owner)) voiceMetadataError();
+    if (!VOICE_STATE.test(claim.state.path)) {
+      if (owner.includes('/media/voice/')) voiceMetadataError();
+      continue;
+    }
+    if (states.get(claim.state.path) !== claim.state.sha256) voiceMetadataError();
+    keepTarget(claim.target);
+  }
+  return ref => {
+    const name = storedReference(ref);
+    const defaultStaging = /(?:^|\/)\.art-staging\/media\/voice\//.test(name)
+      || /(?:^|\/)\.hephaera\/\.cache\/.+\/staging\/voice\//.test(name);
+    if (defaultStaging || paths.has(name) || hashes.has(ref.sha256)
+        || [...directories].some(directory => name.startsWith(directory + '/'))) {
+      fail('VOICE-managed input requires the exact VOICE asset and current VOICE decisions. Select the VOICE route for reviewed speech output.');
+    }
+  };
+}
+
+function grantFor(root, task, purpose, audio, unmanaged = () => {}) {
+  unmanaged(audio.authorization);
   const ref = persistedIdentity(root, audio.authorization);
   const grant = fields(persistedRead(root, ref), ['schemaVersion', 'task', 'purpose', 'take', 'allowed', 'evidence'],
     ['expiresAt'], 'speech-use grant');
@@ -18,6 +125,7 @@ function grantFor(root, task, purpose, audio) {
       || grant.expiresAt !== undefined && !currentExpiry(grant.expiresAt)) {
     fail('Dialogue-use grant must be current and name the exact performance task, purpose and take.');
   }
+  unmanaged(grant.evidence);
   return [ref, persistedIdentity(root, grant.evidence)].map(file => ({ file, kind: 'rights', limit: JSON_LIMIT }));
 }
 
@@ -82,11 +190,16 @@ function verifyWavClock(root, output, clock, maximumBytes) {
 
 function recorded(root, task, purpose, audio, maximumBytes) {
   fields(audio, ['kind', 'output', 'language', 'playable', 'authorization'], [], 'recorded dialogue');
-  const references = grantFor(root, task, purpose, audio);
+  const unmanaged = voiceOwnership(root);
+  unmanaged(audio.output);
+  const references = grantFor(root, task, purpose, audio, unmanaged);
   const output = persistedIdentity(root, audio.output, maximumBytes);
   if (!output.path.endsWith('.wav')) fail('Recorded dialogue must point to an exact approved WAV.');
   const clock = playable(audio.playable);
   verifyWavClock(root, output, clock, maximumBytes);
+  const stillUnmanaged = voiceOwnership(root);
+  stillUnmanaged(output);
+  for (const { file } of references) stillUnmanaged(file);
   return { schemaVersion: 'hephaera-performance-voice-handoff/v1', kind: 'recording', output,
     language: ident(audio.language, 'language'), playable: clock, references: [
       ...references, { file: output, kind: 'input', limit: maximumBytes }
@@ -95,14 +208,16 @@ function recorded(root, task, purpose, audio, maximumBytes) {
 
 function preset(root, task, purpose, audio, maximumBytes) {
   fields(audio, ['kind', 'state', 'output', 'authorization'], [], 'VOICE take selection');
-  // The downstream grant is checked before volatile media state or output is opened.
-  const references = grantFor(root, task, purpose, audio);
+  if (!VOICE_STATE.test(audio.state?.path || '')) fail('Select the exact task-owned VOICE asset state.');
   const stateRef = persistedIdentity(root, audio.state);
   const state = media.load({ root, stateFile: stateRef.path });
   if (state.asset.domain !== 'VOICE') fail('The selected state is not a VOICE asset.');
   // Existing validators traverse cloning reference files. Keep those bytes
   // private until a narrow cloned-output admission is available.
   if (state.asset.modality !== 'preset-speech') fail('This receiving profile admits reviewed preset speech. Clone-source references were not opened.');
+  const references = grantFor(root, task, purpose, audio, voiceOwnership(root));
+  const brief = persistedRead(root, state.asset.brief);
+  if (brief.kind !== state.asset.modality) fail('The selected VOICE brief differs from the state modality.');
   const status = media.status({ root, stateFile: state.stateFile });
   if (status.stale.length) fail('The selected VOICE take has stale evidence.');
   const latest = (kind, select = () => true) => [...state.events].reverse().find(event => event.kind === kind && select(event.data))?.data;
@@ -115,7 +230,6 @@ function preset(root, task, purpose, audio, maximumBytes) {
   if (!candidate.outputs.some(output => equal(output, audio.output))) fail('The selected file is not an exact reviewed output of this VOICE take.');
   const technical = persistedRead(root, technicalEvent.evidence);
   const content = persistedRead(root, contentEvent.evidence);
-  const brief = persistedRead(root, state.asset.brief);
   const context = { root, state, status, candidate, brief };
   voice.validateTechnicalReport(technical, context);
   voice.validateReview(content, context);
