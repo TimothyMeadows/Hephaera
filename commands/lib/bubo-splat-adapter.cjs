@@ -33,15 +33,19 @@ function parse(values) {
 
 // Strict bounded policy parsing prevents duplicate fields, rounded integers and
 // changed descriptors from deciding admission before native DTO validation.
-function boundedBytes(file, maximum, expected) {
+function boundedBytes(file, maximum, expected, { singleLink = false } = {}) {
   runtime.components(file);
   const before = fs.lstatSync(file);
   if (!before.isFile() || before.isSymbolicLink() || before.size < 2 || before.size > maximum) fail('Expected a bounded regular splat JSON document.');
+  if (singleLink && before.nlink !== 1) fail('Expected a single-link JSON document before reading.');
   const fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0));
   let bytes;
   try {
-    const opened = fs.fstatSync(fd), signature = item => [item.dev, item.ino, item.size, item.mtimeMs, item.ctimeMs].join(':');
+    const opened = fs.fstatSync(fd), signature = item => [
+      item.dev, item.ino, item.size, item.mtimeMs, item.ctimeMs, singleLink ? item.nlink : 0
+    ].join(':');
     if (!opened.isFile() || signature(opened) !== signature(before)) fail('Splat JSON changed before reading.');
+    if (singleLink && opened.nlink !== 1) fail('Expected a single-link JSON document before reading.');
     const buffer = Buffer.alloc(opened.size + 1); let length = 0, read;
     while ((read = fs.readSync(fd, buffer, length, buffer.length - length, null))) { length += read; if (length > opened.size) fail('Splat JSON grew while reading.'); }
     if (length !== opened.size || signature(fs.fstatSync(fd)) !== signature(opened) || signature(fs.lstatSync(file)) !== signature(opened)) fail('Splat JSON changed while reading.');
@@ -50,8 +54,8 @@ function boundedBytes(file, maximum, expected) {
   if (expected !== undefined && digest(bytes) !== expected) fail('Typed splat JSON identity changed.');
   return bytes;
 }
-function document(file, maximum = 1048576, expected) {
-  const bytes = boundedBytes(file, maximum, expected);
+function document(file, maximum = 1048576, expected, options) {
+  const bytes = boundedBytes(file, maximum, expected, options);
   const source = bytes.toString('utf8');
   if (!Buffer.from(source).equals(bytes)) fail('Splat JSON must use valid UTF-8.');
   const tokens = /\s*("(?:[^"\\\x00-\x1f]|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*"|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null|[{}\[\],:])/y;

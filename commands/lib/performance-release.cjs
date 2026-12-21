@@ -16,17 +16,20 @@ const reviewKinds = ['rig', 'final-model'];
 const checkNames = ['actualEngine', 'normalSpeed', 'closeUp', 'gameplayCamera', 'bodyOwnership', 'pause', 'seek',
   'interrupt', 'cleanup', 'twoActors', 'audioSync'];
 const artifactNames = ['closeUp', 'gameplay', 'playbackLog', 'profile'];
+const singleLink = { singleLink: true };
 
 function taskFile(root, selected, value, limit) {
   const name = typeof value === 'string' ? value : value?.path;
   if (!name?.startsWith(selected.taskRoot + '/')) fail('Review and publication evidence must remain inside the active task.');
-  return identity(root, value, limit);
+  voiceHandoff.assertNoProtectedVoiceReference(root, value);
+  return identity(root, value, limit, singleLink);
 }
 
 function retainedTaskFile(root, selected, value, limit) {
   if (!value?.path?.startsWith(selected.taskRoot + '/'))
     fail('Review and publication evidence must remain inside the active task.');
-  return persistedIdentity(root, value, limit);
+  voiceHandoff.assertNoProtectedVoiceReference(root, value);
+  return persistedIdentity(root, value, limit, singleLink);
 }
 
 function portable(root, selected, approved) {
@@ -51,9 +54,8 @@ function portable(root, selected, approved) {
 }
 
 function observedRuntime(root, selected, evidence, candidate, native, state, brief) {
-  voiceHandoff.assertNoProtectedVoiceReference(root, evidence);
   const ref = taskFile(root, selected, evidence);
-  const value = fields(read(root, ref), ['schemaVersion', 'qualification', 'manifest', 'package', 'clip', 'clock',
+  const value = fields(read(root, ref, undefined, singleLink), ['schemaVersion', 'qualification', 'manifest', 'package', 'clip', 'clock',
     'engine', 'build', 'device', 'checks', 'timing', 'artifacts'], ['audio', 'audioFile'], 'runtime evidence');
   const engine = state.policy.engine;
   const selectedEngine = { id: engine.effectiveEngine, contractSha256: engine.contractSha256,
@@ -72,9 +74,6 @@ function observedRuntime(root, selected, evidence, candidate, native, state, bri
       || !Number.isFinite(timing.displayFramesPerSecond) || timing.displayFramesPerSecond <= 0 || timing.displayFramesPerSecond > 1000)
     fail('Runtime timing requires measured drift, refresh rate and observation count.');
   fields(value.artifacts, artifactNames, [], 'runtime artifacts');
-  for (const file of [value.build, ...artifactNames.map(name => value.artifacts[name])]) {
-    voiceHandoff.assertNoProtectedVoiceReference(root, file);
-  }
   const artifacts = artifactNames.map(name => retainedTaskFile(root, selected, value.artifacts[name], BINARY_LIMIT));
   const build = retainedTaskFile(root, selected, value.build);
   if (new Set([ref, build, ...artifacts].map(file => file.path)).size !== artifacts.length + 2)
@@ -85,7 +84,7 @@ function observedRuntime(root, selected, evidence, candidate, native, state, bri
     if (!SHA.test(value.audioFile?.sha256 || '') || value.audioFile.sha256 !== brief.audio?.output?.sha256)
       fail('Runtime evidence used different audio bytes from the reviewed take.');
     voiceHandoff.assertNoProtectedVoiceReference(root, value.audioFile);
-    audioFile = persistedIdentity(root, value.audioFile, BINARY_LIMIT);
+    audioFile = persistedIdentity(root, value.audioFile, BINARY_LIMIT, singleLink);
   } else if (value.audioFile) fail('Silent performance evidence cannot claim another audio file.');
   return { ref, value, passed: checkNames.every(name => value.checks[name] || name === 'audioSync' && !candidate.packet.audio)
     && timing.maxDriftSamples <= maxDrift, audioFile };
@@ -104,8 +103,8 @@ function observationFingerprint(packageSha256, observation) {
 }
 
 function priorObservationFingerprint(root, selected, packet) {
-  voiceHandoff.assertNoProtectedVoiceReference(root, packet.evidence);
-  return observationFingerprint(packet.package.sha256, read(root, retainedTaskFile(root, selected, packet.evidence)));
+  const ref = retainedTaskFile(root, selected, packet.evidence);
+  return observationFingerprint(packet.package.sha256, read(root, ref, undefined, singleLink));
 }
 
 function rigObservationFingerprint(root, selected, sha256) {
@@ -147,7 +146,8 @@ async function runtimeSubject(root, selected, nativeAdapter, evidence) {
 function putPacket(root, selected, packet) {
   const sha256 = crypto.createHash('sha256').update(JSON.stringify(packet, null, 2) + '\n').digest('hex');
   const name = selected.host + '/runtime-review/' + sha256 + '.json';
-  return fs.existsSync(projectFile(root, name)) ? identity(root, { path: name, sha256 }) : write(root, name, packet);
+  if (!fs.existsSync(projectFile(root, name))) return write(root, name, packet);
+  return retainedTaskFile(root, selected, { path: name, sha256 });
 }
 
 function runtimeReviewPacket(root, selected, reviewedRuntimePath) {
@@ -156,17 +156,16 @@ function runtimeReviewPacket(root, selected, reviewedRuntimePath) {
     ? reviewedRuntimePath.slice(prefix.length) : '';
   if (!/^[a-f0-9]{64}\.json$/.test(name)) fail('The reviewed runtime packet must use its canonical digest-named path.');
   const ref = { path: reviewedRuntimePath, sha256: name.slice(0, -5) };
-  voiceHandoff.assertNoProtectedVoiceReference(root, ref);
-  const packet = read(root, ref);
+  const verified = retainedTaskFile(root, selected, ref);
+  const packet = read(root, verified, undefined, singleLink);
   if (packet.schemaVersion !== 'hephaera-performance-runtime-review/v1' || packet.manifest?.path !== selected.manifest)
     fail('The reviewed runtime packet is stale or belongs to another version.');
   return { ref, packet };
 }
 
 function decision(root, selected, options, subject) {
-  voiceHandoff.assertNoProtectedVoiceReference(root, options.evidence);
   const evidence = taskFile(root, selected, options.evidence);
-  const value = fields(read(root, evidence), ['kind', 'human', 'decision', 'reviewer', 'fingerprint', 'reason', 'modelReview'],
+  const value = fields(read(root, evidence, undefined, singleLink), ['kind', 'human', 'decision', 'reviewer', 'fingerprint', 'reason', 'modelReview'],
     ['reviewedRuntimePath'], 'review decision');
   if (!reviewKinds.includes(value.kind) || value.kind !== subject.kind || value.reviewer !== options.reviewer
       || value.human !== false || value.fingerprint !== subject.fingerprint || typeof value.reason !== 'string'
@@ -290,8 +289,7 @@ async function record(root, selected, options, native) {
   let subject;
   if (options.kind === 'rig') subject = await rigSubject(root, selected, native);
   else {
-    voiceHandoff.assertNoProtectedVoiceReference(root, options.evidence);
-    const supplied = read(root, taskFile(root, selected, options.evidence));
+    const supplied = read(root, taskFile(root, selected, options.evidence), undefined, singleLink);
     const { ref: packetRef, packet } = runtimeReviewPacket(root, selected, supplied.reviewedRuntimePath);
     subject = await review(root, selected, { 'runtime-evidence': packet.evidence }, native);
     if (subject.reviewedRuntimePath !== packetRef.path) fail('The reviewed runtime packet is stale or belongs to another version.');
@@ -325,7 +323,7 @@ function verifyRetainedDecision(retained, subject, value) {
 function promotionGrant(root, selected, authorization, destination, current, last) {
   const { native, candidate, observed } = current;
   const ref = taskFile(root, selected, authorization);
-  const grant = fields(read(root, ref), ['schemaVersion', 'task', 'manifest', 'package', 'decision', 'destination',
+  const grant = fields(read(root, ref, undefined, singleLink), ['schemaVersion', 'task', 'manifest', 'package', 'decision', 'destination',
     'authorized', 'expiresAt', 'evidence'], ['audioDistribution'], 'promotion authorization');
   if (grant.schemaVersion !== 'hephaera-performance-promotion-authorization/v1' || grant.task !== selected.task
       || grant.destination !== destination || grant.authorized !== true || !equal(grant.manifest, native.manifest)
@@ -337,7 +335,8 @@ function promotionGrant(root, selected, authorization, destination, current, las
     if (audio.assetId !== candidate.packet.audio.assetId || !audio.publishedFile?.path?.startsWith('assets/')
         || !equal(audio.publishedFile, observed.audioFile))
       fail('Dialogue requires a separately authorized published audio asset.');
-    persistedIdentity(root, audio.publishedFile, BINARY_LIMIT);
+    voiceHandoff.assertNoProtectedVoiceReference(root, audio.publishedFile);
+    persistedIdentity(root, audio.publishedFile, BINARY_LIMIT, singleLink);
     retainedTaskFile(root, selected, audio.rights);
   } else if (grant.audioDistribution) fail('Silent performance cannot publish unrelated dialogue.');
   return ref;
@@ -407,20 +406,22 @@ function retainedPublicationOwner(root, ownershipFolder, intentRef, intent, targ
   const matches = [];
   for (const name of entries) {
     if (!/^[a-f0-9-]{36}\.json$/.test(name)) fail('Unexpected performance publication ownership entry.');
-    const value = fields(read(root, ownershipFolder + '/' + name),
+    const ref = identity(root, ownershipFolder + '/' + name, undefined, singleLink);
+    const value = fields(read(root, ref, undefined, singleLink),
       ['schemaVersion', 'intent', 'directory', 'stagePath', 'stageOwner', 'files'], [], 'performance publication ownership');
-    if (value.schemaVersion !== 'hephaera-performance-publication-ownership/v1' || !equal(value.intent, intentRef)
+    if (!['hephaera-performance-publication-ownership/v1', 'hephaera-performance-publication-ownership/v2'].includes(value.schemaVersion)
+        || !equal(value.intent, intentRef)
         || path.posix.dirname(value.stagePath) !== path.posix.dirname(intent.destination)
         || !/^\.performance-[a-f0-9-]{36}$/.test(path.posix.basename(value.stagePath)))
       fail('Retained performance publication ownership changed.');
     fields(value.files, portableNames, [], 'performance publication file ownership');
-    if (owns(fileStat(target), value.directory)) matches.push(value);
+    if (owns(fileStat(target), value.directory)) matches.push({ ...value, ref });
   }
   if (matches.length > 1) fail('Multiple ownership records claim this runtime destination.');
   return matches[0] ?? null;
 }
 
-function withdrawOwned(root, intent, owner, checkLocation) {
+async function withdrawOwned(root, intent, owner, checkLocation, move) {
   const target = projectFile(root, intent.destination);
   if (!owns(fileStat(target), owner.directory)) return;
   const folder = path.posix.dirname(intent.destination) + '/.performance-recovery-' + crypto.randomUUID();
@@ -429,29 +430,25 @@ function withdrawOwned(root, intent, owner, checkLocation) {
   fs.mkdirSync(recovery, { mode: 0o700 });
   const recoveryOwner = fileStat(recovery);
   const withdrawn = folder + '/output';
-  if (!owns(fileStat(projectFile(root, intent.destination)), owner.directory)) {
-    if (sameEntry(fileStat(recovery), recoveryOwner) && !fs.readdirSync(recovery).length) fs.rmdirSync(recovery);
-    return;
-  }
   const movedPath = projectFile(root, withdrawn);
-  fs.renameSync(target, movedPath);
+  let withdrawalError;
+  try {
+    if (await move('withdraw', intent.destination, withdrawn, owner.directory) === 'destination-exists')
+      fail('The private withdrawal path is occupied.');
+  } catch (error) { withdrawalError = error; }
   const moved = fileStat(movedPath);
   if (!owns(moved, owner.directory)) {
-    const parent = path.dirname(target), parentSnapshot = fileStat(parent);
-    if (moved?.isDirectory() && !fileStat(target) && sameChangeState(fileStat(movedPath), moved)
-        && sameEntry(fileStat(recovery), recoveryOwner) && sameChangeState(fileStat(parent), parentSnapshot) && !fileStat(target)) {
-      try { fs.renameSync(movedPath, target); }
-      catch (error) {
-        if (!sameEntry(fileStat(movedPath), moved)) throw error;
-        fail('The destination was replaced during withdrawal. Its directory is preserved at ' + withdrawn);
-      }
-      if (!sameEntry(fileStat(target), moved)) fail('The concurrent directory changed during restoration.');
+    if (withdrawalError || !moved?.isDirectory() || !sameEntry(fileStat(recovery), recoveryOwner)) {
       if (sameEntry(fileStat(recovery), recoveryOwner) && !fs.readdirSync(recovery).length) fs.rmdirSync(recovery);
-      return;
+      if (withdrawalError) throw withdrawalError;
+      fail('The directory changed during withdrawal.');
     }
-    fail('The destination was replaced during withdrawal. Its directory is preserved at ' + withdrawn);
+    const restored = await move('restore', withdrawn, intent.destination, fileOwner(moved));
+    if (restored === 'destination-exists') fail('The destination was replaced during withdrawal. Its directory is preserved at ' + withdrawn);
+    if (!sameEntry(fileStat(target), moved)) fail('The concurrent directory changed during restoration.');
+  } else {
+    cleanOwned(root, withdrawn, owner.directory, owner.files, intent.output);
   }
-  cleanOwned(root, withdrawn, owner.directory, owner.files, intent.output);
   if (sameEntry(fileStat(recovery), recoveryOwner) && !fs.readdirSync(recovery).length) fs.rmdirSync(recovery);
 }
 
@@ -461,7 +458,8 @@ function publishedReceipt(root, selected, intent, owner, recoverExistingOnly = f
   const receipt = projectFile(root, name);
   const expected = { path: name, sha256: crypto.createHash('sha256').update(JSON.stringify(intent, null, 2) + '\n').digest('hex') };
   function verifyReceipt(snapshot) {
-    const ref = persistedIdentity(root, expected);
+    if (snapshot.nlink !== 1n) fail('The publication receipt must have a single link.');
+    const ref = persistedIdentity(root, expected, undefined, singleLink);
     checkInventory(root, intent.destination, intent.output, failure, owner, true);
     if (!sameChangeState(fileStat(receipt), snapshot)) fail('The publication receipt changed during inventory verification.');
     return ref;
@@ -513,8 +511,7 @@ async function promote(root, selected, options, nativeAdapter) {
     fail('Select a fresh destination in assets/models with a stable lowercase name.');
   const last = latest(root, selected, 'final-model');
   if (last?.value.verdict !== 'pass') fail('Promotion requires the current passing final model review.');
-  voiceHandoff.assertNoProtectedVoiceReference(root, last.value.evidence);
-  const evidence = read(root, retainedTaskFile(root, selected, last.value.evidence));
+  const evidence = read(root, retainedTaskFile(root, selected, last.value.evidence), undefined, singleLink);
   const { ref: reviewed, packet } = runtimeReviewPacket(root, selected, evidence.reviewedRuntimePath);
   const current = await runtimeSubject(root, selected, nativeAdapter, packet.evidence);
   if (!equal(current.packet, packet) || current.observed.value.qualification !== 'production' || !current.observed.passed)
@@ -541,19 +538,34 @@ async function promote(root, selected, options, nativeAdapter) {
   const transactionPath = selected.host + '/promotion/' + intent.transaction;
   const intentPath = transactionPath + '-intent.json';
   const ownershipFolder = transactionPath + '-ownership';
-  let intentRef = fileStat(projectFile(root, intentPath)) ? identity(root, intentPath) : null;
-  if (intentRef && !equal(read(root, intentRef), intent)) fail('Retained performance publication intent changed.');
+  const completionPath = transactionPath + '-complete.json';
+  let intentRef = fileStat(projectFile(root, intentPath)) ? identity(root, intentPath, undefined, singleLink) : null;
+  if (intentRef && !equal(read(root, intentRef, undefined, singleLink), intent)) fail('Retained performance publication intent changed.');
+  const completion = fileStat(projectFile(root, completionPath))
+    ? fields(read(root, completionPath, undefined, singleLink), ['schemaVersion', 'intent', 'ownership', 'receipt'], [], 'performance publication completion') : null;
+  if (completion && (completion.schemaVersion !== 'hephaera-performance-publication-completion/v1' || !equal(completion.intent, intentRef)))
+    fail('Retained performance publication completion changed.');
 
-  function finish(owner, state) {
+  function moveFor(state) {
+    if (typeof nativeAdapter.moveDirectory !== 'function') fail('An atomic no-replace directory mover is required for performance publication.');
+    return (action, source, destination, owner) => nativeAdapter.moveDirectory(root, selected, {
+      action, source, destination, identity: { device: owner.dev, inode: owner.ino, birthtimeUnixNanoseconds: owner.birthtimeNs }
+    }, state.policy, grant);
+  }
+
+  async function finish(owner, state) {
     try {
       if (owner) {
         checkLibraryOverlap(projectFile(root, owner.stagePath), state);
         cleanOwned(root, owner.stagePath, owner.stageOwner, owner.files, output);
       }
-      const receipt = publishedReceipt(root, selected, intent, owner, !owner);
+      const receipt = publishedReceipt(root, selected, intent, owner);
+      write(root, completionPath, { schemaVersion: 'hephaera-performance-publication-completion/v1',
+        intent: intentRef, ownership: owner.ref, receipt });
       return { promoted: true, destination, output, receipt };
     } catch (error) {
-      if (owner) withdrawOwned(root, intent, owner, file => checkLibraryOverlap(file, state));
+      if (!fileStat(projectFile(root, completionPath)))
+        await withdrawOwned(root, intent, owner, file => checkLibraryOverlap(file, state), moveFor(state));
       throw error;
     }
   }
@@ -561,8 +573,17 @@ async function promote(root, selected, options, nativeAdapter) {
   if (fileStat(target)) {
     if (!intentRef) fail('The runtime destination already exists.');
     const retained = retainedPublicationOwner(root, ownershipFolder, intentRef, intent, target);
+    if (completion || !retained || retained.schemaVersion === 'hephaera-performance-publication-ownership/v1'
+        && fileStat(projectFile(root, transactionPath + '-published.json'))) {
+      if (completion && !equal(completion.ownership, retained?.ref))
+        fail('The completed runtime destination differs from its retained directory ownership.');
+      const receipt = publishedReceipt(root, selected, intent, retained, true);
+      if (completion && !equal(completion.receipt, receipt)) fail('The completed publication receipt changed.');
+      return { promoted: true, destination, output, receipt };
+    }
     return finish(retained, current.state);
   }
+  if (completion) fail('The completed runtime destination is no longer present.');
   const stagePath = path.posix.dirname(destination) + '/.performance-' + crypto.randomUUID();
   const stage = projectFile(root, stagePath);
   checkLibraryOverlap(stage, current.state);
@@ -582,43 +603,21 @@ async function promote(root, selected, options, nativeAdapter) {
     if (!equal(packet, renewed.packet) || !equal(current.candidate.items, renewed.candidate.items)) fail('Candidate changed while staging promotion.');
     promotionGrant(root, selected, grant, destination, renewed, last);
     if (!equal(last.ref, latest(root, selected, 'final-model')?.ref)) fail('Model review changed while staging promotion.');
-    voiceHandoff.assertNoProtectedVoiceReference(root, last.value.evidence);
     retainedTaskFile(root, selected, last.value.evidence);
     runtimeReviewPacket(root, selected, reviewed.path);
     checkLibraryOverlap(projectFile(root, destination), renewed.state);
     checkLibraryOverlap(projectFile(root, stagePath), renewed.state);
     if (!intentRef) intentRef = write(root, intentPath, intent);
     const stagedOutput = output.map(file => ({ path: stagePath + '/' + path.posix.basename(file.path), sha256: file.sha256 }));
-    checkInventory(root, stagePath, stagedOutput, 'Staged performance inventory changed before publication.', { directory: stageOwner, files });
-    try { fs.mkdirSync(projectFile(root, destination), { mode: 0o755 }); }
-    catch (error) {
-      if (error.code === 'EEXIST') fail('The runtime destination appeared during promotion.');
-      throw error;
-    }
-    const owner = { schemaVersion: 'hephaera-performance-publication-ownership/v1', intent: intentRef,
-      directory: fileOwner(fileStat(target)), stagePath, stageOwner, files };
-    try {
-      fs.mkdirSync(projectFile(root, ownershipFolder), { recursive: true });
-      if (fs.readdirSync(projectFile(root, ownershipFolder)).length >= 512)
-        fail('The performance publication ownership history exceeded its bound.');
-      write(root, ownershipFolder + '/' + crypto.randomUUID() + '.json', owner);
-      const failure = 'Published performance inventory changed.';
-      function linkOutput(file) {
-        const name = path.posix.basename(file.path), sourcePath = stagePath + '/' + name;
-        const source = projectFile(root, sourcePath), snapshot = fileStat(source);
-        if (!owns(snapshot, files[name])) fail(failure);
-        identity(root, { path: sourcePath, sha256: file.sha256 }, BINARY_LIMIT);
-        if (!owns(fileStat(projectFile(root, destination)), owner.directory) || !sameChangeState(fileStat(source), snapshot)) fail(failure);
-        fs.linkSync(source, projectFile(root, file.path));
-      }
-      const dependencies = output.filter(file => !file.path.endsWith('/package.json'));
-      for (const file of dependencies) linkOutput(file);
-      checkInventory(root, destination, dependencies, failure, owner);
-      linkOutput(output.find(file => file.path.endsWith('/package.json')));
-    } catch (error) {
-      withdrawOwned(root, intent, owner, file => checkLibraryOverlap(file, renewed.state));
-      throw error;
-    }
+    const owner = { schemaVersion: 'hephaera-performance-publication-ownership/v2', intent: intentRef,
+      directory: stageOwner, stagePath, stageOwner, files };
+    fs.mkdirSync(projectFile(root, ownershipFolder), { recursive: true });
+    if (fs.readdirSync(projectFile(root, ownershipFolder)).length >= 512)
+      fail('The performance publication ownership history exceeded its bound.');
+    owner.ref = write(root, ownershipFolder + '/' + crypto.randomUUID() + '.json', owner);
+    checkInventory(root, stagePath, stagedOutput, 'Staged performance inventory changed before publication.', owner, true);
+    if (await moveFor(renewed.state)('publish', stagePath, destination, stageOwner) === 'destination-exists')
+      fail('The runtime destination appeared during promotion.');
     return finish(owner, renewed.state);
   } finally {
     cleanOwned(root, stagePath, stageOwner, files, output);
@@ -677,7 +676,7 @@ async function runReviewLoop(rootValue, initial, native, session) {
         reviewedRuntimePath: current.reviewedRuntimePath, modelReview: receipt };
       const sha256 = crypto.createHash('sha256').update(JSON.stringify(document, null, 2) + '\n').digest('hex');
       const name = current.selected.host + '/model-receipts/' + sha256 + '.json';
-      if (fs.existsSync(projectFile(root, name))) identity(root, { path: name, sha256 });
+      if (fs.existsSync(projectFile(root, name))) retainedTaskFile(root, current.selected, { path: name, sha256 });
       else write(root, name, document);
       await run('record', { root, manifest: current.manifest, kind: current.kind, reviewer: receipt.reviewer.id, evidence: name }, native);
     },

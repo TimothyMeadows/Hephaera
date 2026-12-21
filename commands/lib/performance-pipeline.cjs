@@ -56,25 +56,25 @@ function projectFile(root, name) {
   return file;
 }
 
-function identity(root, value, limit = JSON_LIMIT) {
+function identity(root, value, limit = JSON_LIMIT, options = {}) {
   const ref = typeof value === 'string' ? { path: value } : fields(value, ['path', 'sha256'], [], 'file identity');
   if (typeof value !== 'string' && !SHA.test(ref.sha256 || '')) fail('A SHA-256 file identity is required.');
   const file = projectFile(root, ref.path);
   const stat = fs.lstatSync(file);
   if (!stat.isFile() || stat.size < 1 || stat.size > limit) fail('Missing, linked or oversized performance input: ' + ref.path);
-  const sha256 = runtime.hash(file);
+  const sha256 = runtime.hash(file, { ...options, maximumBytes: limit });
   if (ref.sha256 && ref.sha256 !== sha256) fail('Performance input changed: ' + ref.path);
   return { path: ref.path, sha256 };
 }
 
-function persistedIdentity(root, value, limit = JSON_LIMIT) {
+function persistedIdentity(root, value, limit = JSON_LIMIT, options) {
   fields(value, ['path', 'sha256'], [], 'persisted file identity');
-  return identity(root, value, limit);
+  return identity(root, value, limit, options);
 }
 
-function read(root, ref, limit = JSON_LIMIT) {
-  const admitted = identity(root, ref, limit);
-  return document(projectFile(root, admitted.path), limit, admitted.sha256);
+function read(root, ref, limit = JSON_LIMIT, options) {
+  const admitted = identity(root, ref, limit, options);
+  return document(projectFile(root, admitted.path), limit, admitted.sha256, options);
 }
 
 function persistedRead(root, ref, limit = JSON_LIMIT) {

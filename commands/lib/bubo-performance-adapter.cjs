@@ -335,6 +335,33 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
     return { schemaVersion: 'hephaera-performance-doctor/v1', workflow: WORKFLOW, subject,
       dependency, capability, blocker, scope: 'verified runtime metadata', installation: false, gpuProbed: false };
   }
+
+  async function moveDirectory(root, selected, move, policy, grant) {
+    const operation = 'move-directory';
+    const info = metadata.verified();
+    const capability = requireCapability(info, operation).directoryMove;
+    if (capability?.operation !== operation || capability.mode !== 'atomic-no-replace'
+        || capability.scope !== 'performance-publication' || capability.platformSupported !== true)
+      fail('The pinned runtime lacks a native atomic no-replace move for this host.');
+    const scope = new Map(), add = pipeline.collect(root, scope);
+    const current = pipeline.collectPolicy(root, selected.task, {engine:policy.engine.effectiveEngine}, null, add);
+    if (!equal(current, policy)) fail('The protected publication policy changed before the directory move.');
+    add(grant, 'rights');
+    const requestId = 'perf-' + crypto.randomUUID(), stateRoot = selected.host + '/promotion-native/' + requestId;
+    const requestRef = write(root, stateRoot + '/request.json', { schemaVersion: REQUEST, requestId, operation, directoryMove: move });
+    add(requestRef);
+    const options = new Map([['root', root], ['request', requestRef.path]]);
+    const context = { schemaVersion: 'bubo-host-context/v1', projectRoot: root, task: selected.task,
+      roots: { state: stateRoot, staging: selected.staging, tools: [], inputs: [], outputs: ['assets/models'] },
+      policy: current, references: [...scope.values()].map(({ limit, ...ref }) => ref), tools: [],
+      budgets: { timeoutSeconds: 30, maxLogBytes: 8192 }, permissions: { provisioning: false, promotion: true } };
+    const prepared = { root, task: selected.task, stateRoot, context, options, scope, requestRef, requestId };
+    const { data } = await dispatch(root, selected, operation, prepared, info);
+    const { status, ...observed } = data;
+    if (!['moved', 'destination-exists'].includes(status) || !equal(observed, move))
+      fail('Native directory move returned a different request or ownership identity.');
+    return status;
+  }
   async function run(operation, options) {
     const root = rootDirectory(options.root);
     if (operation === 'doctor' || operation === 'setup') return doctor(options, operation);
@@ -392,7 +419,7 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
       }
     });
   }
-  return { doctor, run };
+  return { doctor, run, moveDirectory };
 }
 
 module.exports = { requireCapability, createAdapter, ...createAdapter() };

@@ -1,7 +1,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
-const { spawn } = require('node:child_process');
+const { spawn, spawnSync } = require('node:child_process');
 const { once } = require('node:events');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -9,8 +9,10 @@ const path = require('node:path');
 const { test } = require('node:test');
 const runtimeFiles = require('../commands/lib/bubo-runtime.cjs');
 const voiceHandoff = require('../commands/lib/performance-voice-handoff.cjs');
-const { identity, locationFromManifest, locations, write } = require('../commands/lib/performance-pipeline.cjs');
-const { assertRigRevision, latest, run } = require('../commands/lib/performance-release.cjs');
+const { collect, collectPolicy, identity, locationFromManifest, locations, write } = require('../commands/lib/performance-pipeline.cjs');
+const { createAdapter } = require('../commands/lib/bubo-performance-adapter.cjs');
+const { generate } = require('../commands/lib/engine-contract.cjs');
+const { assertRigRevision, latest, run, runReviewLoop } = require('../commands/lib/performance-release.cjs');
 
 function fixture(t, {sharedRoot, version = 'line-v1', parentManifest, inspectionData} = {}) {
   const root = sharedRoot ?? fs.mkdtempSync(path.join(os.tmpdir(), 'performance-release-'));
@@ -182,10 +184,20 @@ function releaseFixture(t, options = {}) {
   f.save(f.scope.host + '/state.json', {brief,
     policy:{engine:{...engine, effectiveEngine:'THREEJS'}, libraries:[{id:'private', root:library}]}});
   const verified = f.save(f.scope.staging + '/verification.json', {fixtureOnly:true});
-  const adapter = {async run(operation) {
-    assert.equal(operation, 'verify-package');
-    return {valid:true, manifest:f.manifest, package:packageRef, verification:verified};
-  }};
+  const adapter = {
+    async run(operation) {
+      assert.equal(operation, 'verify-package');
+      return {valid:true, manifest:f.manifest, package:packageRef, verification:verified};
+    },
+    async moveDirectory(root, _selected, move) {
+      const source = path.join(root, move.source), destination = path.join(root, move.destination);
+      const owner = fs.lstatSync(source, {bigint:true});
+      assert.deepEqual(move.identity, {device:String(owner.dev), inode:String(owner.ino), birthtimeUnixNanoseconds:String(owner.birthtimeNs)});
+      if (fs.existsSync(destination)) return 'destination-exists';
+      fs.renameSync(source, destination);
+      return 'moved';
+    }
+  };
   const observations = {
     schemaVersion:'hephaera-performance-runtime/v1', qualification:'production', manifest:f.manifest, package:packageRef,
     clip:'PerformanceFace', clock, engine:{...engine, id:'THREEJS'}, device:'synthetic publication protocol fixture',
@@ -215,7 +227,8 @@ function releaseFixture(t, options = {}) {
     evidence:f.save(f.scope.host + '/authorization-' + path.basename(destination) + '.json', {fixtureOnly:true})
   });
   function promote(destination, grant, native = adapter) {
-    return f.call('promote', {destination, authorization:grant.path}, native);
+    return f.call('promote', {destination, authorization:grant.path}, native === adapter ? adapter
+      : { ...native, moveDirectory: native.moveDirectory ?? adapter.moveDirectory });
   }
   return {...f, adapter, library, observations, review, grantFor, promote};
 }
@@ -330,6 +343,97 @@ test('every supplied runtime observation is checked for clone protection before 
   }
 });
 
+test('an observation replaced with a private hard link during open is rejected before reading its descriptor', async t => {
+  const f = releaseFixture(t);
+  const file = path.join(f.root, f.observations.build.path);
+  const privateFile = path.join(f.root, f.save(f.scope.host + '/private-build.txt', 'Synthetic private input.').path);
+  const open = fs.openSync, read = fs.readSync, close = fs.closeSync;
+  let substituted, privateDescriptor;
+  t.mock.method(fs, 'openSync', (name, ...args) => {
+    if (name === file && !substituted) {
+      substituted = true;
+      fs.unlinkSync(file);
+      fs.linkSync(privateFile, file);
+      privateDescriptor = open(name, ...args);
+      return privateDescriptor;
+    }
+    return open(name, ...args);
+  });
+  t.mock.method(fs, 'readSync', (fd, ...args) => {
+    assert.notEqual(fd, privateDescriptor, 'the newly linked private descriptor must be rejected before reading');
+    return read(fd, ...args);
+  });
+  t.mock.method(fs, 'closeSync', fd => {
+    if (fd === privateDescriptor) privateDescriptor = undefined;
+    return close(fd);
+  });
+  await assert.rejects(f.review('fixture-reviewer'), /changed before it could be read|single-link/);
+  assert.equal(substituted, true);
+});
+
+test('a hard link introduced after the VOICE ownership check is rejected before opening the observation', async t => {
+  const f = releaseFixture(t);
+  const name = f.observations.build.path, file = path.join(f.root, name);
+  const privateFile = path.join(f.root, f.save(f.scope.host + '/private-input.txt', 'Synthetic private input.').path);
+  const guard = voiceHandoff.assertNoProtectedVoiceReference, open = fs.openSync;
+  let substituted = false;
+  t.mock.method(voiceHandoff, 'assertNoProtectedVoiceReference', (root, ref) => {
+    guard(root, ref);
+    if (!substituted && ref?.path === name) {
+      substituted = true;
+      fs.unlinkSync(file);
+      fs.linkSync(privateFile, file);
+    }
+  });
+  t.mock.method(fs, 'openSync', (name, ...args) => {
+    assert.notEqual(name, file, 'the read boundary must independently exclude hard links');
+    return open(name, ...args);
+  });
+  await assert.rejects(f.review('fixture-reviewer'), /single-link file/);
+  assert.equal(substituted, true);
+});
+
+test('review refuses a hard-linked existing digest-named runtime packet before reading it', async t => {
+  const f = releaseFixture(t);
+  const reviewed = await f.review('fixture-reviewer');
+  const packet = path.join(f.root, reviewed.exact.reviewedRuntimePath);
+  const privateFile = path.join(f.root, f.scope.host, 'private-packet.json');
+  fs.renameSync(packet, privateFile);
+  fs.linkSync(privateFile, packet);
+  const open = fs.openSync;
+  t.mock.method(fs, 'openSync', (file, ...args) => {
+    assert.notEqual(file, packet, 'existing runtime packets must pass the VOICE ownership check first');
+    return open(file, ...args);
+  });
+  await assert.rejects(f.review('fixture-reviewer-two'), /single-link file/);
+});
+
+test('automated recording refuses a hard-linked existing digest-named model decision before reading it', async t => {
+  const f = fixture(t);
+  const initial = { manifest:f.manifest.path, workers:[{id:'fixture-worker', model:'fixture', effort:'low'}] };
+  const profile = {model:'fixture', mode:'higher-effort', effort:'high'};
+  const session = {
+    availableReviewers: () => [profile],
+    review: candidate => ({
+      subject:candidate.subject, reviewer:{...profile, id:'fixture-independent-reviewer'},
+      verdict:'pass', summary:'Reviewed the exact synthetic rig.', findings:[]
+    })
+  };
+  assert.equal((await runReviewLoop(f.root, initial, f.native, session)).verdict, 'pass');
+  const folder = path.join(f.root, f.scope.host, 'model-receipts');
+  const [name] = fs.readdirSync(folder);
+  const decision = path.join(folder, name);
+  const privateFile = path.join(f.root, f.scope.host, 'private-decision.json');
+  fs.renameSync(decision, privateFile);
+  fs.linkSync(privateFile, decision);
+  const open = fs.openSync;
+  t.mock.method(fs, 'openSync', (file, ...args) => {
+    assert.notEqual(file, decision, 'existing automated decisions must pass the VOICE ownership check first');
+    return open(file, ...args);
+  });
+  await assert.rejects(runReviewLoop(f.root, initial, f.native, session), /single-link file/);
+});
+
 test('final-model record protects the decision and canonical reviewed packet before any hash', async t => {
   const f = releaseFixture(t);
   const protectedDecision = f.save(f.scope.host + '/private-proof.txt', 'synthetic protected decision');
@@ -399,11 +503,12 @@ function recoveryOutput(target) {
   return path.join(directory, recovery, 'output');
 }
 
-function afterReadyLink(t, target, added) {
-  const link = fs.linkSync;
-  return t.mock.method(fs, 'linkSync', (from, to) => {
-    link(from, to);
-    if (to === path.join(target, 'package.json')) added(from, to);
+function afterPublicationMove(t, f, added) {
+  const moveDirectory = f.adapter.moveDirectory;
+  return t.mock.method(f.adapter, 'moveDirectory', async (root, selected, move, ...args) => {
+    const result = await moveDirectory(root, selected, move, ...args);
+    if (result === 'moved' && move.action === 'publish') added(path.join(root, move.source), path.join(root, move.destination));
+    return result;
   });
 }
 
@@ -413,7 +518,7 @@ test('post-publication failure withdraws the owned directory and preserves unexp
   const destination = 'assets/models/smith';
   const grant = f.grantFor(destination, (await approved.record()).decision);
   const target = path.join(f.root, destination);
-  const hook = afterReadyLink(t, target, () => fs.writeFileSync(path.join(target, 'unapproved.txt'), 'keep the unexpected file'));
+  const hook = afterPublicationMove(t, f, () => fs.writeFileSync(path.join(target, 'unapproved.txt'), 'keep the unexpected file'));
   await assert.rejects(f.promote(destination, grant), /Published performance inventory changed/);
   assert.equal(fs.existsSync(target), false);
   assert.deepEqual(fs.readdirSync(recoveryOutput(target)), ['unapproved.txt']);
@@ -429,7 +534,7 @@ test('post-publication verification preserves a destination directory replaced b
   const target = path.join(f.root, destination);
   const displaced = path.join(path.dirname(target), 'displaced');
   const rename = fs.renameSync;
-  afterReadyLink(t, target, () => {
+  afterPublicationMove(t, f, () => {
     rename(target, displaced);
     fs.mkdirSync(target);
     fs.writeFileSync(path.join(target, 'other-owner.txt'), 'do not move');
@@ -467,20 +572,48 @@ test('the exclusive reservation preserves a foreign empty directory appearing im
   const destination = 'assets/models/smith';
   const grant = f.grantFor(destination, (await accepted.record()).decision);
   const target = path.join(f.root, destination);
-  const mkdir = fs.mkdirSync;
+  const moveDirectory = f.adapter.moveDirectory;
   let foreign;
-  t.mock.method(fs, 'mkdirSync', (file, options) => {
-    if (file === target && !foreign) {
-      mkdir(target, {mode:0o700});
+  t.mock.method(f.adapter, 'moveDirectory', (root, selected, move, ...args) => {
+    if (move.action === 'publish' && !foreign) {
+      fs.mkdirSync(target, {mode:0o700});
       foreign = fs.statSync(target, {bigint:true});
     }
-    return mkdir(file, options);
+    return moveDirectory(root, selected, move, ...args);
   });
   await assert.rejects(f.promote(destination, grant), /runtime destination appeared during promotion/);
   const actual = fs.statSync(target, {bigint:true});
   assert.deepEqual(fs.readdirSync(target), []);
   assert.equal(actual.ino, foreign.ino);
   assert.equal(actual.mode, foreign.mode);
+});
+
+const testDirectoryMover = process.env.HEPHAERA_TEST_DIRECTORY_MOVER;
+test('real native directory move binds the Node source identity and preserves collision occupants', {skip:!testDirectoryMover}, async t => {
+  const f = fixture(t);
+  fs.copyFileSync(path.join(__dirname, '..', 'STYLE.md'), path.join(f.root, 'STYLE.md'));
+  generate(f.root, 'THREEJS', {inline:true});
+  const policy = collectPolicy(f.root, f.scope.task, {}, null, collect(f.root, new Map()));
+  const grant = f.save(f.scope.host + '/fixture-move-authority.json', {fixtureOnly:true});
+  const result = spawnSync(testDirectoryMover, ['capabilities', '--api-version', '2'], {encoding:'utf8'});
+  assert.equal(result.status, 0, result.stderr);
+  const capability = JSON.parse(result.stdout);
+  const adapter = createAdapter({ metadata:{verified:() => ({capability, executable:testDirectoryMover,
+    pinned:{apiVersion:2, revision:'a'.repeat(40), resourceCatalogSha256:capability.build.resourceCatalogSha256}})} });
+  const source = 'assets/models/.performance-3a2ed311-1519-4905-9056-e792223bb33f', destination = 'assets/models/smith';
+  fs.mkdirSync(path.join(f.root, source), {recursive:true});
+  fs.mkdirSync(path.join(f.root, destination));
+  fs.writeFileSync(path.join(f.root, source, 'bundle'), 'fixture content');
+  const stat = fs.statSync(path.join(f.root, source), {bigint:true});
+  const move = { action:'publish', source, destination,
+    identity:{device:String(stat.dev), inode:String(stat.ino), birthtimeUnixNanoseconds:String(stat.birthtimeNs)} };
+  const occupant = fs.statSync(path.join(f.root, destination), {bigint:true}).ino;
+  assert.equal(await adapter.moveDirectory(f.root, f.scope, move, policy, grant), 'destination-exists');
+  assert.equal(fs.statSync(path.join(f.root, destination), {bigint:true}).ino, occupant);
+  fs.rmdirSync(path.join(f.root, destination));
+  assert.equal(await adapter.moveDirectory(f.root, f.scope, move, policy, grant), 'moved');
+  assert.equal(fs.statSync(path.join(f.root, destination), {bigint:true}).ino, stat.ino);
+  assert.equal(fs.readFileSync(path.join(f.root, destination, 'bundle'), 'utf8'), 'fixture content');
 });
 
 test('retry binds retained physical ownership and withdraws an interrupted publication on a new failure', async t => {
@@ -491,31 +624,54 @@ test('retry binds retained physical ownership and withdraws an interrupted publi
   const target = path.join(f.root, destination);
   const publication = path.join(f.root, f.scope.host, 'promotion');
   const link = fs.linkSync;
-  const names = [];
-  const initial = t.mock.method(fs, 'linkSync', (from, to) => {
-    if (path.dirname(to) === target) {
-      assert.equal(fs.existsSync(path.join(target, 'package.json')), false);
+  const moveDirectory = f.adapter.moveDirectory;
+  const initial = t.mock.method(f.adapter, 'moveDirectory', async (root, selected, move, ...args) => {
+    if (move.action === 'publish') {
+      assert.ok(!fs.existsSync(target));
       const folder = fs.readdirSync(publication).find(name => name.endsWith('-ownership'));
       const [entry] = fs.readdirSync(path.join(publication, folder));
       const owned = JSON.parse(fs.readFileSync(path.join(publication, folder, entry), 'utf8'));
-      assert.equal(owned.directory.ino, String(fs.statSync(target, {bigint:true}).ino));
-      assert.equal(owned.files[path.basename(to)].ino, String(fs.statSync(from, {bigint:true}).ino));
-      names.push(path.basename(to));
+      const stage = path.join(root, move.source);
+      assert.equal(owned.directory.ino, String(fs.statSync(stage, {bigint:true}).ino));
+      for (const name of Object.keys(owned.files)) assert.equal(owned.files[name].ino, String(fs.statSync(path.join(stage, name), {bigint:true}).ino));
+      assert.equal(await moveDirectory(root, selected, move, ...args), 'moved');
+      throw new Error('Fixture interruption immediately after atomic exposure.');
     }
-    link(from, to);
+    return moveDirectory(root, selected, move, ...args);
   });
-  const original = await f.promote(destination, grant);
+  await assert.rejects(f.promote(destination, grant), /interruption immediately after atomic exposure/);
   initial.mock.restore();
-  assert.deepEqual(names, ['performance.glb', 'bindings.json', 'package.json']);
-  fs.unlinkSync(path.join(f.root, original.receipt.path));
+  assert.deepEqual(fs.readdirSync(target).sort(), ['bindings.json', 'package.json', 'performance.glb']);
+  assert.ok(!fs.readdirSync(publication).some(name => name.endsWith('-published.json') || name.endsWith('-complete.json')));
   t.mock.method(fs, 'linkSync', (from, to) => {
     link(from, to);
     if (to.endsWith('-published.json')) fs.writeFileSync(path.join(target, 'interrupted-output.txt'), 'retain after the failed retry');
   });
   await assert.rejects(f.promote(destination, grant), /Published performance inventory changed/);
   assert.ok(!fs.existsSync(target));
-  assert.ok(!fs.existsSync(path.join(f.root, original.receipt.path)));
+  assert.ok(!fs.readdirSync(publication).some(name => name.endsWith('-published.json') || name.endsWith('-complete.json')));
   assert.equal(fs.readFileSync(path.join(recoveryOutput(target), 'interrupted-output.txt'), 'utf8'), 'retain after the failed retry');
+});
+
+test('a retry that detects drift never withdraws a completed publication or replaces its receipt', async t => {
+  const f = releaseFixture(t);
+  const accepted = await f.review('reviewer-one');
+  const destination = 'assets/models/smith';
+  const grant = f.grantFor(destination, (await accepted.record()).decision);
+  const output = await f.promote(destination, grant);
+  const directory = path.join(f.root, destination);
+  const inode = fs.statSync(directory, {bigint:true}).ino;
+  const receipt = fs.readFileSync(path.join(f.root, output.receipt.path));
+  const foreign = path.join(directory, 'later-file.txt');
+  fs.writeFileSync(foreign, 'keep this later file');
+  const move = t.mock.method(f.adapter, 'moveDirectory', () => { throw new Error('A completed publication cannot be moved on retry.'); });
+  await assert.rejects(f.promote(destination, grant), /Published performance inventory changed/);
+  assert.equal(move.mock.callCount(), 0);
+  assert.equal(fs.statSync(directory, {bigint:true}).ino, inode);
+  assert.equal(fs.readFileSync(foreign, 'utf8'), 'keep this later file');
+  assert.deepEqual(fs.readFileSync(path.join(f.root, output.receipt.path)), receipt);
+  fs.unlinkSync(foreign);
+  assert.deepEqual(await f.promote(destination, grant), output);
 });
 
 test('receipt verification rehashes exact bytes after unlinking the pending receipt', async t => {
@@ -545,6 +701,27 @@ test('receipt verification rehashes exact bytes after unlinking the pending rece
   assert.equal(fs.readFileSync(path.join(path.dirname(receipt), invalid), 'utf8'), 'modified receipt content must be retained privately');
 });
 
+test('an extra link makes completed receipt verification fail without opening the receipt or moving the output', async t => {
+  const f = releaseFixture(t);
+  const accepted = await f.review('reviewer-one');
+  const destination = 'assets/models/smith';
+  const grant = f.grantFor(destination, (await accepted.record()).decision);
+  const promoted = await f.promote(destination, grant);
+  const receipt = path.join(f.root, promoted.receipt.path);
+  const alias = receipt + '.stale';
+  fs.linkSync(receipt, alias);
+  const open = fs.openSync;
+  t.mock.method(fs, 'openSync', (file, ...args) => {
+    assert.notEqual(file, receipt, 'a multiple-link receipt must be refused before opening');
+    return open(file, ...args);
+  });
+  const move = t.mock.method(f.adapter, 'moveDirectory', () => { throw new Error('Completed output must stay in place.'); });
+  await assert.rejects(f.promote(destination, grant), /publication receipt must have a single link/);
+  assert.equal(move.mock.callCount(), 0);
+  assert.equal(fs.statSync(receipt).nlink, 2);
+  assert.ok(fs.existsSync(path.join(f.root, destination, 'package.json')));
+});
+
 test('rollback restores a displaced concurrent directory when its destination remains free', async t => {
   for (const targetOccupied of [false, true]) {
     await t.test(targetOccupied ? 'occupied destination retains recovery' : 'vacant destination restores original inode', async t => {
@@ -556,7 +733,14 @@ test('rollback restores a displaced concurrent directory when its destination re
       const original = path.join(path.dirname(target), 'displaced-owned');
       const rename = fs.renameSync;
       let foreignInode;
-      afterReadyLink(t, target, () => fs.writeFileSync(path.join(target, 'force-rollback.txt'), 'trigger inventory failure'));
+      afterPublicationMove(t, f, () => fs.writeFileSync(path.join(target, 'force-rollback.txt'), 'trigger inventory failure'));
+      if (targetOccupied) {
+        const originalMove = f.adapter.moveDirectory;
+        t.mock.method(f.adapter, 'moveDirectory', (root, selected, request, ...args) => {
+          if (request.action === 'restore') fs.mkdirSync(target);
+          return originalMove(root, selected, request, ...args);
+        });
+      }
       t.mock.method(fs, 'renameSync', (from, to) => {
         if (from !== target) { rename(from, to); return; }
         rename(target, original);
@@ -564,15 +748,11 @@ test('rollback restores a displaced concurrent directory when its destination re
         foreignInode = fs.statSync(target, {bigint:true}).ino;
         fs.writeFileSync(path.join(target, 'owned-by-other.txt'), 'retain the original foreign directory');
         rename(from, to);
-        if (targetOccupied) {
-          fs.mkdirSync(target);
-          fs.writeFileSync(path.join(target, 'new-occupant.txt'), 'keep the newly occupied destination');
-        }
       });
       await assert.rejects(f.promote(destination, grant), targetOccupied ? /directory is preserved at/ : /Published performance inventory changed/);
       assert.equal(fs.existsSync(path.join(original, 'performance.glb')), true);
       const restored = targetOccupied ? recoveryOutput(target) : target;
-      if (targetOccupied) assert.equal(fs.readFileSync(path.join(target, 'new-occupant.txt'), 'utf8'), 'keep the newly occupied destination');
+      if (targetOccupied) assert.deepEqual(fs.readdirSync(target), []);
       assert.equal(fs.statSync(restored, {bigint:true}).ino, foreignInode);
       assert.equal(fs.readFileSync(path.join(restored, 'owned-by-other.txt'), 'utf8'), 'retain the original foreign directory');
     });
@@ -618,7 +798,7 @@ test('rollback retains an in-place edit made between verifying own file bytes an
   const originalHash = runtimeFiles.hash;
   let withdrawn;
   let edited;
-  afterReadyLink(t, target, () => fs.writeFileSync(path.join(target, 'foreign.txt'), 'force rollback'));
+  afterPublicationMove(t, f, () => fs.writeFileSync(path.join(target, 'foreign.txt'), 'force rollback'));
   t.mock.method(fs, 'renameSync', (from, to) => {
     rename(from, to);
     if (from === target) withdrawn = to;
@@ -643,11 +823,8 @@ test('rollback uses a fresh sibling when another writer occupies the old staging
   const grant = f.grantFor(destination, (await accepted.record()).decision);
   const target = path.join(f.root, destination);
   let stage;
-  afterReadyLink(t, target, from => { stage = path.dirname(from); });
-  const remove = fs.rmdirSync;
-  t.mock.method(fs, 'rmdirSync', (file, ...options) => {
-    remove(file, ...options);
-    if (file !== stage) return;
+  afterPublicationMove(t, f, from => {
+    stage = from;
     fs.mkdirSync(stage);
     fs.writeFileSync(path.join(stage, 'other-writer.txt'), 'foreign stage');
     fs.writeFileSync(path.join(target, 'foreign.txt'), 'kept with the withdrawn output');

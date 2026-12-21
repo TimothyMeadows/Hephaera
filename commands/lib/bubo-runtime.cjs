@@ -35,10 +35,11 @@ function projectPath(root, value, allowRoot = false) {
   if (!within(root, full) || (!allowRoot && samePath(root, full))) fail('Path escapes or selects the whole project root.');
   components(full); return full;
 }
-function regularFile(file, action) {
+function regularFile(file, action, options = {}) {
   const before = fs.lstatSync(file);
   if (!before.isFile() || before.isSymbolicLink()) fail('Expected a regular file, not a link or special file.');
-  const signature = stat => [stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs].join(':');
+  const signature = stat => [stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs, options.singleLink ? stat.nlink : 0].join(':');
+  if (options.singleLink && before.nlink !== 1) fail('Expected a single-link file before reading.');
   // POSIX nonblocking/no-follow flags close the special-file open window.
   // Windows still uses descriptor/path identity checks; callers retain the
   // project-component guard and cooperative filesystem ownership contract.
@@ -47,6 +48,8 @@ function regularFile(file, action) {
   try {
     const opened = fs.fstatSync(fd);
     if (!opened.isFile() || signature(before) !== signature(opened)) fail('File changed before it could be read.');
+    if (options.singleLink && opened.nlink !== 1) fail('Expected a single-link file before reading.');
+    if (options.maximumBytes !== undefined && opened.size > options.maximumBytes) fail('Input exceeds its byte bound.');
     const value = action(fd, opened.size);
     const current = fs.lstatSync(file), after = fs.fstatSync(fd);
     if (!current.isFile() || current.isSymbolicLink() || signature(opened) !== signature(after)
@@ -54,7 +57,7 @@ function regularFile(file, action) {
     return value;
   } finally { fs.closeSync(fd); }
 }
-function hash(file) {
+function hash(file, options) {
   return regularFile(file, (fd, size) => {
     const digest = crypto.createHash('sha256'), buffer = Buffer.allocUnsafe(65536);
     let total = 0, count;
@@ -65,7 +68,7 @@ function hash(file) {
     }
     if (total !== size) fail('File shrank while it was being hashed.');
     return digest.digest('hex');
-  });
+  }, options);
 }
 function json(file, maximumBytes = 8 * 1024 * 1024) {
   if (!Number.isSafeInteger(maximumBytes) || maximumBytes < 1 || maximumBytes > 8 * 1024 * 1024) fail('Invalid JSON byte limit.');
