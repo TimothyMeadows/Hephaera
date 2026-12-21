@@ -469,11 +469,25 @@ async function withdrawOwned(root, intent, owner, checkLocation, move) {
   if (sameEntry(fileStat(recovery), recoveryOwner) && !fs.readdirSync(recovery).length) fs.rmdirSync(recovery);
 }
 
-function publishedReceipt(root, selected, intent, owner, recoverExistingOnly = false) {
+function expectedPublicationReceipt(selected, intent) {
+  return { path: selected.host + '/promotion/' + intent.transaction + '-published.json',
+    sha256: crypto.createHash('sha256').update(JSON.stringify(intent, null, 2) + '\n').digest('hex') };
+}
+
+function publicationCompletion(root, file, intentRef) {
+  if (!fileStat(projectFile(root, file))) return null;
+  const completion = fields(read(root, file, undefined, singleLink),
+    ['schemaVersion', 'intent', 'ownership', 'receipt'], [], 'performance publication completion');
+  if (completion.schemaVersion !== 'hephaera-performance-publication-completion/v1' || !equal(completion.intent, intentRef))
+    fail('Retained performance publication completion changed.');
+  return completion;
+}
+
+function publishedReceipt(root, selected, intent, owner, recoverExistingOnly = false, isCompleted = () => false) {
   const failure = 'Published performance inventory changed.';
-  const name = selected.host + '/promotion/' + intent.transaction + '-published.json';
+  const expected = expectedPublicationReceipt(selected, intent);
+  const name = expected.path;
   const receipt = projectFile(root, name);
-  const expected = { path: name, sha256: crypto.createHash('sha256').update(JSON.stringify(intent, null, 2) + '\n').digest('hex') };
   function verifyReceipt(snapshot) {
     if (snapshot.nlink !== 1n) fail('The publication receipt must have a single link.');
     const ref = persistedIdentity(root, expected, undefined, singleLink);
@@ -506,7 +520,7 @@ function publishedReceipt(root, selected, intent, owner, recoverExistingOnly = f
     if (!sameEntry(recorded, receiptOwner)) fail('The publication receipt was replaced while retiring its pending link.');
     return verifyReceipt(recorded);
   } catch (error) {
-    if (linked) {
+    if (linked && !isCompleted()) {
       retireOwned(receipt, name);
       const changedReceipt = fileStat(receipt);
       if (sameEntry(changedReceipt, receiptOwner)) {
@@ -556,13 +570,10 @@ async function promote(root, selected, options, nativeAdapter) {
   const intentPath = transactionPath + '-intent.json';
   const ownershipFolder = transactionPath + '-ownership';
   const completionPath = transactionPath + '-complete.json';
-  const receiptPath = transactionPath + '-published.json';
+  const expectedReceipt = expectedPublicationReceipt(selected, intent);
   let intentRef = fileStat(projectFile(root, intentPath)) ? identity(root, intentPath, undefined, singleLink) : null;
   if (intentRef && !equal(read(root, intentRef, undefined, singleLink), intent)) fail('Retained performance publication intent changed.');
-  const completion = fileStat(projectFile(root, completionPath))
-    ? fields(read(root, completionPath, undefined, singleLink), ['schemaVersion', 'intent', 'ownership', 'receipt'], [], 'performance publication completion') : null;
-  if (completion && (completion.schemaVersion !== 'hephaera-performance-publication-completion/v1' || !equal(completion.intent, intentRef)))
-    fail('Retained performance publication completion changed.');
+  const completion = publicationCompletion(root, completionPath, intentRef);
 
   function moveFor(state) {
     if (typeof nativeAdapter.moveDirectory !== 'function') fail('An atomic no-replace directory mover is required for performance publication.');
@@ -572,15 +583,27 @@ async function promote(root, selected, options, nativeAdapter) {
   }
 
   async function finish(owner, state) {
+    function isCompleted() {
+      try {
+        const live = publicationCompletion(root, completionPath, intentRef);
+        if (live && equal(live.ownership, owner.ref) && equal(live.receipt, expectedReceipt)) {
+          persistedIdentity(root, expectedReceipt, undefined, singleLink);
+          return true;
+        }
+      } catch (error) {
+        if (error.code && error.code !== 'ENOENT') throw error;
+      }
+      return false;
+    }
     let receipt;
     try {
       if (owner) {
         checkLibraryOverlap(projectFile(root, owner.stagePath), state);
         cleanOwned(root, owner.stagePath, owner.stageOwner, owner.files, output);
       }
-      receipt = publishedReceipt(root, selected, intent, owner);
+      receipt = publishedReceipt(root, selected, intent, owner, false, isCompleted);
     } catch (error) {
-      await withdrawOwned(root, intent, owner, file => checkLibraryOverlap(file, state), moveFor(state));
+      if (!isCompleted()) await withdrawOwned(root, intent, owner, file => checkLibraryOverlap(file, state), moveFor(state));
       throw error;
     }
     // A durable publication receipt makes the owned output recoverable even if writing its completion marker fails.
@@ -595,7 +618,7 @@ async function promote(root, selected, options, nativeAdapter) {
     const { owner: retained, requiresPhysicalOwner } = retainedPublicationOwner(root, ownershipFolder, intentRef, intent, targetStat);
     if (!retained && requiresPhysicalOwner) fail('The runtime destination differs from its retained physical publication ownership.');
     if (completion || !retained || retained.schemaVersion === 'hephaera-performance-publication-ownership/v1'
-        && fileStat(projectFile(root, receiptPath))) {
+        && fileStat(projectFile(root, expectedReceipt.path))) {
       if (completion && !equal(completion.ownership, retained?.ref))
         fail('The completed runtime destination differs from its retained directory ownership.');
       const receipt = publishedReceipt(root, selected, intent, retained, true);
@@ -605,7 +628,7 @@ async function promote(root, selected, options, nativeAdapter) {
     return finish(retained, current.state);
   }
   if (completion) fail('The completed runtime destination is no longer present.');
-  if (fileStat(projectFile(root, receiptPath)))
+  if (fileStat(projectFile(root, expectedReceipt.path)))
     fail('The retained publication receipt requires its original runtime destination to be restored.');
   const stagePath = path.posix.dirname(destination) + '/.performance-' + crypto.randomUUID();
   const stage = projectFile(root, stagePath);

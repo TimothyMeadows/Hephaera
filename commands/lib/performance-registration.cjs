@@ -73,6 +73,9 @@ function admit(root, selected, input, capability, execute) {
     if (!Array.isArray(notices) || notices.length !== required.length)
       fail('Audio2Face registration requires both the exact SDK and model notices.');
     for (const notice of notices) fields(notice, ['path', 'sha256'], [], 'provider registration notice');
+    if (notices.some(notice => [install.worker, install.model]
+      .some(file => runtime.samePath(notice.path, file.path) || notice.sha256 === file.sha256)))
+      fail('Audio2Face worker and model files cannot serve as provider registration notices.');
     if (!required.every(name => notices.some(notice => notice.path === name && install.files.some(file => equal(file, notice)))))
       fail('Audio2Face notices must identify the exact inventoried SDK and model license files.');
   } else if (supplied.notices !== undefined) {

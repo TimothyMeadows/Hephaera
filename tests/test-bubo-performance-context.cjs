@@ -117,7 +117,7 @@ test('offline registration uses task and selection while preserving diagnostic s
     /protected performance option/);
 });
 
-function registrationFixture(t, kind = 'gnm-head') {
+function registrationFixture(t, kind = 'gnm-head', { modelAsNotice = false, copyModelAsNotice = false } = {}) {
   const { root, save, selectLocal } = fixture(t);
   const selected = providerRegistration.locations(task);
   save(selected.taskRoot + '/TASK.md', '# Synthetic provider registration');
@@ -126,21 +126,23 @@ function registrationFixture(t, kind = 'gnm-head') {
   const audio = kind === 'audio2face-3d-regression';
   const modelId = 'fixture-package', toolRoot = 'tools/' + kind;
   const revision = audio ? '1ca0f02535ed774f5dbcd724a31cd486368dc783' : 'c665e65c75c016c48e118fa160d2d3db5fcf3de4';
-  const notices = audio
-    ? ['sdk-license.txt', 'model-license.txt'].map(name => save(toolRoot + '/notices/' + name, 'Synthetic notice ' + name))
-    : [save(toolRoot + '/NOTICE', 'Synthetic notices for this fixture.')];
-  const [notice] = notices;
+  let notices;
   let install, worker, sdk;
   if (audio) {
     worker = save(toolRoot + '/bubo-audio2face', 'Fixture executable identity. Registration must never start this file.');
     sdk = save(toolRoot + '/libaudio2x.so', 'Synthetic SDK identity');
     const weight = save(toolRoot + '/synthetic-artifact.bin', 'Fixture identity. No model weights.');
     const name = path.posix.basename(weight.path);
-    const model = save(toolRoot + '/model.json', { networkInfoPath:name, networkPath:name, emotionDatabasePath:name,
-      modelConfigPath:name, modelDataPath:name, blendshapePaths:{ skin:{ config:name, data:name }, tongue:{ config:name, data:name } } });
+    const modelNoticePath = toolRoot + '/notices/model-license.txt';
+    const descriptor = { networkInfoPath:name, networkPath:name, emotionDatabasePath:name,
+      modelConfigPath:name, modelDataPath:name, blendshapePaths:{ skin:{ config:name, data:name }, tongue:{ config:name, data:name } } };
+    const model = save(modelAsNotice ? modelNoticePath : toolRoot + '/model.json', descriptor);
+    notices = [save(toolRoot + '/notices/sdk-license.txt', 'Synthetic SDK notice.'),
+      modelAsNotice ? model : save(modelNoticePath, copyModelAsNotice ? descriptor : 'Synthetic model notice.')];
     install = { schemaVersion:'bubo-audio2face-installation/v1', sdkRevision:revision, target:'linux-x64', profile:'regression',
-      toolRoot, modelId, worker, model, files:[worker, sdk, ...notices, weight, model], samplingRate:16000 };
+      toolRoot, modelId, worker, model, files:[worker, sdk, ...notices, weight, ...(modelAsNotice ? [] : [model])], samplingRate:16000 };
   } else {
+    notices = [save(toolRoot + '/NOTICE', 'Synthetic notices for this fixture.')];
     const home = toolRoot + '/runtime', sitePackages = home + '/Lib/site-packages';
     worker = save(home + '/python.exe', 'Fixture executable identity. Registration must never start this file.');
     const models = { headBasis: save(toolRoot + '/head.npz', 'fixture basis'), mapper: save(toolRoot + '/mapper.tflite', 'fixture mapper'),
@@ -149,8 +151,8 @@ function registrationFixture(t, kind = 'gnm-head') {
       sitePackages + '/numpy/__init__.py', sitePackages + '/jax/__init__.py', sitePackages + '/ai_edge_litert/__init__.py', toolRoot + '/metadata.json']
       .map(name => save(name, 'Synthetic inventory fixture'));
     install = { schemaVersion:'bubo-gnm-installation/v1', sourceRevision:revision, target:'win-x64', backend:kind,
-      modelId, pythonVersion:'3.12.1', toolRoot, python:worker, sitePackages, notices:notice, models,
-      files:[worker, notice, ...Object.values(models), ...dependencies] };
+      modelId, pythonVersion:'3.12.1', toolRoot, python:worker, sitePackages, notices:notices[0], models,
+      files:[worker, ...notices, ...Object.values(models), ...dependencies] };
   }
   const installation = save('inputs/provider-installation.json', install);
   const expiresAt = '2099-01-01T00:00:00Z';
@@ -191,7 +193,7 @@ function registrationFixture(t, kind = 'gnm-head') {
         requestSha256:requestRef.sha256, hostContextSha256:protectedContext.sha256, data};
     }});
   const invoke = (operation, ref, ...flags) => run([operation, '--root', root, '--task', task, '--selection', ref.path, ...flags], adapter);
-  return {root, save, selected, worker, notice, notices, sdk, installation, terms, termsValue, authorization, authorizationValue,
+  return {root, save, selected, worker, notice:notices[0], notices, sdk, installation, terms, termsValue, authorization, authorizationValue,
     selection, capability, pinned, invoke, calls, setMutation: action => { mutate = action; }};
 }
 
@@ -243,6 +245,17 @@ test('registration rejects substituted scope, rights and native receipts before 
   await assert.rejects(f.invoke('provision', approved, '--execute'), /Performance input changed/);
   assert.ok(fs.readdirSync(path.join(f.root, f.selected.host, 'dispatch')).every(name =>
     !fs.existsSync(path.join(f.root, f.selected.host, 'dispatch', name, 'registration-result.json'))));
+});
+
+test('a model descriptor and its exact copy cannot double as Audio2Face notice evidence', async t => {
+  for (const [options, refusal] of [
+    [{modelAsNotice:true}, /exact Audio2Face model and worker/],
+    [{copyModelAsNotice:true}, /worker and model files cannot serve as provider registration notices/]
+  ]) {
+    const f = registrationFixture(t, 'audio2face-3d-regression', options);
+    await assert.rejects(f.invoke('setup', f.selection()), refusal);
+    assert.equal(f.calls.length, 0);
+  }
 });
 
 const registrationCli = process.env.HEPHAERA_TEST_REGISTRATION_BUBO;

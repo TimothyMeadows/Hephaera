@@ -725,18 +725,35 @@ test('an interrupted v2 publication cannot use its receipt to adopt a foreign by
 });
 
 test('a receipt with a missing destination requires restoration of the original directory', async t => {
-  const { f, grant, destination, directory, inode, receiptRef } = await interruptCompletion(t);
+  const { f, grant, destination, directory, inode, receiptRef, publication } = await interruptCompletion(t);
   const original = path.join(path.dirname(directory), 'original-interrupted');
   fs.renameSync(directory, original);
+  const ownership = path.join(publication, fs.readdirSync(publication).find(name => name.endsWith('-ownership')));
+  const history = () => fs.readdirSync(ownership).sort().map(name =>
+    identity(f.root, path.relative(f.root, path.join(ownership, name)).split(path.sep).join('/')));
+  const originalHistory = history();
+  assert.equal(originalHistory.length, 1);
+  const mkdir = fs.mkdirSync;
+  let createdStage = false;
+  t.mock.method(fs, 'mkdirSync', (file, ...args) => {
+    if (typeof file === 'string' && path.dirname(file) === path.dirname(directory)
+        && /^\.performance-[a-f0-9-]{36}$/.test(path.basename(file))) createdStage = true;
+    return mkdir(file, ...args);
+  });
   const move = t.mock.method(f.adapter, 'moveDirectory', () => { throw new Error('Receipt recovery cannot republish.'); });
   await assert.rejects(f.promote(destination, grant), /requires its original runtime destination to be restored/);
   assert.equal(move.mock.callCount(), 0);
+  assert.equal(createdStage, false);
+  assert.deepEqual(history(), originalHistory);
   assert.equal(fs.existsSync(directory), false);
   fs.renameSync(original, directory);
   const output = await f.promote(destination, grant);
   assert.deepEqual(output.receipt, receiptRef);
   assert.equal(move.mock.callCount(), 0);
   assert.equal(fs.statSync(directory, {bigint:true}).ino, inode);
+  const completion = JSON.parse(fs.readFileSync(path.join(f.root, receiptRef.path.replace(/-published\.json$/, '-complete.json'))));
+  assert.deepEqual(completion.ownership, originalHistory[0]);
+  assert.deepEqual(completion.receipt, receiptRef);
 });
 
 test('an existing v2 history takes precedence over a matching v1 physical owner', async t => {
@@ -782,6 +799,42 @@ test('a conflicting publication receipt does not prevent withdrawal of newly exp
   assert.equal(fs.existsSync(target), false);
   assert.equal(fs.readFileSync(receipt, 'utf8'), 'foreign receipt');
   assert.ok(!fs.readdirSync(publication).some(name => name.endsWith('-complete.json')));
+});
+
+test('a matching completion recorded during receipt verification prevents destructive rollback', async t => {
+  const f = releaseFixture(t);
+  const accepted = await f.review('reviewer-one');
+  const destination = 'assets/models/smith';
+  const grant = f.grantFor(destination, (await accepted.record()).decision);
+  const target = path.join(f.root, destination);
+  const publication = path.join(f.root, f.scope.host, 'promotion');
+  const hash = runtimeFiles.hash, relative = file => path.relative(f.root, file).split(path.sep).join('/');
+  let completion, receipt, inode;
+  t.mock.method(runtimeFiles, 'hash', (file, options) => {
+    const digest = hash(file, options);
+    if (!completion && file === path.join(target, 'performance.glb')) {
+      const entries = fs.readdirSync(publication);
+      const receiptName = entries.find(name => name.endsWith('-published.json'));
+      if (receiptName) {
+        inode = fs.statSync(target, {bigint:true}).ino;
+        receipt = identity(f.root, relative(path.join(publication, receiptName)));
+        const intent = identity(f.root, receipt.path.replace(/-published\.json$/, '-intent.json'));
+        const ownership = path.join(publication, entries.find(name => name.endsWith('-ownership')));
+        const owner = identity(f.root, relative(path.join(ownership, fs.readdirSync(ownership)[0])));
+        completion = f.save(receipt.path.replace(/-published\.json$/, '-complete.json'), {
+          schemaVersion:'hephaera-performance-publication-completion/v1', intent, ownership:owner, receipt
+        });
+        fs.writeFileSync(path.join(target, 'later-write.txt'), 'preserve the completed asset');
+      }
+    }
+    return digest;
+  });
+  await assert.rejects(f.promote(destination, grant), /Published performance inventory changed/);
+  assert.ok(completion);
+  assert.equal(fs.statSync(target, {bigint:true}).ino, inode);
+  assert.equal(fs.readFileSync(path.join(target, 'later-write.txt'), 'utf8'), 'preserve the completed asset');
+  assert.deepEqual(identity(f.root, receipt), receipt);
+  assert.deepEqual(identity(f.root, completion), completion);
 });
 
 test('POSIX publication admits a traversable runtime directory with only the sealed files', {skip:process.platform !== 'linux'}, async t => {
