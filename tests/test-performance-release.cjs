@@ -724,6 +724,66 @@ test('an interrupted v2 publication cannot use its receipt to adopt a foreign by
   assert.ok(!fs.readdirSync(publication).some(name => name.endsWith('-complete.json')));
 });
 
+test('a receipt with a missing destination requires restoration of the original directory', async t => {
+  const { f, grant, destination, directory, inode, receiptRef } = await interruptCompletion(t);
+  const original = path.join(path.dirname(directory), 'original-interrupted');
+  fs.renameSync(directory, original);
+  const move = t.mock.method(f.adapter, 'moveDirectory', () => { throw new Error('Receipt recovery cannot republish.'); });
+  await assert.rejects(f.promote(destination, grant), /requires its original runtime destination to be restored/);
+  assert.equal(move.mock.callCount(), 0);
+  assert.equal(fs.existsSync(directory), false);
+  fs.renameSync(original, directory);
+  const output = await f.promote(destination, grant);
+  assert.deepEqual(output.receipt, receiptRef);
+  assert.equal(move.mock.callCount(), 0);
+  assert.equal(fs.statSync(directory, {bigint:true}).ino, inode);
+});
+
+test('an existing v2 history takes precedence over a matching v1 physical owner', async t => {
+  const { f, grant, destination, directory, receiptRef, publication } = await interruptCompletion(t);
+  const original = path.join(path.dirname(directory), 'original-interrupted');
+  fs.renameSync(directory, original);
+  fs.cpSync(original, directory, {recursive:true, errorOnExist:true, force:false});
+  const ownership = path.join(publication, fs.readdirSync(publication).find(name => name.endsWith('-ownership')));
+  const [v2File] = fs.readdirSync(ownership);
+  const v2 = JSON.parse(fs.readFileSync(path.join(ownership, v2File)));
+  function physical(file) {
+    const stat = fs.lstatSync(file, {bigint:true});
+    return { dev:String(stat.dev), ino:String(stat.ino), birthtimeNs:String(stat.birthtimeNs), size:String(stat.size) };
+  }
+  const legacy = { ...v2, schemaVersion:'hephaera-performance-publication-ownership/v1', directory:physical(directory),
+    files:Object.fromEntries(fs.readdirSync(directory).map(name => [name, physical(path.join(directory, name))])) };
+  fs.writeFileSync(path.join(ownership, '21b5f553-663b-4637-8970-e513f6f2a784.json'), JSON.stringify(legacy), {flag:'wx'});
+  await assert.rejects(f.promote(destination, grant), /differs from its retained physical publication ownership/);
+  assert.deepEqual(physical(directory), legacy.directory);
+  assert.deepEqual(identity(f.root, receiptRef), receiptRef);
+  assert.ok(!fs.readdirSync(publication).some(name => name.endsWith('-complete.json')));
+});
+
+test('a conflicting publication receipt does not prevent withdrawal of newly exposed output', async t => {
+  const f = releaseFixture(t);
+  const accepted = await f.review('reviewer-one');
+  const destination = 'assets/models/smith';
+  const grant = f.grantFor(destination, (await accepted.record()).decision);
+  const target = path.join(f.root, destination);
+  const publication = path.join(f.root, f.scope.host, 'promotion');
+  const move = f.adapter.moveDirectory;
+  let receipt;
+  t.mock.method(f.adapter, 'moveDirectory', async (root, scope, request, ...args) => {
+    const result = await move(root, scope, request, ...args);
+    if (request.action === 'publish' && result === 'moved') {
+      const [intent] = fs.readdirSync(publication).filter(name => name.endsWith('-intent.json'));
+      receipt = path.join(publication, intent.replace(/-intent\.json$/, '-published.json'));
+      fs.writeFileSync(receipt, 'foreign receipt', {flag:'wx'});
+    }
+    return result;
+  });
+  await assert.rejects(f.promote(destination, grant), /Performance input changed.*published/);
+  assert.equal(fs.existsSync(target), false);
+  assert.equal(fs.readFileSync(receipt, 'utf8'), 'foreign receipt');
+  assert.ok(!fs.readdirSync(publication).some(name => name.endsWith('-complete.json')));
+});
+
 test('POSIX publication admits a traversable runtime directory with only the sealed files', {skip:process.platform !== 'linux'}, async t => {
   const f = releaseFixture(t);
   const accepted = await f.review('reviewer-one');

@@ -417,10 +417,12 @@ function retainedPublicationOwner(root, ownershipFolder, intentRef, intent, targ
       fail('Retained performance publication ownership changed.');
     fields(value.files, portableNames, [], 'performance publication file ownership');
     if (value.schemaVersion === 'hephaera-performance-publication-ownership/v2') requiresPhysicalOwner = true;
-    if (owns(fileStat(target), value.directory)) matches.push({ ...value, ref });
+    if (owns(target, value.directory)) matches.push({ ...value, ref });
   }
-  if (matches.length > 1) fail('Multiple ownership records claim this runtime destination.');
-  return { owner: matches[0] ?? null, requiresPhysicalOwner };
+  const eligible = requiresPhysicalOwner
+    ? matches.filter(value => value.schemaVersion === 'hephaera-performance-publication-ownership/v2') : matches;
+  if (eligible.length > 1) fail('Multiple ownership records claim this runtime destination.');
+  return { owner: eligible[0] ?? null, requiresPhysicalOwner };
 }
 
 function setRuntimeDirectoryMode(root, stagePath, owner) {
@@ -578,8 +580,7 @@ async function promote(root, selected, options, nativeAdapter) {
       }
       receipt = publishedReceipt(root, selected, intent, owner);
     } catch (error) {
-      if (!fileStat(projectFile(root, completionPath)) && !fileStat(projectFile(root, receiptPath)))
-        await withdrawOwned(root, intent, owner, file => checkLibraryOverlap(file, state), moveFor(state));
+      await withdrawOwned(root, intent, owner, file => checkLibraryOverlap(file, state), moveFor(state));
       throw error;
     }
     // A durable publication receipt makes the owned output recoverable even if writing its completion marker fails.
@@ -588,9 +589,10 @@ async function promote(root, selected, options, nativeAdapter) {
     return { promoted: true, destination, output, receipt };
   }
 
-  if (fileStat(target)) {
+  const targetStat = fileStat(target);
+  if (targetStat) {
     if (!intentRef) fail('The runtime destination already exists.');
-    const { owner: retained, requiresPhysicalOwner } = retainedPublicationOwner(root, ownershipFolder, intentRef, intent, target);
+    const { owner: retained, requiresPhysicalOwner } = retainedPublicationOwner(root, ownershipFolder, intentRef, intent, targetStat);
     if (!retained && requiresPhysicalOwner) fail('The runtime destination differs from its retained physical publication ownership.');
     if (completion || !retained || retained.schemaVersion === 'hephaera-performance-publication-ownership/v1'
         && fileStat(projectFile(root, receiptPath))) {
@@ -603,6 +605,8 @@ async function promote(root, selected, options, nativeAdapter) {
     return finish(retained, current.state);
   }
   if (completion) fail('The completed runtime destination is no longer present.');
+  if (fileStat(projectFile(root, receiptPath)))
+    fail('The retained publication receipt requires its original runtime destination to be restored.');
   const stagePath = path.posix.dirname(destination) + '/.performance-' + crypto.randomUUID();
   const stage = projectFile(root, stagePath);
   checkLibraryOverlap(stage, current.state);
