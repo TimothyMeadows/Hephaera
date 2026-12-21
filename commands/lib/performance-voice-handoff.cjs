@@ -209,7 +209,14 @@ function voiceOwnership(root, currentBytes = false) {
 }
 
 function assertNoProtectedVoiceReference(root, ref) {
-  if (ref != null) voiceOwnership(root).assertNoProtected(ref);
+  if (ref == null) return;
+  voiceOwnership(root).assertNoProtected(ref);
+  const file = projectFile(root, typeof ref === 'string' ? ref : ref.path);
+  let stat;
+  try { stat = fs.lstatSync(file); }
+  catch (error) { if (error.code === 'ENOENT') return; throw error; }
+  if (stat.isFile() && stat.nlink > 1)
+    fail('Performance evidence requires a single-link file to exclude private VOICE aliases.');
 }
 
 function guardPresetReferences(assertNoProtected, value, historicalRoot) {

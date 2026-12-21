@@ -297,6 +297,19 @@ test('the protected VOICE hook refuses a private direction reference before the 
   assert.deepEqual(opened, []);
 });
 
+test('the protected VOICE hook rejects an actual hard link under a task-local observation name', async t => {
+  const f = fixture(t);
+  const cloned = await f.makeCandidate('consented-cloning', 'hard-link-source', .375);
+  const transcript = cloned.reference.transcript;
+  const alias = '.hephaera/.cache/tasks/' + performance + '/runtime-evidence/observations.json';
+  fs.mkdirSync(path.dirname(path.join(f.root, alias)), { recursive: true });
+  fs.linkSync(path.join(f.root, transcript.path), path.join(f.root, alias));
+  const opened = monitorProtectedReads(t, f.root, [transcript, { path: alias }]);
+  assert.throws(() => assertNoProtectedVoiceReference(f.root, alias), /requires a single-link file/);
+  assert.throws(() => assertNoProtectedVoiceReference(f.root, { path: alias, sha256: transcript.sha256 }), /private VOICE|protected VOICE/);
+  assert.deepEqual(opened, []);
+});
+
 test('an actual VOICE lifecycle publication retains ownership at the renamed runtime path', async t => {
   const f = fixture(t);
   const candidate = await f.makeCandidate('preset-speech', 'published', .25);
