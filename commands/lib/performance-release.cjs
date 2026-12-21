@@ -74,7 +74,7 @@ function observedRuntime(root, selected, evidence, candidate, native, state, bri
   const build = retainedTaskFile(root, selected, value.build);
   if (new Set([ref, build, ...artifacts].map(file => file.path)).size !== artifacts.length + 2)
     fail('Runtime evidence requires distinct build, playback and profiling artifacts.');
-  const maxDrift = Math.ceil(value.clock.rate / timing.displayFramesPerSecond);
+  const maxDrift = value.clock.rate / timing.displayFramesPerSecond;
   let audioFile;
   if (candidate.packet.audio) {
     audioFile = persistedIdentity(root, value.audioFile, BINARY_LIMIT);
@@ -106,7 +106,7 @@ async function runtimeSubject(root, selected, nativeAdapter, evidence) {
   const observed = observedRuntime(root, selected, evidence, candidate, native, state, brief);
   const packet = { schemaVersion: 'hephaera-performance-runtime-review/v1', manifest: native.manifest, package: candidate.ref,
     verification: native.verification, evidence: observed.ref, qualification: observed.value.qualification, observedChecksPassed: observed.passed };
-  return { native, candidate, observed, packet };
+  return { native, candidate, observed, packet, state };
 }
 
 function putPacket(root, selected, packet) {
@@ -272,6 +272,14 @@ async function promote(root, selected, options, nativeAdapter) {
   if (last.value.subject !== subject.subject) fail('The retained model approval subject is stale.');
   const grant = promotionGrant(root, selected, options.authorization, destination, current, last);
   const target = projectFile(root, destination);
+  function checkLibraryOverlap(file, state) {
+    for (const library of state.policy.libraries ?? []) {
+      const libraryRoot = runtime.native(library.root);
+      if (runtime.samePath(file, libraryRoot) || runtime.within(file, libraryRoot) || runtime.within(libraryRoot, file))
+        fail('Performance publication must stay outside configured read-only asset libraries.');
+    }
+  }
+  checkLibraryOverlap(target, current.state);
   const output = current.candidate.items.map(file => ({ path: destination + '/' + path.posix.basename(file.path), sha256: file.sha256 }));
   const intent = { destination, authorization: grant, decision: last.ref, manifest: current.native.manifest, output };
   intent.transaction = crypto.createHash('sha256').update(JSON.stringify(intent)).digest('hex');
@@ -284,31 +292,49 @@ async function promote(root, selected, options, nativeAdapter) {
     const receipt = publishedReceipt(root, selected, intent);
     return { promoted: true, destination, output, receipt };
   }
-  const stagePath = transactionPath + '-' + crypto.randomUUID();
+  const stagePath = path.posix.dirname(destination) + '/.performance-' + crypto.randomUUID();
   const stage = projectFile(root, stagePath);
-  fs.mkdirSync(stage, { recursive: true });
-  for (const file of current.candidate.items) {
-    const name = path.posix.basename(file.path);
-    const staged = projectFile(root, stagePath + '/' + name);
-    fs.copyFileSync(projectFile(root, file.path), staged, fs.constants.COPYFILE_EXCL);
-    identity(root, { path: stagePath + '/' + name, sha256: file.sha256 }, BINARY_LIMIT);
-  }
-  const renewed = await runtimeSubject(root, selected, nativeAdapter, packet.evidence);
-  if (!equal(packet, renewed.packet) || !equal(current.candidate.items, renewed.candidate.items)) fail('Candidate changed while staging promotion.');
-  promotionGrant(root, selected, grant, destination, renewed, last);
-  retainedTaskFile(root, selected, last.value.evidence);
-  taskFile(root, selected, reviewed);
+  checkLibraryOverlap(stage, current.state);
   fs.mkdirSync(path.dirname(target), { recursive: true });
-  projectFile(root, destination);
-  if (fs.existsSync(target)) fail('The runtime destination appeared during promotion.');
-  if (!priorIntent) write(root, intentPath, intent);
-  fs.renameSync(stage, target);
-  const receipt = publishedReceipt(root, selected, intent);
-  return { promoted: true, destination, output, receipt };
+  fs.mkdirSync(projectFile(root, stagePath));
+  let published = false;
+  try {
+    for (const file of current.candidate.items) {
+      const name = path.posix.basename(file.path);
+      const staged = projectFile(root, stagePath + '/' + name);
+      fs.copyFileSync(projectFile(root, file.path), staged, fs.constants.COPYFILE_EXCL);
+      identity(root, { path: stagePath + '/' + name, sha256: file.sha256 }, BINARY_LIMIT);
+    }
+    const renewed = await runtimeSubject(root, selected, nativeAdapter, packet.evidence);
+    if (!equal(packet, renewed.packet) || !equal(current.candidate.items, renewed.candidate.items)) fail('Candidate changed while staging promotion.');
+    promotionGrant(root, selected, grant, destination, renewed, last);
+    retainedTaskFile(root, selected, last.value.evidence);
+    taskFile(root, selected, reviewed);
+    checkLibraryOverlap(projectFile(root, destination), renewed.state);
+    checkLibraryOverlap(projectFile(root, stagePath), renewed.state);
+    if (fs.existsSync(target)) fail('The runtime destination appeared during promotion.');
+    if (!priorIntent) write(root, intentPath, intent);
+    fs.renameSync(stage, target);
+    published = true;
+    const receipt = publishedReceipt(root, selected, intent);
+    return { promoted: true, destination, output, receipt };
+  } finally {
+    if (!published && fs.existsSync(projectFile(root, stagePath))) {
+      for (const name of portableNames) {
+        const file = projectFile(root, stagePath + '/' + name);
+        if (fs.existsSync(file)) fs.unlinkSync(file);
+      }
+      if (!fs.readdirSync(stage).length) fs.rmdirSync(stage);
+    }
+  }
 }
 
 async function run(operation, options, native) {
   const root = rootDirectory(options.root), selected = locationFromManifest(options.manifest);
+  const initialization = selected.host + '/init-result.json';
+  if (!fs.existsSync(projectFile(root, initialization))) fail('Initialize the performance version before recording or publishing its evidence.');
+  const manifest = persistedIdentity(root, read(root, initialization).manifest);
+  if (manifest.path !== selected.manifest) fail('Retained performance initialization refers to another version.');
   return withReleaseLock(root, selected, () => {
     if (operation === 'review') return review(root, selected, options, native);
     if (operation === 'record') return record(root, selected, options, native);

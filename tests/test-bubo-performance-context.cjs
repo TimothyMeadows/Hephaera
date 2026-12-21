@@ -6,9 +6,10 @@ const os = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
 const { generate } = require('../commands/lib/engine-contract.cjs');
-const { admitBrief, identity, projectFile, read } = require('../commands/lib/performance-pipeline.cjs');
+const { admitBrief, collect, identity, projectFile, read } = require('../commands/lib/performance-pipeline.cjs');
 const { createAdapter, requireCapability } = require('../commands/lib/bubo-performance-adapter.cjs');
-const { MEDIA_STATE } = require('../commands/lib/performance-inference.cjs');
+const { MEDIA_STATE, verifySpeechProof } = require('../commands/lib/performance-inference.cjs');
+const { assertCommandRoot } = require('../commands/lib/model-to-performance-command.cjs');
 
 const task = 'context-test', asset = 'actor';
 const clock = { rate: 24000, length: '24000' };
@@ -90,6 +91,16 @@ test('paths, budgets and live capability schemas fail before native admission', 
   assert.throws(() => requireCapability(info, 'compose', 'gnm-head'), /provider is unavailable/);
 });
 
+test('an installed performance command accepts only the direct host root', t => {
+  const { root } = fixture(t);
+  const installed = path.join(root, '.hephaera'), other = path.join(root, 'different-project');
+  fs.mkdirSync(installed);
+  fs.mkdirSync(other);
+  assert.doesNotThrow(() => assertCommandRoot(root, installed, ''));
+  assert.throws(() => assertCommandRoot(other, installed, ''), /Explicit --root must match/);
+  assert.throws(() => assertCommandRoot(root, installed, other), /HEPHAERA_PROJECT_ROOT must match/);
+});
+
 test('pre-init speech registers exact takes and tools under shared state without authorizing setup', async t => {
   const { root, save, selectLocal } = fixture(t);
   const taskRoot = '.hephaera/.cache/tasks/' + task;
@@ -116,7 +127,7 @@ test('pre-init speech registers exact takes and tools under shared state without
   const sdk = save(toolRoot + (windows ? '/audio2x.dll' : '/libaudio2x.so'), 'fixture sdk');
   const notices = save(toolRoot + '/NOTICE', 'fixture notice');
   const installation = save('inputs/installation.json', { schemaVersion: 'bubo-audio2face-installation/v1',
-    sdkRevision: '1ca0f02535ed774f5dbcd724a31cd486368dc783', target: windows ? 'win-x64' : 'linux-x64',
+    sdkRevision: '1'.repeat(40), target: windows ? 'win-x64' : 'linux-x64',
     profile: 'regression', modelId: 'fixture', toolRoot, worker, model, files: [worker, model, sdk, notices], samplingRate: 16000 });
   const termsValue = { schemaVersion: 'bubo-audio2face-terms/v1', task, purpose: 'local-audio2face-inference',
     installation, modelId: 'fixture', expiresAt: '2000-01-01T00:00:00Z', authorized: true, maximumAttempts: 2 };
@@ -145,6 +156,11 @@ test('pre-init speech registers exact takes and tools under shared state without
       data: { operation: 'speech', stage: 'inferred-track', qualified: false, track, evidence } };
   } });
   const speech = () => adapter.run('speech', { root, task, purpose, selection: config().path });
+  if (!windows && process.platform !== 'linux') {
+    await assert.rejects(speech(), /supported Windows or Linux x64 host/);
+    assert.equal(calls.length, 0);
+    return;
+  }
   await assert.rejects(speech(), /installation terms must authorize/);
   assert.equal(calls.length, 0);
   terms = save(terms.path, { ...termsValue, expiresAt: '2099-01-01T00:00:00Z' });
@@ -157,4 +173,8 @@ test('pre-init speech registers exact takes and tools under shared state without
   assert.deepEqual(calls[0].request.speech.authorization, authorization);
   assert.equal(calls[0].request.manifest, undefined);
   assert.equal(calls[0].context.tools[0].sha256, worker.sha256);
+  const original = read(root, result.evidence);
+  assert.doesNotThrow(() => verifySpeechProof(root, collect(root, new Map()), result.evidence, original));
+  const replacement = save(result.evidence.path, { ...original, forged: true });
+  assert.throws(() => verifySpeechProof(root, collect(root, new Map()), replacement, read(root, replacement)), /retained verified speech dispatch/);
 });

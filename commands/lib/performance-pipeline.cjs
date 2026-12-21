@@ -212,13 +212,15 @@ function speechAncestry(root, add, sources, receipts, audio) {
     fail('Each imported speech track requires evidence that binds it to the same approved WAV.');
   const linked = new Set();
   for (const item of receipts) {
-    const receipt = read(root, add(item, 'review'));
+    const ref = add(item, 'review');
+    const receipt = read(root, ref);
     const track = relevant.find(source => equal(source.ref, receipt.track));
     if (!track || linked.has(track.ref.path) || !equal(receipt.original, audio.output) || !equal(receipt.clock, audio.playable)
         || receipt.playableStart !== '0' || receipt.playableEnd !== audio.playable.length)
       fail('The speech track original WAV or playable interval differs from the selected dialogue.');
     if (receipt.schemaVersion === 'hephaera-performance-speech-ancestry/v1') add(receipt.evidence, 'review');
-    else if (receipt.schemaVersion !== 'bubo-performance-speech/v1') fail('Unknown speech ancestry evidence format.');
+    else if (receipt.schemaVersion === 'bubo-performance-speech/v1') require('./performance-inference.cjs').verifySpeechProof(root, add, ref, receipt);
+    else fail('Unknown speech ancestry evidence format.');
     linked.add(track.ref.path);
   }
 }
@@ -248,13 +250,14 @@ function admitBrief(root, name, selected, operation) {
   add(grant.evidence, 'rights');
   fields(brief.acceptance, ['model'], ['body'], 'upstream acceptance selection');
   const model = add(brief.model, 'input', BINARY_LIMIT);
+  const body = brief.body ? add(brief.body, 'input', BINARY_LIMIT) : undefined;
   sourceAcceptance(root, add, brief.acceptance.model, model, 'source-model');
-  if (brief.body) sourceAcceptance(root, add, brief.acceptance.body, add(brief.body, 'input', BINARY_LIMIT), 'source-action');
+  if (body) sourceAcceptance(root, add, brief.acceptance.body, body, 'source-action');
   else if (brief.acceptance.body) fail('The source-action decision requires a selected body action.');
   const recipe = add(brief.recipe), data = fields(read(root, recipe),
     ['schemaVersion', 'mode', 'rig', 'clock', 'frameRate', 'sources'], [], 'native recipe');
   if (data.schemaVersion !== 'bubo-performance-recipe/v1' || data.mode !== brief.mode) fail('Native recipe mode must bind the brief.');
-  add(data.rig);
+  const rig = add(data.rig);
   if (!Array.isArray(data.sources) || data.sources.length > 16) fail('Performance recipe requires a bounded source-track list.');
   const sources = data.sources.map(source => registerTrack(root, selected, source, add));
   const kinds = sources.map(source => source.kind);
@@ -272,13 +275,20 @@ function admitBrief(root, name, selected, operation) {
   }
   speechAncestry(root, add, sources, brief.speechAncestry, audio);
   if (brief.capture) fail('Raw performer video admission requires the separate consented-capture provider task. Use an approved imported track until it is available.');
-  const authoring = brief.authoring ? admitAuthoring(root, add, selected.task, brief.authoring, data.clock, brief.audio) : undefined;
+  const authoring = brief.authoring ? admitAuthoring(root, add, selected.task, brief.authoring, {
+    clock: data.clock, audioSelection: brief.audio, model, body, rig
+  }) : undefined;
   return { briefRef, brief, recipe, provider, budgets: budgets(brief.budgets), references,
     policy: collectPolicy(root, selected.task, brief, provider, add), authoring };
 }
 
-function admitAuthoring(root, add, task, selected, clock, audioSelection) {
-  fields(selected, ['source', 'blender', 'authorization'], ['bodyClip', 'audio'], 'Blender authoring selection');
+function authoringSubject({ model, body, bodyClip, source, rig }) {
+  const digest = crypto.createHash('sha256').update(JSON.stringify(runtime.canonical({ model, body, bodyClip, source, rig }))).digest('hex');
+  return 'authoring-source/' + digest;
+}
+
+function admitAuthoring(root, add, task, selected, { clock, audioSelection, model, body, rig }) {
+  fields(selected, ['source', 'blender', 'authorization'], ['bodyClip', 'audio', 'correspondence'], 'Blender authoring selection');
   const authorization = add(selected.authorization, 'rights');
   const grant = fields(read(root, authorization),
     ['schemaVersion', 'task', 'purpose', 'scope', 'source', 'expiresAt', 'authorized'], [], 'rig authoring grant');
@@ -300,8 +310,22 @@ function admitAuthoring(root, add, task, selected, clock, audioSelection) {
     if (!audioSelection || selected.audio.playableStart !== '0' || selected.audio.playableEnd !== clock?.length)
       fail('Runtime audio must identify the same authorized take and exact playable interval.');
   }
+  if (body && !selected.bodyClip) fail('Select the exact clip that corresponds to the reviewed body action.');
+  if (selected.correspondence || body || !equal(source, model)) {
+    if (!selected.correspondence) fail('The editable rig or prior body action requires exact reviewed Blender correspondence.');
+    const ref = add(selected.correspondence, 'review');
+    const receipt = fields(read(root, ref), ['schemaVersion', 'model', 'source', 'rig', 'reviewer', 'modelReview'],
+      ['body', 'bodyClip'], 'editable asset correspondence');
+    const admitted = { model, body, bodyClip: selected.bodyClip, source, rig };
+    if (receipt.schemaVersion !== 'hephaera-performance-authoring-correspondence/v1'
+        || !Object.entries(admitted).every(([name, value]) => equal(receipt[name], value))
+        || typeof receipt.reviewer !== 'string' || !receipt.reviewer.trim())
+      fail('Blender correspondence must bind the exact approved model, editable rig and selected body clip.');
+    modelReview.requirePass(receipt.modelReview, authoringSubject(admitted), undefined, receipt.reviewer);
+  }
   return { source, authorization, blender, bodyClip: selected.bodyClip, audio: selected.audio };
 }
 
 module.exports = { CACHE, ID, SHA, JSON_LIMIT, TRACK_LIMIT, BINARY_LIMIT, fail, equal, fields, ident, currentExpiry, rootDirectory,
-  projectFile, identity, persistedIdentity, read, persistedRead, locations, locationFromManifest, write, collect, collectPolicy, budgets, admitBrief };
+  projectFile, identity, persistedIdentity, read, persistedRead, locations, locationFromManifest, write, collect, collectPolicy, budgets,
+  admitBrief, authoringSubject };

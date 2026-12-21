@@ -39,7 +39,8 @@ if (candidateGlb) {
   const {rigFingerprint, clip, clock, channels} = JSON.parse(fs.readFileSync(path.resolve(candidateBindings)));
   const seal = Buffer.from(JSON.stringify({
     schemaVersion:'hephaera-performance-package/v1', rigFingerprint, clip, clock, channels,
-    glb:refs['actor.glb'], bindings:refs['bindings.json']
+    glb:refs['actor.glb'], bindings:refs['bindings.json'],
+    audio:{assetId:'synthetic-silent-take', playableStart:'0', playableEnd:clock.length}
   }));
   hashes['package.json'] = createHash('sha256').update(seal).digest('hex');
   fs.writeFileSync(path.join(assets, 'package.json'), seal, {flag:'wx'});
@@ -59,7 +60,7 @@ const evidence = await withEdgeReview({edge, source, modules, fixture, assets, o
       const outputClock = await browser.evaluate('window.exercisePerformanceAudio()', {userGesture:true});
       let bakedActor;
       if (candidateGlb) {
-        const runtime = await browser.evaluate(`window.exerciseBakedActor(${JSON.stringify(hashes['package.json'])})`);
+        const runtime = await browser.evaluate(`window.exerciseBakedActor(${JSON.stringify(hashes['package.json'])})`, {userGesture:true});
         const closeUp = await browser.capture('blender-close-up.png');
         await browser.evaluate('window.useBakedGameplayCamera()');
         const gameplay = await browser.capture('blender-fixture-camera.png');

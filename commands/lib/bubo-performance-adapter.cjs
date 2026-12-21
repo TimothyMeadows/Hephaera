@@ -73,7 +73,8 @@ function stateDetail(root, selected) {
     const { latest } = require('./performance-release.cjs');
     for (const kind of ['rig', 'final-model']) {
       const decision = latest(root, selected, kind);
-      if (decision) (status.reviews ??= {})[kind] = { decision: decision.ref, verdict: decision.value.verdict, subject: decision.value.subject };
+      if (decision) (status.reviews ??= {})[kind] = { decision: decision.ref, recordedVerdict: decision.value.verdict,
+        subject: decision.value.subject, status: 'historical' };
     }
   } catch (error) { status.stage = 'stale'; status.reason = error.message; }
   return status;
@@ -125,13 +126,13 @@ function requireRigDecision(root, selected, ref, fingerprint) {
 
 function nativeAuthoring(root, selected, operation, admitted, options, add, request) {
   const baked = stageReceipt(root, selected, 'bake');
-  if (!authoringOperations.has(operation) && !(operation === 'validate' && baked)) return {};
+  const rig = stageReceipt(root, selected, 'rig');
+  if (!authoringOperations.has(operation) && !(operation === 'validate' && (rig || baked))) return {};
   if (!admitted.authoring) fail('The immutable brief must name an authorized editable source and Blender executable.');
   const { source, blender, authorization, bodyClip, audio } = admitted.authoring;
   const tool = verifyBlender(blender);
   if (operation === 'prepare-rig' || operation === 'bake') Object.assign(request, { source, blender: tool.path, authorization });
-  if (operation === 'prepare-rig') return { tool };
-  const rig = stageReceipt(root, selected, 'rig');
+  if (operation === 'prepare-rig' || operation === 'validate' && !baked) return { tool };
   if (!rig) fail('Run prepare-rig and obtain an independent review of its exact inspection before baking.');
   const inspection = persistedIdentity(root, rig.inspection);
   const retained = require('./performance-release.cjs').latest(root, selected, 'rig');
@@ -231,7 +232,7 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
     const result = await execute(WORKFLOW, operation, prepared.options, prepared, info, false, {
       beforeLaunch(ownership) { launched = ownership; }
     });
-    return checkedResult(prepared, selected, operation, result, launched);
+    return { data: checkedResult(prepared, selected, operation, result, launched), launched };
   }
 
   async function speech(root, options) {
@@ -255,12 +256,14 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
         policy: admitted.policy, references: [...scope.values()].map(({ limit, ...ref }) => ref), tools: [tool],
         budgets: admitted.bounds, permissions: { provisioning: false, promotion: false } };
       const nativeOptions = new Map([['root', root], ['request', requestRef.path]]);
-      const data = await dispatch(root, selected, 'speech', { root, task: selected.task, stateRoot,
-        context, options: nativeOptions, scope, requestRef, requestId, tool, speech }, info);
+      const prepared = { root, task: selected.task, stateRoot, context, options: nativeOptions, scope, requestRef, requestId, tool, speech };
+      const { data, launched } = await dispatch(root, selected, 'speech', prepared, info);
       const fresh = localInference.admitSpeech(root, selected, options);
       if (!equal(fresh.speech, speech) || !equal(fresh.policy, admitted.policy) || !equal(fresh.tool, tool))
         fail('The speech selection changed during execution.');
-      write(root, stateRoot + '/speech-result.json', { ...data, pinned: diagnosticIdentity(info), requestId });
+      const pinned = diagnosticIdentity(info);
+      const outcome = write(root, stateRoot + '/speech-result.json', { ...data, pinned, requestId });
+      localInference.retainSpeech(write, root, data, prepared, launched, pinned, outcome);
       return data;
     });
   }
@@ -335,7 +338,7 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
       fs.mkdirSync(lock);
       try {
         const prepared = prepare(root, selected, operation, admitted, manifest, parentManifest, info, options);
-        const data = await dispatch(root, selected, operation, prepared, info);
+        const { data } = await dispatch(root, selected, operation, prepared, info);
         const fresh = admitBrief(root, admitted.briefRef, selected, operation);
         if (!equal(fresh.policy, admitted.policy) || !equal([...fresh.references.values()], [...admitted.references.values()]))
           fail('Performance source policy or evidence changed during execution.');

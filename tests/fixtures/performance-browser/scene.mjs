@@ -101,10 +101,23 @@ window.exerciseBakedActor = async packageSha256 => {
     camera.lookAt(...lookAt);
     renderer.render(scene, camera);
   }
-  let elapsed = 0;
+  const {rate, length} = bindings.clock;
+  const context = new AudioContext({sampleRate:rate});
+  const output = context.createGain();
+  output.gain.value = 0;
+  output.connect(context.destination);
+  const buffer = context.createBuffer(1, Number(length), rate);
+  const transport = createWebAudioPerformanceTransport({
+    context, destination:output,
+    resolveBuffer(id) {
+      check(id === 'synthetic-silent-take', 'The synthetic fixture audio identity changed');
+      return buffer;
+    }
+  });
+  await context.resume();
   const performance = prepareSealedThreePerformance(sealed, bindings, resolveNode);
   const controller = bindPerformance({
-    THREE, actor:imported.scene, performance, clip, rigFingerprint:bindings.rigFingerprint, resolveNode, now: () => elapsed
+    THREE, actor:imported.scene, performance, clip, rigFingerprint:bindings.rigFingerprint, resolveNode, audio:transport
   });
   await controller.prepare();
   await controller.play();
@@ -114,8 +127,20 @@ window.exerciseBakedActor = async packageSha256 => {
   const winkMesh = resolveNode(wink.node, wink.primitive), oppositeMesh = resolveNode(opposite.node, opposite.primitive);
   const jawBone = resolveNode(jaw.node);
   const restJaw = new THREE.Quaternion().fromArray(jaw.neutralQuaternion).normalize();
-  elapsed = clip.duration * 500;
+  const middleTick = Math.floor(Number(length) / 2);
+  await controller.seek(Math.max(0, middleTick - Math.floor(rate / 100)));
+  const until = globalThis.performance.now() + 3000;
+  while (controller.inspect().tick < middleTick && globalThis.performance.now() < until) {
+    controller.present();
+    await new Promise(resolve => setTimeout(resolve, 8));
+  }
+  check(controller.inspect().tick >= middleTick, 'Baked actor did not advance with the actual Web Audio clock');
+  await controller.pause();
   controller.present();
+  const presentedTick = controller.inspect().tick;
+  const pausedAudio = transport.read();
+  check(pausedAudio.state === 'paused' && presentedTick === pausedAudio.tick,
+    'The baked actor and paused audio position differ');
   const peakWink = winkMesh.morphTargetInfluences[wink.targetIndex];
   const oppositeWink = oppositeMesh.morphTargetInfluences[opposite.targetIndex];
   const jawTravel = restJaw.angleTo(jawBone.quaternion);
@@ -135,8 +160,12 @@ window.exerciseBakedActor = async packageSha256 => {
     for (const geometry of geometries) geometry.dispose();
     for (const material of materials) material.dispose();
     renderer.dispose();
+    transport.dispose();
+    output.disconnect();
+    void context.close();
   }, {once:true});
-  return {fixtureOnly:true, bodyClip:body.name, peakWink, oppositeWink, jawTravel, sampleTick:controller.inspect().tick};
+  return {fixtureOnly:true, actualWebAudio:true, acousticCapture:false, bodyClip:body.name,
+    peakWink, oppositeWink, jawTravel, sampleTick:presentedTick, pausedDriftSamples:Math.abs(pausedAudio.tick - presentedTick)};
 };
 
 async function main() {

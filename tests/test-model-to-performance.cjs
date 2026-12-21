@@ -8,7 +8,7 @@ const { test } = require('node:test');
 const { createAdapter } = require('../commands/lib/bubo-performance-adapter.cjs');
 const { generate } = require('../commands/lib/engine-contract.cjs');
 const { parse, run } = require('../commands/lib/model-to-performance-command.cjs');
-const { admitBrief, identity, locations, read } = require('../commands/lib/performance-pipeline.cjs');
+const { admitBrief, authoringSubject, identity, locations, read } = require('../commands/lib/performance-pipeline.cjs');
 const { runReviewLoop } = require('../commands/lib/performance-release.cjs');
 const { admit } = require('../commands/lib/performance-voice-handoff.cjs');
 
@@ -16,6 +16,18 @@ const task = 'forge-line', asset = 'smith', version = 'take-01', purpose = 'Anim
 const scope = locations(task, asset, version);
 const revision = '1'.repeat(40), resourceCatalogSha256 = '2'.repeat(64);
 const clock = { rate: 24000, length: '96000' };
+
+function fixtureCorrespondence(f, source, bodyClip) {
+  const inputs = { model:f.briefValue.model, source, rig:f.recipeValue.rig, bodyClip };
+  const reviewer = 'fixture-correspondence-reviewer';
+  return f.save('models/correspondence-' + source.sha256 + '.json', {
+    ...inputs, schemaVersion:'hephaera-performance-authoring-correspondence/v1', reviewer,
+    modelReview:{schemaVersion:'hephaera-model-review/v1', subject:authoringSubject(inputs), verdict:'pass',
+      findings:[], summary:'Synthetic correspondence fixture.',
+      reviewer:{id:reviewer, model:'fixture', effort:'high', mode:'higher-effort'},
+      workers:[{id:'fixture-author', model:'fixture', effort:'medium'}]}
+  });
+}
 
 function fixtureWav() {
   const wav = Buffer.alloc(44 + Number(clock.length) * 2);
@@ -181,6 +193,7 @@ test('setup checks the selected Blender executable without writing state or laun
   const authorization = f.save('models/rig-authoring.json', { schemaVersion: 'bubo-performance-input-authorization/v1', task,
     purpose: 'model-to-performance', scope: 'rig-authoring', source, expiresAt: '2099-01-01T00:00:00Z', authorized: true });
   const brief = f.save(f.brief.path, { ...f.briefValue, authoring: { source, authorization,
+    correspondence:fixtureCorrespondence(f, source),
     blender: { path: f.file('tools/missing-blender'), sha256: '4'.repeat(64) } } });
   const doctor = await f.native.run('doctor', { root: f.root, brief: brief.path });
   assert.equal(doctor.blocker, null);
@@ -211,6 +224,9 @@ test('same-length replacement dialogue still requires matching speech ancestry a
   const check = (value = brief) => admitBrief(f.root, f.save(f.brief.path, { ...value, speechAncestry: [link] }), { task, asset }, 'init');
   assert.throws(() => check(), /original WAV or playable interval/);
   link = f.save(link.path, { ...receipt, original: newWave });
+  assert.throws(() => check(), /retained verified speech dispatch/);
+  link = f.save(link.path, { ...receipt, schemaVersion: 'hephaera-performance-speech-ancestry/v1', original: newWave,
+    evidence: f.save('inputs/approved-articulation.txt', 'Synthetic imported timing evidence.') });
   assert.equal(check().brief.mode, 'generated');
   const source = f.save('models/smith.blend', 'synthetic Blender source');
   const authoring = f.save('models/authoring-review.json', { schemaVersion: 'bubo-performance-input-authorization/v1', task,
@@ -266,7 +282,13 @@ test('bake requires the exact independently reviewed rig and keeps the Blender s
     task, purpose: 'model-to-performance', scope: 'rig-authoring', source, expiresAt: '2099-01-01T00:00:00Z', authorized: true });
   const fixtureTool = f.save('tools/fixture-blender', 'synthetic executable identity for transport fixture');
   const blender = { path: f.file(fixtureTool.path), sha256: fixtureTool.sha256 };
-  f.save(f.brief.path, { ...f.briefValue, authoring: { source, authorization, blender, bodyClip: 'Forge idle' } });
+  const authoring = {source, authorization, blender, bodyClip:'Forge idle'};
+  f.save(f.brief.path, { ...f.briefValue, authoring });
+  await assert.rejects(f.init(), /requires exact reviewed Blender correspondence/);
+  const correspondence = fixtureCorrespondence(f, source, authoring.bodyClip);
+  f.save(f.brief.path, { ...f.briefValue, authoring: {...authoring, correspondence, bodyClip:'Unexpected clip'} });
+  await assert.rejects(f.init(), /exact approved model, editable rig and selected body clip/);
+  f.save(f.brief.path, { ...f.briefValue, authoring: {...authoring, correspondence} });
   const initialized = await f.init();
   await assert.rejects(f.native.run('bake', { root: f.root, manifest: initialized.manifest.path, 'rig-review': 'reviews/rig.json' }), /prepare-rig/);
   const prepared = await f.later('prepare-rig');
@@ -307,6 +329,10 @@ test('bake requires the exact independently reviewed rig and keeps the Blender s
   await assert.rejects(cli('promote', '--destination', 'assets/models/smith', '--authorization', 'unused.json'), /production engine evidence/);
   assert.equal(fs.existsSync(f.file('assets/models/smith')), false);
   f.save(artifacts.closeUp.path, 'changed capture');
+  const historical = (await f.later('status')).reviews['final-model'];
+  assert.equal(historical.status, 'historical');
+  assert.equal(historical.recordedVerdict, 'pass');
+  assert.equal(historical.verdict, undefined);
   await assert.rejects(cli('record', '--kind', 'final-model', '--reviewer', reviewer.id, '--evidence', finalDecision.path), /input changed/);
   const rejected = f.save(scope.taskRoot + '/reviews/rig-revision.json', {
     ...decision, decision: 'rejected', reviewer: 'revision-reviewer', modelReview: { ...decision.modelReview,
@@ -326,7 +352,8 @@ test('session review sends findings to the worker and records each fresh candida
     const source = f.save('models/' + version + '.blend', 'Synthetic authored rig ' + version);
     const authorization = f.save('models/' + version + '-rights.json', { schemaVersion: 'bubo-performance-input-authorization/v1',
       task, purpose: 'model-to-performance', scope: 'rig-authoring', source, expiresAt: '2099-01-01T00:00:00Z', authorized: true });
-    const brief = f.save('inputs/' + version + '-brief.json', { ...f.briefValue, authoring: { source, authorization, blender } });
+    const correspondence = fixtureCorrespondence(f, source);
+    const brief = f.save('inputs/' + version + '-brief.json', { ...f.briefValue, authoring: { source, authorization, blender, correspondence } });
     const initialized = await f.init({ version, brief: brief.path, 'parent-manifest': prior });
     await f.later('prepare-rig', initialized.manifest.path);
     return { manifest: initialized.manifest.path, workers: [{ id: 'worker-' + version, model: 'fixture-worker', effort: 'medium' }] };
@@ -353,6 +380,6 @@ test('session review sends findings to the worker and records each fresh candida
   });
   assert.equal(receipts.verdict, 'pass');
   assert.equal(invocations, 2);
-  assert.equal((await f.later('status', initial.manifest)).reviews.rig.verdict, 'revise');
-  assert.equal((await f.later('status', corrected.manifest)).reviews.rig.verdict, 'pass');
+  assert.equal((await f.later('status', initial.manifest)).reviews.rig.recordedVerdict, 'revise');
+  assert.equal((await f.later('status', corrected.manifest)).reviews.rig.recordedVerdict, 'pass');
 });

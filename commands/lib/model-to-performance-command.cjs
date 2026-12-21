@@ -1,9 +1,11 @@
 'use strict';
 
+const path = require('node:path');
 const adapter = require('./bubo-performance-adapter.cjs');
 const pipeline = require('./performance-pipeline.cjs');
 const voice = require('./performance-voice-handoff.cjs');
 const release = require('./performance-release.cjs');
+const runtime = require('./bubo-runtime.cjs');
 
 const manifestOperations = [
   'inspect', 'prepare-rig', 'calibrate', 'poses', 'capture', 'compose', 'export',
@@ -65,6 +67,7 @@ function parse(values) {
 async function run(values, native = adapter) {
   const { operation, options } = parse(values);
   if (operation === 'help') return help();
+  if (native === adapter) assertCommandRoot(options.root);
   if (operation === 'admit-voice') {
     const root = pipeline.rootDirectory(options.root), task = pipeline.ident(options.task, 'task');
     pipeline.identity(root, pipeline.CACHE + '/tasks/' + task + '/TASK.md');
@@ -76,7 +79,24 @@ async function run(values, native = adapter) {
   return native.run(operation, options);
 }
 
-module.exports = { help, parse, run };
+function assertCommandRoot(value, installed = runtime.BASE, fixture = process.env.HEPHAERA_PROJECT_ROOT) {
+  const root = pipeline.rootDirectory(value), mount = path.basename(installed), parent = path.dirname(installed);
+  if (mount === '.hephaera') {
+    if (!runtime.samePath(root, parent)) pipeline.fail('Explicit --root must match the installed Hephaera project root.');
+    if (fixture && !runtime.samePath(pipeline.rootDirectory(fixture), parent))
+      pipeline.fail('HEPHAERA_PROJECT_ROOT must match the installed Hephaera project root.');
+    return;
+  }
+  let sourceRoot = null, parentRoot = null;
+  try { sourceRoot = pipeline.rootDirectory(runtime.git(installed, ['rev-parse', '--show-toplevel'])); } catch {}
+  try { parentRoot = runtime.git(parent, ['rev-parse', '--show-toplevel']); } catch {}
+  if (mount.startsWith('.') || parentRoot || !sourceRoot || !runtime.samePath(sourceRoot, installed))
+    pipeline.fail('Use the direct project installation at <project-root>/.hephaera.');
+  if (!runtime.samePath(root, fixture ? pipeline.rootDirectory(fixture) : sourceRoot))
+    pipeline.fail('Explicit --root must match the maintainer checkout or its HEPHAERA_PROJECT_ROOT fixture.');
+}
+
+module.exports = { assertCommandRoot, help, parse, run };
 if (require.main === module) run(process.argv.slice(2)).then(result => {
   console.log(typeof result === 'string' ? result : JSON.stringify(result, null, 2));
 }).catch(error => {

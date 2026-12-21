@@ -7,7 +7,6 @@ const { CACHE, SHA, JSON_LIMIT, TRACK_LIMIT, collect, collectPolicy, budgets, fi
   read, fail } = require('./performance-pipeline.cjs');
 
 const SPEECH_BACKEND = 'audio2face-3d-regression';
-const SDK_REVISION = '1ca0f02535ed774f5dbcd724a31cd486368dc783';
 const MEDIA_STATE = CACHE + '/local-media/shared-state';
 const WORKER_LIMIT = 256 * 1024 * 1024;
 const WAV_LIMIT = 80 * 1024 * 1024;
@@ -27,7 +26,9 @@ function installedSpeech(root, installation, selected, supplied, add) {
   const value = fields(read(root, installation), ['schemaVersion', 'sdkRevision', 'target', 'profile', 'modelId', 'toolRoot',
     'worker', 'model', 'files', 'samplingRate'], [], 'Audio2Face installation');
   const target = { win32: 'win-x64', linux: 'linux-x64' }[process.platform];
-  if (value.schemaVersion !== 'bubo-audio2face-installation/v1' || value.sdkRevision !== SDK_REVISION || value.profile !== 'regression'
+  if (!target) fail('Audio2Face regression requires a supported Windows or Linux x64 host.');
+  // Bubo owns the specific SDK pin and verifies the byte inventory against it.
+  if (value.schemaVersion !== 'bubo-audio2face-installation/v1' || !/^[a-f0-9]{40}$/.test(value.sdkRevision || '') || value.profile !== 'regression'
       || value.target !== target || !/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}$/.test(value.modelId || '')
       || !Number.isInteger(value.samplingRate) || value.samplingRate < 8000 || value.samplingRate > 96000
       || typeof value.toolRoot !== 'string' || !Array.isArray(value.files) || value.files.length < 4 || value.files.length > 256)
@@ -112,4 +113,55 @@ function checkSpeechResult(root, selected, data, input) {
   return data;
 }
 
-module.exports = { MEDIA_STATE, SPEECH_BACKEND, locations, admitSpeech, checkSpeechResult };
+const nativeReceiptPath = /^\.hephaera\/\.cache\/tasks\/([a-z0-9][a-z0-9_-]{0,63})\/performance-inference\/audio2face\/attempts\/([a-f0-9]{32})\/receipt\.json$/;
+const requestIdentity = /^perf-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
+
+function nativeProofPath(receipt) {
+  const match = nativeReceiptPath.exec(receipt.path);
+  if (!match) fail('Native speech ancestry must use a retained verified speech dispatch.');
+  return locations(match[1]).host + '/verified-speech/' + match[2] + '.json';
+}
+
+function retainSpeech(write, root, data, prepared, launched, pinned, result) {
+  return write(root, nativeProofPath(data.evidence), {
+    schemaVersion: 'hephaera-performance-verified-speech/v1', requestId: prepared.requestId,
+    request: prepared.requestRef, context: { path: launched.contextFile, sha256: launched.hostContextSha256 },
+    pinned, result, evidence: data.evidence, track: data.track
+  });
+}
+
+function verifySpeechProof(root, add, receiptRef, receipt) {
+  const proofPath = nativeProofPath(receiptRef);
+  let proofRef;
+  try { proofRef = add(proofPath, 'review', JSON_LIMIT, true); }
+  catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    fail('Native speech ancestry has no retained verified speech dispatch.');
+  }
+  const proof = fields(read(root, proofRef), ['schemaVersion', 'requestId', 'request', 'context', 'pinned', 'result', 'evidence', 'track'], [], 'verified speech dispatch');
+  const producer = locations(nativeReceiptPath.exec(receiptRef.path)[1]);
+  if (proof.schemaVersion !== 'hephaera-performance-verified-speech/v1' || !requestIdentity.test(proof.requestId || '')
+      || !equal(proof.evidence, receiptRef) || !equal(proof.track, receipt.track)
+      || proof.pinned?.apiVersion !== 2 || !/^[a-f0-9]{40}$/.test(proof.pinned?.revision || '') || !SHA.test(proof.pinned?.resourceCatalogSha256 || ''))
+    fail('Native speech ancestry differs from its retained verified speech dispatch.');
+  const dispatch = producer.host + '/dispatch/' + proof.requestId;
+  if (proof.request?.path !== dispatch + '/request.json' || !proof.context?.path?.startsWith(dispatch + '/')
+      || proof.result?.path !== dispatch + '/speech-result.json')
+    fail('Native speech evidence points outside its verified dispatch.');
+  const request = read(root, add(proof.request, 'review'));
+  const context = read(root, add(proof.context, 'review'));
+  const output = read(root, add(proof.result, 'review'));
+  if (request.schemaVersion !== 'bubo-performance-request/v1' || request.operation !== 'speech' || request.requestId !== proof.requestId
+      || context.schemaVersion !== 'bubo-host-context/v1' || context.task !== producer.task || context.roots?.state !== producer.output
+      || context.roots?.mediaState !== MEDIA_STATE || context.policy?.pipeline !== 'LOCAL'
+      || !equal(request.speech?.wav, receipt.original) || !equal(request.speech?.installation, receipt.installation)
+      || !equal(request.speech?.map, receipt.map) || !equal(request.speech?.clock, receipt.clock)
+      || request.speech?.playableStart !== receipt.playableStart || request.speech?.playableEnd !== receipt.playableEnd
+      || output.operation !== 'speech' || output.stage !== 'inferred-track' || output.requestId !== proof.requestId
+      || !equal(output.evidence, receiptRef) || !equal(output.track, receipt.track) || !equal(output.pinned, proof.pinned)
+      || !Array.isArray(context.references) || !context.references.some(item => item.path === proof.request.path
+        && item.sha256 === proof.request.sha256 && item.kind === 'input'))
+    fail('Native speech ancestry differs from the verified take, request or protected context.');
+}
+
+module.exports = { MEDIA_STATE, SPEECH_BACKEND, locations, admitSpeech, checkSpeechResult, retainSpeech, verifySpeechProof };

@@ -7,14 +7,17 @@ node_script="$command_dir/lib/model-to-performance-command.cjs"
 if [[ "$node_bin" == *.exe ]] && command -v wslpath >/dev/null 2>&1; then node_script="$(wslpath -w "$node_script")"; fi
 has_root=false
 is_help=false
+[[ "${1:-}" != 'help' ]] || is_help=true
 for argument in "$@"; do
   [[ "$argument" != '--root' ]] || has_root=true
-  [[ "$argument" != '--help' && "$argument" != '-h' && "$argument" != 'help' ]] || is_help=true
+  [[ "$argument" != '--help' && "$argument" != '-h' ]] || is_help=true
 done
 if [[ $# -eq 0 ]]; then set -- --help; is_help=true; fi
-if [[ "$has_root" == false && "$is_help" == false ]]; then
+if [[ "$is_help" == false ]]; then
   source "$command_dir/lib/memory-common.sh"
   hephaera_resolve_paths
-  set -- "$@" --root "$HEPHAERA_PROJECT_ROOT_RESOLVED"
+  if [[ "$has_root" == false ]]; then
+    set -- "$@" --root "$HEPHAERA_PROJECT_ROOT_RESOLVED"
+  fi
 fi
 exec "$node_bin" "$node_script" "$@"
