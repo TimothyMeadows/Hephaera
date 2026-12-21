@@ -6,3 +6,4 @@ Add editable facial performance to a reviewed 3D model downstream of rigging and
 - Use audio sample ticks for voiced takes and a declared clock for silent work. Keep facial authoring independent of the original root, limbs, weapons and body markers.
 - Run host commands through the installed `.hephaera` checkout. Use its verified Bubo dependency and announced capability. Preserve independent setup eligibility, local worker ownership and output rights.
 - Retain each immutable version and actual review evidence under the task. Ask the independent model reviewer to assess the exact candidate and feed corrections back through a revision. Separate current qualification and rights decisions from technical checks.
+- Use `contact-qa` after baking when the selected rig has calibrated surface probes. Inspect the private report and take any measured threshold violations into the candidate revision loop.

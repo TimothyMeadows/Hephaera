@@ -77,7 +77,7 @@ function fixture(t, response = {}, capability = true) {
   const pinned = { revision, resourceCatalogSha256, apiVersion: 2 };
   const info = { pinned, capability: { apiVersions: [2], ...(capability ? { performance: {
     schemaVersions: { request: 'bubo-performance-request/v1' },
-    operations: ['doctor', 'setup', 'init', 'inspect', 'compose', 'prepare-rig', 'bake', 'export', 'validate', 'verify-package', 'stream'],
+    operations: ['doctor', 'setup', 'init', 'inspect', 'compose', 'prepare-rig', 'bake', 'export', 'validate', 'verify-package', 'contact-qa', 'stream'],
     backends: [], bufferedPlayback: { transport: 'local-named-pipe', endpointPrefix: 'bubo-face-' }
   } } : {}) } };
   const calls = [];
@@ -127,12 +127,28 @@ function fixture(t, response = {}, capability = true) {
             rigFingerprint: '3'.repeat(64), clip: 'PerformanceFace', clock, channels: [], glb: portableRef(glb), bindings: portableRef(bindings) });
           data.verification = save(prepared.context.roots.staging + '/verification.json', { valid: true });
           data.bakeReceipt = request.bakeReceipt || save(output + '/bake-receipt.json',
-            { package: data.package, verification: data.verification });
+            { schemaVersion: 'bubo-performance-bake-receipt/v1', manifest: request.manifest, package: data.package,
+              verification: data.verification, rigReceipt: identity(root, output + '/rig-receipt.json'), rigReview: request.rigReview,
+              curves: save(output + '/composition/curves.json', { schemaVersion: 'bubo-face-curves/v1' }) });
           data.valid = true;
         }
+        if (operation === 'contact-qa') {
+          const bake = read(root, request.bakeReceipt), spec = read(root, request.contactProbes);
+          const bindings = identity(root, path.posix.dirname(bake.package.path) + '/bindings.json');
+          const measuredGap = .001, passed = measuredGap <= spec.probes[0].maximumGap, failureCount = Number(!passed);
+          const attempt = request.requestId.slice(-36).replaceAll('-', '');
+          const evidence = save(output + '/contact-qa/' + attempt + '/contact-qa/contact-qa.json', {
+            schemaVersion: 'bubo-performance-contact-qa/v1', blenderVersion: '4.5.18', freshImport: true,
+            clip: spec.clip, clock: spec.clock, units: spec.units, bodyLayer: 'independent-face', glb: spec.glb, bindings,
+            curves: bake.curves, probes: request.contactProbes, metrics: { passed, failureCount, observations: [{ passed }] }
+          });
+          data = { ...data, stage: 'contact-measured', mode: 'directed', bakeReceipt: request.bakeReceipt,
+            package: bake.package, glb: spec.glb, probes: request.contactProbes, evidence, passed, failureCount };
+        }
       }
+      const overrides = typeof response === 'function' ? response(operation, data) : response;
       return { schemaVersion: 'bubo-execution-result/v1', apiVersion: 2, workflow, operation, status: 'succeeded',
-        requestId: request.requestId, requestSha256: prepared.requestRef.sha256, hostContextSha256: context.sha256, data, ...response };
+        requestId: request.requestId, requestSha256: prepared.requestRef.sha256, hostContextSha256: context.sha256, data, ...overrides };
     }
   });
   const init = (changes = {}) => native.run('init', { root, task, asset, version, actor: 'smith', brief: brief.path, ...changes });
@@ -149,6 +165,8 @@ test('public wrapper admits separate operation arguments and keeps native contex
   assert.throws(() => parse(['doctor', '--root', 'x', '--brief', 'a', '--manifest', 'b']), /Select a brief or manifest/);
   assert.throws(() => parse(['stream', '--root', 'x', '--task', 'forge-line', '--selection', 'selection.json', '--endpoint', 'external']),
     /protected/);
+  assert.throws(() => parse(['contact-qa', '--root', 'x', '--manifest', 'a']), /--probes/);
+  assert.throws(() => parse(['contact-qa', '--root', 'x', '--manifest', 'a', '--probes', 'b', '--bake-receipt', 'c']), /protected/);
 });
 
 test('buffered live admission binds a prepared local take, exact audio and private closure', async t => {
@@ -324,7 +342,8 @@ test('voice receiving checks the exact take and leaves the original WAV untouche
 });
 
 test('bake requires the exact independently reviewed rig and keeps the Blender selection immutable', async t => {
-  const f = fixture(t);
+  let mutateContactResult = data => data;
+  const f = fixture(t, (operation, data) => operation === 'contact-qa' ? { data: mutateContactResult(data) } : {});
   const source = f.save('models/smith.blend', 'synthetic Blender source');
   const authorization = f.save('models/authoring-grant.json', { schemaVersion: 'bubo-performance-input-authorization/v1',
     task, purpose: 'model-to-performance', scope: 'rig-authoring', source, expiresAt: '2099-01-01T00:00:00Z', authorized: true });
@@ -366,6 +385,43 @@ test('bake requires the exact independently reviewed rig and keeps the Blender s
   await assert.rejects(f.later('verify-package'), /input changed/);
   f.save(baked.bakeReceipt.path, retainedBytes);
   const cli = (operation, ...args) => run([operation, '--root', f.root, '--manifest', initialized.manifest.path, ...args], f.native);
+  const candidateGlb = identity(f.root, path.posix.dirname(baked.package.path) + '/performance.glb');
+  const probeValue = { schemaVersion: 'bubo-performance-contact-probes/v1', glb: candidateGlb, clip: 'PerformanceFace', clock, units: 'meters',
+    probes: [{ id: 'seal', kind: 'lip-contact', maximumGap: .002 }], windows: [{ id: 'closure', startTick: '24000', endTick: '24000', stepTicks: '1', probes: ['seal'] }] };
+  const plan = f.save(scope.taskRoot + '/probes/closure.json', probeValue);
+  const contact = probes => cli('contact-qa', '--probes', probes.path);
+  const measured = await contact(plan);
+  assert.equal(measured.passed, true);
+  assert.equal(measured.failureCount, 0);
+  assert.equal(measured.passCount, 1);
+  assert.deepEqual(f.calls.at(-1).request, { schemaVersion: 'bubo-performance-request/v1', requestId: f.calls.at(-1).request.requestId,
+    operation: 'contact-qa', manifest: initialized.manifest, bakeReceipt: baked.bakeReceipt, contactProbes: plan });
+  assert.deepEqual(f.calls.at(-1).context.references.find(ref => ref.path === prepared.inspection.path), { ...prepared.inspection, kind: 'input' });
+  assert.deepEqual(f.calls.at(-1).context.permissions, { provisioning: false, promotion: false });
+  const retained = read(f.root, measured.receipt);
+  assert.equal(retained.schemaVersion, 'hephaera-performance-contact-measurement/v1');
+  assert.deepEqual(retained.calibration, { rigReceipt: prepared.rigReceipt, inspection: prepared.inspection, review });
+  assert.deepEqual(retained.evidence, measured.evidence);
+  assert.deepEqual(retained.bakeReceipt, baked.bakeReceipt);
+  const strictPlan = f.save(scope.taskRoot + '/probes/strict-closure.json', { ...probeValue, probes: [{ ...probeValue.probes[0], maximumGap: .0005 }] });
+  const missed = await contact(strictPlan);
+  assert.equal(missed.passed, false);
+  assert.equal(missed.failureCount, 1);
+  assert.equal(missed.passCount, 0);
+  assert.equal(read(f.root, missed.receipt).passed, false);
+  assert.notEqual(missed.receipt.path, measured.receipt.path);
+  assert.deepEqual(identity(f.root, candidateGlb), candidateGlb);
+  assert.equal((await f.later('status')).reviews, undefined);
+  const beforeStale = f.calls.length;
+  const stalePlan = f.save(scope.taskRoot + '/probes/stale.json', { ...probeValue, glb: { ...candidateGlb, sha256: 'f'.repeat(64) } });
+  await assert.rejects(contact(stalePlan), /exact portable GLB/);
+  assert.equal(f.calls.length, beforeStale);
+  mutateContactResult = data => ({ ...data, failureCount: data.failureCount + 1 });
+  await assert.rejects(contact(plan), /verdict and failure count/);
+  const hostDispatch = scope.host + '/dispatch/' + f.calls.at(-1).request.requestId;
+  assert.equal(fs.existsSync(f.file(hostDispatch + '/contact-qa-result.json')), false);
+  mutateContactResult = data => ({ ...data, evidence: f.save(scope.taskRoot + '/unallocated-report.json', read(f.root, data.evidence)) });
+  await assert.rejects(contact(plan), /allocated private attempt path/);
   const evidenceRoot = scope.taskRoot + '/runtime-evidence/';
   const selectedEngine = read(f.root, scope.host + '/state.json').policy.engine;
   const engine = { id: selectedEngine.effectiveEngine, contractSha256: selectedEngine.contractSha256,

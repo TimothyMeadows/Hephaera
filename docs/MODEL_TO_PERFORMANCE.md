@@ -84,6 +84,18 @@ The host retains the exact bake receipt returned by the native run. Export, bake
 
 Task state and private dispatcher receipts live below `.hephaera/.cache/tasks/<task>/`. The version manifest and composition are held in `model-to-performance/<asset>/<version>/`. Native candidate staging is allocated under `.art-staging/model-to-performance/<task>/<asset>/<version>/`. Explicit eligible promotion and verified engine playback govern what reaches game assets.
 
+## Calibrated contact measurements
+
+After baking, use a pin that advertises `contact-qa` to measure lip contact, tooth clearance and deformation on a fresh Blender 4.5 import of the verified portable GLB.
+
+```bash
+bash "$performance" contact-qa --manifest "$manifest" --probes "$calibrated_probes"
+```
+
+The `bubo-performance-contact-probes/v1` JSON binds the exact portable GLB path and SHA-256, the `PerformanceFace` clip, its master clock and `meters` as the measurement unit. Calibrate the actual triangle indices and barycentric points on the imported mesh, set geometry-relative tolerances, and supply windows with exact decimal sample ticks. Use independently marked visual event windows for closures. The Bubo [contact measurement format](../runtime/bubo/resources/model-to-performance/README.md) defines each probe type.
+
+The command reports `passed`, `failureCount` and `passCount`. A successful command with `passed: false` has measured threshold violations. An execution error means no usable result was retained. The private report includes per-window observations, and its host receipt links the exact manifest, bake receipt, candidate, probes and calibrated rig review. Share it with the independent reviewer as technical evidence. Creative acceptance and engine playback evidence remain separate.
+
 ## Runtime acceptance and promotion
 
 Store runtime evidence inside the active task. A `hephaera-performance-runtime/v1` document records `qualification` as `production` or `fixture`, exact manifest and package references, `clip`, `clock`, and the engine receipt identity. The `engine` object uses `id`, `contractSha256`, `definitionSha256` and `registrySha256`. Include the hashed game `build` evidence, observations for the actual `device`, and the exact runtime `audio` interval and hashed `audioFile` for voiced performances.

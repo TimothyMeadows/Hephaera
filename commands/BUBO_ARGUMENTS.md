@@ -68,6 +68,8 @@ When the pinned runtime advertises the corresponding backend, use `poses --task 
 
 Use `stream --task TASK --selection FILE` for an explicitly opted-in local session with an approved, completed PCM take and prepared face curves. The game connects over the verified local pipe while the command runs and supplies the device playback cursor. [Buffered local NPC playback](../docs/MODEL_TO_PERFORMANCE.md#buffered-local-npc-playback)
 
+Use `contact-qa --manifest MANIFEST --probes FILE` with a compatible Bubo pin after baking. The command checks the exact exported GLB in a fresh Blender process and returns a private report. A completed measurement may report `passed: false` and a nonzero `failureCount`. [Calibrated contact measurements](../docs/MODEL_TO_PERFORMANCE.md#calibrated-contact-measurements)
+
 ## Floor plan to model
 
 Use `floor-plan-to-model.sh OPERATION [--root PROJECT]`. The wrapper resolves the installed host when `--root` is omitted. Resolve `FLOOR_PLAN_TO_MODEL` through the active `STYLE.md` or supply exact task-scoped prompt selection evidence. This leaves the default pipeline and engine selection unchanged.

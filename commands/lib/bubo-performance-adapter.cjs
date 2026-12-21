@@ -10,6 +10,7 @@ const pipeline = require('./performance-pipeline.cjs');
 const localInference = require('./performance-inference.cjs');
 const gnmInference = require('./performance-gnm-inference.cjs');
 const bufferedPlayback = require('./performance-stream.cjs');
+const contactQa = require('./performance-contact-qa.cjs');
 const modelReview = require('./model-review.cjs');
 const transition = require('./state-transition.cjs');
 
@@ -20,9 +21,9 @@ const { JSON_LIMIT, TRACK_LIMIT, fail, equal, identity, persistedIdentity, read,
   projectFile, rootDirectory, locations, locationFromManifest, ident, admitBrief } = pipeline;
 const plain = ({ path: file, sha256 }) => ({ path: file, sha256 });
 const nativeOperations = new Set(['inspect', 'prepare-rig', 'calibrate', 'compose',
-  'bake', 'export', 'review', 'validate', 'verify-package', 'record', 'status', 'provision', 'setup']);
-const foundation = new Set(['init', 'inspect', 'prepare-rig', 'compose', 'bake', 'export', 'status', 'validate', 'verify-package', 'doctor', 'setup']);
-const authoringOperations = new Set(['prepare-rig', 'bake', 'export', 'verify-package']);
+  'bake', 'export', 'review', 'validate', 'verify-package', 'contact-qa', 'record', 'status', 'provision', 'setup']);
+const foundation = new Set(['init', 'inspect', 'prepare-rig', 'compose', 'bake', 'export', 'status', 'validate', 'verify-package', 'contact-qa', 'doctor', 'setup']);
+const authoringOperations = new Set(['prepare-rig', 'bake', 'export', 'verify-package', 'contact-qa']);
 
 function requireCapability(info, operation, provider) {
   const capability = info.capability?.performance;
@@ -135,7 +136,7 @@ function nativeAuthoring(root, selected, operation, admitted, options, add, requ
   const { source, blender, authorization, bodyClip, audio } = admitted.authoring;
   const tool = verifyBlender(blender);
   if (operation === 'prepare-rig' || operation === 'bake') Object.assign(request, { source, blender: tool.path, authorization });
-  if (baked && ['bake', 'export', 'verify-package', 'validate'].includes(operation)) {
+  if (baked && ['bake', 'export', 'verify-package', 'validate', 'contact-qa'].includes(operation)) {
     request.bakeReceipt = add(baked.receipt);
     if (request.bakeReceipt.path !== selected.output + '/bake-receipt.json')
       fail('The retained bake receipt belongs to another performance version.');
@@ -159,7 +160,10 @@ function nativeAuthoring(root, selected, operation, admitted, options, add, requ
     review = add(baked.rigReview, 'review');
   }
   requireRigDecision(root, selected, review, inspection.sha256);
-  return { tool, review, rigDecision: retained?.ref ?? null };
+  const contact = operation === 'contact-qa' ? contactQa.admit(root, selected, admitted.brief.mode,
+    { baked, rig, inspection, review, manifest: request.manifest, bakeReceipt: request.bakeReceipt }, options.probes, add) : undefined;
+  if (contact) request.contactProbes = contact.probes;
+  return { tool, review, rigDecision: retained?.ref ?? null, contact };
 }
 
 function prepare(root, selected, operation, admitted, manifest, parentManifest, info, command) {
@@ -174,7 +178,7 @@ function prepare(root, selected, operation, admitted, manifest, parentManifest, 
     if (parentManifest) request.parentManifest = add(parentManifest);
   }
   else request.manifest = manifest;
-  const { tool, review, rigDecision } = nativeAuthoring(root, selected, operation, admitted, command, add, request);
+  const { tool, review, rigDecision, contact } = nativeAuthoring(root, selected, operation, admitted, command, add, request);
   const dispatch = selected.host + '/dispatch/' + requestId;
   const requestRef = write(root, dispatch + '/request.json', request);
   add(requestRef);
@@ -186,7 +190,7 @@ function prepare(root, selected, operation, admitted, manifest, parentManifest, 
     policy: admitted.policy, references: [...scope.values()].map(({ limit, ...ref }) => ref), tools: tool ? [tool] : [],
     budgets: admitted.budgets, permissions: { provisioning: false, promotion: false } };
   return { root, task: selected.task, stateRoot: dispatch, context, options, scope, requestRef, requestId, tool, review, rigDecision,
-    bakeReceipt: request.bakeReceipt };
+    bakeReceipt: request.bakeReceipt, contact };
 }
 
 function checkedResult(prepared, selected, operation, result, launched) {
@@ -210,6 +214,7 @@ function checkedResult(prepared, selected, operation, result, launched) {
   }
   if (prepared.rigDecision !== undefined && !equal(prepared.rigDecision,
     require('./performance-release.cjs').latest(root, selected, 'rig')?.ref ?? null)) fail('The latest rig review changed during execution.');
+  if (prepared.contact) return contactQa.checkedResult(root, selected, prepared.contact, result.data);
   if (['init', 'compose'].includes(operation) || result.data.manifest) {
     const manifest = persistedIdentity(root, result.data.manifest);
     if (manifest.path !== selected.manifest) fail('Native result references a different performance manifest.');
@@ -394,7 +399,7 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
       fs.mkdirSync(lock);
       try {
         const prepared = prepare(root, selected, operation, admitted, manifest, parentManifest, info, options);
-        const { data } = await dispatch(root, selected, operation, prepared, info);
+        const { data, launched } = await dispatch(root, selected, operation, prepared, info);
         const fresh = admitBrief(root, admitted.briefRef, selected, operation);
         if (!equal(fresh.policy, admitted.policy) || !equal([...fresh.references.values()], [...admitted.references.values()]))
           fail('Performance source policy or evidence changed during execution.');
@@ -404,6 +409,10 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
         if (operation === 'bake') retainStage(root, selected, 'bake', {
           rigReview: prepared.review, blend: data.blend, package: data.package, receipt: data.bakeReceipt
         });
+        if (prepared.contact) {
+          const receipt = contactQa.retain(root, prepared, launched, diagnosticIdentity(info), data);
+          return { ...data, receipt };
+        }
         return data;
       } finally {
         fs.rmdirSync(lock);
