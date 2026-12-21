@@ -9,6 +9,7 @@ const maintenance = require('./installation-maintenance.cjs');
 const pipeline = require('./performance-pipeline.cjs');
 const localInference = require('./performance-inference.cjs');
 const gnmInference = require('./performance-gnm-inference.cjs');
+const bufferedPlayback = require('./performance-stream.cjs');
 const modelReview = require('./model-review.cjs');
 const transition = require('./state-transition.cjs');
 
@@ -19,7 +20,7 @@ const { JSON_LIMIT, TRACK_LIMIT, fail, equal, identity, persistedIdentity, read,
   projectFile, rootDirectory, locations, locationFromManifest, ident, admitBrief } = pipeline;
 const plain = ({ path: file, sha256 }) => ({ path: file, sha256 });
 const nativeOperations = new Set(['inspect', 'prepare-rig', 'calibrate', 'compose',
-  'bake', 'export', 'review', 'validate', 'verify-package', 'record', 'status', 'stream', 'provision', 'setup']);
+  'bake', 'export', 'review', 'validate', 'verify-package', 'record', 'status', 'provision', 'setup']);
 const foundation = new Set(['init', 'inspect', 'prepare-rig', 'compose', 'bake', 'export', 'status', 'validate', 'verify-package', 'doctor', 'setup']);
 const authoringOperations = new Set(['prepare-rig', 'bake', 'export', 'verify-package']);
 
@@ -201,6 +202,8 @@ function checkedResult(prepared, selected, operation, result, launched) {
   if (prepared.inference && runtime.hash(prepared.tool.path) !== prepared.tool.sha256)
     fail('Selected native inference tool changed during execution.');
   if (!result.data || typeof result.data !== 'object' || Array.isArray(result.data)) fail('Native performance data envelope is missing.');
+  if (prepared.stream)
+    return bufferedPlayback.checkedResult(root, selected, result.data, prepared.stream, requestRef, launched.hostContextSha256);
   if (prepared.inference) {
     if (operation === 'speech') return localInference.checkSpeechResult(root, selected, result.data, prepared.inference.speech);
     return gnmInference.checkGnmResult(root, selected, operation, result.data, prepared.inference, prepared.backend);
@@ -294,6 +297,32 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
     });
   }
 
+  async function stream(root, options) {
+    const selected = bufferedPlayback.locations(ident(options.task, 'task'));
+    const operation = 'stream';
+    return lease(root, async () => {
+      transition.assertProductionAllowed(root, WORKFLOW + ' ' + operation);
+      const info = metadata.verified();
+      const capability = requireCapability(info, operation);
+      const admitted = bufferedPlayback.admit(root, selected, options.selection, capability.bufferedPlayback);
+      const scope = new Map(admitted.scope);
+      const requestId = 'perf-' + crypto.randomUUID(), stateRoot = selected.host + '/dispatch/' + requestId;
+      const inputs = info.folder && runtime.within(root, info.folder)
+        ? [path.relative(root, info.folder).split(path.sep).join('/')] : [];
+      const requestRef = write(root, stateRoot + '/request.json', { schemaVersion: REQUEST, requestId, operation, stream: admitted.request });
+      pipeline.collect(root, scope)(requestRef);
+      const context = { schemaVersion: 'bubo-host-context/v1', projectRoot: root, task: selected.task,
+        roots: { state: selected.output, staging: selected.staging, tools: [], inputs, outputs: [] },
+        policy: admitted.policy, references: [...scope.values()].map(({ limit, ...ref }) => ref), tools: [],
+        budgets: admitted.bounds, permissions: { provisioning: false, promotion: false } };
+      const nativeOptions = new Map([['root', root], ['request', requestRef.path]]);
+      const prepared = { root, task: selected.task, stateRoot, context, options: nativeOptions, scope,
+        requestRef, requestId, stream: admitted };
+      const { data } = await dispatch(root, selected, operation, prepared, info);
+      return data;
+    });
+  }
+
   async function doctor(options, operation = 'doctor') {
     const root = rootDirectory(options.root);
     let dependency = null, capability = null, blocker = null;
@@ -327,6 +356,7 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
     const root = rootDirectory(options.root);
     if (operation === 'doctor' || operation === 'setup') return doctor(options, operation);
     if (operation === 'speech' || Object.hasOwn(gnmInference.backends, operation)) return inference(root, operation, options);
+    if (operation === 'stream') return stream(root, options);
     let selected;
     if (operation === 'init') {
       const task = ident(options.task, 'task'), asset = ident(options.asset, 'asset'), version = ident(options.version, 'version');

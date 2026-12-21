@@ -9,7 +9,7 @@ const runtime = require('./bubo-runtime.cjs');
 
 const manifestOperations = [
   'inspect', 'prepare-rig', 'calibrate', 'compose', 'export',
-  'validate', 'verify-package', 'status', 'stream'
+  'validate', 'verify-package', 'status'
 ];
 const grammar = new Map([
   ['init', { required: ['root', 'task', 'asset', 'version', 'actor', 'brief'], optional: ['parent-manifest'] }],
@@ -18,6 +18,7 @@ const grammar = new Map([
   ['speech', { required: ['root', 'task', 'purpose', 'selection'] }],
   ['poses', { required: ['root', 'task', 'selection'] }],
   ['capture', { required: ['root', 'task', 'selection'] }],
+  ['stream', { required: ['root', 'task', 'selection'] }],
   ['bake', { required: ['root', 'manifest'], optional: ['rig-review'] }],
   ['review', { required: ['root', 'manifest'], optional: ['runtime-evidence'] }],
   ['provision', { required: ['root', 'manifest'], optional: ['execute'] }],
@@ -35,6 +36,7 @@ function help() {
     'init --root ROOT --task ID --asset ID --version ID --actor ID --brief BRIEF [--parent-manifest MANIFEST]',
     'speech --root ROOT --task ID --purpose PURPOSE --selection SPEECH_JSON (local pre-init source)',
     'poses|capture --root ROOT --task ID --selection GNM_JSON (local pre-init source)',
+    'stream --root ROOT --task ID --selection BUFFERED_JSON (explicit prepared local playback)',
     manifestOperations.join('|') + ' --root ROOT --manifest MANIFEST',
     'bake --root ROOT --manifest MANIFEST [--rig-review REVIEW]',
     'review --root ROOT --manifest MANIFEST [--runtime-evidence RUNTIME_JSON]',

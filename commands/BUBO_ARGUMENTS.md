@@ -64,6 +64,8 @@ Use `model-to-performance.sh --help` for operation-specific arguments. `doctor` 
 
 When the pinned runtime advertises the corresponding backend, use `poses --task TASK --selection FILE` or `capture --task TASK --selection FILE` before `init`. These operations receive a registered local GNM installation and explicit source authorization. `capture` requires the exact consented original, chosen performer and independently prepared RGB and timestamp evidence. [Local GNM sources](../docs/MODEL_TO_PERFORMANCE.md#local-gnm-sources)
 
+Use `stream --task TASK --selection FILE` for an explicitly opted-in local session with an approved, completed PCM take and prepared face curves. The game connects over the verified local pipe while the command runs and supplies the device playback cursor. [Buffered local NPC playback](../docs/MODEL_TO_PERFORMANCE.md#buffered-local-npc-playback)
+
 ## Floor plan to model
 
 Use `floor-plan-to-model.sh OPERATION [--root PROJECT]`. The wrapper resolves the installed host when `--root` is omitted. Resolve `FLOOR_PLAN_TO_MODEL` through the active `STYLE.md` or supply exact task-scoped prompt selection evidence. This leaves the default pipeline and engine selection unchanged.

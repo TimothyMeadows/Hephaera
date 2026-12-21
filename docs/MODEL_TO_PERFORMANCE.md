@@ -109,3 +109,15 @@ The verified Bubo `model-to-performance/engines` resources include the shared pa
 | Phaser | Exercised the 2D sprite playback port with a timing fixture. |
 | Unity | Included a C# receiver shim. Editor and target-device verification remain pending. |
 | Unreal and Godot | Included receiver source. Editor and target-device verification remain pending. |
+
+## Buffered local NPC playback
+
+Use this optional path when the pinned runtime advertises `performance.bufferedPlayback` and you have a completed dialogue take and a prepared face track. The game supplies the cursor for audio actually played by its device.
+
+```bash
+bash "$performance" stream --task forge-line --selection private/buffered-line-selection.json
+```
+
+A `hephaera-performance-buffered-selection/v1` document binds the exact Bubo `open` JSON, the approved `audio` selection and finite `budgets`. Optional `engine` asserts the selected engine. The open request has `optIn: true`, a fresh UUID and positive actor generation, exact WAV and prepared face references, an authorized sample interval and its session limits. The dialogue grant and separate buffered playback grant use purpose `model-to-performance-buffered-live`. Verify the game actor's rig and channel order before presenting a pose.
+
+Start the command and connect a same-user local client to the endpoint named by the verified prefix (currently `bubo-face-`) followed by the lowercase, dash-free session UUID. Follow the [Bubo protocol](../runtime/bubo/docs/BUFFERED_FACE_PLAYBACK.md) to open, push, read and present audio, then flush and close or cancel. The command emits its final JSON after the session ends. Closure evidence lives in the task's private `performance-stream` directory. The game supplies its audio driver and handles interruptions and speaker reuse. The available profile uses prepared PCM and face curves. Native live inference, synthesis and latency on an actual playback device require separate qualification.

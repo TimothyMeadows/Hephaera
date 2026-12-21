@@ -77,7 +77,8 @@ function fixture(t, response = {}, capability = true) {
   const pinned = { revision, resourceCatalogSha256, apiVersion: 2 };
   const info = { pinned, capability: { apiVersions: [2], ...(capability ? { performance: {
     schemaVersions: { request: 'bubo-performance-request/v1' },
-    operations: ['doctor', 'setup', 'init', 'inspect', 'compose', 'prepare-rig', 'bake', 'export', 'validate', 'verify-package'], backends: []
+    operations: ['doctor', 'setup', 'init', 'inspect', 'compose', 'prepare-rig', 'bake', 'export', 'validate', 'verify-package', 'stream'],
+    backends: [], bufferedPlayback: { transport: 'local-named-pipe', endpointPrefix: 'bubo-face-' }
   } } : {}) } };
   const calls = [];
   const native = createAdapter({ metadata: { verified: () => info, dependency: () => info }, lease: (_root, work) => work(),
@@ -88,7 +89,16 @@ function fixture(t, response = {}, capability = true) {
       hooks.beforeLaunch({ hostContextSha256: context.sha256, contextFile: context.path });
       calls.push({ workflow, operation, request, context: prepared.context });
       let data;
-      if (operation === 'init') {
+      if (operation === 'stream') {
+        const opened = read(root, request.stream.open), terminal = 'closed';
+        const progress = { presented: opened.playableEnd, handedToPlayback: opened.playableEnd, queued: opened.playableEnd };
+        const result = { terminal, ticket: opened.ticket, progress };
+        const directory = prepared.context.roots.state + '/buffered-live/' + '8'.repeat(32);
+        const started = save(directory + '/started.json', { schemaVersion: 'bubo-buffered-live-attempt/v1',
+          request: prepared.requestRef, open: request.stream.open, ticket: opened.ticket, hostContextSha256: context.sha256 });
+        data = { stage: 'buffered-session-ended', profile: 'prepared-mono-pcm', ...result,
+          evidence: save(directory + '/outcome.json', { schemaVersion: 'bubo-buffered-live-outcome/v1', started, terminal, outcome: result }) };
+      } else if (operation === 'init') {
         data = { stage: 'initialized', manifest: save(request.output + '/manifest.json', {
           schemaVersion: 'bubo-performance-manifest/v1', recipe: request.recipe, parentManifest: request.parentManifest
         }) };
@@ -137,6 +147,42 @@ test('public wrapper admits separate operation arguments and keeps native contex
   assert.throws(() => parse(['compose', '--root', 'x', '--execute']), /protected/);
   assert.throws(() => parse(['setup', '--root', 'x', '--execute']), /protected/);
   assert.throws(() => parse(['doctor', '--root', 'x', '--brief', 'a', '--manifest', 'b']), /Select a brief or manifest/);
+  assert.throws(() => parse(['stream', '--root', 'x', '--task', 'forge-line', '--selection', 'selection.json', '--endpoint', 'external']),
+    /protected/);
+});
+
+test('buffered live admission binds a prepared local take, exact audio and private closure', async t => {
+  const f = fixture(t), session = '7d68baa9-1263-4030-ba58-121703508ddb';
+  const operationPurpose = 'model-to-performance-buffered-live';
+  const wav = f.save('inputs/buffered.wav', fixtureWav());
+  const face = f.save('inputs/buffered-face.json', { schemaVersion: 'bubo-buffered-face-take/v1', fixture: true });
+  const ticket = { session, generation: 4 }, playableStart = '0', playableEnd = clock.length;
+  const grant = { schemaVersion: 'bubo-buffered-live-admission/v1', task, purpose: operationPurpose,
+    authorized: true, expiresAt: '2099-01-01T00:00:00Z', wav, face, playableStart, playableEnd };
+  const audio = { kind: 'recording', output: wav, language: 'en', playable: clock,
+    authorization: f.save('inputs/buffered-wav-rights.json', { schemaVersion: 'hephaera-performance-dialogue-use/v1', task,
+      purpose: operationPurpose, allowed: true, take: { output: wav, language: 'en', playable: clock }, evidence: f.evidence }) };
+  const select = ({ authorization = grant, optIn = true } = {}) => f.save('inputs/buffered-selection.json', {
+    schemaVersion: 'hephaera-performance-buffered-selection/v1', audio, budgets: { timeoutSeconds: 30, maxLogBytes: 16384 },
+    open: f.save('inputs/buffered-open.json', { schemaVersion: 'bubo-buffered-live-open/v1', optIn, ticket, wav, face, playableStart,
+      playableEnd, admission: f.save('inputs/buffered-admission.json', authorization), limits: { audioChannels: 1 } })
+  }).path;
+  const stream = selection => f.native.run('stream', { root: f.root, task, selection });
+  await assert.rejects(stream(select({ optIn: false })), /opted-in buffered take/);
+  await assert.rejects(stream(select({ authorization: { ...grant, expiresAt: '2000-01-01T00:00:00Z' } })), /current grant/);
+  assert.equal(f.calls.length, 0);
+  const selection = select();
+  const result = await stream(selection);
+  assert.equal(result.progress.presented, clock.length);
+  const [{ request, context }] = f.calls;
+  assert.equal(request.stream.endpoint, 'bubo-face-' + session.replaceAll('-', ''));
+  assert.equal(request.manifest, undefined);
+  assert.equal(context.references.find(ref => ref.path === wav.path).sha256, wav.sha256);
+  assert.deepEqual(context.permissions, { provisioning: false, promotion: false });
+  assert.equal(context.roots.mediaState, undefined);
+  f.save(face.path, 'changed face');
+  await assert.rejects(stream(selection), /Performance input changed/);
+  assert.equal(f.calls.length, 1);
 });
 
 test('host pins exact inputs and results to an immutable directed version', async t => {
