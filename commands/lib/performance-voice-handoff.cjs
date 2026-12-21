@@ -4,9 +4,10 @@ const voice = require('./voice-pipeline.cjs');
 const media = require('./media-pipeline-state.cjs');
 const modelReview = require('./model-review.cjs');
 const fs = require('node:fs');
+const { createHash } = require('node:crypto');
 const runtime = require('./bubo-runtime.cjs');
 const { originalIdentity } = require('./media-audio-evidence.cjs');
-const { fields, identity, persistedRead, persistedIdentity, equal, fail, JSON_LIMIT, BINARY_LIMIT, ident, projectFile, currentExpiry } = require('./performance-pipeline.cjs');
+const { fields, persistedRead, persistedIdentity, equal, fail, JSON_LIMIT, BINARY_LIMIT, ident, projectFile, currentExpiry } = require('./performance-pipeline.cjs');
 
 const TASKS = '.hephaera/.cache/tasks';
 const SHA256 = /^[a-f0-9]{64}$/;
@@ -39,6 +40,49 @@ function identityIndex() {
         : paths.has(storedReference(ref)) || hashes.has(ref.sha256);
     }
   };
+}
+
+function matchesWavFile(expected, current) {
+  return current.isFile() && current.nlink === 1n && current.dev === expected.dev && current.ino === expected.ino
+    && current.size === expected.size && current.mtimeNs === expected.mtimeNs && current.ctimeNs === expected.ctimeNs;
+}
+
+function readWavDescriptor(root, name, maximumBytes, read, before) {
+  const file = projectFile(root, name);
+  const expected = before ?? fs.lstatSync(file, { bigint: true });
+  if (!expected.isFile() || expected.nlink !== 1n)
+    fail('VOICE WAV requires a regular single-link file to exclude private aliases.');
+  if (expected.size < 1n || expected.size > BigInt(maximumBytes)) fail('VOICE WAV exceeds its byte bound or is empty.');
+  const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0);
+  const fd = fs.openSync(file, flags);
+  try {
+    if (!matchesWavFile(expected, fs.fstatSync(fd, { bigint: true }))) fail('VOICE WAV changed before it could be read.');
+    const result = read(fd, Number(expected.size));
+    if (!matchesWavFile(expected, fs.fstatSync(fd, { bigint: true }))
+        || !matchesWavFile(expected, fs.lstatSync(file, { bigint: true }))) fail('VOICE WAV changed while it was being read.');
+    return result;
+  } finally { fs.closeSync(fd); }
+}
+
+function hashWavDescriptor(fd, size) {
+  const hash = createHash('sha256'), buffer = Buffer.allocUnsafe(65536);
+  for (let offset = 0; offset < size;) {
+    const count = fs.readSync(fd, buffer, 0, Math.min(buffer.length, size - offset), offset);
+    if (count < 1) fail('VOICE WAV was truncated while it was being read.');
+    hash.update(buffer.subarray(0, count));
+    offset += count;
+  }
+  return hash.digest('hex');
+}
+
+function denyLinkedReference(root, ref) {
+  if (ref == null) return;
+  const file = projectFile(root, typeof ref === 'string' ? ref : ref.path);
+  let stat;
+  try { stat = fs.lstatSync(file); }
+  catch (error) { if (error.code === 'ENOENT') return; throw error; }
+  if (stat.isFile() && stat.nlink !== 1)
+    fail('Performance evidence requires a single-link file to exclude private VOICE aliases.');
 }
 
 function voiceOwnership(root, currentBytes = false) {
@@ -138,26 +182,28 @@ function voiceOwnership(root, currentBytes = false) {
   let unrecordedProtected = false;
   if (currentBytes) {
     let hashedBytes = 0;
-    function keepCurrent(name, size) {
-      if (!size) return;
+    function keepCurrent(name, stat) {
+      if (stat.nlink !== 1n) fail('VOICE WAV requires a regular single-link file to exclude private aliases.');
+      if (stat.size === 0n) return;
       const remaining = SCAN_BYTE_LIMIT - hashedBytes;
-      if (size > remaining) fail('VOICE ownership scan exceeds its byte bound.');
-      managed.add(identity(root, name, Math.min(BINARY_LIMIT, remaining)));
-      hashedBytes += size;
+      if (stat.size > BigInt(remaining)) fail('VOICE ownership scan exceeds its byte bound.');
+      const sha256 = readWavDescriptor(root, name, Math.min(BINARY_LIMIT, remaining), hashWavDescriptor, stat);
+      managed.add({ path: name, sha256 });
+      hashedBytes += Number(stat.size);
     }
     for (const { ref, time } of currentOutputs.values()) {
       const file = projectFile(root, ref.path);
       let stat;
-      try { stat = fs.lstatSync(file); }
+      try { stat = fs.lstatSync(file, { bigint: true }); }
       catch (error) { if (error.code === 'ENOENT') continue; throw error; }
       if (!stat.isFile() || stat.size > BINARY_LIMIT) voiceMetadataError();
       if (protectedInputs.has(ref)) {
         // The retained digest still identifies unchanged bytes. Changed protected
         // bytes cannot be compared with an offered recording without opening the source.
-        if (Math.max(stat.mtimeMs, stat.ctimeMs) > time + 1) uncertainOutput = true;
+        if (stat.mtimeMs > BigInt(time + 1) || stat.ctimeMs > BigInt(time + 1) || stat.nlink !== 1n) uncertainOutput = true;
         continue;
       }
-      keepCurrent(ref.path, stat.size);
+      keepCurrent(ref.path, stat);
     }
     const scanned = new Set(), pending = [...pendingRoots];
     while (pending.length) {
@@ -171,9 +217,9 @@ function voiceOwnership(root, currentBytes = false) {
         if (!/\.wav$/i.test(entry.name) || currentOutputs.has(physicalKey(name))) continue;
         if (protectedInputs.has(name)) { unrecordedProtected = true; continue; }
         if (!entry.isFile()) voiceMetadataError();
-        const stat = fs.lstatSync(projectFile(root, name));
+        const stat = fs.lstatSync(projectFile(root, name), { bigint: true });
         if (!stat.isFile() || stat.size > BINARY_LIMIT) voiceMetadataError();
-        keepCurrent(name, stat.size);
+        keepCurrent(name, stat);
       }
     }
   }
@@ -204,6 +250,7 @@ function voiceOwnership(root, currentBytes = false) {
     }
     if (uncertainOutput) fail('Cannot establish recording ownership while a managed VOICE output has changed and is a protected cloning reference.');
     if (unrecordedProtected) fail('Cannot establish recording ownership while an unrecorded VOICE output is a protected cloning reference.');
+    denyLinkedReference(root, ref);
   }
   return { assertNoProtected, assertUnmanaged };
 }
@@ -211,12 +258,7 @@ function voiceOwnership(root, currentBytes = false) {
 function assertNoProtectedVoiceReference(root, ref) {
   if (ref == null) return;
   voiceOwnership(root).assertNoProtected(ref);
-  const file = projectFile(root, typeof ref === 'string' ? ref : ref.path);
-  let stat;
-  try { stat = fs.lstatSync(file); }
-  catch (error) { if (error.code === 'ENOENT') return; throw error; }
-  if (stat.isFile() && stat.nlink > 1)
-    fail('Performance evidence requires a single-link file to exclude private VOICE aliases.');
+  denyLinkedReference(root, ref);
 }
 
 function guardPresetReferences(assertNoProtected, value, historicalRoot) {
@@ -293,16 +335,16 @@ function playable(value) {
 }
 
 function verifyWavClock(root, output, clock, maximumBytes) {
-  const fd = fs.openSync(projectFile(root, output.path), 'r');
-  const readAt = (position, length) => {
-    const bytes = Buffer.alloc(length);
-    if (fs.readSync(fd, bytes, 0, length, position) !== length) fail('Truncated WAV chunk.');
-    return bytes;
-  };
-  try {
+  return readWavDescriptor(root, output.path, maximumBytes, (fd, byteLength) => {
+    if (hashWavDescriptor(fd, byteLength) !== output.sha256) fail('Performance input changed: ' + output.path);
+    const readAt = (position, length) => {
+      const bytes = Buffer.alloc(length);
+      if (fs.readSync(fd, bytes, 0, length, position) !== length) fail('Truncated WAV chunk.');
+      return bytes;
+    };
     const header = readAt(0, 12), end = header.readUInt32LE(4) + 8;
     if (header.toString('ascii', 0, 4) !== 'RIFF' || header.toString('ascii', 8, 12) !== 'WAVE'
-        || end !== fs.fstatSync(fd).size) fail('Approved recording requires a complete RIFF/WAVE file.');
+        || end !== byteLength) fail('Approved recording requires a complete RIFF/WAVE file.');
     let dataBytes, dataStart, format;
     let offset = 12;
     for (let chunks = 0; offset < end; chunks++) {
@@ -339,8 +381,8 @@ function verifyWavClock(root, output, clock, maximumBytes) {
         }
       }
     }
-  } finally { fs.closeSync(fd); }
-  persistedIdentity(root, output, maximumBytes);
+    return output;
+  });
 }
 
 function recorded(root, task, purpose, audio, maximumBytes) {
@@ -348,10 +390,9 @@ function recorded(root, task, purpose, audio, maximumBytes) {
   const { assertUnmanaged: unmanaged } = voiceOwnership(root, true);
   unmanaged(audio.output);
   const references = grantFor(root, task, purpose, audio, unmanaged);
-  const output = persistedIdentity(root, audio.output, maximumBytes);
-  if (!output.path.endsWith('.wav')) fail('Recorded dialogue must point to an exact approved WAV.');
+  if (!audio.output.path.endsWith('.wav')) fail('Recorded dialogue must point to an exact approved WAV.');
   const clock = playable(audio.playable);
-  verifyWavClock(root, output, clock, maximumBytes);
+  const output = verifyWavClock(root, audio.output, clock, maximumBytes);
   const { assertUnmanaged: stillUnmanaged } = voiceOwnership(root, true);
   stillUnmanaged(output);
   for (const { file } of references) stillUnmanaged(file);
@@ -364,7 +405,11 @@ function recorded(root, task, purpose, audio, maximumBytes) {
 function preset(root, task, purpose, audio, maximumBytes) {
   fields(audio, ['kind', 'state', 'output', 'authorization'], [], 'VOICE take selection');
   if (!VOICE_STATE.test(audio.state?.path || '')) fail('Select the exact task-owned VOICE asset state.');
-  const { assertNoProtected } = voiceOwnership(root);
+  const { assertNoProtected: denyDeclared } = voiceOwnership(root);
+  const assertNoProtected = ref => {
+    denyDeclared(ref);
+    denyLinkedReference(root, ref);
+  };
   assertNoProtected(audio.state);
   const stateRef = persistedIdentity(root, audio.state);
   const state = media.load({ root, stateFile: stateRef.path });
@@ -402,9 +447,9 @@ function preset(root, task, purpose, audio, maximumBytes) {
   const hits = technical.measurements.filter(item => item.path === audio.output.path && item.sha256 === audio.output.sha256);
   if (hits.length !== 1) fail('The selected VOICE output lacks a unique reviewed measurement.');
   const measurement = hits[0];
-  const output = persistedIdentity(root, audio.output, maximumBytes);
   const mediaRefs = [stateRef, state.asset.brief, technicalEvent.evidence, contentEvent.evidence, content.sourceEvidence];
   const clock = playable({ rate: measurement.sampleRate, length: String(measurement.frames) });
+  const output = verifyWavClock(root, audio.output, clock, maximumBytes);
   return { schemaVersion: 'hephaera-performance-voice-handoff/v1', kind: 'VOICE', state: stateRef,
     asset: state.asset.asset, version: state.asset.version, output, language: ident(measurement.voice?.language, 'language'),
     playable: clock, references: [...references, ...mediaRefs.map(file => ({ file, kind: 'review', limit: JSON_LIMIT })),

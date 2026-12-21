@@ -1,11 +1,13 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const { createHash } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { test } = require('node:test');
 const { admit, assertNoProtectedVoiceReference } = require('../commands/lib/performance-voice-handoff.cjs');
 const { admitBrief } = require('../commands/lib/performance-pipeline.cjs');
+const { canonical } = require('../commands/lib/bubo-runtime.cjs');
 const { mediaEvidence, modelReceipt } = require('./lib/model-review-fixture.cjs');
 
 const task = 'voice-fixture', performance = 'performance-fixture', purpose = 'Synthetic dialogue-use checks';
@@ -14,14 +16,80 @@ const managed = /VOICE-managed input requires the exact VOICE asset/;
 const protectedVoice = /protected VOICE cloning reference/;
 const metadataOnly = { unavailable: true, reason: 'Synthetic lifecycle fixture only.' };
 
-function wav(sample) {
-  const result = Buffer.alloc(44 + 24 * 4);
+function wav(sample, frames = 24) {
+  const result = Buffer.alloc(44 + frames * 4);
   result.write('RIFF'); result.writeUInt32LE(result.length - 8, 4); result.write('WAVEfmt ', 8);
   result.writeUInt32LE(16, 16); result.writeUInt16LE(3, 20); result.writeUInt16LE(1, 22);
   result.writeUInt32LE(24000, 24); result.writeUInt32LE(96000, 28); result.writeUInt16LE(4, 32);
   result.writeUInt16LE(32, 34); result.write('data', 36); result.writeUInt32LE(result.length - 44, 40);
   result.writeFloatLE(sample, 44);
   return result;
+}
+
+// Domain-valid synthetic provenance exercises the actual read-only receiving path.
+// These measurements describe the fixture samples and no provider was invoked.
+function presetProvenance(root, save, prefix, selected, output, sample, frames) {
+  const { request } = selected;
+  const [item] = request.items;
+  const { voice } = item;
+  const backend = 'qwen3-tts-customvoice', sourceRevision = '1'.repeat(40), modelRevision = '2'.repeat(40);
+  const files = ['config.json', 'model.safetensors', 'speech_tokenizer/model.safetensors'].map((name, index) => ({
+    path: name, sha256: String(index + 3).repeat(64), revision: modelRevision, license: 'fixture-only'
+  }));
+  const modelCatalog = save(prefix + '/catalog.json', { schemaVersion: 'bubo-media-catalog/v1',
+    backends: [{ id: backend, files, source: { revision: sourceRevision, runtimeSourceFiles: [], adaptations: [] } }] });
+  const sourceRequest = save(prefix + '/request.json', { schemaVersion: 'bubo-media-request/v1',
+    backend, task, requestId: 'owned-preset-fixture', outputDirectory: path.posix.dirname(output.path), ...request });
+  const media = { path: 'MEDIA.md', sha256: createHash('sha256').update(fs.readFileSync(path.join(root, 'MEDIA.md'))).digest('hex') };
+  const hostContext = save(prefix + '/context.json', { schemaVersion: 'bubo-host-context/v1', projectRoot: root, task,
+    policy: { purpose: 'local-media', pipeline: 'LOCAL', media } });
+  const build = { sourceRevision, resourceCatalogSha256: '6'.repeat(64) };
+  const measurements = { sampleRate: 24000, channels: 1, frames, peak: sample,
+    rms: sample / Math.sqrt(frames), clippedFraction: 0, silentFraction: (frames - 1) / frames };
+  const componentPrecisions = ['talker:bfloat16', 'speech-tokenizer:bfloat16'];
+  const upstreamKeys = ['max_new_tokens', 'do_sample', 'temperature', 'top_k', 'top_p', 'repetition_penalty',
+    'subtalker_dosample', 'subtalker_temperature', 'subtalker_top_k', 'subtalker_top_p'];
+  const nativeSettings = save(prefix + '/settings.json', { protocol: 'bubo-voice-settings/v1', backend, sourceRevision,
+    identities: { revision: modelRevision, modelType: 'custom_voice', modelSize: '1b7', configSha256: files[0].sha256,
+      weightsSha256: files[1].sha256, speechTokenizerWeightsSha256: files[2].sha256,
+      sourceRevision, sourceFiles: [], sourceAdaptations: [] },
+    text: item.prompt, language: voice.language, preset: voice.preset, expression: voice.expression, sampling: voice.sampling,
+    upstreamSampling: Object.fromEntries(Object.values(voice.sampling).map((value, index) => [upstreamKeys[index], value])),
+    nonStreamingMode: true, attention: 'sdpa', normalization: false, actualOutputCount: 1, humanReview: 'pending', promotion: false,
+    rng: { seed: item.seed, python: 'random.seed', numpy: 'numpy.random.seed', torch: 'torch.manual_seed',
+      cuda: 'torch.cuda.manual_seed_all', torchInitialSeed: item.seed, cudaInitialSeeds: [item.seed],
+      scope: 'per-item-process-rng', crossPlatformBitwiseReproducibility: false },
+    termination: { reason: 'eos', eosObserved: true, eosTokenId: 2150, truncated: false, lengthCapReached: false,
+      generatedTokens: 3, audioCodeFrames: 2, maximumNewTokens: voice.sampling.maximumNewTokens,
+      observation: 'actual-talker-generate-sequences-before-wrapper-code-filter' },
+    intrinsicDecoderClamp: { minimum: -1, maximum: 1, source: 'Qwen3TTSTokenizerV2Decoder.forward', preserved: true },
+    componentPrecisions, measurements, reference: null, referencePrefixRemoval: null });
+  const actual = { seed: item.seed, steps: null, guidance: null, scheduler: 'autoregressive-sampling', nativeMetadata: nativeSettings };
+  const execution = { ...request.settings, componentPrecisions, modelVersion: modelRevision, linkedLibraryCommit: sourceRevision };
+  const native = { schemaVersion: 'bubo-media-manifest/v1', status: 'generated-staged', backend, promotion: false,
+    humanReview: 'pending', outputs: [{ id: item.id, ...output, bytes: wav(sample, frames).length,
+      ...measurements, requested: item, actual }],
+    hostContextSha256: hostContext.sha256, mediaPolicySha256: media.sha256, runtimeBuild: build,
+    requestPath: sourceRequest.path, requestSha256: sourceRequest.sha256, requestedSettings: request.settings,
+    actualSettings: execution, resourceCatalogSha256: build.resourceCatalogSha256, catalogSha256: modelCatalog.sha256,
+    workerSourceSha256: '7'.repeat(64), unloaded: true, modelLoads: 1,
+    cleanup: { mechanism: 'torch._C._cuda_clearCublasWorkspaces', allocatedBeforeWorkspaceClearBytes: 0,
+      reservedBeforeWorkspaceClearBytes: 0, endingAllocatedBytes: 0, endingReservedBytes: 0 } };
+  const nativeManifest = save(prefix + '/native.json', native);
+  const nativeResult = save(prefix + '/result.json', { schemaVersion: 'bubo-execution-result/v1', apiVersion: 2,
+    status: 'succeeded', workflow: 'media', operation: 'generate', hostContextSha256: hostContext.sha256,
+    runtime: build, data: native });
+  const modelDigest = createHash('sha256').update(JSON.stringify(canonical(files.map(({ license, ...file }) => file)))).digest('hex');
+  return {
+    backend: { kind: 'local', provider: 'Fixture', capability: backend, toolVersion: sourceRevision },
+    model: { name: backend, revision: modelRevision, digest: modelDigest, license: 'fixture-only' },
+    workflow: { name: 'Synthetic fixture', revision: sourceRevision, digest: native.workerSourceSha256 },
+    generation: { prompt: item.prompt, negativePrompt: metadataOnly, seed: item.seed, parameters: {
+      nativeManifest, nativeResult, hostContext, sourceRequest, nativeSettings, modelCatalog,
+      installation: request.installation, rights: request.rights, requested: item, actual, execution,
+      runtime: { build, revision: sourceRevision, resourceCatalogSha256: build.resourceCatalogSha256 }
+    } }
+  };
 }
 
 function fixture(t) {
@@ -84,8 +152,9 @@ function fixture(t) {
     const reference = cloned ? cloneReferences(shared) : null;
     const backend = cloned ? 'qwen3-tts-base' : local ? 'qwen3-tts-customvoice' : 'fixture-preset';
     const provider = local ? 'LOCAL' : 'CLOUD';
-    const budget = { maximumOutputs: 1, maximumBytesPerOutput: 4096, maximumTotalBytes: 4096, maximumAudioSeconds: 10 };
-    const speech = { language: 'english', preset: cloned ? null : local ? 'aiden' : 'fixture', expression: '' };
+    const limit = shared.reviewable ? 64 * 1024 : 4096;
+    const budget = { maximumOutputs: 1, maximumBytesPerOutput: limit, maximumTotalBytes: limit, maximumAudioSeconds: 10 };
+    const speech = { language: shared.reviewable ? 'japanese' : 'english', preset: cloned ? null : local ? 'aiden' : 'fixture', expression: '' };
     let extra = {};
     if (local) {
       const license = save('voice-admin/license.json', { schemaVersion: 'bubo-media-license-evidence/v1',
@@ -105,16 +174,18 @@ function fixture(t) {
       generationAllowed: false, sourceEvidence: evidence }) : undefined;
     const selectedRights = shared.native ? save('voice-admin/native-fixture-rights.json', { schemaVersion: 'bubo-media-rights/v1',
       task, owner: 'Synthetic fixture', promptRightsConfirmed: true, generationAllowed: true }) : rights;
-    const brief = save('voice-admin/' + name + '-brief.json', { schemaVersion: 'hephaera-voice-brief/v1',
+    const selected = { schemaVersion: 'hephaera-voice-brief/v1',
       kind, purpose, provider, spatialization: '2d', loopIntent: false, ...(cloned ? { localUse } : {}),
       request: { rights: selectedRights, budget, items: [item], ...extra },
       technical: { maxPeak: 1, maxClippedFraction: 0, maxSilentFraction: 1 }
-    });
+    };
+    const brief = save('voice-admin/' + name + '-brief.json', selected);
     const staging = shared.staging ?? '.art-staging/custom-takes/' + name;
     const initialized = await coordinator.run(voice, ['init', '--root', root, '--task', task, '--asset', name,
       '--version', 'v1', '--brief', brief.path, '--staging-root', staging]);
     if (shared.pending) return { stateFile: initialized.stateFile, brief, staging };
-    const output = save(staging + '/dialogue.wav', wav(sample));
+    const frames = shared.reviewable ? 3840 : 24;
+    const output = save(staging + '/dialogue.wav', wav(sample, frames));
     const manifest = save('voice-admin/' + name + '-manifest.json', { schemaVersion: 1, modality: 'voice',
       runId: name + '-fixture', createdAt: new Date().toISOString(),
       backend: { kind: cloned ? 'local' : 'cloud-session', provider: 'Fixture', capability: backend, toolVersion: metadataOnly },
@@ -124,7 +195,8 @@ function fixture(t) {
       inputs: [{ description: 'Synthetic metadata', source: 'fixture', rights: 'fixture only', consent: 'not-applicable' }],
       outputs: [{ stagedPath: output.path, sha256: output.sha256, status: 'staged', runtimeTarget: metadataOnly }],
       runtime: { destination: metadataOnly, budgets: budget },
-      review: { status: 'pending', reviewer: metadataOnly, reviewedAt: metadataOnly, notes: 'Fixture only' }
+      review: { status: 'pending', reviewer: metadataOnly, reviewedAt: metadataOnly, notes: 'Fixture only' },
+      ...(shared.reviewable ? presetProvenance(root, save, 'voice-admin/' + name, selected, output, sample, frames) : {})
     });
     const stateFile = initialized.stateFile;
     lifecycle.recordCandidate({ root, stateFile, provider, manifest: manifest.path, origin: 'external-import' });
@@ -139,6 +211,21 @@ function fixture(t) {
     const file = save(filename, mediaEvidence(root, filename, 'VOICE', base));
     lifecycle.recordReview({ root, stateFile: candidate.stateFile, review: file.path });
   }
+  async function acceptPreset(candidate) {
+    const options = ['--root', root, '--state', candidate.stateFile];
+    const technical = await coordinator.run(voice, ['validate', ...options]);
+    assert.equal(technical.status, 'passed');
+    const base = { schemaVersion: 'hephaera-media-review/v2', kind: 'content', verdict: 'accepted',
+      assetSha256: lifecycle.status({ root, stateFile: candidate.stateFile }).assetSha256,
+      outputs: [candidate.output], reviewer: 'fixture-reviewer', reason: 'Synthetic review decision for lifecycle verification',
+      criteria: { listenedEntireOutput: true, spokenTextReviewed: true, pronunciationReviewed: true,
+        artifactsAcceptable: true, presetOrReferenceMatchReviewed: true } };
+    const reviewName = 'voice-admin/preset-content.json';
+    const content = save(reviewName, mediaEvidence(root, reviewName, 'VOICE', base));
+    const reviewed = await coordinator.run(voice, ['review', ...options, '--review', content.path]);
+    assert.equal(reviewed.verdict, 'accepted');
+    return { technical: technical.report, content };
+  }
   async function interrupt(candidate, workspace, bytes) {
     let output;
     t.mock.method(adapter, 'invoke', async (operation, options) => {
@@ -152,7 +239,7 @@ function fixture(t) {
       '--workspace', workspace, '--media-state', '.hephaera/.cache/voice-shared']), /Synthetic provider interrupted/);
     return output;
   }
-  return { root, save, evidence, selection, makeCandidate, review, lifecycle, promotion, interrupt };
+  return { root, save, evidence, selection, makeCandidate, review, acceptPreset, lifecycle, promotion, interrupt };
 }
 
 function monitorProtectedReads(t, root, references) {
@@ -217,6 +304,100 @@ test('pending external VOICE staging protects unrecorded output without opening 
   assert.throws(() => admit(f.root, performance, purpose, f.selection('recording', copy)), managed);
   assert.throws(() => admit(f.root, performance, purpose, f.selection('recording', unrelated)), /unrecorded VOICE output is a protected cloning reference/);
   assert.deepEqual(opened, []);
+});
+
+test('pending VOICE ownership rejects a hard-linked cloning WAV without opening either name', async t => {
+  const f = fixture(t);
+  const clone = await f.makeCandidate('consented-cloning', 'private-pending-link', .375);
+  const pending = await f.makeCandidate('preset-speech', 'pending-link', .25, { pending: true });
+  const alias = pending.staging + '/sound.wav';
+  fs.mkdirSync(path.dirname(path.resolve(f.root, alias)), { recursive: true });
+  fs.linkSync(path.resolve(f.root, clone.reference.audio.path), path.resolve(f.root, alias));
+  const unrelated = f.save('recordings/approved.wav', wav(.125));
+  const request = f.selection('recording', unrelated);
+  const opened = monitorProtectedReads(t, f.root, [...Object.values(clone.reference), { path: alias }]);
+  assert.throws(() => admit(f.root, performance, purpose, request), /VOICE WAV requires a regular single-link file/);
+  assert.deepEqual(opened, []);
+});
+
+for (const lane of ['pending ownership', 'direct recording']) {
+  test(lane + ' rejects a private hard link substituted at descriptor open without reading it', async t => {
+    const f = fixture(t);
+    const clone = await f.makeCandidate('consented-cloning', 'private-replacement', .375);
+    const approved = f.save('recordings/approved.wav', wav(.125));
+    const request = f.selection('recording', approved);
+    let selected = approved;
+    if (lane === 'pending ownership') {
+      const pending = await f.makeCandidate('preset-speech', 'pending-replacement', .25, { pending: true });
+      selected = f.save(pending.staging + '/pending.wav', wav(.25));
+    }
+    const target = path.resolve(f.root, selected.path);
+    const cloneWav = path.resolve(f.root, clone.reference.audio.path);
+    const open = fs.openSync, read = fs.readSync;
+    let descriptor, readCount = 0;
+    t.mock.method(fs, 'openSync', (file, flags, ...args) => {
+      if (path.resolve(file) === cloneWav) assert.fail('The private cloning recording was opened.');
+      if (path.resolve(file) !== target) return open(file, flags, ...args);
+      assert.equal(descriptor, undefined);
+      fs.renameSync(target, target + '.original');
+      fs.linkSync(cloneWav, target);
+      descriptor = open(file, flags, ...args);
+      return descriptor;
+    });
+    t.mock.method(fs, 'readSync', (fd, ...args) => {
+      if (fd === descriptor) {
+        readCount++;
+        assert.fail('The private alias descriptor was read.');
+      }
+      return read(fd, ...args);
+    });
+    assert.throws(() => admit(f.root, performance, purpose, request), /VOICE WAV changed before it could be read/);
+    assert.ok(Number.isInteger(descriptor));
+    assert.equal(readCount, 0);
+  });
+}
+
+test('a standalone recording hashes and validates its approved sample clock on one descriptor', t => {
+  const f = fixture(t);
+  const approved = f.save('recordings/approved.wav', wav(.125));
+  const request = f.selection('recording', approved);
+  const open = fs.openSync;
+  let opens = 0;
+  t.mock.method(fs, 'openSync', (file, ...args) => {
+    if (path.resolve(file) === path.resolve(f.root, approved.path)) opens++;
+    return open(file, ...args);
+  });
+  assert.deepEqual(admit(f.root, performance, purpose, request).playable, clock);
+  assert.equal(opens, 1);
+});
+
+test('a domain-reviewed preset take hands off exact audio, language and sample clock without a VOICE write', async t => {
+  const f = fixture(t);
+  const candidate = await f.makeCandidate('preset-speech', 'reviewed-preset', .25, { native: true, reviewable: true });
+  const { technical, content } = await f.acceptPreset(candidate);
+  const stateFile = candidate.stateFile;
+  const reviewedState = f.lifecycle.identity(f.root, stateFile);
+  const request = f.selection('VOICE', candidate.output, reviewedState);
+  const snapshot = () => ['voice-admin', path.posix.dirname(stateFile), path.posix.dirname(candidate.output.path)]
+    .flatMap(prefix => fs.readdirSync(path.join(f.root, prefix), { recursive: true, withFileTypes: true })
+      .filter(entry => entry.isFile()).map(entry => {
+        const full = path.join(entry.parentPath, entry.name);
+        return [path.relative(f.root, full), fs.readFileSync(full).toString('base64')];
+      })).sort(([a], [b]) => a.localeCompare(b));
+  const before = snapshot(), status = f.lifecycle.status({ root: f.root, stateFile });
+  const result = admit(f.root, performance, purpose, request);
+  assert.equal(result.kind, 'VOICE');
+  assert.equal(result.asset, 'reviewed-preset');
+  assert.equal(result.version, 'v1');
+  assert.equal(result.language, 'japanese');
+  assert.deepEqual(result.playable, { rate: 24000, length: '3840' });
+  assert.deepEqual(result.output, candidate.output);
+  assert.deepEqual(result.state, reviewedState);
+  assert.deepEqual(fs.readFileSync(path.join(f.root, result.output.path)), wav(.25, 3840));
+  for (const file of [technical, content]) assert.ok(result.references.some(ref =>
+    ref.file.path === file.path && ref.file.sha256 === file.sha256 && ref.kind === 'review'));
+  assert.deepEqual(f.lifecycle.status({ root: f.root, stateFile }), status);
+  assert.deepEqual(snapshot(), before);
 });
 
 test('case-distinct managed output paths both protect their current bytes on a case-sensitive filesystem', async t => {
