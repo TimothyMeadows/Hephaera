@@ -68,9 +68,10 @@ jobs:
           node tests/test-bubo-media-context.cjs
           node tests/test-bubo-splat-context.cjs
           node tests/test-model-to-performance.cjs
-          node tests/test-bubo-performance-context.cjs
+          performance_runtime="$(node -p 'require("./commands/lib/bubo-runtime.cjs").verified().executable')"
+          HEPHAERA_TEST_REGISTRATION_BUBO="$performance_runtime" node tests/test-bubo-performance-context.cjs
           node tests/test-performance-gnm-host.cjs
-          node tests/test-performance-release.cjs
+          HEPHAERA_TEST_DIRECTORY_MOVER="$performance_runtime" node tests/test-performance-release.cjs
           node --test tests/test-performance-voice-ownership.cjs
           bash commands/test-bubo-runtime.sh model-to-performance Release
           node runtime/bubo/tests/test-performance-engine.mjs tests/fixtures/threejs-quarks/node_modules
@@ -121,6 +122,20 @@ jobs:
       - name: Pinned facial performance in clone and submodule installs
         shell: bash
         run: python3 tests/test-performance-installed.py --evidence .local/performance-installed-ci
+      - name: Required facial playback browser fixture on Edge SwiftShader
+        if: runner.os == 'Windows'
+        shell: bash
+        run: node tests/test-performance-browser.mjs --software runtime/bubo tests/fixtures/threejs-quarks/node_modules .local/performance-browser-ci
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: runner.os == 'Windows'
+        with:
+          name: facial-playback-webgl-smoke
+          include-hidden-files: true
+          if-no-files-found: error
+          path: |
+            .local/performance-browser-ci/browser/browser-result.json
+            .local/performance-browser-ci/browser/cleanup.json
+            .local/performance-browser-ci/browser/performance.png
       - name: Real floor-plan clone and submodule dispatch
         shell: bash
         run: |

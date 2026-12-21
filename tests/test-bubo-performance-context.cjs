@@ -126,17 +126,20 @@ function registrationFixture(t, kind = 'gnm-head') {
   const audio = kind === 'audio2face-3d-regression';
   const modelId = 'fixture-package', toolRoot = 'tools/' + kind;
   const revision = audio ? '1ca0f02535ed774f5dbcd724a31cd486368dc783' : 'c665e65c75c016c48e118fa160d2d3db5fcf3de4';
-  const notice = save(toolRoot + '/NOTICE', 'Synthetic notices for this fixture.');
-  let install, worker;
+  const notices = audio
+    ? ['sdk-license.txt', 'model-license.txt'].map(name => save(toolRoot + '/notices/' + name, 'Synthetic notice ' + name))
+    : [save(toolRoot + '/NOTICE', 'Synthetic notices for this fixture.')];
+  const [notice] = notices;
+  let install, worker, sdk;
   if (audio) {
     worker = save(toolRoot + '/bubo-audio2face', 'Fixture executable identity. Registration must never start this file.');
-    const sdk = save(toolRoot + '/libaudio2x.so', 'Synthetic SDK identity');
+    sdk = save(toolRoot + '/libaudio2x.so', 'Synthetic SDK identity');
     const weight = save(toolRoot + '/synthetic-artifact.bin', 'Fixture identity. No model weights.');
     const name = path.posix.basename(weight.path);
     const model = save(toolRoot + '/model.json', { networkInfoPath:name, networkPath:name, emotionDatabasePath:name,
       modelConfigPath:name, modelDataPath:name, blendshapePaths:{ skin:{ config:name, data:name }, tongue:{ config:name, data:name } } });
     install = { schemaVersion:'bubo-audio2face-installation/v1', sdkRevision:revision, target:'linux-x64', profile:'regression',
-      toolRoot, modelId, worker, model, files:[worker, sdk, notice, weight, model], samplingRate:16000 };
+      toolRoot, modelId, worker, model, files:[worker, sdk, ...notices, weight, model], samplingRate:16000 };
   } else {
     const home = toolRoot + '/runtime', sitePackages = home + '/Lib/site-packages';
     worker = save(home + '/python.exe', 'Fixture executable identity. Registration must never start this file.');
@@ -157,16 +160,16 @@ function registrationFixture(t, kind = 'gnm-head') {
   const terms = save('inputs/provider-terms.json', termsValue);
   const evidence = save('inputs/registration-authority.txt', 'Fixture authorization evidence.');
   const authorizationValue = { schemaVersion:'hephaera-performance-registration-authorization/v1', task,
-    purpose:'verify-existing-local', backend:kind, installation, terms, notices:[notice], authorized:true, expiresAt, evidence };
+    purpose:'verify-existing-local', backend:kind, installation, terms, notices, authorized:true, expiresAt, evidence };
   const authorization = save('inputs/provider-authorization.json', authorizationValue);
   const selection = changes => save('inputs/registration-selection.json', { schemaVersion:'hephaera-performance-registration-selection/v1',
-    backend:kind, installation, terms, budgets:{timeoutSeconds:30, maxLogBytes:32768}, localSelection, ...(audio && {notices:[notice]}), ...changes });
+    backend:kind, installation, terms, budgets:{timeoutSeconds:30, maxLogBytes:32768}, localSelection, ...(audio && {notices}), ...changes });
   const capability = { apiVersions:[2], build:{cliSha256:'a'.repeat(64), resourceCatalogSha256:'b'.repeat(64)}, performance:{
     schemaVersions:{request:'bubo-performance-request/v1'}, operations:['setup', 'provision', 'speech', 'poses'],
     providerRegistration:{operation:'provision', mode:'verify-existing-local', canDownload:false, canInstall:false, permitsInference:false},
     backends: audio ? [{id:kind, operation:'speech'}] : [{id:kind, operation:'poses', sourceRevision:revision, target:'win-x64', sharedMediaState:MEDIA_STATE}]
   }};
-  const inventory = {backend:kind, target:install.target, modelId, sourceRevision:revision, installation, terms, notices:[notice],
+  const inventory = {backend:kind, target:install.target, modelId, sourceRevision:revision, installation, terms, notices,
     termsExpiresAt:expiresAt, closedBytesVerified:true, smokeTested:false, qualified:false};
   const pinned = {apiVersion:2, revision:'c'.repeat(40), resourceCatalogSha256:'b'.repeat(64)};
   const calls = [];
@@ -188,7 +191,7 @@ function registrationFixture(t, kind = 'gnm-head') {
         requestSha256:requestRef.sha256, hostContextSha256:protectedContext.sha256, data};
     }});
   const invoke = (operation, ref, ...flags) => run([operation, '--root', root, '--task', task, '--selection', ref.path, ...flags], adapter);
-  return {root, save, selected, worker, notice, installation, terms, termsValue, authorization, authorizationValue,
+  return {root, save, selected, worker, notice, notices, sdk, installation, terms, termsValue, authorization, authorizationValue,
     selection, capability, pinned, invoke, calls, setMutation: action => { mutate = action; }};
 }
 
@@ -221,8 +224,9 @@ test('registration rejects substituted scope, rights and native receipts before 
   let ref = f.selection({hostContext:'caller.json'});
   await assert.rejects(f.invoke('setup', ref), /registration selection fields/);
   const outsiders = f.save('inputs/notice-other.txt', 'Different notice');
-  ref = f.selection({notices:[outsiders]});
-  await assert.rejects(f.invoke('setup', ref), /notices must belong to the exact installed/);
+  await assert.rejects(f.invoke('setup', f.selection({notices:[f.notice]})), /requires both the exact SDK and model notices/);
+  for (const substitute of [outsiders, f.sdk, f.notice])
+    await assert.rejects(f.invoke('setup', f.selection({notices:[f.notice, substitute]})), /exact inventoried SDK and model license files/);
   const expired = f.save('inputs/terms-expired.json', {...f.termsValue, expiresAt:'2000-01-01T00:00:00Z'});
   await assert.rejects(f.invoke('setup', f.selection({terms:expired})), /installation terms must authorize/i);
   const unbound = f.save('inputs/setup-unbound.json', {...f.authorizationValue, task:'different-task'});

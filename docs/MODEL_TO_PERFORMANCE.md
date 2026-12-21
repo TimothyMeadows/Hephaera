@@ -12,7 +12,7 @@ bash "$performance" setup --task forge-line --selection inputs/gnm-registration.
 bash "$performance" provision --task forge-line --selection inputs/gnm-registration.json --execute
 ```
 
-Use a `hephaera-performance-registration-selection/v1` document with `backend`, `installation`, `terms` and `budgets`. Supported backends are `audio2face-3d-regression`, `gnm-head` and `gnm-prediction`. `installation` and `terms` are exact project-local `{ "path", "sha256" }` references to the Bubo provider inventory and current accepted terms. `budgets` uses `timeoutSeconds`, `maxLogBytes` and optional `maxPrivateBytes`. Set `localSelection` to the current task-local LOCAL selection if LOCAL is an allowed alternative to the project's primary pipeline. An optional `engine` asserts the already selected engine. Audio2Face requires `notices`, an array of exact references within its installation inventory. GNM uses the notices declared in its installation.
+Use a `hephaera-performance-registration-selection/v1` document with `backend`, `installation`, `terms` and `budgets`. Supported backends are `audio2face-3d-regression`, `gnm-head` and `gnm-prediction`. `installation` and `terms` are exact project-local `{ "path", "sha256" }` references to the Bubo provider inventory and current accepted terms. `budgets` uses `timeoutSeconds`, `maxLogBytes` and optional `maxPrivateBytes`. Set `localSelection` to the current task-local LOCAL selection if LOCAL is an allowed alternative to the project's primary pipeline. An optional `engine` asserts the already selected engine. For Audio2Face, list the exact inventoried `notices/sdk-license.txt` and `notices/model-license.txt` under the tool root in the `notices` array. GNM uses the notices declared in its installation.
 
 Execution also requires an `authorization` reference to a separate `hephaera-performance-registration-authorization/v1` decision. That decision binds `task`, `purpose` set to `verify-existing-local`, `backend`, `installation`, `terms`, the exact `notices` array, `authorized: true`, a current `expiresAt` and distinct `evidence`. For GNM, put its installation-declared notice reference in the authorization array. The shared context uses the exact LOCAL media policy, worker executable and bounded dispatch. It verifies existing files without launching a worker or changing the installation. Downloads, installation, accepted terms, smoke tests and native qualification have independent lifecycles.
 
@@ -164,7 +164,7 @@ The verified Bubo `model-to-performance/engines` resources include the shared pa
 
 | Target | Evidence |
 | --- | --- |
-| Three.js r182 | Two-actor hardware playback in Edge 159 with RTX Spark. A Blender-exported GLB played in the same browser against a silent Web Audio output clock. Acoustic timing remains unqualified. |
+| Three.js r182 | Two-actor hardware playback in Edge 159 with RTX Spark. A Blender-exported GLB played in the same browser against a silent Web Audio output clock. Windows CI also requires the synthetic playback fixture on Edge SwiftShader. Acoustic timing remains unqualified. |
 | Babylon.js 9.40.0 | Imported the GLB through NullEngine. Hardware renderer playback remains unqualified. |
 | Phaser | Exercised the 2D sprite playback port with a timing fixture. |
 | Unity | Included a C# receiver shim. Editor and target-device verification remain pending. |

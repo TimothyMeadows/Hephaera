@@ -173,7 +173,10 @@ async function main() {
   check(gl, 'WebGL2 unavailable');
   const debug = gl.getExtension('WEBGL_debug_renderer_info');
   const rendererIdentity = debug && gl.getParameter(debug.UNMASKED_RENDERER_WEBGL);
-  check(rendererIdentity && !/software|swiftshader|llvmpipe|basic.render/i.test(rendererIdentity), 'Expected hardware WebGL2');
+  const software = new URLSearchParams(window.location.search).get('backend') === 'swiftshader';
+  check(rendererIdentity && (software ? /swiftshader/i.test(rendererIdentity)
+    : !/software|swiftshader|llvmpipe|basic.render/i.test(rendererIdentity)),
+  software ? 'Expected SwiftShader WebGL2' : 'Expected hardware WebGL2');
   const renderer = new THREE.WebGLRenderer({canvas:gl.canvas, context:gl});
   renderer.setSize(width, height);
   renderer.setClearColor(0x10202a);
@@ -264,7 +267,8 @@ async function main() {
     window.performanceFixture = {result:{
       chromium: navigator.userAgent, renderer: rendererIdentity, width, height,
       baseline, wink, seek, interrupted, actorCount: actors.length,
-      scope: 'Synthetic GLB and test sample-clock port rendered on physical WebGL2'
+      scope: software ? 'Synthetic GLB and test sample-clock port rendered with SwiftShader'
+        : 'Synthetic GLB and test sample-clock port rendered on physical WebGL2'
     }};
   } finally {
     for (const item of actors) await item.dispose();

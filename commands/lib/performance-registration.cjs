@@ -68,15 +68,16 @@ function admit(root, selected, input, capability, execute) {
   const { install, terms, tool, toolRoot } = admitted;
   const installation = speech ? supplied.installation : admitted.ref;
   const notices = speech ? supplied.notices : [install.notices];
-  if (!Array.isArray(notices) || notices.length < 1 || notices.length > 16 || !speech && supplied.notices !== undefined)
-    fail('Use the required exact Audio2Face notices or the GNM installation-declared notices.');
-  for (const notice of notices) {
-    fields(notice, ['path', 'sha256'], [], 'provider registration notice');
-    if (speech && (!install.files.some(file => equal(file, notice)) || equal(notice, install.worker) || equal(notice, install.model)))
-      fail('Audio2Face notices must belong to the exact installed provider inventory.');
+  if (speech) {
+    const required = ['sdk-license.txt', 'model-license.txt'].map(name => toolRoot + '/notices/' + name);
+    if (!Array.isArray(notices) || notices.length !== required.length)
+      fail('Audio2Face registration requires both the exact SDK and model notices.');
+    for (const notice of notices) fields(notice, ['path', 'sha256'], [], 'provider registration notice');
+    if (!required.every(name => notices.some(notice => notice.path === name && install.files.some(file => equal(file, notice)))))
+      fail('Audio2Face notices must identify the exact inventoried SDK and model license files.');
+  } else if (supplied.notices !== undefined) {
+    fail('GNM registration uses the notices declared by its installation.');
   }
-  if (new Set(notices.map(notice => String(notice.path).toLowerCase())).size !== notices.length)
-    fail('Provider registration notices must be distinct.');
   const request = { backend: supplied.backend, installation, terms, ...(speech ? { notices } : {}) };
   const expected = { backend: supplied.backend, target: install.target, modelId: install.modelId,
     sourceRevision: speech ? install.sdkRevision : install.sourceRevision, installation, terms, notices,

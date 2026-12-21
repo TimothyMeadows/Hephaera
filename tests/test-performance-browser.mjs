@@ -4,9 +4,12 @@ import {createHash} from 'node:crypto';
 import {setTimeout as delay} from 'node:timers/promises';
 import {withEdgeReview} from './lib/edge-review.cjs';
 
-const [, , nativeRoot, modulesRoot, evidenceRoot, candidateGlb, candidateBindings] = process.argv;
+const args = process.argv.slice(2);
+const softwareWebGl = args[0] === '--software';
+if (softwareWebGl) args.shift();
+const [nativeRoot, modulesRoot, evidenceRoot, candidateGlb, candidateBindings] = args;
 if (!nativeRoot || !modulesRoot || !evidenceRoot || Boolean(candidateGlb) !== Boolean(candidateBindings)) {
-  throw new Error('Usage: node tests/test-performance-browser.mjs BUBO_SOURCE THREE_NODE_MODULES NEW_EVIDENCE_DIRECTORY [BLENDER_GLB BINDINGS]');
+  throw new Error('Usage: node tests/test-performance-browser.mjs [--software] BUBO_SOURCE THREE_NODE_MODULES NEW_EVIDENCE_DIRECTORY [BLENDER_GLB BINDINGS]');
 }
 const source = path.resolve(import.meta.dirname, '..');
 const fixture = path.join(import.meta.dirname, 'fixtures/performance-browser');
@@ -45,8 +48,8 @@ if (candidateGlb) {
   hashes['package.json'] = createHash('sha256').update(seal).digest('hex');
   fs.writeFileSync(path.join(assets, 'package.json'), seal, {flag:'wx'});
 }
-const evidence = await withEdgeReview({edge, source, modules, fixture, assets, output}, async browser => {
-  await browser.navigate('index.html');
+const evidence = await withEdgeReview({edge, source, modules, fixture, assets, output, softwareWebGl}, async browser => {
+  await browser.navigate(softwareWebGl ? 'index.html?backend=swiftshader' : 'index.html');
   const deadline = Date.now() + 60_000;
   let image;
   while (Date.now() < deadline) {

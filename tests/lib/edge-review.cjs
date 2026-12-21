@@ -51,7 +51,8 @@ class Cdp {
     });
   }
 }
-async function withEdgeReview({edge, source, modules, fixture, assets, output, sparkWorkers = false, sparkSoftware = false}, action) {
+async function withEdgeReview({edge, source, modules, fixture, assets, output, sparkWorkers = false, sparkSoftware = false,
+  softwareWebGl = false}, action) {
   for (const value of [edge,source,modules,fixture,assets,output]) if (!path.isAbsolute(value)) throw Error('Review paths must be explicitly absolute');
   if (!fs.statSync(edge).isFile()) throw Error('Explicit existing Edge executable unavailable');
   if (fs.existsSync(output)) throw Error('Review output already exists; retain its evidence');
@@ -59,6 +60,7 @@ async function withEdgeReview({edge, source, modules, fixture, assets, output, s
   const routes = {'/source/':source,'/deps/':modules,'/fixture/':fixture,'/assets/':assets};
   const allowedPackages = new Set(['three','three.quarks','quarks.core','postprocessing']);
   if (sparkSoftware && !sparkWorkers) throw Error('Software selection is available only for the explicit Spark CI fixture.');
+  const software = sparkSoftware || softwareWebGl;
   const requests = [];
   const server = http.createServer((req,res) => {
     try {
@@ -92,7 +94,7 @@ async function withEdgeReview({edge, source, modules, fixture, assets, output, s
   const origin = 'http://127.0.0.1:' + server.address().port;
   const profile = path.join(output,'owned-edge-profile');
   const args = ['--headless=new','--no-first-run','--no-default-browser-check','--disable-background-networking','--remote-debugging-address=127.0.0.1','--remote-debugging-port=0','--user-data-dir='+profile,'about:blank'];
-  if (sparkSoftware) args.splice(-1, 0, '--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader');
+  if (software) args.splice(-1, 0, '--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader');
   let browser, cdp, exited = false, stderr = '', completed = false;
   try {
     browser = cp.spawn(edge,args,{windowsHide:true,stdio:['ignore','ignore','pipe']});
@@ -124,7 +126,7 @@ async function withEdgeReview({edge, source, modules, fixture, assets, output, s
         return {path:name,bytes:bytes.length,sha256:hash(bytes)};
       }};
     const result = await action(api);
-    fs.writeFileSync(path.join(output,'browser-result.json'),JSON.stringify({version,result,requests,flags:args.filter(x=>!x.startsWith('--user-data-dir')&&!x.startsWith('--remote-debugging')),completedAt:new Date().toISOString(),scope:sparkSoftware ? 'Explicit Edge SwiftShader CI execution' : 'Explicit default Edge WebGL2 on this host; no forced GPU/software backend or MAUI/device acceptance'},null,2));
+    fs.writeFileSync(path.join(output,'browser-result.json'),JSON.stringify({version,result,requests,flags:args.filter(x=>!x.startsWith('--user-data-dir')&&!x.startsWith('--remote-debugging')),completedAt:new Date().toISOString(),scope:software ? 'Explicit Edge SwiftShader CI execution' : 'Explicit default Edge WebGL2 on this host; no forced GPU/software backend or MAUI/device acceptance'},null,2));
     completed = true;
     return result;
   } finally {
