@@ -15,6 +15,8 @@ const { admit } = require('../commands/lib/performance-voice-handoff.cjs');
 const task = 'forge-line', asset = 'smith', version = 'take-01', purpose = 'Animate the forge reaction';
 const scope = locations(task, asset, version);
 const revision = '1'.repeat(40), resourceCatalogSha256 = '2'.repeat(64);
+const runtimeBuildSha256 = '4'.repeat(64);
+const calibrationSchema = 'bubo-performance-calibration-plan/v1';
 const clock = { rate: 24000, length: '96000' };
 
 function fixtureCorrespondence(f, source, bodyClip) {
@@ -76,8 +78,8 @@ function fixture(t, response = {}, capability = true) {
   const brief = save('inputs/brief.json', briefValue);
   const pinned = { revision, resourceCatalogSha256, apiVersion: 2 };
   const info = { pinned, capability: { apiVersions: [2], ...(capability ? { performance: {
-    schemaVersions: { request: 'bubo-performance-request/v1' },
-    operations: ['doctor', 'setup', 'init', 'inspect', 'compose', 'prepare-rig', 'bake', 'export', 'validate', 'verify-package', 'contact-qa', 'stream'],
+    schemaVersions: { request: 'bubo-performance-request/v1', calibration: calibrationSchema },
+    operations: ['doctor', 'setup', 'init', 'inspect', 'compose', 'prepare-rig', 'calibrate', 'bake', 'export', 'validate', 'verify-package', 'contact-qa', 'stream'],
     backends: [], bufferedPlayback: { transport: 'local-named-pipe', endpointPrefix: 'bubo-face-' }
   } } : {}) } };
   const calls = [];
@@ -100,7 +102,7 @@ function fixture(t, response = {}, capability = true) {
           evidence: save(directory + '/outcome.json', { schemaVersion: 'bubo-buffered-live-outcome/v1', started, terminal, outcome: result }) };
       } else if (operation === 'init') {
         data = { stage: 'initialized', manifest: save(request.output + '/manifest.json', {
-          schemaVersion: 'bubo-performance-manifest/v1', recipe: request.recipe, parentManifest: request.parentManifest
+          schemaVersion: 'bubo-performance-manifest/v1', recipe: request.recipe, parentManifest: request.parentManifest, runtimeBuildSha256
         }) };
       } else {
         data = { manifest: request.manifest, stage: 'initialized' };
@@ -111,10 +113,39 @@ function fixture(t, response = {}, capability = true) {
           data.composition = save(output + '/composition/receipt.json', { schemaVersion: 'bubo-performance-composition/v1' });
         }
         if (operation === 'prepare-rig') {
+          const attempt = prepared.context.roots.staging + '/rig-' + 'a'.repeat(32);
           data.stage = 'rig-inspected';
-          data.inspection = save(prepared.context.roots.staging + '/rig-inspection.json', { features: ['synthetic-morph'], source: request.source });
-          data.rigReceipt = save(output + '/rig-receipt.json', { inspection: data.inspection });
+          data.inspection = save(attempt + '/inspect/inspection.json', { features: ['synthetic-morph'], source: request.source });
+          data.rigReceipt = save(output + '/rig-receipt.json', { schemaVersion: 'bubo-performance-rig-receipt/v1', manifest: request.manifest,
+            attempt, inspection: data.inspection, source: request.source, authorization: request.authorization, blender: request.blender,
+            blenderSha256: prepared.context.tools[0].sha256, resourceCatalogSha256, rigFingerprint: '3'.repeat(64) });
           data.review = { kind: 'rig', subject: 'rig/' + data.inspection.sha256 };
+        }
+        if (operation === 'calibrate') {
+          const spec = read(root, request.calibration), receipt = read(root, spec.rigReceipt);
+          const map = read(root, rig), clip = 'PerformanceFace';
+          const poses = [{ id: 'neutral', kind: 'neutral', controls: [] },
+            ...spec.peaks.map(peak => ({ id: 'peak/' + peak.channel, kind: 'isolated-peak', controls: [peak] }))].map((pose, index) => ({
+              ...pose, startTick: String(index * 1200), holdStartTick: String(index * 1200 + 400),
+              holdEndTick: String(index * 1200 + 800), endTick: String(index * 1200 + 1200) }));
+          const diagnosticClock = { rate: 24000, length: poses.at(-1).endTick };
+          const attempt = 'calibrate-' + request.requestId.slice(-36).replaceAll('-', '');
+          const directory = prepared.context.roots.staging + '/' + attempt;
+          const curves = save(directory + '/calibration-curves.json', { schemaVersion: 'bubo-performance-curves/v1', clock: diagnosticClock,
+            rigFingerprint: map.rigFingerprint, channels: spec.peaks.map(peak => ({ id: peak.channel })) });
+          const blend = save(directory + '/bake/performance.blend', 'synthetic Blender copy');
+          const diagnosticGlb = save(directory + '/bake/performance.glb', 'synthetic diagnostic GLB bytes');
+          const bindings = save(directory + '/bake/bindings.json', { schemaVersion: 'bubo-performance-blender-bindings/v1', clip,
+            clock: diagnosticClock, rigFingerprint: map.rigFingerprint });
+          const verification = save(directory + '/verify/verification.json', { schemaVersion: 'bubo-performance-blender-verification/v1',
+            blenderVersion: '4.5.18', freshImport: true, glb: diagnosticGlb, bindings, curves,
+            metrics: { reimport: { sampledTargets: spec.peaks.length, maxWeightError: 0, maxRotationTravelErrorDegrees: 0 } } });
+          const controlCoverage = map.channels.map(channel => ({ ...channel, status: 'neutral-and-peak-verified' }));
+          const result = { manifest: request.manifest, mode: 'directed', stage: 'rig-calibration-verified', calibration: request.calibration,
+            rigReceipt: spec.rigReceipt, inspection: spec.inspection, rigFingerprint: map.rigFingerprint, clip, clock: diagnosticClock,
+            controlCoverage, poses, curves, blend, diagnosticGlb, bindings, verification };
+          data = { ...result, evidence: save(output + '/calibration/' + attempt + '/receipt.json', {
+            schemaVersion: 'bubo-performance-calibration-receipt/v1', source: receipt.source, runtimeBuildSha256, result }) };
         }
         if (['bake', 'export', 'verify-package'].includes(operation) || operation === 'validate' && request.bakeReceipt) {
           data.stage = 'baked';
@@ -171,6 +202,8 @@ test('public wrapper admits separate operation arguments and keeps native contex
     /protected/);
   assert.throws(() => parse(['contact-qa', '--root', 'x', '--manifest', 'a']), /--probes/);
   assert.throws(() => parse(['contact-qa', '--root', 'x', '--manifest', 'a', '--probes', 'b', '--bake-receipt', 'c']), /protected/);
+  assert.throws(() => parse(['calibrate', '--root', 'x', '--manifest', 'a']), /--calibration/);
+  assert.throws(() => parse(['calibrate', '--root', 'x', '--manifest', 'a', '--calibration', 'b', '--rig-review', 'c']), /protected/);
 });
 
 test('buffered live admission binds a prepared local take, exact audio and private closure', async t => {
@@ -367,6 +400,60 @@ test('voice receiving checks the exact take and leaves the original WAV untouche
   const mislabeled = { ...take, playable: { ...clock, length: '1' } };
   const wrongGrant = f.save('inputs/dialogue-rights.json', { ...grant, take: mislabeled });
   assert.throws(() => admit(f.root, task, purpose, { kind: 'recording', ...mislabeled, authorization: wrongGrant }), /actual WAV/);
+});
+
+test('calibration admits exact prepared rig evidence without changing the workflow stage or decisions', async t => {
+  let alter = data => data;
+  const f = fixture(t, envelope => {
+    if (envelope.operation === 'calibrate') envelope.data = alter(envelope.data);
+    return envelope;
+  });
+  const source = f.save('models/calibration.blend', 'synthetic .blend input');
+  const authorization = f.save('models/calibration-grant.json', { schemaVersion: 'bubo-performance-input-authorization/v1',
+    task, purpose: 'model-to-performance', scope: 'rig-authoring', source, expiresAt: '2099-01-01T00:00:00Z', authorized: true });
+  const fixtureTool = f.save('tools/blender', 'synthetic fixed executable identity');
+  const blender = { path: f.file(fixtureTool.path), sha256: fixtureTool.sha256 };
+  const correspondence = fixtureCorrespondence(f, source);
+  f.save(f.brief.path, { ...f.briefValue, authoring: { source, authorization, blender, correspondence } });
+  const initialized = await f.init();
+  const cli = plan => run(['calibrate', '--root', f.root, '--manifest', initialized.manifest.path, '--calibration', plan], f.native);
+  await assert.rejects(cli('missing-plan.json'), /Run prepare-rig/);
+  const prepared = await f.later('prepare-rig');
+  const plan = { schemaVersion: calibrationSchema, rigReceipt: prepared.rigReceipt, inspection: prepared.inspection,
+    peaks: [{ channel: 'lid-left', value: .7 }], pairs: [] };
+  const planRef = f.save('inputs/calibration.json', plan);
+  const result = await cli(planRef.path);
+  assert.equal(result.stage, 'rig-calibration-verified');
+  assert.equal(result.controlCoverage[0].status, 'neutral-and-peak-verified');
+  assert.deepEqual(f.calls.at(-1).request, { schemaVersion: 'bubo-performance-request/v1', requestId: f.calls.at(-1).request.requestId,
+    operation: 'calibrate', manifest: initialized.manifest, calibration: planRef });
+  const context = f.calls.at(-1).context;
+  assert.deepEqual(context.tools, [{ ...blender, kind: 'blender' }]);
+  for (const ref of [initialized.manifest, source, prepared.inspection, prepared.rigReceipt, planRef])
+    assert.deepEqual(context.references.find(item => item.path === ref.path), { ...ref, kind: 'input' });
+  assert.deepEqual(context.references.find(item => item.path === authorization.path), { ...authorization, kind: 'rights' });
+  assert.deepEqual(context.permissions, { provisioning: false, promotion: false });
+  const receipt = read(f.root, result.receipt);
+  assert.equal(receipt.schemaVersion, 'hephaera-performance-rig-calibration/v1');
+  assert.deepEqual(receipt.evidence, result.evidence);
+  assert.deepEqual(receipt.diagnosticGlb, result.diagnosticGlb);
+  const unchanged = await f.later('status');
+  assert.equal(unchanged.stage, 'initialized');
+  assert.equal(unchanged.reviews, undefined);
+  assert.equal(unchanged.package, undefined);
+  assert.equal((await run(['review', '--root', f.root, '--manifest', initialized.manifest.path], f.native)).subject, prepared.review.subject);
+  const before = f.calls.length;
+  const stale = f.save('inputs/stale-calibration.json', { ...plan, inspection: initialized.manifest });
+  await assert.rejects(cli(stale.path), /exact retained rig and inspection/);
+  const tooFar = f.save('inputs/invalid-peak.json', { ...plan, peaks: [{ channel: 'lid-left', value: 1.1 }] });
+  await assert.rejects(cli(tooFar.path), /in-range non-neutral values/);
+  assert.equal(f.calls.length, before);
+  alter = data => ({ ...data, diagnosticGlb: source });
+  await assert.rejects(cli(planRef.path), /artifact escaped its allocated attempt/);
+  alter = data => ({ ...data, poses: data.poses.map((pose, index) => index === 0 ? { ...pose, endTick: '1' } : pose) });
+  await assert.rejects(cli(planRef.path), /ordered hold windows/);
+  alter = data => ({ ...data, evidence: f.save(data.evidence.path, { ...read(f.root, data.evidence), runtimeBuildSha256: '6'.repeat(64) }) });
+  await assert.rejects(cli(planRef.path), /exact Blender source, build and result/);
 });
 
 test('bake requires the exact independently reviewed rig and keeps the Blender selection immutable', async t => {

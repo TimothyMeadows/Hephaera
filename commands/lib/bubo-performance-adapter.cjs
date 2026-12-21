@@ -11,6 +11,7 @@ const localInference = require('./performance-inference.cjs');
 const gnmInference = require('./performance-gnm-inference.cjs');
 const providerRegistration = require('./performance-registration.cjs');
 const bufferedPlayback = require('./performance-stream.cjs');
+const calibration = require('./performance-calibration.cjs');
 const contactQa = require('./performance-contact-qa.cjs');
 const modelReview = require('./model-review.cjs');
 const transition = require('./state-transition.cjs');
@@ -23,8 +24,8 @@ const { JSON_LIMIT, TRACK_LIMIT, fail, equal, identity, persistedIdentity, read,
 const plain = ({ path: file, sha256 }) => ({ path: file, sha256 });
 const nativeOperations = new Set(['inspect', 'prepare-rig', 'calibrate', 'compose',
   'bake', 'export', 'review', 'validate', 'verify-package', 'contact-qa', 'record', 'status', 'provision', 'setup']);
-const foundation = new Set(['init', 'inspect', 'prepare-rig', 'compose', 'bake', 'export', 'status', 'validate', 'verify-package', 'contact-qa', 'doctor', 'setup']);
-const authoringOperations = new Set(['prepare-rig', 'bake', 'export', 'verify-package', 'contact-qa']);
+const foundation = new Set(['init', 'inspect', 'prepare-rig', 'calibrate', 'compose', 'bake', 'export', 'status', 'validate', 'verify-package', 'contact-qa', 'doctor', 'setup']);
+const authoringOperations = new Set(['prepare-rig', 'calibrate', 'bake', 'export', 'verify-package', 'contact-qa']);
 
 function requireCapability(info, operation, provider) {
   const capability = info.capability?.performance;
@@ -34,6 +35,8 @@ function requireCapability(info, operation, provider) {
     fail('Pinned Bubo lacks MODEL_TO_PERFORMANCE API 2. Use an independently reviewed compatible revision.');
   }
   if (!capability.operations.includes(operation)) fail('Pinned Bubo does not advertise performance ' + operation + '.');
+  if (operation === 'calibrate' && capability.schemaVersions.calibration !== calibration.PLAN)
+    fail('Pinned Bubo lacks the supported rig calibration plan schema.');
   if (provider && !capability.backends.some(item => item === provider || item?.id === provider && item.operation === operation))
     fail('Selected performance provider is unavailable: ' + provider + '.');
   return capability;
@@ -149,13 +152,19 @@ function requireRigDecision(root, selected, ref, fingerprint) {
   require('./performance-release.cjs').assertRigRevision(root, selected, fingerprint);
 }
 
-function nativeAuthoring(root, selected, operation, admitted, options, add, request) {
-  const baked = stageReceipt(root, selected, 'bake');
+function nativeAuthoring(root, selected, operation, admitted, options, add, request, info) {
+  const baked = operation === 'calibrate' ? null : stageReceipt(root, selected, 'bake');
   const rig = stageReceipt(root, selected, 'rig');
   if (!authoringOperations.has(operation) && !(operation === 'validate' && (rig || baked))) return {};
   if (!admitted.authoring) fail('The immutable brief must name an authorized editable source and Blender executable.');
   const { source, blender, authorization, bodyClip, audio } = admitted.authoring;
   const tool = verifyBlender(blender);
+  if (operation === 'calibrate') {
+    const diagnostic = calibration.admit(root, selected, admitted, request.manifest, rig, tool,
+      options.calibration, add, info.pinned.resourceCatalogSha256);
+    request.calibration = diagnostic.calibration;
+    return { tool, diagnostic };
+  }
   if (operation === 'prepare-rig' || operation === 'bake') Object.assign(request, { source, blender: tool.path, authorization });
   if (baked && ['bake', 'export', 'verify-package', 'validate', 'contact-qa'].includes(operation)) {
     request.bakeReceipt = add(baked.receipt);
@@ -199,7 +208,7 @@ function prepare(root, selected, operation, admitted, manifest, parentManifest, 
     if (parentManifest) request.parentManifest = add(parentManifest);
   }
   else request.manifest = manifest;
-  const { tool, review, rigDecision, contact, retainedBake } = nativeAuthoring(root, selected, operation, admitted, command, add, request);
+  const { tool, review, rigDecision, contact, retainedBake, diagnostic } = nativeAuthoring(root, selected, operation, admitted, command, add, request, info);
   const dispatch = selected.host + '/dispatch/' + requestId;
   const requestRef = write(root, dispatch + '/request.json', request);
   add(requestRef);
@@ -211,7 +220,7 @@ function prepare(root, selected, operation, admitted, manifest, parentManifest, 
     policy: admitted.policy, references: [...scope.values()].map(({ limit, ...ref }) => ref), tools: tool ? [tool] : [],
     budgets: admitted.budgets, permissions: { provisioning: false, promotion: false } };
   return { root, task: selected.task, stateRoot: dispatch, context, options, scope, requestRef, requestId, tool, review, rigDecision,
-    bakeReceipt: request.bakeReceipt, contact, retainedBake };
+    bakeReceipt: request.bakeReceipt, contact, retainedBake, diagnostic };
 }
 
 function checkedResult(prepared, selected, operation, result, launched) {
@@ -240,6 +249,7 @@ function checkedResult(prepared, selected, operation, result, launched) {
   }
   if (prepared.rigDecision !== undefined && !equal(prepared.rigDecision,
     require('./performance-release.cjs').latest(root, selected, 'rig')?.ref ?? null)) fail('The latest rig review changed during execution.');
+  if (prepared.diagnostic) return calibration.checkedResult(root, selected, prepared.diagnostic, result.data);
   if (prepared.contact) return contactQa.checkedResult(root, selected, prepared.contact, result.data);
   if (['init', 'compose'].includes(operation) || result.data.manifest) {
     const manifest = persistedIdentity(root, result.data.manifest);
@@ -483,6 +493,10 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
         if (operation === 'bake') retainStage(root, selected, 'bake', {
           rigReview: prepared.review, blend: data.blend, package: data.package, verification: data.verification, receipt: data.bakeReceipt
         });
+        if (prepared.diagnostic) {
+          const receipt = calibration.retain(root, prepared, launched, diagnosticIdentity(info), data);
+          return { ...data, receipt };
+        }
         if (prepared.contact) {
           const receipt = contactQa.retain(root, prepared, launched, diagnosticIdentity(info), data);
           return { ...data, receipt };

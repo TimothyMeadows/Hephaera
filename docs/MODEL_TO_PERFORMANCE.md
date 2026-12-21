@@ -102,6 +102,18 @@ The host retains the exact bake receipt returned by the native run. Export, bake
 
 Task state and private dispatcher receipts live below `.hephaera/.cache/tasks/<task>/`. The version manifest and composition are held in `model-to-performance/<asset>/<version>/`. Native candidate staging is allocated under `.art-staging/model-to-performance/<task>/<asset>/<version>/`. Explicit eligible promotion and verified engine playback govern what reaches game assets.
 
+## Rig control calibration
+
+Use an eligible Bubo pin to exercise the exact rig after `prepare-rig`. Bind the returned `rigReceipt` and `inspection` references in a `bubo-performance-calibration-plan/v1`. Declare isolated `peaks` by semantic `channel` and in-range `value`. Declare `pairs` by ID and the two controls to exercise together, or supply an empty pair list. The [Bubo plan format](../runtime/bubo/resources/model-to-performance/README.md#rig-control-calibration) lists the bounds and artifacts.
+
+```bash
+bash "$performance" calibrate --manifest "$manifest" --calibration "$calibration_plan"
+```
+
+Open the editable diagnostic clip to inspect its neutral, isolated holds, paired controls and return to neutral. The result links both private receipts, the fresh Blender verification, and coverage for inspected and exercised controls. Include the diagnostic in the independent rig review when useful. Exercise actual surface contact with the separate probe measurements below.
+
+Run the synthetic installed check with `python tests/test-performance-installed.py --evidence .local/rig-check --blender "$blender" --calibrate`.
+
 ## Calibrated contact measurements
 
 After baking, use a pin that advertises `contact-qa` to measure lip contact, tooth clearance and deformation on a fresh Blender 4.5 import of the verified portable GLB.

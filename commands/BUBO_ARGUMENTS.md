@@ -72,6 +72,8 @@ Use `stream --task TASK --selection FILE` for an explicitly opted-in local sessi
 
 Use `contact-qa --manifest MANIFEST --probes FILE` with a compatible Bubo pin after baking. The command checks the exact exported GLB in a fresh Blender process and returns a private report. A completed measurement may report `passed: false` and a nonzero `failureCount`. [Calibrated contact measurements](../docs/MODEL_TO_PERFORMANCE.md#calibrated-contact-measurements)
 
+Use `calibrate --manifest MANIFEST --calibration PLAN` after `prepare-rig` to verify a private diagnostic of neutral, isolated peaks and declared pairs. Select the exact rig receipt and inspection returned by Bubo in the plan. [Rig control calibration](../docs/MODEL_TO_PERFORMANCE.md#rig-control-calibration)
+
 ## Floor plan to model
 
 Use `floor-plan-to-model.sh OPERATION [--root PROJECT]`. The wrapper resolves the installed host when `--root` is omitted. Resolve `FLOOR_PLAN_TO_MODEL` through the active `STYLE.md` or supply exact task-scoped prompt selection evidence. This leaves the default pipeline and engine selection unchanged.

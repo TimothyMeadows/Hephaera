@@ -8,7 +8,7 @@ const release = require('./performance-release.cjs');
 const runtime = require('./bubo-runtime.cjs');
 
 const manifestOperations = [
-  'inspect', 'prepare-rig', 'calibrate', 'compose', 'export',
+  'inspect', 'prepare-rig', 'compose', 'export',
   'validate', 'verify-package', 'status'
 ];
 const grammar = new Map([
@@ -20,6 +20,7 @@ const grammar = new Map([
   ['capture', { required: ['root', 'task', 'selection'] }],
   ['stream', { required: ['root', 'task', 'selection'] }],
   ['bake', { required: ['root', 'manifest'], optional: ['rig-review'] }],
+  ['calibrate', { required: ['root', 'manifest', 'calibration'] }],
   ['contact-qa', { required: ['root', 'manifest', 'probes'] }],
   ['review', { required: ['root', 'manifest'], optional: ['runtime-evidence'] }],
   ['provision', { required: ['root', 'task', 'selection'], optional: ['execute'] }],
@@ -40,6 +41,7 @@ function help() {
     'poses|capture --root ROOT --task ID --selection GNM_JSON (local pre-init source)',
     'stream --root ROOT --task ID --selection BUFFERED_JSON (explicit prepared local playback)',
     manifestOperations.join('|') + ' --root ROOT --manifest MANIFEST',
+    'calibrate --root ROOT --manifest MANIFEST --calibration PLAN (private rig diagnosis)',
     'bake --root ROOT --manifest MANIFEST [--rig-review REVIEW]',
     'contact-qa --root ROOT --manifest MANIFEST --probes CALIBRATED_JSON (private measurement)',
     'review --root ROOT --manifest MANIFEST [--runtime-evidence RUNTIME_JSON]',

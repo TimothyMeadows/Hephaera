@@ -95,7 +95,7 @@ def fixture(host):
     return task
 
 
-def native_fixture(host, base, blender, cli, task, *, contact=False):
+def native_fixture(host, base, blender, cli, task, *, contact=False, calibration=False):
     asset = "contact-rig" if contact else "fixture-rig"
     inputs = host / ("contact-inputs" if contact else "native-inputs")
     inputs.mkdir()
@@ -182,6 +182,9 @@ def native_fixture(host, base, blender, cli, task, *, contact=False):
     manifest = initialized["manifest"]["path"]
     prepared = cli("prepare-rig", "--manifest", manifest)
     subject = prepared["review"]["subject"]
+    calibrated = None
+    if calibration:
+        calibrated = calibration_checks(host, cli, initialized["manifest"], prepared, ref, task)
     assert cli("validate", "--manifest", manifest)["valid"] is True
     assert cli("review", "--manifest", manifest)["subject"] == subject
     # Test the review envelope only. The synthetic receipt is never production approval.
@@ -206,9 +209,41 @@ def native_fixture(host, base, blender, cli, task, *, contact=False):
     assert cli("validate", "--manifest", manifest)["bakeReceipt"] == baked["bakeReceipt"]
     assert cli("status", "--manifest", manifest)["stage"] == "baked"
     result = {entry: baked[entry] for entry in ("blend", "package", "verification")}
+    if calibrated is not None:
+        result["calibration"] = calibrated
     if contact:
         result["measurements"] = contact_measurements(host, cli, baked, initialized["manifest"], prepared, evidence, ref, task)
         assert ref(source) == source_ref
+    return result
+
+
+def calibration_checks(host, cli, manifest, prepared, ref, task):
+    plan = {"schemaVersion": "bubo-performance-calibration-plan/v1", "rigReceipt": prepared["rigReceipt"],
+            "inspection": prepared["inspection"], "peaks": [{"channel": "blink.left", "value": .65},
+            {"channel": "jaw.open", "value": .35}], "pairs": [{"id": "blink-and-jaw", "channels": ["blink.left", "jaw.open"]}]}
+    directory = host / f".hephaera/.cache/tasks/{task}/calibration-plans"
+    selected = directory / "rig.json"
+    stale = directory / "stale-rig.json"
+    save(selected, plan)
+    save(stale, {**plan, "inspection": manifest})
+    cli("calibrate", "--manifest", manifest["path"], "--calibration", ref(stale)["path"], error="exact retained rig and inspection")
+    result = cli("calibrate", "--manifest", manifest["path"], "--calibration", ref(selected)["path"])
+    assert result["stage"] == "rig-calibration-verified" and result["manifest"] == manifest
+    assert result["calibration"] == ref(selected) and result["rigReceipt"] == prepared["rigReceipt"]
+    assert {row["id"]: row["status"] for row in result["controlCoverage"]} == {
+        "blink.left": "neutral-and-peak-verified", "blink.right": "inspection-only", "jaw.open": "neutral-and-peak-verified"}
+    assert result["poses"][-1]["kind"] == "pair" and result["poses"][-1]["endTick"] == result["clock"]["length"]
+    for key in ("blend", "diagnosticGlb", "bindings", "verification", "curves", "evidence", "receipt"):
+        assert ref(host / result[key]["path"]) == result[key]
+    report = json.loads((host / result["verification"]["path"]).read_bytes())
+    assert report["freshImport"] and report["glb"] == result["diagnosticGlb"]
+    reimport = report["metrics"]["reimport"]
+    assert reimport["maxWeightError"] <= .001 and reimport["maxRotationTravelErrorDegrees"] <= .25 and reimport["sampledTargets"] == 2
+    receipt = json.loads((host / result["receipt"]["path"]).read_bytes())
+    assert receipt["schemaVersion"] == "hephaera-performance-rig-calibration/v1"
+    assert receipt["evidence"] == result["evidence"]
+    status = cli("status", "--manifest", manifest["path"])
+    assert status["stage"] == "initialized" and "reviews" not in status and "package" not in status
     return result
 
 
@@ -272,9 +307,12 @@ def main():
     parser.add_argument("--evidence", type=Path, required=True)
     parser.add_argument("--blender", type=Path, help="Exact Blender 4.5 LTS executable for the optional native fixture")
     parser.add_argument("--contact-qa", action="store_true", help="Also measure the synthetic contact actor in fresh Blender")
+    parser.add_argument("--calibrate", action="store_true", help="Also verify the private rig calibration diagnostic")
     options = parser.parse_args()
     if options.contact_qa and options.blender is None:
         parser.error("--contact-qa requires an explicit --blender executable.")
+    if options.calibrate and options.blender is None:
+        parser.error("--calibrate requires an explicit --blender executable.")
     blender = options.blender.resolve() if options.blender else None
     if blender is not None and not blender.is_file():
         parser.error("--blender must name an existing executable file.")
@@ -341,6 +379,8 @@ def main():
         assert doctor["capability"] and doctor["blocker"] is None and doctor["gpuProbed"] is False
         if options.contact_qa:
             assert "contact-qa" in doctor["capability"]["operations"], "The verified Bubo pin must advertise contact-qa."
+        if options.calibrate:
+            assert "calibrate" in doctor["capability"]["operations"], "The verified Bubo pin must advertise calibrate."
         assert cli("setup")["installation"] is False
         initialized = cli("init", "--task", task, "--asset", "smith", "--version", "v1",
                           "--actor", "smith", "--brief", "inputs/brief.json")
@@ -362,13 +402,15 @@ def main():
                          "curveSha256": composed["curves"]["sha256"], "peak": peak}
         print(f"PASS: {form}, native directed composition and stale-source rejection", flush=True)
         if blender:
-            results[form]["blender"] = native_fixture(host, base, blender, cli, task)
+            results[form]["blender"] = native_fixture(host, base, blender, cli, task, calibration=options.calibrate)
             print(f"PASS: {form}, protected Blender bake, export and independent re-import", flush=True)
+        if options.calibrate:
+            print(f"PASS: {form}, private inspected-rig calibration before independent review", flush=True)
         if options.contact_qa:
             results[form]["contact"] = native_fixture(host, base, blender, cli, task, contact=True)
             print(f"PASS: {form}, installed contact measurement, detected threshold failures and stale probe rejection", flush=True)
     save(evidence / "summary.json", {"scope": "Pinned CLI and synthetic fixtures", "blenderExecutableSha256": digest(blender) if blender else None,
-                                      "contactQaRequested": options.contact_qa, "results": results})
+                                      "contactQaRequested": options.contact_qa, "calibrationRequested": options.calibrate, "results": results})
 
 
 if __name__ == "__main__":
