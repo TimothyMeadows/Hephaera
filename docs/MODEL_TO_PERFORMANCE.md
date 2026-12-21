@@ -20,19 +20,29 @@ The host retains dispatch evidence in the private task cache. Explicit execution
 
 ## Run a directed take
 
+From a Hephaera source checkout with its pinned Bubo runtime built, create two disposable game projects with the synthetic directed inputs. Use a fresh evidence directory under `.local`.
+
+```bash
+python tests/test-performance-installed.py --evidence .local/performance-quickstart --prepare-only
+```
+
+The harness prints the clone and submodule project paths. It also records their locations in `.local/performance-quickstart/summary.json`. Change into either printed project directory and run these commands in Bash.
+
 ```bash
 performance=./.hephaera/commands/model-to-performance.sh
-manifest=.hephaera/.cache/tasks/forge-line/model-to-performance/smith/take-01/manifest.json
+brief=inputs/brief.json
+manifest=.hephaera/.cache/tasks/performance-fixture/model-to-performance/smith/v1/manifest.json
 bash "$performance" --help
-bash "$performance" doctor --brief fixtures/performance/brief.directed.json
-bash "$performance" setup --brief fixtures/performance/brief.directed.json
-bash "$performance" init --task forge-line --asset smith --version take-01 --actor smith --brief fixtures/performance/brief.directed.json
+bash "$performance" doctor --brief "$brief"
+bash "$performance" setup --brief "$brief"
+bash "$performance" init --task performance-fixture --asset smith --version v1 --actor smith --brief "$brief"
 bash "$performance" inspect --manifest "$manifest"
 bash "$performance" compose --manifest "$manifest"
+bash "$performance" validate --manifest "$manifest"
 bash "$performance" status --manifest "$manifest"
 ```
 
-Use your own project-local files for these paths. Run `node --test tests/test-bubo-performance-context.cjs tests/test-model-to-performance.cjs` from the source checkout for deterministic brief and grant examples. These tests use a fixture transport and synthetic assets. They exercise admission without downloading toolchains or models. `doctor` reports the live pinned capability or the dependency blocker. `setup` reports dependency eligibility without installation.
+`status` reports `composed`. The retained curve peaks at `0.8` at sample `12000`. Use your own project-local assets and evidence for production. This fixture exercises the pinned Bubo CLI with synthetic input and needs neither Blender nor model downloads. `doctor` reports the live pinned capability or the dependency blocker. `setup` reports dependency eligibility without installation.
 
 | Mode | Prepare |
 | --- | --- |

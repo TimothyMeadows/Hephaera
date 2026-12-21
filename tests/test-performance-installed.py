@@ -305,10 +305,13 @@ def contact_measurements(host, cli, bake, manifest, prepared, review, ref, task)
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--evidence", type=Path, required=True)
+    parser.add_argument("--prepare-only", action="store_true", help="Leave both disposable installs with fresh directed inputs for the quickstart")
     parser.add_argument("--blender", type=Path, help="Exact Blender 4.5 LTS executable for the optional native fixture")
     parser.add_argument("--contact-qa", action="store_true", help="Also measure the synthetic contact actor in fresh Blender")
     parser.add_argument("--calibrate", action="store_true", help="Also verify the private rig calibration diagnostic")
     options = parser.parse_args()
+    if options.prepare_only and (options.blender or options.contact_qa or options.calibrate):
+        parser.error("--prepare-only cannot be combined with native verification options.")
     if options.contact_qa and options.blender is None:
         parser.error("--contact-qa requires an explicit --blender executable.")
     if options.calibrate and options.blender is None:
@@ -368,6 +371,11 @@ def main():
         run(host, bash, base / "commands/generate-engine.sh", "THREEJS")
         run(host, bash, base / "commands/generate-style.sh", "CEL_SHADED_COMIC")
         task = fixture(host)
+        if options.prepare_only:
+            results[form] = {"head": head, "runtime": pin["revision"], "project": host.relative_to(evidence).as_posix(),
+                             "task": task, "brief": "inputs/brief.json"}
+            print(f"Prepared {form} quickstart project: {host}", flush=True)
+            continue
         launcher = base / "commands/model-to-performance.sh"
 
         def cli(operation, *args, error=None):
@@ -381,7 +389,7 @@ def main():
             assert "contact-qa" in doctor["capability"]["operations"], "The verified Bubo pin must advertise contact-qa."
         if options.calibrate:
             assert "calibrate" in doctor["capability"]["operations"], "The verified Bubo pin must advertise calibrate."
-        assert cli("setup")["installation"] is False
+        assert cli("setup", "--brief", "inputs/brief.json")["installation"] is False
         initialized = cli("init", "--task", task, "--asset", "smith", "--version", "v1",
                           "--actor", "smith", "--brief", "inputs/brief.json")
         manifest = initialized["manifest"]["path"]
@@ -409,7 +417,8 @@ def main():
         if options.contact_qa:
             results[form]["contact"] = native_fixture(host, base, blender, cli, task, contact=True)
             print(f"PASS: {form}, installed contact measurement, detected threshold failures and stale probe rejection", flush=True)
-    save(evidence / "summary.json", {"scope": "Pinned CLI and synthetic fixtures", "blenderExecutableSha256": digest(blender) if blender else None,
+    scope = "Prepared synthetic quickstart projects" if options.prepare_only else "Pinned CLI and synthetic fixtures"
+    save(evidence / "summary.json", {"scope": scope, "blenderExecutableSha256": digest(blender) if blender else None,
                                       "contactQaRequested": options.contact_qa, "calibrationRequested": options.calibrate, "results": results})
 
 
