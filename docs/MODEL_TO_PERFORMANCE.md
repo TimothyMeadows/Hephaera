@@ -53,6 +53,8 @@ bash "$performance" status --manifest "$manifest"
 
 Check `doctor` and `--help` for the operation and backend available in the installed runtime. Compose can use eligible imported tracks. Raw capture, speech generation for the face, Blender export, promotion and live playback require their own advertised and verified paths. A missing provider stops that stage without selecting a different provider.
 
+Run the installed fixture without `--prepare-only` to exercise the four modes through the actual Bubo CLI in both layouts. The hybrid case moves the captured lid accent from sample `6000` to `12000` and keeps the replacement jaw and lip closure. The smile revision changes the smile from `0.4` to `0.0` at sample `12000` while keeping the other curves. The fixture uses a synthetic silent WAV and hand-authored source tracks and launches zero inference workers.
+
 ## Preparing inputs
 
 Use `hephaera-performance-brief/v1` with `mode`, `recipe`, `model`, `rights`, `purpose`, `acceptance` and finite `budgets`. `recipe` binds a `bubo-performance-recipe/v1` document. Supply `timeoutSeconds`, `maxLogBytes` and an optional `maxPrivateBytes` under `budgets`. Each persisted file reference includes its canonical project-relative path and expected SHA-256 digest. The model-use grant authorizes the same purpose, task, asset, model and optional body input, and cites separately retained evidence.
