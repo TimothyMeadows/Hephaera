@@ -1,0 +1,142 @@
+'use strict';
+
+const voice = require('./voice-pipeline.cjs');
+const media = require('./media-pipeline-state.cjs');
+const modelReview = require('./model-review.cjs');
+const fs = require('node:fs');
+const { fields, persistedRead, persistedIdentity, equal, fail, JSON_LIMIT, BINARY_LIMIT, ident, projectFile, currentExpiry } = require('./performance-pipeline.cjs');
+
+function grantFor(root, task, purpose, audio) {
+  const ref = persistedIdentity(root, audio.authorization);
+  const grant = fields(persistedRead(root, ref), ['schemaVersion', 'task', 'purpose', 'take', 'allowed', 'evidence'],
+    ['expiresAt'], 'speech-use grant');
+  const expected = audio.kind === 'VOICE'
+    ? { state: audio.state, output: audio.output }
+    : { output: audio.output, playable: audio.playable, language: audio.language };
+  if (grant.schemaVersion !== 'hephaera-performance-dialogue-use/v1' || grant.task !== task || grant.purpose !== purpose
+      || grant.allowed !== true || !equal(grant.take, expected) || grant.evidence?.path === ref.path
+      || grant.expiresAt !== undefined && !currentExpiry(grant.expiresAt)) {
+    fail('Dialogue-use grant must be current and name the exact performance task, purpose and take.');
+  }
+  return [ref, persistedIdentity(root, grant.evidence)].map(file => ({ file, kind: 'rights', limit: JSON_LIMIT }));
+}
+
+function playable(value) {
+  fields(value, ['rate', 'length'], [], 'playable sample clock');
+  if (!Number.isInteger(value.rate) || value.rate < 8000 || value.rate > 192000
+      || typeof value.length !== 'string' || !/^[1-9][0-9]{0,18}$/.test(value.length)
+      || BigInt(value.length) > 9223372036854775807n) fail('The playable sample clock is invalid.');
+  return value;
+}
+
+function verifyWavClock(root, output, clock, maximumBytes) {
+  const fd = fs.openSync(projectFile(root, output.path), 'r');
+  const readAt = (position, length) => {
+    const bytes = Buffer.alloc(length);
+    if (fs.readSync(fd, bytes, 0, length, position) !== length) fail('Truncated WAV chunk.');
+    return bytes;
+  };
+  try {
+    const header = readAt(0, 12), end = header.readUInt32LE(4) + 8;
+    if (header.toString('ascii', 0, 4) !== 'RIFF' || header.toString('ascii', 8, 12) !== 'WAVE'
+        || end !== fs.fstatSync(fd).size) fail('Approved recording requires a complete RIFF/WAVE file.');
+    let dataBytes, dataStart, format;
+    let offset = 12;
+    for (let chunks = 0; offset < end; chunks++) {
+      if (chunks >= 1024 || end - offset < 8) fail('WAV chunk layout exceeds its bound.');
+      const chunk = readAt(offset, 8), size = chunk.readUInt32LE(4), start = offset + 8;
+      offset = start + size + (size % 2);
+      if (offset > end) fail('WAV data extends outside its container.');
+      const id = chunk.toString('ascii', 0, 4);
+      if (id === 'fmt ') {
+        if (format || size < 16) fail('WAV needs one complete format chunk.');
+        format = readAt(start, 16);
+      }
+      if (id === 'data') {
+        if (dataBytes !== undefined) fail('WAV needs one complete data chunk.');
+        dataBytes = size;
+        dataStart = start;
+      }
+    }
+    if (!format || !dataBytes) fail('Approved WAV is missing a format or data chunk.');
+    const tag = format.readUInt16LE(0), channels = format.readUInt16LE(2), rate = format.readUInt32LE(4);
+    const alignment = format.readUInt16LE(12), bits = format.readUInt16LE(14);
+    if (!((tag === 1 && [8, 16, 24, 32].includes(bits)) || (tag === 3 && bits === 32)) || ![1, 2].includes(channels)
+        || alignment !== channels * bits / 8 || format.readUInt32LE(8) !== rate * alignment || dataBytes % alignment)
+      fail('Approved WAV needs valid mono or stereo PCM or FLOAT samples.');
+    if (rate !== clock.rate || String(dataBytes / alignment) !== clock.length)
+      fail('Approved playable clock differs from the actual WAV sample count or rate.');
+    if (tag === 3) {
+      const buffer = Buffer.alloc(Math.min(dataBytes, 65536));
+      for (let index = 0; index < dataBytes; index += buffer.length) {
+        const length = Math.min(buffer.length, dataBytes - index);
+        if (fs.readSync(fd, buffer, 0, length, dataStart + index) !== length) fail('Truncated FLOAT WAV data.');
+        for (let sample = 0; sample < length; sample += 4) {
+          if (!Number.isFinite(buffer.readFloatLE(sample))) fail('FLOAT WAV contains a non-finite sample.');
+        }
+      }
+    }
+  } finally { fs.closeSync(fd); }
+  persistedIdentity(root, output, maximumBytes);
+}
+
+function recorded(root, task, purpose, audio, maximumBytes) {
+  fields(audio, ['kind', 'output', 'language', 'playable', 'authorization'], [], 'recorded dialogue');
+  const references = grantFor(root, task, purpose, audio);
+  const output = persistedIdentity(root, audio.output, maximumBytes);
+  if (!output.path.endsWith('.wav')) fail('Recorded dialogue must point to an exact approved WAV.');
+  const clock = playable(audio.playable);
+  verifyWavClock(root, output, clock, maximumBytes);
+  return { schemaVersion: 'hephaera-performance-voice-handoff/v1', kind: 'recording', output,
+    language: ident(audio.language, 'language'), playable: clock, references: [
+      ...references, { file: output, kind: 'input', limit: maximumBytes }
+    ] };
+}
+
+function preset(root, task, purpose, audio, maximumBytes) {
+  fields(audio, ['kind', 'state', 'output', 'authorization'], [], 'VOICE take selection');
+  // The downstream grant is checked before volatile media state or output is opened.
+  const references = grantFor(root, task, purpose, audio);
+  const stateRef = persistedIdentity(root, audio.state);
+  const state = media.load({ root, stateFile: stateRef.path });
+  if (state.asset.domain !== 'VOICE') fail('The selected state is not a VOICE asset.');
+  // Existing validators traverse cloning reference files. Keep those bytes
+  // private until a narrow cloned-output admission is available.
+  if (state.asset.modality !== 'preset-speech') fail('This receiving profile admits reviewed preset speech. Clone-source references were not opened.');
+  const status = media.status({ root, stateFile: state.stateFile });
+  if (status.stale.length) fail('The selected VOICE take has stale evidence.');
+  const latest = (kind, select = () => true) => [...state.events].reverse().find(event => event.kind === kind && select(event.data))?.data;
+  const candidate = latest('candidate');
+  const technicalEvent = latest('technical');
+  const contentEvent = latest('review', data => data.kind === 'content');
+  if (!candidate || technicalEvent?.status !== 'passed' || contentEvent?.verdict !== 'accepted'
+      || technicalEvent.assetSha256 !== status.assetSha256 || contentEvent.assetSha256 !== status.assetSha256)
+    fail('Current VOICE technical and independent content decisions are required.');
+  if (!candidate.outputs.some(output => equal(output, audio.output))) fail('The selected file is not an exact reviewed output of this VOICE take.');
+  const technical = persistedRead(root, technicalEvent.evidence);
+  const content = persistedRead(root, contentEvent.evidence);
+  const brief = persistedRead(root, state.asset.brief);
+  const context = { root, state, status, candidate, brief };
+  voice.validateTechnicalReport(technical, context);
+  voice.validateReview(content, context);
+  modelReview.requirePass(persistedRead(root, content.sourceEvidence), media.mediaReviewSubject('VOICE', content), undefined, content.reviewer);
+  if (!equal(content.sourceEvidence, contentEvent.sourceEvidence)) fail('VOICE review source identity differs from the retained decision.');
+  const hits = technical.measurements.filter(item => item.path === audio.output.path && item.sha256 === audio.output.sha256);
+  if (hits.length !== 1) fail('The selected VOICE output lacks a unique reviewed measurement.');
+  const measurement = hits[0];
+  const output = persistedIdentity(root, audio.output, maximumBytes);
+  const mediaRefs = [stateRef, state.asset.brief, technicalEvent.evidence, contentEvent.evidence, content.sourceEvidence];
+  const clock = playable({ rate: measurement.sampleRate, length: String(measurement.frames) });
+  return { schemaVersion: 'hephaera-performance-voice-handoff/v1', kind: 'VOICE', state: stateRef,
+    asset: state.asset.asset, version: state.asset.version, output, language: ident(measurement.voice?.language, 'language'),
+    playable: clock, references: [...references, ...mediaRefs.map(file => ({ file, kind: 'review', limit: JSON_LIMIT })),
+      { file: output, kind: 'input', limit: maximumBytes }] };
+}
+
+function admit(root, task, purpose, audio, maximumBytes = BINARY_LIMIT) {
+  if (audio?.kind === 'recording') return recorded(root, task, purpose, audio, maximumBytes);
+  if (audio?.kind === 'VOICE') return preset(root, task, purpose, audio, maximumBytes);
+  fail('Select an explicitly approved recording or an exact reviewed VOICE output.');
+}
+
+module.exports = { admit };

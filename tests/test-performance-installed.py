@@ -1,0 +1,280 @@
+"""Exercise the built, pinned performance CLI in both disposable install layouts."""
+
+import argparse
+from datetime import datetime, timedelta, timezone
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+
+
+BASE = Path(__file__).resolve().parents[1]
+DEPENDENCY = BASE / "runtime/bubo"
+PIN = BASE / "runtime/bubo.lock.json"
+
+
+def digest(file):
+    with file.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def save(file, document):
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_bytes((json.dumps(document, indent=2) + "\n").encode())
+
+
+def acceptance(model):
+    return {
+        "schemaVersion": "hephaera-performance-source-acceptance/v1", "kind": "source-model",
+        "source": model, "decision": "approved", "human": False, "reviewer": "fixture-source-reviewer",
+        "reason": "Synthetic source review protocol fixture.",
+        "modelReview": {"schemaVersion": "hephaera-model-review/v1", "subject": "source-model/" + model["sha256"],
+                        "summary": "Synthetic source review protocol fixture.", "verdict": "pass", "findings": [],
+                        "reviewer": {"id": "fixture-source-reviewer", "mode": "higher-effort", "model": "fixture", "effort": "high"},
+                        "workers": [{"id": "fixture-author", "model": "fixture", "effort": "medium"}]},
+    }
+
+
+def fixture(host):
+    task = "performance-fixture"
+    clock = {"rate": 24000, "length": "24000"}
+    scope = f".hephaera/.cache/tasks/{task}"
+    (host / scope).mkdir(parents=True, exist_ok=True)
+    (host / scope / "TASK.md").write_bytes(b"# Original synthetic directed fixture\n")
+
+    def ref(name):
+        return {"path": name, "sha256": digest(host / name)}
+
+    def put(name, value):
+        save(host / name, value)
+        return ref(name)
+
+    rights_file = host / "inputs/rights.txt"
+    rights_file.parent.mkdir()
+    rights_file.write_bytes(b"Original repository fixture for tests. No private input.\n")
+    script = host / "inputs/actor.mjs"
+    script.write_text(
+        "import {writeFileSync} from 'node:fs';"
+        "import {fixtureGlb} from '../.hephaera/runtime/bubo/tests/performance-engine-fixture.mjs';"
+        "writeFileSync(new URL('./actor.glb', import.meta.url), new Uint8Array(fixtureGlb()));",
+        encoding="utf-8",
+    )
+    subprocess.run(["node", str(script)], cwd=host, check=True, timeout=20)
+    model = ref("inputs/actor.glb")
+    purpose = "Play the synthetic directed wink"
+    rights = put("inputs/model-use.json", {
+        "schemaVersion": "hephaera-performance-model-use/v1", "task": task, "asset": "smith",
+        "purpose": purpose, "model": model, "allowed": True, "evidence": ref("inputs/rights.txt"),
+    })
+    accepted = put("inputs/source-acceptance.json", acceptance(model))
+    rig = put("inputs/rig.json", {
+        "schemaVersion": "bubo-face-rig/v1", "rigFingerprint": "a" * 64,
+        "channels": [{"id": "blink.left", "region": "upper-face", "neutral": 0.1,
+                      "minimum": 0, "maximum": 1,
+                      "target": {"kind": "shapeKeyWeight", "object": "Face", "name": "wink.L"}}],
+    })
+    track = put("inputs/directed.json", {
+        "schemaVersion": "bubo-face-track/v1", "kind": "authored", "clock": clock,
+        "channels": [{"id": "blink.left", "neutral": 0.1, "keys": [
+            {"tick": "0", "value": 0.1}, {"tick": "12000", "value": 0.8}, {"tick": "24000", "value": 0.1}
+        ]}],
+    })
+    recipe = put("inputs/recipe.json", {
+        "schemaVersion": "bubo-performance-recipe/v1", "mode": "directed", "rig": rig,
+        "clock": clock, "frameRate": {"numerator": 60, "denominator": 1}, "sources": [{"track": track}],
+    })
+    put("inputs/brief.json", {
+        "schemaVersion": "hephaera-performance-brief/v1", "mode": "directed", "model": model,
+        "recipe": recipe, "rights": rights, "purpose": purpose, "acceptance": {"model": accepted},
+        "budgets": {"timeoutSeconds": 30, "maxLogBytes": 32768},
+    })
+    return task
+
+
+def native_fixture(host, base, blender, cli, task):
+    inputs = host / "native-inputs"
+    inputs.mkdir()
+    resources = base / "runtime/bubo/resources/model-to-performance"
+    source = inputs / "actor.blend"
+
+    def launch(script, *args):
+        outcome = subprocess.run([str(blender), "--background", "--factory-startup", "--disable-autoexec",
+                                  "--offline-mode", "--python-exit-code", "1", "--python", str(resources / script),
+                                  "--", *map(str, args)], cwd=host, capture_output=True, timeout=120)
+        assert outcome.returncode == 0, outcome.stdout.decode(errors="replace")[-4000:]
+
+    def ref(file):
+        return {"path": file.relative_to(host).as_posix(), "sha256": digest(file)}
+
+    def put(name, value):
+        file = inputs / name
+        save(file, value)
+        return ref(file)
+
+    launch("fixtures/rigs/create_actor.py", "--output", source)
+    source_ref = ref(source)
+    job = put("calibration.json", {"schemaVersion": "bubo-performance-blender-job/v1", "operation": "inspect",
+                                  "root": str(host), "input": source_ref, "outputDir": "native-inputs/calibration"})
+    launch("blender/performance.py", "--job", host / job["path"])
+    inspected = json.loads((inputs / "calibration/inspection.json").read_bytes())
+    eyes = [("blink.left", "BlinkLeft", 0.075, 0.75), ("blink.right", "BlinkRight", 0, 0.16)]
+    rig_channels = [
+        {"id": identifier, "region": "upper-face", "neutral": neutral, "minimum": 0, "maximum": 1,
+         "target": {"kind": "shapeKeyWeight", "object": "SmithFace", "name": label}}
+        for identifier, label, neutral, _ in eyes
+    ]
+    rig_channels.append({"id": "jaw.open", "region": "articulation", "neutral": 0, "minimum": 0,
+                         "maximum": 1, "target": {"kind": "boneRotation", "object": "SmithRig",
+                                                   "name": "Jaw", "axis": [1, 0, 0]}})
+    rig = put("rig.json", {"schemaVersion": "bubo-face-rig/v1", "rigFingerprint": inspected["rigFingerprint"],
+                          "channels": rig_channels})
+    clock = {"rate": 24000, "length": "48000"}
+    articulation = put("track.json", {
+        "schemaVersion": "bubo-face-track/v1", "kind": "authored", "clock": clock,
+        "channels": [{"id": identifier, "neutral": 0,
+                      "keys": [{"tick": at, "value": value} for at, value in
+                               zip(("0", "24000", "48000"), (0, peak, 0))]}
+                     for identifier, _, _, peak in [*eyes, ("jaw.open", "Jaw", 0, 0.3)]],
+    })
+    recipe = put("recipe.json", {
+        "schemaVersion": "bubo-performance-recipe/v1", "mode": "directed", "rig": rig,
+        "clock": clock, "frameRate": {"numerator": 60, "denominator": 1}, "sources": [{"track": articulation}],
+    })
+    grant = put("rig-use.json", {
+        "schemaVersion": "bubo-performance-input-authorization/v1", "task": task, "purpose": "model-to-performance",
+        "scope": "rig-authoring", "source": source_ref, "authorized": True,
+        "expiresAt": (datetime.now(timezone.utc) + timedelta(days=1)).isoformat(),
+    })
+    purpose = "Synthetic Blender performance fixture"
+    rights = put("model-use.json", {
+        "schemaVersion": "hephaera-performance-model-use/v1", "task": task, "asset": "fixture-rig",
+        "purpose": purpose, "model": source_ref, "allowed": True, "evidence": ref(host / "inputs/rights.txt"),
+    })
+    accepted = put("source-acceptance.json", acceptance(source_ref))
+    brief = put("brief.json", {
+        "schemaVersion": "hephaera-performance-brief/v1", "mode": "directed", "model": source_ref,
+        "recipe": recipe, "rights": rights, "purpose": purpose, "acceptance": {"model": accepted},
+        "budgets": {"timeoutSeconds": 120, "maxLogBytes": 65536},
+        "authoring": {"source": source_ref, "blender": {"path": str(blender), "sha256": digest(blender)},
+                      "authorization": grant, "bodyClip": "ForgeIdle"},
+    })
+    initialized = cli("init", "--task", task, "--asset", "fixture-rig", "--version", "v1",
+                      "--actor", "smith", "--brief", brief["path"])
+    manifest = initialized["manifest"]["path"]
+    prepared = cli("prepare-rig", "--manifest", manifest)
+    subject = prepared["review"]["subject"]
+    # Test the review envelope only. The synthetic receipt is never production approval.
+    rig_review = put("rig-review.json", {
+        "kind": "rig", "human": False, "decision": "approved", "reviewer": "fixture-independent",
+        "fingerprint": prepared["inspection"]["sha256"], "reason": "Synthetic review protocol fixture.",
+        "modelReview": {"schemaVersion": "hephaera-model-review/v1", "subject": subject,
+                        "summary": "Synthetic review protocol fixture.", "verdict": "pass", "findings": [],
+                        "reviewer": {"id": "fixture-independent", "mode": "higher-effort", "model": "fixture", "effort": "high"},
+                        "workers": [{"id": "fixture-author", "model": "fixture", "effort": "medium"}]},
+    })
+    assert cli("compose", "--manifest", manifest)["stage"] == "composed"
+    baked = cli("bake", "--manifest", manifest, "--rig-review", rig_review["path"])
+    assert baked["stage"] == "baked" and baked["valid"] and ref(source) == source_ref
+    exported = cli("export", "--manifest", manifest)
+    validation = cli("verify-package", "--manifest", manifest)
+    assert exported["package"] == baked["package"] == validation["package"]
+    assert cli("status", "--manifest", manifest)["stage"] == "baked"
+    return {entry: baked[entry] for entry in ("blend", "package", "verification")}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--evidence", type=Path, required=True)
+    parser.add_argument("--blender", type=Path, help="Exact Blender 4.5 LTS executable for the optional native fixture")
+    options = parser.parse_args()
+    evidence = options.evidence.resolve()
+    if evidence.exists() or not evidence.is_relative_to(BASE / ".local"):
+        parser.error("Choose a new evidence directory under .local.")
+    evidence.mkdir(parents=True)
+    pin = json.loads(PIN.read_bytes())
+    config = evidence / "gitconfig"
+    config.write_text("[core]\n autocrlf = false\n longpaths = true\n"
+                      "[user]\n name = Performance fixture\n email = fixture@example.invalid\n", encoding="utf-8")
+    env = {key: value for key, value in os.environ.items()
+           if key not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "HEPHAERA_PROJECT_ROOT")}
+    env.update(GIT_ALLOW_PROTOCOL="file", GIT_TERMINAL_PROMPT="0", GIT_CONFIG_NOSYSTEM="1",
+               GIT_CONFIG_GLOBAL=str(config))
+
+    def run(cwd, *values, error=None):
+        result = subprocess.run([str(value) for value in values], cwd=cwd, env=env, capture_output=True,
+                                text=True, encoding="utf-8", timeout=120)
+        output = result.stdout + result.stderr
+        if error:
+            assert result.returncode and error.lower() in output.lower(), output
+        else:
+            assert result.returncode == 0, output
+        return result.stdout
+
+    head = run(BASE, "git", "rev-parse", "HEAD").strip()
+    assert run(BASE, "git", "ls-tree", "HEAD", "commands/model-to-performance.sh").startswith("100755 ")
+    run(BASE, "node", BASE / "commands/lib/bubo-runtime.cjs", "verify")
+    bash = "bash"
+    if os.name == "nt":
+        git_exec = Path(run(BASE, "git", "--exec-path").strip())
+        bash = str(git_exec.parents[2] / "bin/bash.exe")
+    project_parent = Path(tempfile.mkdtemp(prefix="run-", dir=evidence))
+    results = {}
+    for form in ("clone", "submodule"):
+        host = project_parent / form[0]
+        host.mkdir()
+        base = host / ".hephaera"
+        dependency = base / "runtime/bubo"
+        run(host, "git", "init", "-q")
+        if form == "clone":
+            run(host, "git", "clone", "-q", "--no-hardlinks", BASE, base)
+        else:
+            run(host, "git", "submodule", "add", "-q", BASE, ".hephaera")
+        run(base, "git", "checkout", "-q", "--detach", head)
+        run(base, "git", "config", "submodule.runtime/bubo.url", DEPENDENCY)
+        run(base, "git", "submodule", "update", "--init", "--checkout", "runtime/bubo")
+        assert run(dependency, "git", "rev-parse", "HEAD").strip() == pin["revision"]
+        shutil.copytree(DEPENDENCY / "artifacts/bubo", dependency / "artifacts/bubo")
+        run(host, "node", base / "commands/lib/bubo-runtime.cjs", "verify")
+        run(host, bash, base / "commands/create-host-ai-scaffold.sh")
+        run(host, bash, base / "commands/generate-engine.sh", "THREEJS")
+        run(host, bash, base / "commands/generate-style.sh", "CEL_SHADED_COMIC")
+        task = fixture(host)
+        launcher = base / "commands/model-to-performance.sh"
+
+        def cli(operation, *args):
+            return json.loads(run(host, bash, launcher, operation, "--root", host, *args))
+
+        assert "model-to-performance" in run(host, bash, launcher, "--help")
+        doctor = cli("doctor", "--brief", "inputs/brief.json")
+        assert doctor["capability"] and doctor["blocker"] is None and doctor["gpuProbed"] is False
+        assert cli("setup")["installation"] is False
+        initialized = cli("init", "--task", task, "--asset", "smith", "--version", "v1",
+                          "--actor", "smith", "--brief", "inputs/brief.json")
+        manifest = initialized["manifest"]["path"]
+        assert cli("inspect", "--manifest", manifest)["clock"]["length"] == "24000"
+        composed = cli("compose", "--manifest", manifest)
+        assert composed["stage"] == "composed"
+        curves_file = host / composed["curves"]["path"]
+        assert digest(curves_file) == composed["curves"]["sha256"]
+        curves = json.loads(curves_file.read_bytes())
+        peak = next(key for key in curves["channels"][0]["keys"] if key["tick"] == "12000")
+        assert abs(peak["value"] - 0.8) < 1e-9
+        assert cli("validate", "--manifest", manifest)["valid"] is True
+        assert cli("status", "--manifest", manifest)["stage"] == "composed"
+        (host / "inputs/directed.json").write_bytes(b"{}")
+        assert cli("status", "--manifest", manifest)["stage"] == "stale"
+        run(host, bash, launcher, "compose", "--root", host, "--manifest", manifest, error="input changed")
+        results[form] = {"head": head, "runtime": pin["revision"], "manifest": manifest,
+                         "curveSha256": composed["curves"]["sha256"], "peak": peak}
+        print(f"PASS: {form}, native directed composition and stale-source rejection", flush=True)
+        if options.blender:
+            results[form]["blender"] = native_fixture(host, base, options.blender.resolve(strict=True), cli, task)
+            print(f"PASS: {form}, protected Blender bake, export and independent re-import", flush=True)
+    save(evidence / "summary.json", {"scope": "Pinned CLI, synthetic directed clip", "results": results})
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,358 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { test } = require('node:test');
+const { createAdapter } = require('../commands/lib/bubo-performance-adapter.cjs');
+const { generate } = require('../commands/lib/engine-contract.cjs');
+const { parse, run } = require('../commands/lib/model-to-performance-command.cjs');
+const { admitBrief, identity, locations, read } = require('../commands/lib/performance-pipeline.cjs');
+const { runReviewLoop } = require('../commands/lib/performance-release.cjs');
+const { admit } = require('../commands/lib/performance-voice-handoff.cjs');
+
+const task = 'forge-line', asset = 'smith', version = 'take-01', purpose = 'Animate the forge reaction';
+const scope = locations(task, asset, version);
+const revision = '1'.repeat(40), resourceCatalogSha256 = '2'.repeat(64);
+const clock = { rate: 24000, length: '96000' };
+
+function fixtureWav() {
+  const wav = Buffer.alloc(44 + Number(clock.length) * 2);
+  wav.write('RIFF', 0); wav.writeUInt32LE(wav.length - 8, 4); wav.write('WAVEfmt ', 8);
+  wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22);
+  wav.writeUInt32LE(clock.rate, 24); wav.writeUInt32LE(clock.rate * 2, 28);
+  wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34); wav.write('data', 36); wav.writeUInt32LE(wav.length - 44, 40);
+  return wav;
+}
+
+function fixture(t, response = {}, capability = true) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hephaera-performance-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const file = name => path.join(root, name);
+  const save = (name, data) => {
+    fs.mkdirSync(path.dirname(file(name)), { recursive: true });
+    fs.writeFileSync(file(name), typeof data === 'object' && !Buffer.isBuffer(data) ? JSON.stringify(data) : data);
+    return identity(root, name);
+  };
+  for (const name of ['STYLE.md', 'ARCHITECTURE.md']) {
+    save(name, fs.readFileSync(path.join(__dirname, '..', name), 'utf8'));
+  }
+  generate(root, 'THREEJS', { inline: true });
+  save(scope.taskRoot + '/TASK.md', '# Synthetic performance task');
+  const model = save('models/smith.glb', 'synthetic receiving fixture');
+  const evidence = save('models/source-rights.txt', 'Original synthetic fixture for automated tests.');
+  const rights = save('models/rights.json', { schemaVersion: 'hephaera-performance-model-use/v1', task, asset, purpose,
+    model, allowed: true, evidence });
+  const reviewer = { id: 'fixture-upstream-reviewer', model: 'test', mode: 'adversarial', effort: 'medium' };
+  const acceptance = save('models/acceptance.json', { schemaVersion: 'hephaera-performance-source-acceptance/v1', kind: 'source-model',
+    source: model, decision: 'approved', human: false, reviewer: reviewer.id, reason: 'Original fixture only.', modelReview: {
+      schemaVersion: 'hephaera-model-review/v1', subject: 'source-model/' + model.sha256,
+      workers: [{ id: 'fixture-upstream-worker', model: 'test', effort: 'medium' }], reviewer, verdict: 'pass', summary: 'Fixture approval.', findings: []
+    } });
+  const rig = save('inputs/rig.json', { schemaVersion: 'bubo-face-rig/v1', rigFingerprint: '3'.repeat(64),
+    channels: [{ id: 'lid-left', region: 'upper-face', target: { kind: 'shapeKeyWeight', object: 'Face', name: 'Wink_L' },
+      neutral: 0, minimum: 0, maximum: 1 }] });
+  const trackValue = { schemaVersion: 'bubo-face-track/v1', kind: 'authored', clock,
+    channels: [{ id: 'lid-left', neutral: 0, keys: [{ tick: '24000', value: 1 }, { tick: '48000', value: 0 }] }] };
+  const track = save('inputs/directed.json', trackValue);
+  const recipeValue = { schemaVersion: 'bubo-performance-recipe/v1', mode: 'directed', rig, clock,
+    frameRate: { numerator: 60, denominator: 1 }, sources: [{ track }] };
+  const recipe = save('inputs/recipe.json', recipeValue);
+  const briefValue = { schemaVersion: 'hephaera-performance-brief/v1', mode: 'directed', recipe, model, rights, purpose, acceptance: { model: acceptance },
+    budgets: { timeoutSeconds: 30, maxLogBytes: 16384 } };
+  const brief = save('inputs/brief.json', briefValue);
+  const pinned = { revision, resourceCatalogSha256, apiVersion: 2 };
+  const info = { pinned, capability: { apiVersions: [2], ...(capability ? { performance: {
+    schemaVersions: { request: 'bubo-performance-request/v1' },
+    operations: ['doctor', 'setup', 'init', 'inspect', 'compose', 'prepare-rig', 'bake', 'export', 'verify-package'], backends: []
+  } } : {}) } };
+  const calls = [];
+  const native = createAdapter({ metadata: { verified: () => info, dependency: () => info }, lease: (_root, work) => work(),
+    execute: async (workflow, operation, options, prepared, _info, emit, hooks) => {
+      assert.equal(emit, false);
+      const request = read(root, options.get('request'));
+      const context = save(prepared.stateRoot + '/context.json', prepared.context);
+      hooks.beforeLaunch({ hostContextSha256: context.sha256, contextFile: context.path });
+      calls.push({ workflow, operation, request, context: prepared.context });
+      let data;
+      if (operation === 'init') {
+        data = { stage: 'initialized', manifest: save(request.output + '/manifest.json', {
+          schemaVersion: 'bubo-performance-manifest/v1', recipe: request.recipe, parentManifest: request.parentManifest
+        }) };
+      } else {
+        data = { manifest: request.manifest, stage: 'initialized' };
+        const output = path.posix.dirname(request.manifest.path);
+        if (operation === 'compose') {
+          data.stage = 'composed';
+          data.curves = save(output + '/composition/curves.json', { schemaVersion: 'bubo-face-curves/v1' });
+          data.composition = save(output + '/composition/receipt.json', { schemaVersion: 'bubo-performance-composition/v1' });
+        }
+        if (operation === 'prepare-rig') {
+          data.stage = 'rig-inspected';
+          data.inspection = save(prepared.context.roots.staging + '/rig-inspection.json', { features: ['synthetic-morph'], source: request.source });
+          data.rigReceipt = save(output + '/rig-receipt.json', { inspection: data.inspection });
+          data.review = { kind: 'rig', subject: 'rig/' + data.inspection.sha256 };
+        }
+        if (['bake', 'export', 'verify-package'].includes(operation)) {
+          data.stage = 'baked';
+          const stage = prepared.context.roots.staging, portable = stage + '/portable';
+          const glb = save(portable + '/performance.glb', 'synthetic receiving fixture');
+          const bindings = save(portable + '/bindings.json', { channels: ['lid-left'] });
+          const portableRef = ref => ({ path: path.posix.basename(ref.path), sha256: ref.sha256, bytes: fs.statSync(file(ref.path)).size });
+          data.blend = save(stage + '/editable.blend', 'synthetic fixture only');
+          data.package = save(portable + '/package.json', { schemaVersion: 'hephaera-performance-package/v1',
+            rigFingerprint: '3'.repeat(64), clip: 'PerformanceFace', clock, channels: [], glb: portableRef(glb), bindings: portableRef(bindings) });
+          data.verification = save(prepared.context.roots.staging + '/verification.json', { valid: true });
+          data.valid = true;
+        }
+      }
+      return { schemaVersion: 'bubo-execution-result/v1', apiVersion: 2, workflow, operation, status: 'succeeded',
+        requestId: request.requestId, requestSha256: prepared.requestRef.sha256, hostContextSha256: context.sha256, data, ...response };
+    }
+  });
+  const init = (changes = {}) => native.run('init', { root, task, asset, version, actor: 'smith', brief: brief.path, ...changes });
+  const later = (operation, manifest = scope.manifest) => native.run(operation, { root, manifest });
+  return { root, file, save, evidence, scope, clock, trackValue, recipeValue, briefValue, brief, native, calls, init, later };
+}
+
+test('public wrapper admits separate operation arguments and keeps native context protected', async () => {
+  assert.match(await run(['--help']), /model-to-performance/);
+  assert.throws(() => parse(['status', '--root', 'x', '--root', 'y']), /duplicate/);
+  assert.throws(() => parse(['compose', '--root', 'x', '--host-context', 'y']), /protected/);
+  assert.throws(() => parse(['compose', '--root', 'x', '--execute']), /protected/);
+  assert.throws(() => parse(['setup', '--root', 'x', '--execute']), /protected/);
+  assert.throws(() => parse(['doctor', '--root', 'x', '--brief', 'a', '--manifest', 'b']), /Select a brief or manifest/);
+});
+
+test('host pins exact inputs and results to an immutable directed version', async t => {
+  const f = fixture(t);
+  assert.equal((await f.later('status')).stage, 'uninitialized');
+  assert.equal((await f.native.doctor({ root: f.root, brief: f.brief.path })).subject.mode, 'directed');
+  const initialized = await f.init();
+  assert.equal(initialized.manifest.path, scope.manifest);
+  assert.equal(f.calls[0].context.policy.engine.effectiveEngine, 'THREEJS');
+  assert.deepEqual(f.calls[0].context.permissions, { provisioning: false, promotion: false });
+  assert.equal(f.calls[0].context.roots.state, scope.output);
+  assert.equal((await f.later('status')).stage, 'initialized');
+  assert.equal((await f.later('compose')).stage, 'composed');
+  assert.equal((await f.later('status')).stage, 'composed');
+  assert.equal(f.calls[1].context.references.find(ref => ref.path === scope.manifest).sha256, initialized.manifest.sha256);
+  assert.equal((await f.later('compose')).stage, 'composed');
+  await assert.rejects(f.init(), /already exists/);
+  await f.init({ version: 'take-02', 'parent-manifest': scope.manifest });
+  assert.deepEqual(f.calls.at(-1).request.parentManifest, initialized.manifest);
+  f.save('inputs/directed.json', 'mutated input');
+  await assert.rejects(f.later('compose'), /Performance input changed/);
+  assert.equal((await f.later('status')).stage, 'stale');
+});
+
+test('old compatibility pin provides diagnostics and never launches or reserves a version', async t => {
+  const f = fixture(t, {}, false);
+  const diagnostic = await f.native.doctor({ root: f.root });
+  assert.match(diagnostic.blocker, /lacks MODEL_TO_PERFORMANCE/);
+  assert.equal(diagnostic.gpuProbed, false);
+  assert.equal(diagnostic.installation, false);
+  await assert.rejects(f.init(), /lacks MODEL_TO_PERFORMANCE/);
+  assert.equal(f.calls.length, 0);
+  assert.equal(fs.existsSync(f.file(scope.host)), false);
+});
+
+test('exact upstream acceptance, bare path rejection and the transition fence precede reservation', async t => {
+  const f = fixture(t);
+  const rights = f.save('models/path-rights.json', { ...read(f.root, f.briefValue.rights), evidence: f.evidence.path });
+  f.save(f.brief.path, { ...f.briefValue, rights });
+  await assert.rejects(f.init(), /persisted file identity/);
+  const review = read(f.root, f.briefValue.acceptance.model);
+  const rejected = f.save('models/new-upstream.json', { ...review, decision: 'rejected' });
+  f.save(f.brief.path, { ...f.briefValue, acceptance: { model: rejected } });
+  await assert.rejects(f.init(), /current exact upstream model acceptance/);
+  f.save(f.brief.path, f.briefValue);
+  f.save('.hephaera/.cache/STATE_TRANSITION.json', '{}');
+  await assert.rejects(f.init(), /State transition blocks/);
+  assert.equal(fs.existsSync(f.file(scope.host)), false);
+  assert.equal(f.calls.length, 0);
+  assert.notEqual(scope.staging, locations('other-task', asset, version).staging);
+});
+
+test('setup checks the selected Blender executable without writing state or launching work', async t => {
+  const f = fixture(t);
+  const source = f.save('models/smith.blend', 'synthetic Blender source');
+  const authorization = f.save('models/rig-authoring.json', { schemaVersion: 'bubo-performance-input-authorization/v1', task,
+    purpose: 'model-to-performance', scope: 'rig-authoring', source, expiresAt: '2099-01-01T00:00:00Z', authorized: true });
+  const brief = f.save(f.brief.path, { ...f.briefValue, authoring: { source, authorization,
+    blender: { path: f.file('tools/missing-blender'), sha256: '4'.repeat(64) } } });
+  const doctor = await f.native.run('doctor', { root: f.root, brief: brief.path });
+  assert.equal(doctor.blocker, null);
+  const setup = await f.native.run('setup', { root: f.root, brief: brief.path });
+  assert.equal(setup.schemaVersion, 'hephaera-performance-setup/v1');
+  assert.deepEqual(setup.prerequisites.map(item => [item.stage, item.status]), [['runtime', 'capability-verified'], ['blender', 'blocked']]);
+  assert.equal(setup.installation, false);
+  assert.equal(f.calls.length, 0);
+  assert.equal(fs.existsSync(f.file(scope.host)), false);
+});
+
+test('same-length replacement dialogue still requires matching speech ancestry and runtime audio', t => {
+  const f = fixture(t);
+  const waveform = fixtureWav();
+  const oldWave = f.save('inputs/original.wav', waveform);
+  waveform.writeInt16LE(300, 44);
+  const newWave = f.save('inputs/replacement.wav', waveform);
+  const take = { output: newWave, language: 'english', playable: clock };
+  const use = f.save('inputs/replacement-rights.json', { schemaVersion: 'hephaera-performance-dialogue-use/v1', task, purpose, take,
+    allowed: true, evidence: f.evidence });
+  const track = f.save('inputs/speech.json', { ...f.trackValue, kind: 'speech' });
+  const authorization = f.save('inputs/speech-grant.json', { schemaVersion: 'bubo-performance-input-authorization/v1', task,
+    purpose: 'model-to-performance', scope: 'speech-animation', source: track, expiresAt: '2099-01-01T00:00:00Z', authorized: true });
+  const recipe = f.save('inputs/speech-recipe.json', { ...f.recipeValue, mode: 'generated', sources: [{ track, authorization }] });
+  const receipt = { schemaVersion: 'bubo-performance-speech/v1', track, original: oldWave, clock, playableStart: '0', playableEnd: clock.length };
+  let link = f.save('inputs/speech-ancestry.json', receipt);
+  const brief = { ...f.briefValue, mode: 'generated', audio: { kind: 'recording', ...take, authorization: use }, recipe };
+  const check = (value = brief) => admitBrief(f.root, f.save(f.brief.path, { ...value, speechAncestry: [link] }), { task, asset }, 'init');
+  assert.throws(() => check(), /original WAV or playable interval/);
+  link = f.save(link.path, { ...receipt, original: newWave });
+  assert.equal(check().brief.mode, 'generated');
+  const source = f.save('models/smith.blend', 'synthetic Blender source');
+  const authoring = f.save('models/authoring-review.json', { schemaVersion: 'bubo-performance-input-authorization/v1', task,
+    purpose: 'model-to-performance', scope: 'rig-authoring', source, expiresAt: '2099-01-01T00:00:00Z', authorized: true });
+  assert.throws(() => check({ ...brief, authoring: { source, authorization: authoring,
+    blender: { path: f.file('tools/missing-blender'), sha256: '4'.repeat(64) } } }), /exact runtime audio binding/);
+});
+
+test('native response substitution and unauthorized imported sources fail closed', async t => {
+  const f = fixture(t, { requestId: 'substituted' });
+  const track = f.save('inputs/capture.json', { ...f.trackValue, kind: 'capture' });
+  const recipe = f.save('inputs/capture-recipe.json', { ...f.recipeValue, mode: 'captured', sources: [{ track }] });
+  f.save(f.brief.path, { ...f.briefValue, mode: 'captured', recipe });
+  await assert.rejects(f.init(), /matching current grant/);
+  assert.equal(f.calls.length, 0);
+  const grant = { schemaVersion: 'bubo-performance-input-authorization/v1', task, purpose: 'model-to-performance',
+    scope: 'capture-retarget', source: track, expiresAt: '2000-01-01T00:00:00Z', authorized: true };
+  let authorization = f.save('inputs/capture-grant.json', grant);
+  function replaceBrief() {
+    const recipe = f.save('inputs/capture-recipe.json', { ...f.recipeValue, mode: 'captured', sources: [{ track, authorization }] });
+    f.save(f.brief.path, { ...f.briefValue, mode: 'captured', recipe });
+  }
+  replaceBrief();
+  await assert.rejects(f.init(), /track-use grant must be current/);
+  authorization = f.save('inputs/capture-grant.json', { ...grant, expiresAt: '2099-01-01T00:00:00Z' });
+  replaceBrief();
+  await assert.rejects(f.init(), /exact workflow, operation, request and context/);
+  assert.equal(f.calls[0].context.references.find(ref => ref.path === authorization.path).kind, 'consent');
+  assert.equal((await f.later('status')).stage, 'initialization-incomplete');
+});
+
+test('voice receiving checks the exact take and leaves the original WAV untouched', t => {
+  const f = fixture(t);
+  const output = f.save('inputs/approved.wav', fixtureWav());
+  const take = { output, language: 'english', playable: clock };
+  const grant = { schemaVersion: 'hephaera-performance-dialogue-use/v1', task, purpose, take,
+    allowed: true, evidence: f.evidence };
+  const authorization = f.save('inputs/dialogue-rights.json', grant);
+  const selection = { kind: 'recording', ...take, authorization };
+  assert.deepEqual(admit(f.root, task, purpose, selection).playable, clock);
+  assert.throws(() => admit(f.root, task, 'Another purpose', selection), /exact performance task, purpose and take/);
+  assert.throws(() => admit(f.root, task, purpose, { ...selection, language: 'german' }), /exact performance task, purpose and take/);
+  assert.deepEqual(identity(f.root, output), output);
+  const mislabeled = { ...take, playable: { ...clock, length: '1' } };
+  const wrongGrant = f.save('inputs/dialogue-rights.json', { ...grant, take: mislabeled });
+  assert.throws(() => admit(f.root, task, purpose, { kind: 'recording', ...mislabeled, authorization: wrongGrant }), /actual WAV/);
+});
+
+test('bake requires the exact independently reviewed rig and keeps the Blender selection immutable', async t => {
+  const f = fixture(t);
+  const source = f.save('models/smith.blend', 'synthetic Blender source');
+  const authorization = f.save('models/authoring-grant.json', { schemaVersion: 'bubo-performance-input-authorization/v1',
+    task, purpose: 'model-to-performance', scope: 'rig-authoring', source, expiresAt: '2099-01-01T00:00:00Z', authorized: true });
+  const fixtureTool = f.save('tools/fixture-blender', 'synthetic executable identity for transport fixture');
+  const blender = { path: f.file(fixtureTool.path), sha256: fixtureTool.sha256 };
+  f.save(f.brief.path, { ...f.briefValue, authoring: { source, authorization, blender, bodyClip: 'Forge idle' } });
+  const initialized = await f.init();
+  await assert.rejects(f.native.run('bake', { root: f.root, manifest: initialized.manifest.path, 'rig-review': 'reviews/rig.json' }), /prepare-rig/);
+  const prepared = await f.later('prepare-rig');
+  const reviewer = { id: 'fixture-reviewer', model: 'fixture-model', effort: 'medium', mode: 'higher-effort' };
+  const worker = { id: 'fixture-worker', model: 'fixture-model', effort: 'medium' };
+  const fingerprint = prepared.inspection.sha256;
+  const decision = { kind: 'rig', human: false, decision: 'approved', reviewer: reviewer.id, fingerprint, reason: 'Synthetic test',
+    modelReview: { schemaVersion: 'hephaera-model-review/v1', subject: prepared.review.subject, workers: [worker],
+      reviewer, summary: 'Synthetic evidence matches fixture.', findings: [], verdict: 'pass' } };
+  let review = f.save(scope.taskRoot + '/reviews/rig.json', decision);
+  const bake = () => f.native.run('bake', { root: f.root, manifest: initialized.manifest.path, 'rig-review': review.path });
+  await assert.rejects(bake(), /strictly higher reasoning effort/);
+  review = f.save(review.path, { ...decision, modelReview: { ...decision.modelReview, reviewer: { ...reviewer, effort: 'high' } } });
+  const baked = await bake();
+  assert.equal(baked.valid, true);
+  assert.equal(f.calls.at(-1).request.bodyClip, 'Forge idle');
+  assert.deepEqual(f.calls.at(-1).context.tools[0], { ...blender, kind: 'blender' });
+  await f.later('verify-package');
+  assert.deepEqual(f.calls.at(-1).context.references.find(ref => ref.path === review.path), { ...review, kind: 'review' });
+  const cli = (operation, ...args) => run([operation, '--root', f.root, '--manifest', initialized.manifest.path, ...args], f.native);
+  const evidenceRoot = scope.taskRoot + '/runtime-evidence/';
+  const selectedEngine = read(f.root, scope.host + '/state.json').policy.engine;
+  const engine = { id: selectedEngine.effectiveEngine, contractSha256: selectedEngine.contractSha256,
+    definitionSha256: selectedEngine.definitionSha256, registrySha256: selectedEngine.registrySha256 };
+  const build = f.save(evidenceRoot + 'build.json', { fixture: true });
+  const artifacts = Object.fromEntries(['closeUp', 'gameplay', 'playbackLog', 'profile'].map(name => [name, f.save(evidenceRoot + name + '.txt', 'Synthetic ' + name)]));
+  const runtimeEvidence = f.save(evidenceRoot + 'runtime.json', { schemaVersion: 'hephaera-performance-runtime/v1', qualification: 'fixture',
+    manifest: initialized.manifest, package: baked.package, clip: 'PerformanceFace', clock, engine, build, device: 'Fixture browser',
+    checks: { actualEngine: true, normalSpeed: true, closeUp: true, gameplayCamera: true, bodyOwnership: true, pause: true,
+      seek: true, interrupt: true, cleanup: true, twoActors: true, audioSync: false },
+    timing: { maxDriftSamples: 0, displayFramesPerSecond: 60, observedFrames: 240 }, artifacts });
+  const subject = await cli('review', '--runtime-evidence', runtimeEvidence.path);
+  const finalDecision = f.save(evidenceRoot + 'final-review.json', { ...decision, kind: subject.kind, fingerprint: subject.fingerprint,
+    reviewedRuntimePath: subject.reviewedRuntimePath,
+    modelReview: { ...decision.modelReview, subject: subject.subject, reviewer: { ...reviewer, effort: 'high' } } });
+  const final = await cli('record', '--kind', 'final-model', '--reviewer', reviewer.id, '--evidence', finalDecision.path);
+  assert.equal(final.verdict, 'pass');
+  await assert.rejects(cli('promote', '--destination', 'assets/models/smith', '--authorization', 'unused.json'), /production engine evidence/);
+  assert.equal(fs.existsSync(f.file('assets/models/smith')), false);
+  f.save(artifacts.closeUp.path, 'changed capture');
+  await assert.rejects(cli('record', '--kind', 'final-model', '--reviewer', reviewer.id, '--evidence', finalDecision.path), /input changed/);
+  const rejected = f.save(scope.taskRoot + '/reviews/rig-revision.json', {
+    ...decision, decision: 'rejected', reviewer: 'revision-reviewer', modelReview: { ...decision.modelReview,
+      reviewer: { ...reviewer, effort: 'high', id: 'revision-reviewer' }, verdict: 'revise', findings: ['Correct rig clearance.'] }
+  });
+  await cli('record', '--kind', 'rig', '--reviewer', 'revision-reviewer', '--evidence', rejected.path);
+  await assert.rejects(f.later('verify-package'), /latest rig review requires a revision/);
+  f.save(fixtureTool.path, 'changed fake executable');
+  await assert.rejects(f.later('verify-package'), /executable changed/);
+});
+
+test('session review sends findings to the worker and records each fresh candidate verdict', async t => {
+  const f = fixture(t);
+  const tool = f.save('tools/review-loop-blender', 'synthetic executable identity');
+  const blender = { path: f.file(tool.path), sha256: tool.sha256 };
+  async function prepare(version, prior) {
+    const source = f.save('models/' + version + '.blend', 'Synthetic authored rig ' + version);
+    const authorization = f.save('models/' + version + '-rights.json', { schemaVersion: 'bubo-performance-input-authorization/v1',
+      task, purpose: 'model-to-performance', scope: 'rig-authoring', source, expiresAt: '2099-01-01T00:00:00Z', authorized: true });
+    const brief = f.save('inputs/' + version + '-brief.json', { ...f.briefValue, authoring: { source, authorization, blender } });
+    const initialized = await f.init({ version, brief: brief.path, 'parent-manifest': prior });
+    await f.later('prepare-rig', initialized.manifest.path);
+    return { manifest: initialized.manifest.path, workers: [{ id: 'worker-' + version, model: 'fixture-worker', effort: 'medium' }] };
+  }
+  const initial = await prepare('revision-01');
+  let corrected, invocations = 0;
+  const receipts = await runReviewLoop(f.root, initial, f.native, {
+    availableReviewers: () => [
+      { model: 'stronger-fixture', effort: 'high', mode: 'higher-effort' },
+      { model: 'adversarial-fixture', effort: 'medium', mode: 'adversarial' }
+    ],
+    review: (candidate, profile) => {
+      assert.equal(profile.mode, 'adversarial');
+      invocations++;
+      return { subject: candidate.subject, reviewer: { ...profile, id: 'review-' + invocations },
+        verdict: invocations === 1 ? 'revise' : 'pass', summary: 'Reviewed the current synthetic rig.',
+        findings: invocations === 1 ? ['Correct the isolated eyelid control.'] : [] };
+    },
+    revise: async (candidate, receipt) => {
+      assert.deepEqual(receipt.findings, ['Correct the isolated eyelid control.']);
+      corrected = await prepare('revision-02', candidate.manifest);
+      return corrected;
+    }
+  });
+  assert.equal(receipts.verdict, 'pass');
+  assert.equal(invocations, 2);
+  assert.equal((await f.later('status', initial.manifest)).reviews.rig.verdict, 'revise');
+  assert.equal((await f.later('status', corrected.manifest)).reviews.rig.verdict, 'pass');
+});

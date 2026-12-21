@@ -52,6 +52,7 @@ Pipeline contracts and their owned assets live under `.styles/.pipelines/` and a
 
 - [`MODEL_TO_ANIMATION`](.workflows/model-to-animation/WORKFLOW.md) prepares reviewed models for skinned, articulated or rigid motion, authors or retargets clips, and verifies selected-engine playback and speed/warp effects before separate runtime acceptance.
 - [`MODEL_TO_ACTION`](.workflows/model-to-action/WORKFLOW.md) composes those reviewed clips into ordered dances, combinations and charge/cast sequences, with timed model-attached effects and fixed-target presentation.
+- [`MODEL_TO_PERFORMANCE`](.workflows/model-to-performance/WORKFLOW.md) adds authored or imported facial performance to a reviewed character while preserving body and dialogue ownership.
 
 This motion pipeline follows model creation and keeps the primary `STYLE.md` pipeline selection intact. Use `build-model-animations` and `model-to-animation.sh`; its implementation lives under `.styles/.workflows/model-to-animation/`.
 

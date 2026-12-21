@@ -1,0 +1,362 @@
+'use strict';
+
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const crypto = require('node:crypto');
+const runtime = require('./bubo-runtime.cjs');
+const maintenance = require('./installation-maintenance.cjs');
+const modelReview = require('./model-review.cjs');
+const { BINARY_LIMIT, SHA, currentExpiry, equal, fail, fields, identity, locationFromManifest, persistedIdentity,
+  persistedRead, projectFile, read, rootDirectory, write } = require('./performance-pipeline.cjs');
+
+const portableNames = ['bindings.json', 'package.json', 'performance.glb'];
+const reviewKinds = ['rig', 'final-model'];
+const checkNames = ['actualEngine', 'normalSpeed', 'closeUp', 'gameplayCamera', 'bodyOwnership', 'pause', 'seek',
+  'interrupt', 'cleanup', 'twoActors', 'audioSync'];
+const artifactNames = ['closeUp', 'gameplay', 'playbackLog', 'profile'];
+
+function taskFile(root, selected, value, limit) {
+  const name = typeof value === 'string' ? value : value?.path;
+  if (!name?.startsWith(selected.taskRoot + '/')) fail('Review and publication evidence must remain inside the active task.');
+  return identity(root, value, limit);
+}
+
+function retainedTaskFile(root, selected, value, limit) {
+  if (!value?.path?.startsWith(selected.taskRoot + '/'))
+    fail('Review and publication evidence must remain inside the active task.');
+  return persistedIdentity(root, value, limit);
+}
+
+function portable(root, selected, approved) {
+  const ref = persistedIdentity(root, approved.package), folder = path.posix.dirname(ref.path);
+  if (!ref.path.startsWith(selected.staging + '/') || path.posix.basename(ref.path) !== 'package.json')
+    fail('A verified portable package must belong to this candidate version.');
+  const packet = fields(read(root, ref), ['schemaVersion', 'rigFingerprint', 'clip', 'clock', 'channels', 'glb', 'bindings'], ['audio'], 'portable package');
+  if (packet.schemaVersion !== 'hephaera-performance-package/v1' || !SHA.test(packet.rigFingerprint || '')
+      || packet.clip !== 'PerformanceFace' || !Number.isSafeInteger(packet.clock?.rate) || packet.clock.rate < 1
+      || typeof packet.clock?.length !== 'string' || !/^[1-9][0-9]{0,18}$/.test(packet.clock.length)) fail('Portable performance identity differs.');
+  function artifact(value, expected) {
+    fields(value, ['path', 'sha256', 'bytes'], [], 'portable asset');
+    if (value.path !== expected || !Number.isSafeInteger(value.bytes) || value.bytes < 1) fail('Invalid portable asset name or size.');
+    const ref = persistedIdentity(root, { path: folder + '/' + expected, sha256: value.sha256 }, BINARY_LIMIT);
+    if (fs.statSync(projectFile(root, ref.path)).size !== value.bytes) fail('The portable asset length changed.');
+    return ref;
+  }
+  const inventory = fs.readdirSync(projectFile(root, folder)).sort();
+  if (!equal(inventory, portableNames)) fail('The candidate contains an unexpected or missing portable file.');
+  const items = [ref, artifact(packet.glb, 'performance.glb'), artifact(packet.bindings, 'bindings.json')];
+  return { ref, packet, items };
+}
+
+function observedRuntime(root, selected, evidence, candidate, native, state, brief) {
+  const ref = taskFile(root, selected, evidence);
+  const value = fields(read(root, ref), ['schemaVersion', 'qualification', 'manifest', 'package', 'clip', 'clock',
+    'engine', 'build', 'device', 'checks', 'timing', 'artifacts'], ['audio', 'audioFile'], 'runtime evidence');
+  const engine = state.policy.engine;
+  const selectedEngine = { id: engine.effectiveEngine, contractSha256: engine.contractSha256,
+    definitionSha256: engine.definitionSha256, registrySha256: engine.registrySha256 };
+  if (value.schemaVersion !== 'hephaera-performance-runtime/v1' || !['production', 'fixture'].includes(value.qualification)
+      || !equal(value.engine, selectedEngine) || !equal(value.manifest, native.manifest) || !equal(value.package, candidate.ref)
+      || value.clip !== candidate.packet.clip || !equal(value.clock, candidate.packet.clock)
+      || !equal(value.audio ?? null, candidate.packet.audio ?? null)
+      || typeof value.device !== 'string' || !value.device.trim() || value.device.length > 256)
+    fail('Runtime evidence must bind the current engine, package, clip, audio interval and exact clock.');
+  fields(value.checks, checkNames, [], 'runtime checks');
+  if (checkNames.some(name => typeof value.checks[name] !== 'boolean')) fail('Each runtime check needs an observed boolean result.');
+  const timing = fields(value.timing, ['maxDriftSamples', 'displayFramesPerSecond', 'observedFrames'], [], 'runtime timing');
+  if (!Number.isSafeInteger(timing.maxDriftSamples) || timing.maxDriftSamples < 0
+      || !Number.isSafeInteger(timing.observedFrames) || timing.observedFrames < 1
+      || !Number.isFinite(timing.displayFramesPerSecond) || timing.displayFramesPerSecond <= 0 || timing.displayFramesPerSecond > 1000)
+    fail('Runtime timing requires measured drift, refresh rate and observation count.');
+  fields(value.artifacts, artifactNames, [], 'runtime artifacts');
+  const artifacts = artifactNames.map(name => retainedTaskFile(root, selected, value.artifacts[name], BINARY_LIMIT));
+  const build = retainedTaskFile(root, selected, value.build);
+  if (new Set([ref, build, ...artifacts].map(file => file.path)).size !== artifacts.length + 2)
+    fail('Runtime evidence requires distinct build, playback and profiling artifacts.');
+  const maxDrift = Math.ceil(value.clock.rate / timing.displayFramesPerSecond);
+  let audioFile;
+  if (candidate.packet.audio) {
+    audioFile = persistedIdentity(root, value.audioFile, BINARY_LIMIT);
+    if (audioFile.sha256 !== brief.audio?.output?.sha256)
+      fail('Runtime evidence used different audio bytes from the reviewed take.');
+  } else if (value.audioFile) fail('Silent performance evidence cannot claim another audio file.');
+  return { ref, value, passed: checkNames.every(name => value.checks[name] || name === 'audioSync' && !candidate.packet.audio)
+    && timing.maxDriftSamples <= maxDrift, audioFile };
+}
+
+async function rigSubject(root, selected, native) {
+  const rig = read(root, selected.host + '/rig-result.json'), inspection = persistedIdentity(root, rig.inspection);
+  if (!inspection.path.startsWith(selected.staging + '/')) fail('Rig inspection is outside the version staging root.');
+  const verified = await native.run('prepare-rig', { root, manifest: selected.manifest });
+  if (!equal(verified.inspection, inspection) || !equal(verified.rigReceipt, rig.receipt))
+    fail('The prepared rig evidence changed before review.');
+  return { kind: 'rig', fingerprint: inspection.sha256, subject: 'rig/' + inspection.sha256, inspection };
+}
+
+async function runtimeSubject(root, selected, nativeAdapter, evidence) {
+  const native = await nativeAdapter.run('verify-package', { root, manifest: selected.manifest });
+  if (native.valid !== true) fail('Native verification must pass before runtime review.');
+  const candidate = portable(root, selected, native);
+  const state = read(root, selected.host + '/state.json');
+  const brief = persistedRead(root, state.brief);
+  if (Boolean(brief.audio) !== Boolean(candidate.packet.audio)
+      || brief.audio && !equal(brief.authoring?.audio, candidate.packet.audio))
+    fail('The exported audio binding differs from the exact approved dialogue interval.');
+  const observed = observedRuntime(root, selected, evidence, candidate, native, state, brief);
+  const packet = { schemaVersion: 'hephaera-performance-runtime-review/v1', manifest: native.manifest, package: candidate.ref,
+    verification: native.verification, evidence: observed.ref, qualification: observed.value.qualification, observedChecksPassed: observed.passed };
+  return { native, candidate, observed, packet };
+}
+
+function putPacket(root, selected, packet) {
+  const sha256 = crypto.createHash('sha256').update(JSON.stringify(packet, null, 2) + '\n').digest('hex');
+  const name = selected.host + '/runtime-review/' + sha256 + '.json';
+  return fs.existsSync(projectFile(root, name)) ? identity(root, { path: name, sha256 }) : write(root, name, packet);
+}
+
+function decision(root, selected, options, subject) {
+  const evidence = taskFile(root, selected, options.evidence);
+  const value = fields(read(root, evidence), ['kind', 'human', 'decision', 'reviewer', 'fingerprint', 'reason', 'modelReview'],
+    ['reviewedRuntimePath'], 'review decision');
+  if (!reviewKinds.includes(value.kind) || value.kind !== subject.kind || value.reviewer !== options.reviewer
+      || value.human !== false || value.fingerprint !== subject.fingerprint || typeof value.reason !== 'string'
+      || value.reason.trim().length < 8 || !['approved', 'rejected'].includes(value.decision)
+      || value.reviewedRuntimePath !== subject.reviewedRuntimePath) fail('The decision must bind the current independent model review subject.');
+  modelReview.validateReview(value.modelReview, subject.subject);
+  if (value.modelReview.reviewer.id !== value.reviewer || (value.decision === 'approved') !== (value.modelReview.verdict === 'pass'))
+    fail('The decision differs from its independent model invocation or verdict.');
+  return { evidence, value };
+}
+
+function decisions(root, selected, kind) {
+  const folder = selected.host + '/decisions/' + kind;
+  const directory = projectFile(root, folder);
+  const entries = fs.existsSync(directory) ? fs.readdirSync(directory).sort() : [];
+  if (entries.length > 512) fail('This version exceeded its retained review bound.');
+  let previous = null;
+  return entries.map((item, index) => {
+    if (item !== String(index + 1).padStart(6, '0') + '.json') fail('Performance review history has a gap or unknown entry.');
+    const ref = identity(root, folder + '/' + item);
+    const value = fields(read(root, ref), ['previous', 'evidence', 'subject', 'reviewer', 'verdict'], [], 'retained performance review');
+    if (!equal(value.previous, previous) || typeof value.subject !== 'string' || !value.subject.startsWith(kind + '/')
+        || !['pass', 'revise'].includes(value.verdict)) fail('Performance review history changed.');
+    previous = ref;
+    return { ref, value };
+  });
+}
+
+async function withReleaseLock(root, selected, work) {
+  return maintenance.run(root, async () => {
+    const folder = selected.host + '/release-lock';
+    const directory = projectFile(root, folder);
+    const entries = fs.existsSync(directory) ? fs.readdirSync(directory).sort() : [];
+    const claimNames = entries.filter(name => /^[0-9]{8}\.json$/.test(name));
+    if (claimNames.length >= 16384 || entries.some(name => !/^[0-9]{8}(\.done)?\.json$/.test(name)))
+      fail('Unexpected or excessive performance release lock history.');
+    const claimName = index => String(index).padStart(8, '0');
+    if (claimNames.some((name, index) => name !== claimName(index + 1) + '.json'))
+      fail('Performance release lock history has a gap.');
+    let prior = null;
+    if (claimNames.length) {
+      const head = folder + '/' + claimName(claimNames.length);
+      prior = identity(root, head + '.json');
+      const owner = read(root, prior);
+      const done = head + '.done.json';
+      if (fs.existsSync(projectFile(root, done))) {
+        if (!equal(read(root, done), { owner: prior })) fail('Performance release lock completion changed.');
+      } else {
+        if (owner.schemaVersion !== 'hephaera-performance-release-lock/v1' || owner.host !== os.hostname()
+            || !Number.isSafeInteger(owner.pid) || owner.pid < 1 || owner.pid > 2147483647)
+          fail('The previous performance release owner cannot be verified locally.');
+        try {
+          process.kill(owner.pid, 0);
+          fail('Another performance release operation is active.');
+        } catch (error) {
+          if (error.code !== 'ESRCH') throw error;
+        }
+      }
+    }
+    const head = folder + '/' + claimName(claimNames.length + 1);
+    const owner = write(root, head + '.json', {
+      schemaVersion: 'hephaera-performance-release-lock/v1', host: os.hostname(),
+      pid: process.pid, token: crypto.randomUUID(), previous: prior
+    });
+    try { return await work(); }
+    finally { write(root, head + '.done.json', { owner }); }
+  });
+}
+
+async function review(root, selected, options, native) {
+  if (!options['runtime-evidence']) return rigSubject(root, selected, native);
+  const { candidate, packet } = await runtimeSubject(root, selected, native, options['runtime-evidence']);
+  const reviewed = putPacket(root, selected, packet);
+  return { kind: 'final-model', fingerprint: candidate.ref.sha256, subject: 'final-model/' + reviewed.sha256,
+    reviewedRuntimePath: reviewed.path, evidence: packet.evidence, qualification: packet.qualification, observedChecksPassed: packet.observedChecksPassed };
+}
+
+async function record(root, selected, options, native) {
+  if (!reviewKinds.includes(options.kind)) fail('Record the rig or final-model review kind.');
+  let subject;
+  if (options.kind === 'rig') subject = await rigSubject(root, selected, native);
+  else {
+    const supplied = read(root, taskFile(root, selected, options.evidence));
+    const packetRef = taskFile(root, selected, supplied.reviewedRuntimePath);
+    const packet = read(root, packetRef);
+    subject = await review(root, selected, { 'runtime-evidence': packet.evidence }, native);
+    if (subject.reviewedRuntimePath !== packetRef.path) fail('The reviewed runtime packet is stale or belongs to another version.');
+  }
+  const { evidence, value } = decision(root, selected, options, subject);
+  if (options.kind === 'final-model' && value.decision === 'approved' && !subject.observedChecksPassed)
+    fail('A final pass requires successful runtime checks.');
+  const history = decisions(root, selected, options.kind);
+  const retained = history.find(item => equal(item.value.evidence, evidence));
+  if (retained) return { decision: retained.ref, subject: subject.subject, verdict: value.modelReview.verdict };
+  if (history.length >= 512) fail('This version reached its retained review bound.');
+  if (history.some(item => item.value.subject === subject.subject && item.value.verdict === 'revise'))
+    fail('An independent revision verdict requires review of a changed exact subject.');
+  if (history.some(item => item.value.reviewer === value.reviewer)) fail('Each review update requires a new independent invocation.');
+  const name = String(history.length + 1).padStart(6, '0') + '.json';
+  const ref = write(root, selected.host + '/decisions/' + options.kind + '/' + name,
+    { previous: history.at(-1)?.ref ?? null, evidence, subject: subject.subject, reviewer: value.reviewer, verdict: value.modelReview.verdict });
+  return { decision: ref, subject: subject.subject, verdict: value.modelReview.verdict };
+}
+
+function promotionGrant(root, selected, authorization, destination, current, last) {
+  const { native, candidate, observed } = current;
+  const ref = taskFile(root, selected, authorization);
+  const grant = fields(read(root, ref), ['schemaVersion', 'task', 'manifest', 'package', 'decision', 'destination',
+    'authorized', 'expiresAt', 'evidence'], ['audioDistribution'], 'promotion authorization');
+  if (grant.schemaVersion !== 'hephaera-performance-promotion-authorization/v1' || grant.task !== selected.task
+      || grant.destination !== destination || grant.authorized !== true || !equal(grant.manifest, native.manifest)
+      || !equal(grant.package, candidate.ref) || !equal(grant.decision, last.ref)
+      || !currentExpiry(grant.expiresAt) || grant.evidence?.path === ref.path) fail('Promotion authorization is stale or differs from the exact candidate and destination.');
+  retainedTaskFile(root, selected, grant.evidence);
+  if (candidate.packet.audio) {
+    const audio = fields(grant.audioDistribution, ['assetId', 'publishedFile', 'rights'], [], 'audio distribution authorization');
+    if (audio.assetId !== candidate.packet.audio.assetId || !audio.publishedFile?.path?.startsWith('assets/')
+        || !equal(audio.publishedFile, observed.audioFile))
+      fail('Dialogue requires a separately authorized published audio asset.');
+    persistedIdentity(root, audio.publishedFile, BINARY_LIMIT);
+    retainedTaskFile(root, selected, audio.rights);
+  } else if (grant.audioDistribution) fail('Silent performance cannot publish unrelated dialogue.');
+  return ref;
+}
+
+function publishedReceipt(root, selected, intent) {
+  const actual = fs.readdirSync(projectFile(root, intent.destination)).sort();
+  if (!equal(actual, portableNames)) fail('Published performance inventory changed.');
+  for (const file of intent.output) identity(root, file, BINARY_LIMIT);
+  const name = selected.host + '/promotion/' + intent.transaction + '-published.json';
+  if (!fs.existsSync(projectFile(root, name))) return write(root, name, intent);
+  const ref = identity(root, name);
+  if (!equal(read(root, ref), intent)) fail('Retained performance publication receipt changed.');
+  return ref;
+}
+
+async function promote(root, selected, options, nativeAdapter) {
+  const destination = options.destination;
+  if (!/^assets\/models\/[a-z0-9][a-z0-9_-]{0,63}$/.test(destination || ''))
+    fail('Select a fresh destination in assets/models with a stable lowercase name.');
+  const last = decisions(root, selected, 'final-model').at(-1);
+  if (last?.value.verdict !== 'pass') fail('Promotion requires the current passing final model review.');
+  const evidence = read(root, retainedTaskFile(root, selected, last.value.evidence));
+  const reviewed = taskFile(root, selected, evidence.reviewedRuntimePath);
+  const packet = read(root, reviewed);
+  const current = await runtimeSubject(root, selected, nativeAdapter, packet.evidence);
+  if (!equal(current.packet, packet) || current.observed.value.qualification !== 'production' || !current.observed.passed)
+    fail('Promotion requires current exact production engine evidence.');
+  const subject = { kind: 'final-model', fingerprint: current.candidate.ref.sha256, subject: 'final-model/' + reviewed.sha256,
+    reviewedRuntimePath: reviewed.path };
+  decision(root, selected, { reviewer: last.value.reviewer, evidence: last.value.evidence }, subject);
+  if (last.value.subject !== subject.subject) fail('The retained model approval subject is stale.');
+  const grant = promotionGrant(root, selected, options.authorization, destination, current, last);
+  const target = projectFile(root, destination);
+  const output = current.candidate.items.map(file => ({ path: destination + '/' + path.posix.basename(file.path), sha256: file.sha256 }));
+  const intent = { destination, authorization: grant, decision: last.ref, manifest: current.native.manifest, output };
+  intent.transaction = crypto.createHash('sha256').update(JSON.stringify(intent)).digest('hex');
+  const transactionPath = selected.host + '/promotion/' + intent.transaction;
+  const intentPath = transactionPath + '-intent.json';
+  const priorIntent = fs.existsSync(projectFile(root, intentPath)) ? read(root, intentPath) : null;
+  if (priorIntent && !equal(priorIntent, intent)) fail('Retained performance publication intent changed.');
+  if (fs.existsSync(target)) {
+    if (!priorIntent) fail('The runtime destination already exists.');
+    const receipt = publishedReceipt(root, selected, intent);
+    return { promoted: true, destination, output, receipt };
+  }
+  const stagePath = transactionPath + '-' + crypto.randomUUID();
+  const stage = projectFile(root, stagePath);
+  fs.mkdirSync(stage, { recursive: true });
+  for (const file of current.candidate.items) {
+    const name = path.posix.basename(file.path);
+    const staged = projectFile(root, stagePath + '/' + name);
+    fs.copyFileSync(projectFile(root, file.path), staged, fs.constants.COPYFILE_EXCL);
+    identity(root, { path: stagePath + '/' + name, sha256: file.sha256 }, BINARY_LIMIT);
+  }
+  const renewed = await runtimeSubject(root, selected, nativeAdapter, packet.evidence);
+  if (!equal(packet, renewed.packet) || !equal(current.candidate.items, renewed.candidate.items)) fail('Candidate changed while staging promotion.');
+  promotionGrant(root, selected, grant, destination, renewed, last);
+  retainedTaskFile(root, selected, last.value.evidence);
+  taskFile(root, selected, reviewed);
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  projectFile(root, destination);
+  if (fs.existsSync(target)) fail('The runtime destination appeared during promotion.');
+  if (!priorIntent) write(root, intentPath, intent);
+  fs.renameSync(stage, target);
+  const receipt = publishedReceipt(root, selected, intent);
+  return { promoted: true, destination, output, receipt };
+}
+
+async function run(operation, options, native) {
+  const root = rootDirectory(options.root), selected = locationFromManifest(options.manifest);
+  return withReleaseLock(root, selected, () => {
+    if (operation === 'review') return review(root, selected, options, native);
+    if (operation === 'record') return record(root, selected, options, native);
+    return promote(root, selected, options, native);
+  });
+}
+
+function latest(root, selected, kind) { return decisions(root, selected, kind).at(-1); }
+
+// The session provides trusted model and worker invocations. Command arguments
+// never select a caller-supplied executable or fabricate a tool receipt.
+async function runReviewLoop(rootValue, initial, native, session) {
+  const root = rootDirectory(rootValue), initialScope = locationFromManifest(initial.manifest);
+  async function load(input) {
+    const selected = locationFromManifest(input.manifest);
+    if (selected.task !== initialScope.task || selected.asset !== initialScope.asset)
+      fail('A performance review loop must stay with its original task and asset.');
+    const packet = await run('review', { root, manifest: input.manifest, 'runtime-evidence': input.runtimeEvidence }, native);
+    return { ...input, ...packet, selected };
+  }
+  let current = await load(initial);
+  return modelReview.runReviewLoop({
+    signal: session.signal,
+    availableReviewers: candidate => session.availableReviewers(candidate),
+    review: (candidate, profile) => session.review(candidate, profile),
+    async record(receipt) {
+      const document = { kind: current.kind, human: false, decision: receipt.verdict === 'pass' ? 'approved' : 'rejected',
+        reviewer: receipt.reviewer.id, fingerprint: current.fingerprint, reason: 'Independent review ' + receipt.summary,
+        reviewedRuntimePath: current.reviewedRuntimePath, modelReview: receipt };
+      const sha256 = crypto.createHash('sha256').update(JSON.stringify(document, null, 2) + '\n').digest('hex');
+      const name = current.selected.host + '/model-receipts/' + sha256 + '.json';
+      if (fs.existsSync(projectFile(root, name))) identity(root, { path: name, sha256 });
+      else write(root, name, document);
+      await run('record', { root, manifest: current.manifest, kind: current.kind, reviewer: receipt.reviewer.id, evidence: name }, native);
+    },
+    async currentSubject() { return (await load(current)).subject; },
+    async currentCandidate() { return load(current); },
+    async revise(candidate, receipt) {
+      const corrected = await session.revise(candidate, receipt);
+      const prior = identity(root, current.manifest);
+      const replacement = read(root, corrected.manifest);
+      if (!equal(replacement.parentManifest, prior)) fail('A correction must retain the exact previous performance manifest.');
+      const next = await load(corrected);
+      if (next.kind !== current.kind) fail('A revision cannot switch which quality decision it is resolving.');
+      current = next;
+      return current;
+    }
+  }, current);
+}
+
+module.exports = { run, latest, runReviewLoop };

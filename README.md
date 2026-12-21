@@ -1023,6 +1023,7 @@ Or run the command directly:
 | Native model-to-animation production | `model-to-animation.sh` |
 | Reusable VFX assets and independent phase review | `vfx-assets.sh` |
 | Native model-to-action composition | `model-to-action.sh` |
+| Native facial performance and dialogue | `model-to-performance.sh` |
 | Code-first Three.js models | `create-code-model-manifest.sh`, `validate-code-model-manifest.sh`, `next-code-model-pass.sh`, `record-code-model-review.sh` |
 | Code-first Three.js characters | `create-code-character-profile.sh`, `validate-code-character-profile.sh`, `measure-code-character-evidence.sh`, `record-code-character-calibration.sh`, `record-code-character-gate.sh` |
 | Blender production | `print-blender-production-brief.sh`, `inspect-blender-scene.sh`, `validate-blender-scene-report.sh`, `validate-blender-python.sh` |
@@ -1453,6 +1454,7 @@ Downstream production pipelines compose with model creation:
 | --- | --- | --- |
 | [`MODEL_TO_ANIMATION`](#model-to-animation) | Reviewed skinned, articulated or rigid motion packages with selected-engine playback and effects | Reviewed model input, rig/motion approvals, independent review and final runtime model review |
 | [`MODEL_TO_ACTION`](#model-to-action) | Reviewed compound clips with reusable layered effects, fixed targets or explicit live beam endpoints | Exact clip/effect ancestry, one shared presentation clock, complete review and separate runtime acceptance; gameplay retains authority |
+| [`MODEL_TO_PERFORMANCE`](docs/MODEL_TO_PERFORMANCE.md) | Facial expressions, gaze and dialogue layered onto a reviewed actor | Explicit rig bindings, source permissions, sample-clock playback and exact candidate review |
 
 `MODEL_TO_ANIMATION` follows `PROOF_TO_MODEL`, `BLENDER`, a copied library model, an explicitly compatible `CODE` handoff or a reviewed `SCHEMATIC_TO_MODEL` mechanical-assembly handoff. It keeps the selected `STYLE.md` pipeline and `ENGINE.md` engine; use `build-model-animations` and `model-to-animation.sh` for this stage. See the [production catalog](.styles/.pipelines/INDEX.md).
 

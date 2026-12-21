@@ -1,0 +1,245 @@
+import * as THREE from 'three';
+import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
+import {bindPerformance, makeThreePerformance, prepareSealedThreePerformance, threeGltfNodeResolver} from '/assets/threejs-performance.mjs';
+import {readPerformancePackage} from '/assets/performance-package.mjs';
+import {createWebAudioPerformanceTransport} from '/assets/web-audio-performance.mjs';
+import {fixtureGlb} from '/assets/performance-engine-fixture.mjs';
+
+const width = 480, height = 270;
+const fingerprint = 'e'.repeat(64);
+const manifest = {
+  schemaVersion: 'bubo-performance-blender-bindings/v1', rigFingerprint: fingerprint,
+  clock: {rate: 24000, length: '24000'}, frameRate: {numerator: 60, denominator: 1}, clip: 'PerformanceFace',
+  channels: [0, 1].map(primitive => ({
+    id: 'left-wink', kind: 'shapeKeyWeight', node: 0, primitive,
+    targetIndex: 0, name: 'wink.L', neutral: 0.1, min: 0, max: 1, reduced: true
+  }))
+};
+let clock = {state: 'scheduled', tick: 0};
+const audio = {
+  prepare() { clock = {state: 'scheduled', tick: 0}; },
+  play() { clock.state = 'scheduled'; },
+  seek(tick) { clock.tick = tick; },
+  pause() { clock.state = 'paused'; },
+  setRate() {},
+  stop() { clock = {state: 'paused', tick: 0}; },
+  read() { return clock; }
+};
+
+function check(condition, message) {
+  if (!condition) throw new Error(message);
+}
+
+window.exercisePerformanceAudio = async () => {
+  const context = new AudioContext({sampleRate: 24000});
+  const output = context.createGain();
+  output.gain.value = 0;
+  output.connect(context.destination);
+  const buffer = context.createBuffer(1, 24000, context.sampleRate);
+  const clock = createWebAudioPerformanceTransport({context, destination: output, resolveBuffer: () => buffer});
+  const operation = {signal:new AbortController().signal};
+  async function waitForTick(minimum) {
+    const end = performance.now() + 2500;
+    while (performance.now() < end) {
+      const observed = clock.read();
+      if (observed.state === 'playing' && observed.tick >= minimum) return observed.tick;
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    throw new Error('Audio output timestamps did not reach the expected playable sample.');
+  }
+  try {
+    await context.resume();
+    await clock.prepare({assetId:'silence-fixture', rate:context.sampleRate, start:0, length:buffer.length}, operation);
+    clock.play(operation);
+    const first = await waitForTick(1500);
+    clock.pause(operation);
+    const paused = clock.read();
+    await new Promise(resolve => setTimeout(resolve, 35));
+    check(paused.state === 'paused' && paused.tick >= first && clock.read().tick === paused.tick, 'Audio clock advanced while paused');
+    clock.seek(6000, operation);
+    check(clock.read().tick === 6000, 'Audio clock seek did not retain its sample');
+    clock.play(operation);
+    const resumed = await waitForTick(7000);
+    return {actualWebAudio:true, acousticCapture:false, sampleRate:context.sampleRate, first, paused:paused.tick, seek:6000, resumed};
+  } finally {
+    clock.dispose();
+    output.disconnect();
+    await context.close();
+  }
+};
+
+window.exerciseBakedActor = async packageSha256 => {
+  const {sealed, bindings, glb} = await readPerformancePackage({
+    inventory:['package.json', 'performance.glb', 'bindings.json'], packageSha256,
+    async read(name, {maxBytes}) {
+      const response = await fetch('/assets/' + (name === 'performance.glb' ? 'actor.glb' : name));
+      check(response.ok && Number(response.headers.get('Content-Length')) <= maxBytes, 'Exact Blender evidence could not be loaded');
+      return new Uint8Array(await response.arrayBuffer());
+    }
+  });
+  const imported = await new GLTFLoader().parseAsync(glb, '');
+  const resolveNode = threeGltfNodeResolver(imported);
+  const clip = imported.animations.find(item => item.name === bindings.clip);
+  const body = imported.animations.find(item => item.name === bindings.bodyClip);
+  const bodyMixer = new THREE.AnimationMixer(imported.scene);
+  bodyMixer.clipAction(body).play();
+  bodyMixer.setTime(0.25);
+  const hand = imported.scene.getObjectByName('HandR');
+  const handPosition = hand.position.clone();
+  const renderer = new THREE.WebGLRenderer({preserveDrawingBuffer:true});
+  renderer.setSize(640, 360);
+  renderer.setClearColor(0x172431);
+  document.body.replaceChildren(renderer.domElement);
+  const scene = new THREE.Scene();
+  scene.add(imported.scene, new THREE.HemisphereLight(0xffffff, 0x65809b, 2.4));
+  const light = new THREE.DirectionalLight(0xffe5cd, 2.2);
+  light.position.set(1, 2, 3);
+  scene.add(light);
+  const camera = new THREE.PerspectiveCamera(35, 640 / 360, 0.02, 25);
+  function draw(position, lookAt) {
+    camera.position.set(...position);
+    camera.lookAt(...lookAt);
+    renderer.render(scene, camera);
+  }
+  let elapsed = 0;
+  const performance = prepareSealedThreePerformance(sealed, bindings, resolveNode);
+  const controller = bindPerformance({
+    THREE, actor:imported.scene, performance, clip, rigFingerprint:bindings.rigFingerprint, resolveNode, now: () => elapsed
+  });
+  await controller.prepare();
+  await controller.play();
+  const wink = bindings.channels.find(channel => channel.name === 'BlinkLeft');
+  const opposite = bindings.channels.find(channel => channel.name === 'BlinkRight');
+  const jaw = bindings.channels.find(channel => channel.kind === 'boneRotation');
+  const winkMesh = resolveNode(wink.node, wink.primitive), oppositeMesh = resolveNode(opposite.node, opposite.primitive);
+  const jawBone = resolveNode(jaw.node);
+  const restJaw = new THREE.Quaternion().fromArray(jaw.neutralQuaternion).normalize();
+  elapsed = clip.duration * 500;
+  controller.present();
+  const peakWink = winkMesh.morphTargetInfluences[wink.targetIndex];
+  const oppositeWink = oppositeMesh.morphTargetInfluences[opposite.targetIndex];
+  const jawTravel = restJaw.angleTo(jawBone.quaternion);
+  check(peakWink - oppositeWink > 0.3 && jawTravel > 0.15 && handPosition.equals(hand.position),
+    'Baked actor lost asymmetric wink, jaw or preserved body');
+  draw([0.2, 1.51, 1.32], [0, 1.51, 0]);
+  window.useBakedGameplayCamera = () => draw([2.9, 2.4, 4.1], [0, 0.9, 0]);
+  window.addEventListener('pagehide', () => {
+    void controller.dispose();
+    bodyMixer.stopAllAction();
+    bodyMixer.uncacheRoot(imported.scene);
+    const geometries = new Set(), materials = new Set();
+    imported.scene.traverse(object => {
+      if (object.geometry) geometries.add(object.geometry);
+      if (object.material) for (const material of [object.material].flat()) materials.add(material);
+    });
+    for (const geometry of geometries) geometry.dispose();
+    for (const material of materials) material.dispose();
+    renderer.dispose();
+  }, {once:true});
+  return {fixtureOnly:true, bodyClip:body.name, peakWink, oppositeWink, jawTravel, sampleTick:controller.inspect().tick};
+};
+
+async function main() {
+  const gl = document.createElement('canvas').getContext('webgl2', {preserveDrawingBuffer: true});
+  check(gl, 'WebGL2 unavailable');
+  const debug = gl.getExtension('WEBGL_debug_renderer_info');
+  const rendererIdentity = debug && gl.getParameter(debug.UNMASKED_RENDERER_WEBGL);
+  check(rendererIdentity && !/software|swiftshader|llvmpipe|basic.render/i.test(rendererIdentity), 'Expected hardware WebGL2');
+  const renderer = new THREE.WebGLRenderer({canvas:gl.canvas, context:gl});
+  renderer.setSize(width, height);
+  renderer.setClearColor(0x10202a);
+  document.body.append(renderer.domElement);
+  const camera = new THREE.OrthographicCamera(-2.4, 2.4, 1.35, -1.35, 0.1, 20);
+  camera.position.z = 5;
+  const scene = new THREE.Scene();
+
+  async function actor(x, color, transport) {
+    const loaded = await new GLTFLoader().parseAsync(fixtureGlb(), '');
+    const {scene: object, parser} = loaded;
+    object.position.x = x;
+    const face = object.getObjectByName('Face');
+    const body = object.getObjectByName('Body');
+    const meshes = face.children;
+    const gltfNode = parser.associations.get(face).nodes;
+    const resolve = (node, primitive) => {
+      check(node === gltfNode && parser.associations.get(meshes[primitive]).primitives === primitive, 'Invalid primitive association');
+      return meshes[primitive];
+    };
+    const material = new THREE.MeshBasicMaterial({color});
+    const originalMaterials = new Set();
+    for (const mesh of meshes) {
+      originalMaterials.add(mesh.material);
+      mesh.material = material;
+      mesh.morphTargetInfluences[1] = 0.45;
+    }
+    const bodyMixer = new THREE.AnimationMixer(object);
+    bodyMixer.clipAction(loaded.animations.find(clip => clip.name === 'BodyIdle')).play();
+    bodyMixer.setTime(0.25);
+    const initialBody = body.position.x;
+    scene.add(object);
+    const performance = makeThreePerformance(manifest, transport ? {assetId:'diagnostic', start:0} : null, resolve);
+    const controller = bindPerformance({
+      THREE, actor: object, performance, clip: loaded.animations.find(clip => clip.name === manifest.clip),
+      rigFingerprint:fingerprint, resolveNode:resolve, audio:transport, releaseMs:0
+    });
+    await controller.prepare();
+    return {controller, meshes, bodyPreserved: () => body.position.x === initialBody,
+      async dispose() {
+        await controller.dispose();
+        bodyMixer.stopAllAction();
+        bodyMixer.uncacheRoot(object);
+        object.removeFromParent();
+        for (const geometry of new Set(meshes.map(mesh => mesh.geometry))) geometry.dispose();
+        for (const original of originalMaterials) original.dispose();
+        material.dispose();
+      }};
+  }
+
+  const actors = [];
+  try {
+    const left = await actor(-1.6, 0xf08d59, audio);
+    actors.push(left);
+    const right = await actor(0.3, 0x47cdd1, null);
+    actors.push(right);
+    await left.controller.play();
+    const pixel = (x, y) => {
+      const bytes = new Uint8Array(4);
+      gl.readPixels(Math.round((x + 2.4) * 100), Math.round((y + 1.35) * 100), 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, bytes);
+      return [...bytes];
+    };
+    const observe = () => {
+      left.controller.present();
+      renderer.render(scene, camera);
+      gl.finish();
+      return [pixel(-1.45, 0.65), pixel(0.45, 0.65)];
+    };
+    const baseline = observe();
+    clock = {state: 'playing', tick: 12000};
+    const wink = observe();
+    check(baseline[0][0] > 160 && baseline[1][1] > 160 && wink[0][0] < 50, 'Only the first actor should close its visible shape');
+    check(JSON.stringify(baseline[1]) === JSON.stringify(wink[1]), 'Second actor unexpectedly moved');
+    await left.controller.pause();
+    await left.controller.seek(0);
+    const seek = observe();
+    check(JSON.stringify(seek) === JSON.stringify(baseline), 'Paused seek did not restore both pixels');
+    await left.controller.resume();
+    clock = {state: 'playing', tick: 12000};
+    observe();
+    await left.controller.interrupt();
+    const interrupted = observe();
+    check(JSON.stringify(interrupted) === JSON.stringify(baseline), 'Interruption did not restore neutral');
+    check(actors.every(item => item.bodyPreserved() && item.meshes.every(mesh => mesh.morphTargetInfluences[1] === 0.45)),
+      'Facial playback changed a body or unowned morph');
+    window.performanceFixture = {capture: true};
+    while (window.performanceFixture.capture) await new Promise(resolve => setTimeout(resolve, 25));
+    window.performanceFixture = {result:{
+      chromium: navigator.userAgent, renderer: rendererIdentity, width, height,
+      baseline, wink, seek, interrupted, actorCount: actors.length,
+      scope: 'Synthetic GLB and test sample-clock port rendered on physical WebGL2'
+    }};
+  } finally {
+    for (const item of actors) await item.dispose();
+    renderer.dispose();
+  }
+}
+main().catch(error => { window.performanceFixture = {error: error.stack || error.message}; });

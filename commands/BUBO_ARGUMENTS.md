@@ -58,6 +58,10 @@ Use `model-to-action.sh OPERATION` with common arguments.
 
 Action resources live under `.hephaera/runtime/bubo/resources/model-to-action/`. Initial composition requires in-place clips; missing clips/anchors or unsupported root extraction stop execution. Presentation cues never own authoritative targeting, movement or damage.
 
+## Model to performance
+
+Use `model-to-performance.sh --help` for operation-specific arguments. `doctor` reports the pinned runtime capability and `setup` plans prerequisites. Start a new version with `init --task TASK --asset ASSET --version VERSION --actor ACTOR --brief FILE`. All subsequent stages take the task-local `--manifest FILE`. The wrapper builds the protected execution context and binds the operation, request, selected engine and exact references to the runtime result. See the [facial performance guide](../docs/MODEL_TO_PERFORMANCE.md) for the directed fixture and provider requirements.
+
 ## Floor plan to model
 
 Use `floor-plan-to-model.sh OPERATION [--root PROJECT]`. The wrapper resolves the installed host when `--root` is omitted. Resolve `FLOOR_PLAN_TO_MODEL` through the active `STYLE.md` or supply exact task-scoped prompt selection evidence. This leaves the default pipeline and engine selection unchanged.

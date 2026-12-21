@@ -1,0 +1,307 @@
+'use strict';
+
+const fs = require('node:fs');
+const path = require('node:path');
+const crypto = require('node:crypto');
+const runtime = require('./bubo-runtime.cjs');
+const styles = require('./style-contract.cjs');
+const engines = require('./engine-contract.cjs');
+const { document } = require('./bubo-splat-adapter.cjs');
+const { validateMedia } = require('./bubo-media-adapter.cjs');
+const modelReview = require('./model-review.cjs');
+
+const CACHE = '.hephaera/.cache';
+const ID = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+const SHA = /^[a-f0-9]{64}$/;
+const MODES = new Set(['directed', 'generated', 'captured', 'hybrid']);
+const JSON_LIMIT = 1024 * 1024;
+const TRACK_LIMIT = 64 * 1024 * 1024;
+const BINARY_LIMIT = 512 * 1024 * 1024;
+const fail = message => { throw new Error(message); };
+const equal = (a, b) => JSON.stringify(runtime.canonical(a)) === JSON.stringify(runtime.canonical(b));
+const currentExpiry = value => typeof value === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/.test(value)
+  && Number.isFinite(Date.parse(value)) && Date.parse(value) > Date.now();
+
+function fields(value, required, optional, label) {
+  if (!value || Array.isArray(value) || typeof value !== 'object'
+      || required.some(name => !Object.hasOwn(value, name))
+      || Object.keys(value).some(name => !required.includes(name) && !optional.includes(name))) {
+    fail('Invalid or unsupported ' + label + ' fields.');
+  }
+  return value;
+}
+
+function ident(value, label) {
+  if (typeof value !== 'string' || !ID.test(value)) fail('Invalid performance ' + label + '. Use a lowercase stable ID.');
+  return value;
+}
+
+function rootDirectory(root) {
+  if (typeof root !== 'string' || !root) fail('Explicit resolved --root is required.');
+  runtime.syntax(runtime.native(root));
+  const directory = path.resolve(runtime.native(root));
+  runtime.components(directory);
+  if (!fs.lstatSync(directory).isDirectory()) fail('The resolved performance project root must be a directory.');
+  return directory;
+}
+
+function projectFile(root, name) {
+  if (typeof name !== 'string' || !name || name.includes('\\') || name.includes(':') || name.startsWith('/')
+      || name.split('/').some(segment => !segment || segment === '.' || segment === '..')) {
+    fail('Performance inputs require canonical project-relative paths.');
+  }
+  const file = runtime.projectPath(root, name);
+  const relative = path.relative(root, file).split(path.sep).join('/');
+  if (name !== relative) fail('Noncanonical performance path: ' + name);
+  return file;
+}
+
+function identity(root, value, limit = JSON_LIMIT) {
+  const ref = typeof value === 'string' ? { path: value } : fields(value, ['path', 'sha256'], [], 'file identity');
+  if (typeof value !== 'string' && !SHA.test(ref.sha256 || '')) fail('A SHA-256 file identity is required.');
+  const file = projectFile(root, ref.path);
+  const stat = fs.lstatSync(file);
+  if (!stat.isFile() || stat.size < 1 || stat.size > limit) fail('Missing, linked or oversized performance input: ' + ref.path);
+  const sha256 = runtime.hash(file);
+  if (ref.sha256 && ref.sha256 !== sha256) fail('Performance input changed: ' + ref.path);
+  return { path: ref.path, sha256 };
+}
+
+function persistedIdentity(root, value, limit = JSON_LIMIT) {
+  fields(value, ['path', 'sha256'], [], 'persisted file identity');
+  return identity(root, value, limit);
+}
+
+function read(root, ref, limit = JSON_LIMIT) {
+  const admitted = identity(root, ref, limit);
+  return document(projectFile(root, admitted.path), limit, admitted.sha256);
+}
+
+function persistedRead(root, ref, limit = JSON_LIMIT) {
+  const admitted = persistedIdentity(root, ref, limit);
+  return document(projectFile(root, admitted.path), limit, admitted.sha256);
+}
+
+function locations(task, asset, version) {
+  const root = CACHE + '/tasks/' + ident(task, 'task');
+  const lineage = ident(asset, 'asset') + '/' + ident(version, 'version');
+  const output = root + '/model-to-performance/' + lineage;
+  return { taskRoot: root, output, host: root + '/performance-host/' + lineage,
+    manifest: output + '/manifest.json', staging: '.art-staging/model-to-performance/' + task + '/' + lineage };
+}
+
+function locationFromManifest(manifest) {
+  const match = /^\.hephaera\/\.cache\/tasks\/([^/]+)\/model-to-performance\/([^/]+)\/([^/]+)\/manifest\.json$/.exec(manifest || '');
+  if (!match) fail('Expected the canonical task-owned performance manifest path.');
+  const [, task, asset, version] = match;
+  return { task, asset, version, ...locations(task, asset, version) };
+}
+
+function write(root, name, value) {
+  const file = projectFile(root, name), bytes = JSON.stringify(value, null, 2) + '\n';
+  if (Buffer.byteLength(bytes) > JSON_LIMIT) fail('Performance metadata exceeds its byte bound.');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  runtime.components(file);
+  const pending = file + '.' + crypto.randomUUID() + '.pending';
+  try {
+    const fd = fs.openSync(pending, 'wx', 0o600);
+    try { fs.writeFileSync(fd, bytes); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+    fs.linkSync(pending, file);
+  } finally {
+    if (fs.existsSync(pending)) fs.unlinkSync(pending);
+  }
+  return identity(root, name);
+}
+
+function collect(root, closure) {
+  return (value, kind = 'input', limit = JSON_LIMIT, discovered = false) => {
+    const ref = discovered ? identity(root, value, limit) : persistedIdentity(root, value, limit);
+    const key = process.platform === 'win32' ? ref.path.toLowerCase() : ref.path;
+    const prior = closure.get(key);
+    if (prior && (prior.path !== ref.path || prior.sha256 !== ref.sha256 || prior.kind !== kind))
+      fail('Conflicting performance input identity: ' + ref.path);
+    closure.set(key, { ...ref, kind, limit });
+    return ref;
+  };
+}
+
+function budgets(value) {
+  fields(value, ['timeoutSeconds', 'maxLogBytes'], ['maxPrivateBytes'], 'budget');
+  for (const [key, max] of [['timeoutSeconds', 86400], ['maxLogBytes', 1073741824], ['maxPrivateBytes', Number.MAX_SAFE_INTEGER]]) {
+    if (value[key] === undefined && key === 'maxPrivateBytes') continue;
+    if (!Number.isSafeInteger(value[key]) || value[key] < 1 || value[key] > max) fail('Invalid finite performance budget: ' + key);
+  }
+  return value;
+}
+
+function localOperation(brief, operation) {
+  if (operation === 'poses' || operation === 'capture' || operation === 'speech' || operation === 'stream' || operation === 'provision') {
+    const choice = brief.providers?.[operation];
+    if (!choice) fail('An explicitly selected local provider is required for ' + operation + '.');
+    return choice;
+  }
+  return null;
+}
+
+function checkMode(brief, operation) {
+  if (operation === 'capture' && !['captured', 'hybrid'].includes(brief.mode)) fail('Capture requires captured or hybrid mode.');
+  if (operation === 'speech' && !['generated', 'hybrid'].includes(brief.mode)) fail('Speech inference requires generated or hybrid mode.');
+}
+
+function collectPolicy(root, task, brief, provider, add) {
+  const style = add('STYLE.md', 'policy', JSON_LIMIT, true);
+  const styleInfo = styles.validate(projectFile(root, style.path));
+  const engine = engines.resolve(root);
+  if (engine.outputScope || engine.selectionSource === 'prompt') fail('Performance does not accept prototype engine overrides.');
+  if (brief.engine && brief.engine !== engine.effectiveEngine) fail('The brief names a different selected engine.');
+  for (const name of ['ENGINE.md', 'ARCHITECTURE.md']) if (fs.existsSync(projectFile(root, name))) add(name, 'policy', JSON_LIMIT, true);
+  const policy = { pipeline: styleInfo.primary, styleSha256: style.sha256, engine,
+    libraries: styleInfo.libraries.map(item => ({ id: item.id, root: item.path })) };
+  if (brief.selection) {
+    const ref = add(brief.selection, 'policy'), selection = read(root, ref);
+    if (!ref.path.startsWith(CACHE + '/tasks/' + task + '/') || selection.schemaVersion !== 1
+        || selection.pipeline !== 'LOCAL' || selection.fallbackPolicy !== 'stop' || selection.styleContract !== 'STYLE.md'
+        || selection.styleSha256 !== style.sha256 || selection.styleContractHash && selection.styleContractHash !== style.sha256
+        || !['prompt', 'style'].includes(selection.selectionSource)
+        || selection.selectionSource === 'style' && styleInfo.primary !== 'LOCAL') fail('Stale or mismatched task-local LOCAL selection.');
+  }
+  if (provider) {
+    if (styleInfo.primary !== 'LOCAL' && !brief.selection) fail('Local inference requires an explicit task-local LOCAL selection.');
+    const media = add('MEDIA.md', 'policy', JSON_LIMIT, true);
+    validateMedia(projectFile(root, media.path));
+    policy.pipeline = 'LOCAL'; policy.media = media;
+  }
+  return policy;
+}
+
+function registerTrack(root, selected, source, add) {
+  fields(source, ['track'], ['timeMap', 'authorization'], 'track source');
+  let expectedKind = 'authored';
+  if (source.authorization) {
+    const grant = fields(persistedRead(root, source.authorization),
+      ['schemaVersion', 'task', 'purpose', 'scope', 'source', 'expiresAt', 'authorized'], [], 'track-use grant');
+    expectedKind = { 'capture-retarget': 'capture', 'speech-animation': 'speech' }[grant.scope];
+    if (grant.schemaVersion !== 'bubo-performance-input-authorization/v1' || grant.task !== selected.task
+        || grant.purpose !== 'model-to-performance' || !equal(grant.source, source.track)
+        || !['capture', 'speech'].includes(expectedKind) || grant.authorized !== true || !currentExpiry(grant.expiresAt))
+      fail('The track-use grant must be current and bind the exact task, use and track.');
+    add(source.authorization, expectedKind === 'capture' ? 'consent' : 'rights');
+  }
+  const ref = add(source.track, 'input', TRACK_LIMIT);
+  const track = fields(read(root, ref, TRACK_LIMIT), ['schemaVersion', 'kind', 'clock', 'channels'], [], 'native source track');
+  if (track.schemaVersion !== 'bubo-face-track/v1' || track.kind !== expectedKind)
+    fail('The canonical source track requires a matching current grant for its declared kind.');
+  return { kind: track.kind, ref };
+}
+
+function sourceAcceptance(root, add, reference, source, kind) {
+  const review = add(reference, 'review');
+  const value = fields(read(root, review), ['schemaVersion', 'kind', 'source', 'decision', 'human', 'reviewer', 'reason', 'modelReview'],
+    ['upstream'], 'upstream performance acceptance');
+  if (value.schemaVersion !== 'hephaera-performance-source-acceptance/v1' || value.kind !== kind || value.decision !== 'approved'
+      || value.human !== false || !equal(value.source, source) || typeof value.reason !== 'string' || value.reason.trim().length < 8
+      || typeof value.reviewer !== 'string' || !value.reviewer.trim()) fail('The selected asset needs its current exact upstream model acceptance.');
+  modelReview.requirePass(value.modelReview, kind + '/' + source.sha256, undefined, value.reviewer);
+  if (value.upstream) add(value.upstream, 'review');
+}
+
+function speechAncestry(root, add, sources, receipts, audio) {
+  const relevant = sources.filter(source => source.kind === 'speech');
+  if (!relevant.length && receipts === undefined) return;
+  if (!audio || !Array.isArray(receipts) || receipts.length !== relevant.length)
+    fail('Each imported speech track requires evidence that binds it to the same approved WAV.');
+  const linked = new Set();
+  for (const item of receipts) {
+    const receipt = read(root, add(item, 'review'));
+    const track = relevant.find(source => equal(source.ref, receipt.track));
+    if (!track || linked.has(track.ref.path) || !equal(receipt.original, audio.output) || !equal(receipt.clock, audio.playable)
+        || receipt.playableStart !== '0' || receipt.playableEnd !== audio.playable.length)
+      fail('The speech track original WAV or playable interval differs from the selected dialogue.');
+    if (receipt.schemaVersion === 'hephaera-performance-speech-ancestry/v1') add(receipt.evidence, 'review');
+    else if (receipt.schemaVersion !== 'bubo-performance-speech/v1') fail('Unknown speech ancestry evidence format.');
+    linked.add(track.ref.path);
+  }
+}
+
+function admitBrief(root, name, selected, operation) {
+  const references = new Map(), add = collect(root, references);
+  const briefRef = add(name, 'input', JSON_LIMIT, typeof name === 'string');
+  const brief = fields(read(root, briefRef),
+    ['schemaVersion', 'mode', 'recipe', 'model', 'rights', 'purpose', 'budgets', 'acceptance'],
+    ['body', 'audio', 'capture', 'selection', 'engine', 'providers', 'direction', 'authoring', 'speechAncestry'], 'brief');
+  if (brief.schemaVersion !== 'hephaera-performance-brief/v1' || !MODES.has(brief.mode)) fail('Expected a versioned performance brief and explicit mode.');
+  if (typeof brief.purpose !== 'string' || !brief.purpose.trim() || brief.purpose.length > 256 || brief.purpose.includes('\0')) fail('An explicit bounded performance purpose is required.');
+  if (brief.providers) {
+    fields(brief.providers, [], ['poses', 'capture', 'speech', 'stream', 'provision'], 'provider selection');
+    for (const value of Object.values(brief.providers)) ident(value, 'provider');
+  }
+  checkMode(brief, operation);
+  const provider = localOperation(brief, operation);
+  const rightsRef = add(brief.rights, 'rights'), grant = fields(read(root, rightsRef),
+    ['schemaVersion', 'task', 'asset', 'purpose', 'model', 'allowed', 'evidence'], ['body', 'expiresAt'], 'model-use grant');
+  if (grant.schemaVersion !== 'hephaera-performance-model-use/v1' || grant.task !== selected.task || grant.asset !== selected.asset
+      || grant.purpose !== brief.purpose || grant.allowed !== true || !equal(grant.model, brief.model) || !equal(grant.body, brief.body))
+    fail('Model-use grant must authorize the exact task, asset, purpose, model and body.');
+  if (grant.expiresAt !== undefined && !currentExpiry(grant.expiresAt))
+    fail('Model-use grant has expired or names an invalid expiry.');
+  if (grant.evidence?.path === rightsRef.path) fail('A model-use grant cannot cite itself.');
+  add(grant.evidence, 'rights');
+  fields(brief.acceptance, ['model'], ['body'], 'upstream acceptance selection');
+  const model = add(brief.model, 'input', BINARY_LIMIT);
+  sourceAcceptance(root, add, brief.acceptance.model, model, 'source-model');
+  if (brief.body) sourceAcceptance(root, add, brief.acceptance.body, add(brief.body, 'input', BINARY_LIMIT), 'source-action');
+  else if (brief.acceptance.body) fail('The source-action decision requires a selected body action.');
+  const recipe = add(brief.recipe), data = fields(read(root, recipe),
+    ['schemaVersion', 'mode', 'rig', 'clock', 'frameRate', 'sources'], [], 'native recipe');
+  if (data.schemaVersion !== 'bubo-performance-recipe/v1' || data.mode !== brief.mode) fail('Native recipe mode must bind the brief.');
+  add(data.rig);
+  if (!Array.isArray(data.sources) || data.sources.length > 16) fail('Performance recipe requires a bounded source-track list.');
+  const sources = data.sources.map(source => registerTrack(root, selected, source, add));
+  const kinds = sources.map(source => source.kind);
+  const required = { directed: ['authored'], generated: ['speech'], captured: ['capture'], hybrid: ['speech', 'capture'] }[brief.mode];
+  if (required.some(kind => !kinds.includes(kind)) || kinds.some(kind => kind !== 'authored' && !required.includes(kind)))
+    fail('The recipe source tracks must match the selected performance mode.');
+  if (brief.direction) add(brief.direction);
+  if (brief.mode === 'directed' && (brief.audio || brief.capture)) fail('Directed mode takes authored controls without voice or performer video.');
+  if (['generated', 'hybrid'].includes(brief.mode) && !brief.audio) fail('Generated and hybrid performance require an exact approved dialogue take.');
+  let audio;
+  if (brief.audio) {
+    audio = require('./performance-voice-handoff.cjs').admit(root, selected.task, brief.purpose, brief.audio);
+    for (const ref of audio.references) add(ref.file, ref.kind, ref.limit);
+    if (data.clock?.rate !== audio.playable.rate || data.clock?.length !== audio.playable.length) fail('Recipe clock differs from the admitted playable audio interval.');
+  }
+  speechAncestry(root, add, sources, brief.speechAncestry, audio);
+  if (brief.capture) fail('Raw performer video admission requires the separate consented-capture provider task. Use an approved imported track until it is available.');
+  const authoring = brief.authoring ? admitAuthoring(root, add, selected.task, brief.authoring, data.clock, brief.audio) : undefined;
+  return { briefRef, brief, recipe, provider, budgets: budgets(brief.budgets), references,
+    policy: collectPolicy(root, selected.task, brief, provider, add), authoring };
+}
+
+function admitAuthoring(root, add, task, selected, clock, audioSelection) {
+  fields(selected, ['source', 'blender', 'authorization'], ['bodyClip', 'audio'], 'Blender authoring selection');
+  const authorization = add(selected.authorization, 'rights');
+  const grant = fields(read(root, authorization),
+    ['schemaVersion', 'task', 'purpose', 'scope', 'source', 'expiresAt', 'authorized'], [], 'rig authoring grant');
+  if (grant.schemaVersion !== 'bubo-performance-input-authorization/v1' || grant.task !== task
+      || grant.purpose !== 'model-to-performance' || grant.scope !== 'rig-authoring' || grant.authorized !== true
+      || !equal(grant.source, selected.source) || !currentExpiry(grant.expiresAt))
+    fail('Rig authoring requires a current grant for the exact task and editable source.');
+  const source = add(selected.source, 'input', BINARY_LIMIT);
+  if (path.extname(source.path).toLowerCase() !== '.blend') fail('Rig authoring requires an approved editable Blender source.');
+  const blender = fields(selected.blender, ['path', 'sha256'], [], 'Blender executable');
+  if (typeof blender.path !== 'string' || !path.isAbsolute(runtime.native(blender.path)) || !SHA.test(blender.sha256 || ''))
+    fail('Select Blender using an exact absolute executable and SHA-256.');
+  if (selected.bodyClip !== undefined && (typeof selected.bodyClip !== 'string' || !selected.bodyClip.trim()
+      || selected.bodyClip.length > 128 || /[\u0000-\u001f\u007f]/.test(selected.bodyClip))) fail('Invalid exact body clip name.');
+  if (audioSelection && !selected.audio) fail('Voice authoring requires the exact runtime audio binding in the brief.');
+  if (selected.audio) {
+    fields(selected.audio, ['assetId', 'playableStart', 'playableEnd'], [], 'runtime audio interval');
+    ident(selected.audio.assetId, 'runtime audio asset');
+    if (!audioSelection || selected.audio.playableStart !== '0' || selected.audio.playableEnd !== clock?.length)
+      fail('Runtime audio must identify the same authorized take and exact playable interval.');
+  }
+  return { source, authorization, blender, bodyClip: selected.bodyClip, audio: selected.audio };
+}
+
+module.exports = { CACHE, ID, SHA, JSON_LIMIT, TRACK_LIMIT, BINARY_LIMIT, fail, equal, fields, ident, currentExpiry, rootDirectory,
+  projectFile, identity, persistedIdentity, read, persistedRead, locations, locationFromManifest, write, collect, collectPolicy, budgets, admitBrief };

@@ -1,0 +1,4 @@
+interface:
+  display_name: "Build Model Performances"
+  short_description: "Animate faces and sync approved character dialogue"
+  default_prompt: "Use $build-model-performances to animate this approved character with the selected dialogue and facial direction while preserving the body action."

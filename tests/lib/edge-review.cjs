@@ -110,8 +110,8 @@ async function withEdgeReview({edge, source, modules, fixture, assets, output, s
     await cdp.send('Page.enable',{},sessionId);
     await cdp.send('Runtime.enable',{},sessionId);
     await cdp.send('Emulation.setDeviceMetricsOverride',{width:960,height:600,deviceScaleFactor:1,mobile:false},sessionId);
-    const evaluate = async expression => {
-      const value = await cdp.send('Runtime.evaluate',{expression,awaitPromise:true,returnByValue:true},sessionId);
+    const evaluate = async (expression, {userGesture = false} = {}) => {
+      const value = await cdp.send('Runtime.evaluate',{expression,awaitPromise:true,returnByValue:true,userGesture},sessionId);
       if (value.exceptionDetails) throw Error('Review page exception: ' + (value.exceptionDetails.exception?.description || value.exceptionDetails.text));
       return value.result.value;
     };

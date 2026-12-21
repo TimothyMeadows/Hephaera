@@ -1,0 +1,355 @@
+'use strict';
+
+const fs = require('node:fs');
+const path = require('node:path');
+const crypto = require('node:crypto');
+const runtime = require('./bubo-runtime.cjs');
+const transport = require('./bubo-host-adapter.cjs');
+const maintenance = require('./installation-maintenance.cjs');
+const pipeline = require('./performance-pipeline.cjs');
+const localInference = require('./performance-inference.cjs');
+const modelReview = require('./model-review.cjs');
+const transition = require('./state-transition.cjs');
+
+const WORKFLOW = 'model-to-performance';
+const REQUEST = 'bubo-performance-request/v1';
+const HOST = 'hephaera-performance-host/v1';
+const { JSON_LIMIT, TRACK_LIMIT, fail, equal, identity, persistedIdentity, read, persistedRead, write,
+  projectFile, rootDirectory, locations, locationFromManifest, ident, admitBrief } = pipeline;
+const plain = ({ path: file, sha256 }) => ({ path: file, sha256 });
+const nativeOperations = new Set(['inspect', 'prepare-rig', 'calibrate', 'poses', 'capture', 'compose',
+  'bake', 'export', 'review', 'validate', 'verify-package', 'record', 'status', 'stream', 'provision', 'setup']);
+const foundation = new Set(['init', 'inspect', 'prepare-rig', 'compose', 'bake', 'export', 'status', 'validate', 'verify-package', 'doctor', 'setup']);
+const authoringOperations = new Set(['prepare-rig', 'bake', 'export', 'verify-package']);
+
+function requireCapability(info, operation, provider) {
+  const capability = info.capability?.performance;
+  if (info.pinned?.apiVersion !== 2 || !info.capability?.apiVersions?.includes(2)
+      || capability?.schemaVersions?.request !== REQUEST
+      || !Array.isArray(capability.operations) || !Array.isArray(capability.backends)) {
+    fail('Pinned Bubo lacks MODEL_TO_PERFORMANCE API 2. Use an independently reviewed compatible revision.');
+  }
+  if (!capability.operations.includes(operation)) fail('Pinned Bubo does not advertise performance ' + operation + '.');
+  if (provider && !capability.backends.some(item => item === provider || item?.id === provider && item.operation === operation))
+    fail('Selected performance provider is unavailable: ' + provider + '.');
+  return capability;
+}
+
+function diagnosticIdentity(info) {
+  return { revision: info.pinned.revision, apiVersion: info.pinned.apiVersion,
+    resourceCatalogSha256: info.pinned.resourceCatalogSha256 };
+}
+
+function stateDetail(root, selected) {
+  const statePath = selected.host + '/state.json';
+  if (!fs.existsSync(projectFile(root, statePath))) return { stage: 'uninitialized', manifest: selected.manifest };
+  const record = read(root, statePath);
+  if (record.schemaVersion !== HOST || record.task !== selected.task || record.asset !== selected.asset || record.version !== selected.version)
+    fail('Performance host state belongs to another task, asset or version.');
+  const initPath = selected.host + '/init-result.json';
+  const status = { stage: 'initialization-incomplete', manifest: selected.manifest, mode: record.mode, pinned: record.pinned };
+  if (!fs.existsSync(projectFile(root, initPath))) return status;
+  try {
+    const native = persistedIdentity(root, read(root, initPath).manifest);
+    if (native.path !== selected.manifest) fail('Performance host state points at another native manifest.');
+    status.manifest = native;
+    const admitted = admitBrief(root, persistedIdentity(root, record.brief), selected, 'status');
+    if (!equal(record.policy, admitted.policy)) fail('Performance style or engine policy changed. Initialize a new version.');
+    status.stage = 'initialized';
+    const compositionPath = selected.host + '/composition-result.json';
+    if (fs.existsSync(projectFile(root, compositionPath))) {
+      const result = read(root, compositionPath);
+      status.curves = persistedIdentity(root, result.curves, TRACK_LIMIT);
+      status.composition = persistedIdentity(root, result.composition);
+      status.stage = 'composed';
+    }
+    const rig = stageReceipt(root, selected, 'rig');
+    if (rig) status.rig = { inspection: persistedIdentity(root, rig.inspection), receipt: persistedIdentity(root, rig.receipt) };
+    const baked = stageReceipt(root, selected, 'bake');
+    if (baked) {
+      status.package = persistedIdentity(root, baked.package);
+      status.stage = 'baked';
+    }
+    const { latest } = require('./performance-release.cjs');
+    for (const kind of ['rig', 'final-model']) {
+      const decision = latest(root, selected, kind);
+      if (decision) (status.reviews ??= {})[kind] = { decision: decision.ref, verdict: decision.value.verdict, subject: decision.value.subject };
+    }
+  } catch (error) { status.stage = 'stale'; status.reason = error.message; }
+  return status;
+}
+
+function startState(root, selected, record) {
+  const directory = projectFile(root, selected.host);
+  fs.mkdirSync(path.dirname(directory), { recursive: true });
+  runtime.components(directory);
+  // A reserved host version survives failed or interrupted native launches.
+  fs.mkdirSync(directory, { recursive: false, mode: 0o700 });
+  write(root, selected.host + '/state.json', record);
+}
+
+function nextState(root, selected, info, operation) {
+  const record = read(root, selected.host + '/state.json');
+  if (record.schemaVersion !== HOST || record.task !== selected.task || record.asset !== selected.asset || record.version !== selected.version)
+    fail('Performance manifest and host version ownership differ.');
+  if (!equal(record.pinned, diagnosticIdentity(info))) fail('This performance version was admitted against another Bubo revision. Retain historical ancestry.');
+  const admitted = admitBrief(root, persistedIdentity(root, record.brief), selected, operation);
+  if (!equal(record.policy, admitted.policy)) fail('Performance style or engine policy changed. Initialize a new version.');
+  const pin = read(root, selected.host + '/init-result.json');
+  const manifest = persistedIdentity(root, pin.manifest);
+  if (manifest.path !== selected.manifest) fail('Native performance manifest ownership changed.');
+  return { admitted, manifest };
+}
+
+function stageReceipt(root, selected, name) {
+  const file = selected.host + '/' + name + '-result.json';
+  return fs.existsSync(projectFile(root, file)) ? read(root, file) : null;
+}
+
+function verifyBlender(selection) {
+  const executable = path.resolve(runtime.native(selection.path));
+  runtime.syntax(executable);
+  runtime.components(executable);
+  if (!fs.lstatSync(executable).isFile() || runtime.hash(executable) !== selection.sha256)
+    fail('Selected Blender executable changed. Use the exact verified Blender selection.');
+  return { path: executable, sha256: selection.sha256, kind: 'blender' };
+}
+
+function requireRigDecision(root, selected, ref, fingerprint) {
+  if (!ref.path.startsWith(selected.taskRoot + '/')) fail('A passing rig review must be retained inside the active task.');
+  const decision = persistedRead(root, ref);
+  if (decision.kind !== 'rig' || decision.human !== false || decision.fingerprint !== fingerprint
+      || decision.decision !== 'approved' || typeof decision.reviewer !== 'string') fail('The rig review must approve the exact current inspection.');
+  modelReview.requirePass(decision.modelReview, 'rig/' + fingerprint, undefined, decision.reviewer);
+}
+
+function nativeAuthoring(root, selected, operation, admitted, options, add, request) {
+  const baked = stageReceipt(root, selected, 'bake');
+  if (!authoringOperations.has(operation) && !(operation === 'validate' && baked)) return {};
+  if (!admitted.authoring) fail('The immutable brief must name an authorized editable source and Blender executable.');
+  const { source, blender, authorization, bodyClip, audio } = admitted.authoring;
+  const tool = verifyBlender(blender);
+  if (operation === 'prepare-rig' || operation === 'bake') Object.assign(request, { source, blender: tool.path, authorization });
+  if (operation === 'prepare-rig') return { tool };
+  const rig = stageReceipt(root, selected, 'rig');
+  if (!rig) fail('Run prepare-rig and obtain an independent review of its exact inspection before baking.');
+  const inspection = persistedIdentity(root, rig.inspection);
+  const retained = require('./performance-release.cjs').latest(root, selected, 'rig');
+  if (retained && (retained.value.verdict !== 'pass' || retained.value.subject !== 'rig/' + inspection.sha256))
+    fail('The latest rig review requires a revision or differs from the current inspection.');
+  if (retained) requireRigDecision(root, selected, add(retained.value.evidence, 'review'), inspection.sha256);
+  let review;
+  if (operation === 'bake') {
+    const selectedReview = retained?.value.evidence || options['rig-review'];
+    if (!selectedReview) fail('Record a passing independent rig review or pass its exact file with --rig-review.');
+    review = add(selectedReview, 'review', JSON_LIMIT, !retained);
+    if (options['rig-review'] && review.path !== options['rig-review']) fail('The explicit file differs from the current retained rig review.');
+    Object.assign(request, { rigReview: review, bodyClip, audio });
+  } else {
+    if (!baked) fail('Bake the current composition before verifying the portable package.');
+    review = add(baked.rigReview, 'review');
+  }
+  requireRigDecision(root, selected, review, inspection.sha256);
+  return { tool, review, rigDecision: retained?.ref ?? null };
+}
+
+function prepare(root, selected, operation, admitted, manifest, parentManifest, info, command) {
+  const scope = new Map(admitted.references);
+  const add = pipeline.collect(root, scope);
+  if (manifest) add(manifest);
+  add(selected.taskRoot + '/TASK.md', 'policy', JSON_LIMIT, true);
+  const requestId = 'perf-' + crypto.randomUUID();
+  const request = { schemaVersion: REQUEST, requestId, operation };
+  if (operation === 'init') {
+    Object.assign(request, { recipe: admitted.recipe, output: selected.output });
+    if (parentManifest) request.parentManifest = add(parentManifest);
+  }
+  else request.manifest = manifest;
+  const { tool, review, rigDecision } = nativeAuthoring(root, selected, operation, admitted, command, add, request);
+  const dispatch = selected.host + '/dispatch/' + requestId;
+  const requestRef = write(root, dispatch + '/request.json', request);
+  add(requestRef);
+  const options = new Map([['root', root], ['request', requestRef.path]]);
+  const inputs = info.folder && runtime.within(root, info.folder)
+    ? [path.relative(root, info.folder).split(path.sep).join('/')] : [];
+  const context = { schemaVersion: 'bubo-host-context/v1', projectRoot: root, task: selected.task,
+    roots: { state: selected.output, staging: selected.staging, tools: [], inputs, outputs: [] },
+    policy: admitted.policy, references: [...scope.values()].map(({ limit, ...ref }) => ref), tools: tool ? [tool] : [],
+    budgets: admitted.budgets, permissions: { provisioning: false, promotion: false } };
+  return { root, task: selected.task, stateRoot: dispatch, context, options, scope, requestRef, requestId, tool, review, rigDecision };
+}
+
+function checkedResult(prepared, selected, operation, result, launched) {
+  const { root, requestRef, requestId } = prepared;
+  if (result?.schemaVersion !== 'bubo-execution-result/v1' || result.apiVersion !== 2 || result.workflow !== WORKFLOW
+      || result.operation !== operation || result.requestId !== requestId || result.requestSha256 !== requestRef.sha256
+      || result.status !== 'succeeded' || !launched || result.hostContextSha256 !== launched.hostContextSha256) {
+    fail('Native performance result does not bind the exact workflow, operation, request and context.');
+  }
+  persistedIdentity(root, { path: launched.contextFile, sha256: launched.hostContextSha256 });
+  for (const ref of prepared.scope.values()) persistedIdentity(root, plain(ref), ref.limit);
+  if (prepared.tool?.kind === 'blender') verifyBlender(prepared.tool);
+  if (prepared.tool?.kind === 'audio2face' && runtime.hash(prepared.tool.path) !== prepared.tool.sha256)
+    fail('Selected native speech worker changed during execution.');
+  if (!result.data || typeof result.data !== 'object' || Array.isArray(result.data)) fail('Native performance data envelope is missing.');
+  if (operation === 'speech') return localInference.checkSpeechResult(root, selected, result.data, prepared.speech);
+  if (prepared.rigDecision !== undefined && !equal(prepared.rigDecision,
+    require('./performance-release.cjs').latest(root, selected, 'rig')?.ref ?? null)) fail('The latest rig review changed during execution.');
+  if (['init', 'compose'].includes(operation) || result.data.manifest) {
+    const manifest = persistedIdentity(root, result.data.manifest);
+    if (manifest.path !== selected.manifest) fail('Native result references a different performance manifest.');
+  }
+  if (operation === 'compose') {
+    const curves = persistedIdentity(root, result.data.curves, TRACK_LIMIT), receipt = persistedIdentity(root, result.data.composition);
+    if (curves.path !== selected.output + '/composition/curves.json' || receipt.path !== selected.output + '/composition/receipt.json')
+      fail('Native composition files escaped their allocated output.');
+  }
+  if (operation === 'prepare-rig') {
+    const inspection = persistedIdentity(root, result.data.inspection), receipt = persistedIdentity(root, result.data.rigReceipt);
+    if (!inspection.path.startsWith(selected.staging + '/') || receipt.path !== selected.output + '/rig-receipt.json'
+        || result.data.review?.subject !== 'rig/' + inspection.sha256) fail('Native rig evidence differs from the allocated version or review subject.');
+  }
+  if (['bake', 'export', 'verify-package'].includes(operation)) {
+    const output = [persistedIdentity(root, result.data.blend, pipeline.BINARY_LIMIT), persistedIdentity(root, result.data.package),
+      persistedIdentity(root, result.data.verification)];
+    if (result.data.valid !== true || !output.every(ref => ref.path.startsWith(selected.staging + '/')))
+      fail('Native output escaped the allocated candidate or task directory.');
+  }
+  return result.data;
+}
+
+function retainStage(root, selected, name, result) {
+  const destination = selected.host + '/' + name + '-result.json';
+  const prior = stageReceipt(root, selected, name);
+  if (!prior) write(root, destination, result);
+  else if (!equal(prior, result)) fail('The immutable ' + name + ' identities changed.');
+}
+
+function createAdapter({ metadata = runtime, execute = transport.execute, lease = maintenance.run } = {}) {
+  async function dispatch(root, selected, operation, prepared, info) {
+    let launched;
+    const result = await execute(WORKFLOW, operation, prepared.options, prepared, info, false, {
+      beforeLaunch(ownership) { launched = ownership; }
+    });
+    return checkedResult(prepared, selected, operation, result, launched);
+  }
+
+  async function speech(root, options) {
+    const selected = localInference.locations(ident(options.task, 'task'));
+    return lease(root, async () => {
+      transition.assertProductionAllowed(root, WORKFLOW + ' speech');
+      const info = metadata.verified();
+      requireCapability(info, 'speech', localInference.SPEECH_BACKEND);
+      const admitted = localInference.admitSpeech(root, selected, options);
+      const { scope, speech, tool, toolRoot } = admitted;
+      const requestId = 'perf-' + crypto.randomUUID(), stateRoot = selected.host + '/dispatch/' + requestId;
+      const inputs = info.folder && runtime.within(root, info.folder)
+        ? [path.relative(root, info.folder).split(path.sep).join('/')] : [];
+      if (inputs.some(folder => [selected.output, selected.staging, localInference.MEDIA_STATE, toolRoot].some(candidate =>
+        runtime.within(projectFile(root, folder), projectFile(root, candidate)) || runtime.within(projectFile(root, candidate), projectFile(root, folder)))))
+        fail('The local inference roots overlap the verified Bubo dependency.');
+      const requestRef = write(root, stateRoot + '/request.json', { schemaVersion: REQUEST, requestId, operation: 'speech', speech });
+      pipeline.collect(root, scope)(requestRef);
+      const context = { schemaVersion: 'bubo-host-context/v1', projectRoot: root, task: selected.task,
+        roots: { state: selected.output, staging: selected.staging, tools: [toolRoot], inputs, outputs: [], mediaState: localInference.MEDIA_STATE },
+        policy: admitted.policy, references: [...scope.values()].map(({ limit, ...ref }) => ref), tools: [tool],
+        budgets: admitted.bounds, permissions: { provisioning: false, promotion: false } };
+      const nativeOptions = new Map([['root', root], ['request', requestRef.path]]);
+      const data = await dispatch(root, selected, 'speech', { root, task: selected.task, stateRoot,
+        context, options: nativeOptions, scope, requestRef, requestId, tool, speech }, info);
+      const fresh = localInference.admitSpeech(root, selected, options);
+      if (!equal(fresh.speech, speech) || !equal(fresh.policy, admitted.policy) || !equal(fresh.tool, tool))
+        fail('The speech selection changed during execution.');
+      write(root, stateRoot + '/speech-result.json', { ...data, pinned: diagnosticIdentity(info), requestId });
+      return data;
+    });
+  }
+
+  async function doctor(options, operation = 'doctor') {
+    const root = rootDirectory(options.root);
+    let dependency = null, capability = null, blocker = null;
+    try {
+      const info = metadata.dependency();
+      dependency = diagnosticIdentity(info);
+      capability = await lease(root, () => requireCapability(metadata.verified(), operation));
+    } catch (error) { blocker = error.message; }
+    let subject = null, authoring;
+    if (options.manifest) subject = stateDetail(root, locationFromManifest(options.manifest));
+    if (options.brief) {
+      const brief = read(root, options.brief), rights = persistedRead(root, brief.rights);
+      const task = ident(rights.task, 'task'), asset = ident(rights.asset, 'asset');
+      const admitted = admitBrief(root, options.brief, { task, asset }, operation);
+      subject = { brief: admitted.briefRef, mode: admitted.brief.mode, task, asset, engine: admitted.policy.engine.effectiveEngine };
+      authoring = admitted.authoring;
+    }
+    if (operation === 'setup') {
+      const prerequisites = [{ stage: 'runtime', status: blocker ? 'blocked' : 'capability-verified', ...(blocker ? { reason: blocker } : {}) }];
+      if (authoring) {
+        try { verifyBlender(authoring.blender); prerequisites.push({ stage: 'blender', status: 'executable-identity-verified' }); }
+        catch (error) { prerequisites.push({ stage: 'blender', status: 'blocked', reason: error.message }); blocker ??= error.message; }
+      }
+      return { schemaVersion: 'hephaera-performance-setup/v1', workflow: WORKFLOW, subject, dependency, capability, blocker,
+        prerequisites, installation: false, gpuProbed: false };
+    }
+    return { schemaVersion: 'hephaera-performance-doctor/v1', workflow: WORKFLOW, subject,
+      dependency, capability, blocker, scope: 'verified runtime metadata', installation: false, gpuProbed: false };
+  }
+  async function run(operation, options) {
+    const root = rootDirectory(options.root);
+    if (operation === 'doctor' || operation === 'setup') return doctor(options, operation);
+    if (operation === 'speech') return speech(root, options);
+    let selected;
+    if (operation === 'init') {
+      const task = ident(options.task, 'task'), asset = ident(options.asset, 'asset'), version = ident(options.version, 'version');
+      selected = { task, asset, version, ...locations(task, asset, version) };
+      ident(options.actor, 'actor');
+    } else {
+      if (!nativeOperations.has(operation)) fail('Unknown performance operation.');
+      selected = locationFromManifest(options.manifest);
+    }
+    if (operation === 'status') return stateDetail(root, selected);
+    return lease(root, async () => {
+      transition.assertProductionAllowed(root, WORKFLOW + ' ' + operation);
+      const info = metadata.verified();
+      requireCapability(info, operation);
+      // Later workers can add grants and DTOs for those operations. The host
+      // must never forward a newly advertised operation through a prior schema.
+      if (!foundation.has(operation)) fail('The current host does not admit performance ' + operation + '.');
+      identity(root, selected.taskRoot + '/TASK.md');
+      let admitted, manifest, parentManifest;
+      if (operation === 'init') {
+        admitted = admitBrief(root, options.brief, selected, operation);
+        if (options['parent-manifest']) {
+          const parent = locationFromManifest(options['parent-manifest']);
+          if (parent.task !== selected.task || parent.asset !== selected.asset || parent.version === selected.version)
+            fail('A performance revision requires a different version of the same task and asset.');
+          parentManifest = persistedIdentity(root, read(root, parent.host + '/init-result.json').manifest);
+          if (parentManifest.path !== parent.manifest) fail('Retained parent manifest identity changed.');
+        }
+        if (fs.existsSync(projectFile(root, selected.output))) fail('Native performance version already exists.');
+        startState(root, selected, { schemaVersion: HOST, task: selected.task, asset: selected.asset, version: selected.version,
+          actor: options.actor, mode: admitted.brief.mode, brief: admitted.briefRef, parentManifest,
+          policy: admitted.policy, pinned: diagnosticIdentity(info) });
+      } else ({ admitted, manifest } = nextState(root, selected, info, operation));
+      const lock = projectFile(root, selected.host + '/running');
+      fs.mkdirSync(lock);
+      try {
+        const prepared = prepare(root, selected, operation, admitted, manifest, parentManifest, info, options);
+        const data = await dispatch(root, selected, operation, prepared, info);
+        const fresh = admitBrief(root, admitted.briefRef, selected, operation);
+        if (!equal(fresh.policy, admitted.policy) || !equal([...fresh.references.values()], [...admitted.references.values()]))
+          fail('Performance source policy or evidence changed during execution.');
+        if (operation === 'init') write(root, selected.host + '/init-result.json', { manifest: data.manifest, requestId: prepared.requestId });
+        if (operation === 'compose') retainStage(root, selected, 'composition', { curves: data.curves, composition: data.composition });
+        if (operation === 'prepare-rig') retainStage(root, selected, 'rig', { inspection: data.inspection, receipt: data.rigReceipt });
+        if (operation === 'bake') retainStage(root, selected, 'bake', { rigReview: prepared.review, blend: data.blend, package: data.package });
+        return data;
+      } finally {
+        fs.rmdirSync(lock);
+      }
+    });
+  }
+  return { doctor, run };
+}
+
+module.exports = { requireCapability, createAdapter, ...createAdapter() };

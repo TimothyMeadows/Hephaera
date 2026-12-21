@@ -66,6 +66,12 @@ jobs:
           node tests/test-bubo-host-context.cjs
           node tests/test-bubo-media-context.cjs
           node tests/test-bubo-splat-context.cjs
+          node tests/test-model-to-performance.cjs
+          node tests/test-bubo-performance-context.cjs
+          node tests/test-performance-release.cjs
+          bash commands/test-bubo-runtime.sh model-to-performance Release
+          node runtime/bubo/tests/test-performance-engine.mjs tests/fixtures/threejs-quarks/node_modules
+          node runtime/bubo/tests/test-performance-web-adapters.mjs
           node tests/test-image-to-splat-state.cjs
           node tests/test-image-to-splat-command.cjs
           node tests/test-media-pipeline-contract.cjs
@@ -109,6 +115,9 @@ jobs:
         run: |
           mkdir -p .local/splat-installed-ci
           python3 tests/test-image-to-splat-installed.py --evidence .local/splat-installed-ci
+      - name: Pinned facial performance in clone and submodule installs
+        shell: bash
+        run: python3 tests/test-performance-installed.py --evidence .local/performance-installed-ci
       - name: Real floor-plan clone and submodule dispatch
         shell: bash
         run: |

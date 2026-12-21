@@ -4,6 +4,10 @@ MODEL_TO_ANIMATION produces reviewed individual motions from a reviewed model. M
 
 The authoritative contracts are [MODEL_TO_ANIMATION](https://github.com/TimothyMeadows/Hephaera/blob/main/.styles/.workflows/model-to-animation/WORKFLOW.md) and [MODEL_TO_ACTION](https://github.com/TimothyMeadows/Hephaera/blob/main/.styles/.workflows/model-to-action/WORKFLOW.md). Use `build-model-animations` or `build-model-actions` after resolving compatibility, then resolve the engine-specific integration owners.
 
+## Facial performance
+
+Apply [MODEL_TO_PERFORMANCE](https://github.com/TimothyMeadows/Hephaera/blob/main/docs/MODEL_TO_PERFORMANCE.md) after resolving the rig and body action. The face workflow owns the declared expression controls and can target an authorized dialogue take. It supplies editable curves, verified portable animation and runtime bindings. Play voices as separate authorized assets and sample the face from the actual audio position.
+
 ## Inputs and subject readiness
 
 Use a repository-local reviewed GLB from PROOF_TO_MODEL, BLENDER, a copied licensed asset bundle or an explicitly compatible CODE handoff. A [schematic assembly](Schematic-to-Model) requires its explicit current mechanical handoff. Preserve immutable model, editable-source and rights ancestry. Inspect configured libraries before authoring replacements; never open directly from a read-only library.

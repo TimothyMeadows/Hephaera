@@ -71,6 +71,8 @@ The current production bridge is Three.js. It preserves the project's visual pip
 
 A static model is not automatically ready to animate. Inspect articulation, topology, scale, rights, and any existing rig first. Model-to-animation creates reviewed motion; model-to-action composes clips into sequences. Neither decides combat damage, targeting, or movement authority just because an animation played.
 
+Add expressions, gaze and dialogue to a reviewed actor with MODEL_TO_PERFORMANCE. Resolve the body action first, then bind the face to the exact rig and approved audio take. The [facial performance guide](https://github.com/TimothyMeadows/Hephaera/blob/main/docs/MODEL_TO_PERFORMANCE.md) covers setup, review and engine playback.
+
 Before making motion, agree on a short brief: what each clip should communicate, where support or contact is intended, what must clear equipment, and which exaggerations are deliberate. Watch the full delivered motion at normal speed, then inspect awkward moments slowly. Compare source and export from similar views. Record what the tools measured separately from what a person saw; missing evidence is still missing, while a real measured zero can be valid. The [motion brief and review guidance](https://github.com/TimothyMeadows/Hephaera/blob/main/skills/build-model-animations/references/motion-profiles.md#state-motion-intent-before-authoring) covers the details.
 
 A reviewed schematic assembly uses the current preserve-only `mechanical-assembly` handoff. It carries the separate rigid components and flexible rigs forward; diagnostic readiness clips do not become approved production animations, and changed source state invalidates an old handoff.

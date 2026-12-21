@@ -1,0 +1,92 @@
+# Character performance and lip sync
+
+`MODEL_TO_PERFORMANCE` is an optional downstream workflow. It keeps the selected engine and primary art pipeline, and receives reviewed character, action and dialogue assets by exact file identity. Run the wrapper from a project with Hephaera installed at `.hephaera/`.
+
+```bash
+performance=./.hephaera/commands/model-to-performance.sh
+manifest=.hephaera/.cache/tasks/forge-line/model-to-performance/smith/take-01/manifest.json
+bash "$performance" --help
+bash "$performance" doctor --brief fixtures/performance/brief.directed.json
+bash "$performance" setup --brief fixtures/performance/brief.directed.json
+bash "$performance" init --task forge-line --asset smith --version take-01 --actor smith --brief fixtures/performance/brief.directed.json
+bash "$performance" inspect --manifest "$manifest"
+bash "$performance" compose --manifest "$manifest"
+bash "$performance" status --manifest "$manifest"
+```
+
+Use your own project-local files for these paths. Run `node --test tests/test-bubo-performance-context.cjs tests/test-model-to-performance.cjs` from the source checkout for deterministic brief and grant examples. These tests use a fixture transport and synthetic assets. They exercise admission without downloading toolchains or models. `doctor` reports the live pinned capability or the dependency blocker. `setup` reports dependency eligibility without installation.
+
+| Mode | Prepare |
+| --- | --- |
+| Directed | An exact model and rig map, authored semantic track and timed cues |
+| Generated | An approved dialogue take and a matching articulation track |
+| Captured | Consented canonical capture with an exact track-use grant and optional separately cleared audio |
+| Hybrid | An approved replacement take, its articulation track, a consented capture track and retiming anchors |
+
+Check `doctor` and `--help` for the operation and backend available in the installed runtime. Compose can use eligible imported tracks. Raw capture, speech generation for the face, Blender export, promotion and live playback require their own advertised and verified paths. A missing provider stops that stage without selecting a different provider.
+
+## Preparing inputs
+
+Use `hephaera-performance-brief/v1` with `mode`, `recipe`, `model`, `rights`, `purpose`, `acceptance` and finite `budgets`. `recipe` binds a `bubo-performance-recipe/v1` document. Supply `timeoutSeconds`, `maxLogBytes` and an optional `maxPrivateBytes` under `budgets`. Each persisted file reference includes its canonical project-relative path and expected SHA-256 digest. The model-use grant authorizes the same purpose, task, asset, model and optional body input, and cites separately retained evidence.
+
+`acceptance.model` and, when selecting a body action, `acceptance.body` bind `hephaera-performance-source-acceptance/v1` documents. Each decision identifies the exact selected `source`, the approving independent `reviewer` and `modelReview`, a `reason` and the respective `kind` of `source-model` or `source-action`. The `modelReview.subject` is the kind followed by `/` and the source digest. When an existing workflow owns an active manifest, bind that current manifest in the approval's `upstream` reference. Revision of any retained source or approval requires a fresh receiving brief.
+
+The Bubo recipe names the exact face rig map, track inputs, sample clock and output frame rate. A captured or speech source requires its own `bubo-performance-input-authorization/v1` grant binding the track, `model-to-performance` purpose, task, expiry and `capture-retarget` or `speech-animation` scope. Protect source tracks and grants in authorized private storage. Choose visual timing points from the selected recording and record declared retiming anchors for a dub.
+
+To receive dialogue independently, run `admit-voice --task TASK --purpose PURPOSE --selection PATH`. The selection binds a `hephaera-performance-dialogue-use/v1` grant and either the exact recorded PCM or FLOAT WAV or a reviewed preset VOICE output. The recorded selection declares the sample rate and playable frame count. The current receiver verifies those values against the actual WAV. Keep the approved original bytes and use the playable interval of the same take for the face recipe. Consented cloned speech requires a separately qualified receiving path that can validate its approved output without opening private cloning materials.
+
+Generated and hybrid briefs set `speechAncestry` to the exact receipt for each speech track. The receipt binds the canonical track, original WAV digest, clock and approved playable interval. An Audio2Face `bubo-performance-speech/v1` receipt supplies this evidence directly. An explicitly imported source can supply the same fields with `hephaera-performance-speech-ancestry/v1` and a separate hashed `evidence` record. A different recording requires matching speech ancestry even when its duration is unchanged.
+
+## Local speech source
+
+Run `speech --task TASK --purpose PURPOSE --selection SPEECH_JSON` before `init` when the pinned runtime advertises `audio2face-3d-regression`. `hephaera-performance-speech-selection/v1` names that `backend`, the usual approved `audio` selection, a `speech-analysis` `authorization` for the exact WAV, an exact local `installation`, its current SDK/model `terms`, a named `map`, and finite `budgets`. Bind the task-local `localSelection` when the project's primary pipeline differs from LOCAL. The host uses the existing LOCAL media policy and canonical shared media state. The native runtime verifies the bounded installation and reserves the source's attempt before running the worker. This route accepts a registered versioned local installation, and leaves provider qualification pending until measured playback evidence exists.
+
+The source operation returns a private track and receipt. Bind a separate `speech-animation` grant for that track in the recipe, and include the returned receipt under `speechAncestry`. Add the full recipe during `init` once its exact sources are known. Windows and Linux x64 installations require the pinned NVIDIA SDK, compatible CUDA and TensorRT, exact worker and model inventory and applicable terms.
+
+## Corrections and review
+
+For an installed runtime that advertises Blender authoring, add `authoring` to the brief before initializing the version. It takes the exact editable `.blend` as `source`, an absolute executable path and digest as `blender`, and `authorization` using `bubo-performance-input-authorization/v1` with `rig-authoring` scope. Use the same certified 4.5 LTS executable throughout. Optionally name an existing `bodyClip`. For generated and hybrid takes, set `audio` with `assetId`, `playableStart` of `"0"` and `playableEnd` equal to the take's master clock length. The portable inventory refers to that separately played audio asset.
+
+```bash
+bash "$performance" prepare-rig --manifest "$manifest"
+bash "$performance" review --manifest "$manifest"
+bash "$performance" record --manifest "$manifest" --kind rig --reviewer "$rig_reviewer" --evidence "$rig_decision"
+bash "$performance" compose --manifest "$manifest"
+bash "$performance" bake --manifest "$manifest"
+bash "$performance" export --manifest "$manifest"
+bash "$performance" verify-package --manifest "$manifest"
+```
+
+Set the reviewer and decisions from the actual review invocation. Choose the available adversarial model or an independent reviewer at a strictly higher reasoning effort than the worker. Preserve the technical result and the full model verdict. A request for revision goes back to the worker and requires a changed subject and fresh model invocation before acceptance.
+
+A session that exposes model and worker invocations can use `runReviewLoop` in `commands/lib/performance-release.cjs`. Its session adapter reports available reviewer profiles, invokes the selected reviewer and sends findings to the worker. It only records receipts returned by real model invocations and requires a corrected version to identify its exact parent manifest. The shell command accepts these receipts through `record` when the session dispatches review separately.
+
+Pass `--parent-manifest` with a new `--version` to retain the old candidate and immutable ancestry. Reuse unchanged authorized imported tracks when adjusting an authored expression. A changed audio take needs new articulation and review. Review the actual export with final audio at both close-up and gameplay distances when the installed toolchain supports the round trip.
+
+Task state and private dispatcher receipts live below `.hephaera/.cache/tasks/<task>/`. The version manifest and composition are held in `model-to-performance/<asset>/<version>/`. Native candidate staging is allocated under `.art-staging/model-to-performance/<task>/<asset>/<version>/`. Explicit eligible promotion and verified engine playback govern what reaches game assets.
+
+## Runtime acceptance and promotion
+
+Store runtime evidence inside the active task. A `hephaera-performance-runtime/v1` document records `qualification` as `production` or `fixture`, exact manifest and package references, `clip`, `clock`, and the engine receipt identity. The `engine` object uses `id`, `contractSha256`, `definitionSha256` and `registrySha256`. Include the hashed game `build` evidence, observations for the actual `device`, and the exact runtime `audio` interval and hashed `audioFile` for voiced performances.
+
+Record boolean observations in `checks` for `actualEngine`, `normalSpeed`, `closeUp`, `gameplayCamera`, `bodyOwnership`, `pause`, `seek`, `interrupt`, `cleanup`, `twoActors` and `audioSync`. Capture timing under `timing` with `maxDriftSamples`, `displayFramesPerSecond` and `observedFrames`. Supply distinct hash-bound `closeUp`, `gameplay`, `playbackLog` and `profile` artifacts. Production acceptance requires the measured drift to stay within one displayed frame. The audio check applies to voiced performances.
+
+```bash
+bash "$performance" review --manifest "$manifest" --runtime-evidence "$runtime_evidence"
+bash "$performance" record --manifest "$manifest" --kind final-model --reviewer "$final_reviewer" --evidence "$final_decision"
+bash "$performance" promote --manifest "$manifest" --destination assets/models/smith-forge --authorization "$publication_authority"
+```
+
+The final decision binds the exact portable package fingerprint and the task-local `reviewedRuntimePath` printed by `review`. Its `modelReview.subject` binds the SHA-256 of that runtime packet. Fixture evidence can be recorded for development. Promotion requires current production evidence, a passing independent final model decision and an explicit `hephaera-performance-promotion-authorization/v1` grant tying the task, exact manifest, package, decision event, destination, expiry and separate rights evidence to the release. Voiced clips require the separately distributed audio file matching the approved and reviewed WAV bytes. Promotion copies only `package.json`, `performance.glb` and `bindings.json` into the fresh destination.
+
+## Engine qualification
+
+The verified Bubo `model-to-performance/engines` resources include the shared package reader, engine playback ports and the offline curve converter. The game owns its actual audio driver, playback clock, character lifetime and camera. Each test below used synthetic content.
+
+| Target | Evidence |
+| --- | --- |
+| Three.js r182 | Two-actor hardware playback in Edge 159 with RTX Spark. A Blender-exported GLB played in the same browser against a silent Web Audio output clock. Acoustic timing remains unqualified. |
+| Babylon.js 9.40.0 | Imported the GLB through NullEngine. Hardware renderer playback remains unqualified. |
+| Phaser | Exercised the 2D sprite playback port with a timing fixture. |
+| Unity | Included a C# receiver shim. Editor and target-device verification remain pending. |
+| Unreal and Godot | Included receiver source. Editor and target-device verification remain pending. |
