@@ -30,6 +30,7 @@ node ./tests/test-action-vfx-host-admission.cjs
 node ./tests/test-schematic-selection.cjs
 node ./tests/test-schematic-host.cjs
 node ./tests/test-mechanical-host-context.cjs
+node ./tests/test-bubo-motion-inventory.cjs
 node ./tests/test-bubo-media-context.cjs
 node ./tests/test-bubo-splat-context.cjs
 node ./tests/test-image-to-splat-state.cjs

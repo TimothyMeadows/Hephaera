@@ -62,6 +62,7 @@ jobs:
           node tests/test-action-vfx-host-admission.cjs
           node tests/test-bubo-execution-lifecycle.cjs
           node tests/test-mechanical-host-context.cjs
+          node tests/test-bubo-motion-inventory.cjs
           node tests/test-schematic-examples.cjs
           node tests/test-bubo-host-context.cjs
           node tests/test-bubo-media-context.cjs
