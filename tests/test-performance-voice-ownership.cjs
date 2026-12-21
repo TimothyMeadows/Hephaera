@@ -4,12 +4,14 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { test } = require('node:test');
-const { admit } = require('../commands/lib/performance-voice-handoff.cjs');
-const { mediaEvidence } = require('./lib/model-review-fixture.cjs');
+const { admit, assertNoProtectedVoiceReference } = require('../commands/lib/performance-voice-handoff.cjs');
+const { admitBrief } = require('../commands/lib/performance-pipeline.cjs');
+const { mediaEvidence, modelReceipt } = require('./lib/model-review-fixture.cjs');
 
 const task = 'voice-fixture', performance = 'performance-fixture', purpose = 'Synthetic dialogue-use checks';
 const clock = { rate: 24000, length: '24' };
 const managed = /VOICE-managed input requires the exact VOICE asset/;
+const protectedVoice = /protected VOICE cloning reference/;
 const metadataOnly = { unavailable: true, reason: 'Synthetic lifecycle fixture only.' };
 
 function wav(sample) {
@@ -65,9 +67,9 @@ function fixture(t) {
       allowed: true, evidence: selectedEvidence
     }) };
   }
-  function cloneReferences() {
-    const audio = save('sealed/reference.wav', wav(.75));
-    const transcript = save('sealed/transcript.txt', 'Fictional reference transcript.');
+  function cloneReferences(shared) {
+    const audio = shared.audio ?? save('sealed/reference.wav', wav(.75));
+    const transcript = shared.transcript ?? save('sealed/transcript.txt', 'Fictional reference transcript.');
     const sourceEvidence = save('sealed/source-evidence.json', { synthetic: true });
     const recordingRights = save('sealed/rights.json', { schemaVersion: 'bubo-voice-reference-rights/v1', task,
       owner: 'Fixture voice', audio, transcript, recordingRightsConfirmed: true });
@@ -76,9 +78,9 @@ function fixture(t) {
       scope: 'local-voice-cloning', sourceEvidence });
     return { audio, transcript, rights: recordingRights, consent };
   }
-  async function makeCandidate(kind, name, sample) {
+  async function makeCandidate(kind, name, sample, shared = {}) {
     const cloned = kind === 'consented-cloning';
-    const reference = cloned ? cloneReferences() : null;
+    const reference = cloned ? cloneReferences(shared) : null;
     const backend = cloned ? 'qwen3-tts-base' : 'fixture-preset';
     const provider = cloned ? 'LOCAL' : 'CLOUD';
     const budget = { maximumOutputs: 1, maximumBytesPerOutput: 4096, maximumTotalBytes: 4096, maximumAudioSeconds: 10 };
@@ -136,6 +138,21 @@ function fixture(t) {
   return { root, save, evidence, selection, makeCandidate, review, lifecycle, promotion };
 }
 
+function monitorProtectedReads(t, root, references) {
+  const paths = new Set(references.map(ref => path.resolve(root, ref.path)));
+  const opened = [];
+  const open = fs.openSync;
+  t.mock.method(fs, 'openSync', (file, flags, ...args) => {
+    const reading = typeof flags === 'number' ? !(flags & fs.constants.O_WRONLY) : !['w', 'wx'].includes(flags);
+    if (reading && paths.has(path.resolve(file))) {
+      opened.push(file);
+      throw new Error('Synthetic clone source access attempted.');
+    }
+    return open(file, flags, ...args);
+  });
+  return opened;
+}
+
 test('rejected and stale VOICE candidates retain ownership at custom source paths and byte-identical copies', async t => {
   const f = fixture(t);
   const candidate = await f.makeCandidate('preset-speech', 'rejected', .25);
@@ -149,6 +166,8 @@ test('rejected and stale VOICE candidates retain ownership at custom source path
   const mutated = f.save(candidate.output.path, wav(.5));
   assert.ok(status().stale.includes('candidate-or-provenance-changed'));
   assert.throws(() => admit(f.root, performance, purpose, f.selection('recording', mutated)), managed);
+  const modifiedCopy = f.save('recordings/copied-modified-voice.wav', wav(.5));
+  assert.throws(() => admit(f.root, performance, purpose, f.selection('recording', modifiedCopy)), managed);
   assert.throws(() => admit(f.root, performance, purpose, f.selection('VOICE', mutated, candidate.state)), /stale evidence/);
   const unrelated = f.save('recordings/approved.wav', wav(.125));
   assert.deepEqual(admit(f.root, performance, purpose, f.selection('recording', unrelated)).output, unrelated);
@@ -164,18 +183,57 @@ test('clone output and cloning source are refused before reference files are ope
     [f.selection('recording', candidate.reference.audio), managed],
     [f.selection('recording', standalone, undefined, candidate.reference.transcript), managed]
   ];
-  const protectedPaths = new Set(Object.values(candidate.reference).map(ref => path.resolve(f.root, ref.path)));
-  const opened = [];
-  const open = fs.openSync;
-  t.mock.method(fs, 'openSync', (file, ...args) => {
-    if (protectedPaths.has(path.resolve(file))) {
-      opened.push(file);
-      throw new Error('Synthetic clone source access attempted.');
-    }
-    return open(file, ...args);
-  });
+  const opened = monitorProtectedReads(t, f.root, Object.values(candidate.reference));
   for (const [request, expected] of requests)
     assert.throws(() => admit(f.root, performance, purpose, request), expected);
+  assert.deepEqual(opened, []);
+});
+
+test('preset handoff rejects output and nested VOICE provenance shared with a clone before reading them', async t => {
+  const f = fixture(t);
+  const sharedOutput = await f.makeCandidate('preset-speech', 'preset-audio', .25);
+  const sharedSource = await f.makeCandidate('preset-speech', 'preset-provenance', .5);
+  await f.makeCandidate('consented-cloning', 'shares-preset', .375,
+    { audio: sharedOutput.output, transcript: sharedSource.manifest });
+  const selectOutput = f.selection('VOICE', sharedOutput.output, sharedOutput.state);
+  const selectSource = f.selection('VOICE', sharedSource.output, sharedSource.state);
+  const approved = f.save('recordings/approved-unrelated.wav', wav(.125));
+  const selectApproved = f.selection('recording', approved);
+  const opened = monitorProtectedReads(t, f.root, [sharedOutput.output, sharedSource.manifest]);
+  assert.throws(() => admit(f.root, performance, purpose, selectOutput), protectedVoice);
+  assert.throws(() => admit(f.root, performance, purpose, selectSource), protectedVoice);
+  assert.deepEqual(admit(f.root, performance, purpose, selectApproved).output, approved);
+  fs.writeFileSync(path.join(f.root, sharedOutput.output.path), wav(.875));
+  const alteredCopy = f.save('recordings/copied-modified-protected.wav', wav(.875));
+  assert.throws(() => admit(f.root, performance, purpose, f.selection('recording', alteredCopy)),
+    /Cannot establish recording ownership while a managed VOICE output has changed/);
+  assert.deepEqual(opened, []);
+});
+
+test('the protected VOICE hook refuses a private direction reference before the brief opens it', async t => {
+  const f = fixture(t);
+  const cloned = await f.makeCandidate('consented-cloning', 'direction-source', .375);
+  const direction = cloned.reference.transcript;
+  const model = f.save('model/actor.glb', 'Synthetic model');
+  const fingerprint = '1'.repeat(64);
+  const rig = f.save('model/rig.json', { schemaVersion: 'bubo-face-rig/v1', rigFingerprint: fingerprint, channels: [] });
+  const track = f.save('model/authored.json', { schemaVersion: 'bubo-face-track/v1', kind: 'authored', clock,
+    channels: [{ id: 'blink', neutral: 0, keys: [{ tick: '0', value: 0 }, { tick: '24', value: 1 }] }] });
+  const recipe = f.save('model/recipe.json', { schemaVersion: 'bubo-performance-recipe/v1', mode: 'directed',
+    rig, clock, frameRate: { numerator: 60, denominator: 1 }, sources: [{ track }] });
+  const asset = 'actor';
+  const rights = f.save('model/rights.json', { schemaVersion: 'hephaera-performance-model-use/v1', task: performance,
+    asset, purpose, model, allowed: true, evidence: f.evidence });
+  const reviewer = 'fixture-reviewer';
+  const acceptance = f.save('model/acceptance.json', { schemaVersion: 'hephaera-performance-source-acceptance/v1',
+    kind: 'source-model', source: model, decision: 'approved', human: false, reviewer, reason: 'Synthetic',
+    modelReview: modelReceipt('source-model/' + model.sha256, reviewer, true) });
+  const brief = f.save('model/brief.json', { schemaVersion: 'hephaera-performance-brief/v1', mode: 'directed',
+    purpose, model, rights, recipe, direction, acceptance: { model: acceptance }, budgets: { timeoutSeconds: 30, maxLogBytes: 16384 } });
+  const opened = monitorProtectedReads(t, f.root, [direction]);
+  assert.throws(() => assertNoProtectedVoiceReference(f.root, direction.path), protectedVoice);
+  assert.throws(() => assertNoProtectedVoiceReference(f.root, direction), protectedVoice);
+  assert.throws(() => admitBrief(f.root, brief, { task: performance, asset, version: 'v1' }, 'init'), protectedVoice);
   assert.deepEqual(opened, []);
 });
 

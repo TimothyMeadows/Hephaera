@@ -7,6 +7,7 @@ const crypto = require('node:crypto');
 const runtime = require('./bubo-runtime.cjs');
 const maintenance = require('./installation-maintenance.cjs');
 const modelReview = require('./model-review.cjs');
+const voiceHandoff = require('./performance-voice-handoff.cjs');
 const { BINARY_LIMIT, SHA, currentExpiry, equal, fail, fields, identity, locationFromManifest, persistedIdentity,
   persistedRead, projectFile, read, rootDirectory, write } = require('./performance-pipeline.cjs');
 
@@ -77,28 +78,40 @@ function observedRuntime(root, selected, evidence, candidate, native, state, bri
   const maxDrift = value.clock.rate / timing.displayFramesPerSecond;
   let audioFile;
   if (candidate.packet.audio) {
-    audioFile = persistedIdentity(root, value.audioFile, BINARY_LIMIT);
-    if (audioFile.sha256 !== brief.audio?.output?.sha256)
+    if (!SHA.test(value.audioFile?.sha256 || '') || value.audioFile.sha256 !== brief.audio?.output?.sha256)
       fail('Runtime evidence used different audio bytes from the reviewed take.');
+    voiceHandoff.assertNoProtectedVoiceReference(root, value.audioFile);
+    audioFile = persistedIdentity(root, value.audioFile, BINARY_LIMIT);
   } else if (value.audioFile) fail('Silent performance evidence cannot claim another audio file.');
   return { ref, value, passed: checkNames.every(name => value.checks[name] || name === 'audioSync' && !candidate.packet.audio)
     && timing.maxDriftSamples <= maxDrift, audioFile };
 }
 
 function observationFingerprint(packageSha256, observation) {
+  // Build and profile artifacts establish device observations. Free-text device labels can change without a new run.
+  const checks = checkNames.filter(name => name !== 'audioSync' || observation.audio);
   const content = {
-    packageSha256, engine: observation.engine, build: observation.build.sha256, device: observation.device,
-    checks: observation.checks, timing: observation.timing,
+    packageSha256, engine: observation.engine, build: observation.build.sha256,
+    checks: Object.fromEntries(checks.map(name => [name, observation.checks[name]])), timing: observation.timing,
     artifacts: Object.fromEntries(artifactNames.map(name => [name, observation.artifacts[name].sha256])),
     audio: observation.audioFile?.sha256 ?? null
   };
   return crypto.createHash('sha256').update(JSON.stringify(runtime.canonical(content))).digest('hex');
 }
 
-function priorObservationFingerprint(root, selected, subject) {
-  const sha256 = subject.slice('final-model/'.length);
-  const packet = read(root, { path: selected.host + '/runtime-review/' + sha256 + '.json', sha256 });
+function priorObservationFingerprint(root, selected, packet) {
   return observationFingerprint(packet.package.sha256, read(root, retainedTaskFile(root, selected, packet.evidence)));
+}
+
+function rigObservationFingerprint(root, selected, sha256) {
+  const rig = read(root, selected.host + '/rig-result.json');
+  if (rig.inspection?.sha256 !== sha256 || !rig.inspection?.path?.startsWith(selected.staging + '/'))
+    fail('The retained rig review differs from its version inspection.');
+  const inspection = persistedRead(root, rig.inspection);
+  if (inspection.schemaVersion !== 'bubo-performance-blender-inspection/v1') return sha256;
+  if (!SHA.test(inspection.rigFingerprint || '') || !SHA.test(inspection.input?.sha256 || ''))
+    fail('The retained rig inspection lacks its source and rig fingerprints.');
+  return crypto.createHash('sha256').update(inspection.rigFingerprint + '/' + inspection.input.sha256).digest('hex');
 }
 
 async function rigSubject(root, selected, native) {
@@ -107,7 +120,8 @@ async function rigSubject(root, selected, native) {
   const verified = await native.run('prepare-rig', { root, manifest: selected.manifest });
   if (!equal(verified.inspection, inspection) || !equal(verified.rigReceipt, rig.receipt))
     fail('The prepared rig evidence changed before review.');
-  return { kind: 'rig', fingerprint: inspection.sha256, subject: 'rig/' + inspection.sha256, inspection };
+  return { kind: 'rig', fingerprint: inspection.sha256, subject: 'rig/' + inspection.sha256, inspection,
+    observationsFingerprint: rigObservationFingerprint(root, selected, inspection.sha256) };
 }
 
 async function runtimeSubject(root, selected, nativeAdapter, evidence) {
@@ -155,11 +169,51 @@ function decisions(root, selected, kind) {
     if (item !== String(index + 1).padStart(6, '0') + '.json') fail('Performance review history has a gap or unknown entry.');
     const ref = identity(root, folder + '/' + item);
     const value = fields(read(root, ref), ['previous', 'evidence', 'subject', 'reviewer', 'verdict'], [], 'retained performance review');
-    if (!equal(value.previous, previous) || typeof value.subject !== 'string' || !value.subject.startsWith(kind + '/')
+    const digest = typeof value.subject === 'string' ? value.subject.slice(kind.length + 1) : '';
+    if (!equal(value.previous, previous) || value.subject !== kind + '/' + digest || !SHA.test(digest || '')
         || !['pass', 'revise'].includes(value.verdict)) fail('Performance review history changed.');
+    const reviewedRuntimePath = kind === 'final-model' ? selected.host + '/runtime-review/' + digest + '.json' : undefined;
+    const packet = reviewedRuntimePath ? read(root, { path: reviewedRuntimePath, sha256: digest }) : undefined;
+    if (packet && packet.manifest?.path !== selected.manifest) fail('Retained runtime review refers to a different version.');
+    const subject = { kind, subject: value.subject, fingerprint: packet?.package?.sha256 ?? digest, reviewedRuntimePath };
+    const { value: recorded } = decision(root, selected, { reviewer: value.reviewer, evidence: retainedTaskFile(root, selected, value.evidence) }, subject);
+    verifyRetainedDecision({ value }, subject, recorded);
     previous = ref;
-    return { ref, value };
+    return { ref, value, subject, packet };
   });
+}
+
+function* reviewAncestors(root, selected) {
+  let child = persistedIdentity(root, read(root, selected.host + '/init-result.json').manifest);
+  if (child.path !== selected.manifest) fail('Retained performance initialization refers to another version.');
+  const visited = new Set([child.path]);
+  while (true) {
+    const parent = read(root, child).parentManifest;
+    if (!parent) return;
+    const scope = locationFromManifest(parent.path);
+    if (scope.task !== selected.task || scope.asset !== selected.asset || visited.has(scope.manifest))
+      fail('Performance review ancestry changed or escaped the original task and asset.');
+    if (visited.size >= 512) fail('This performance version exceeded its retained ancestry bound.');
+    child = persistedIdentity(root, read(root, scope.host + '/init-result.json').manifest);
+    if (!equal(child, parent)) fail('Retained performance parent manifest identity changed.');
+    visited.add(child.path);
+    yield scope;
+  }
+}
+
+function requireRevisedContent(root, selected, subject, history) {
+  function requireChange(scope, entries) {
+    for (const item of entries) {
+      if (item.value.verdict !== 'revise') continue;
+      if (item.value.subject === subject.subject) fail('An independent revision verdict requires review of a changed exact subject.');
+      const prior = item.packet ? priorObservationFingerprint(root, scope, item.packet)
+        : rigObservationFingerprint(root, scope, item.subject.fingerprint);
+      if (prior === subject.observationsFingerprint)
+        fail('An independent revision verdict requires changed candidate bytes or runtime observations.');
+    }
+  }
+  requireChange(selected, history);
+  for (const scope of reviewAncestors(root, selected)) requireChange(scope, decisions(root, scope, subject.kind));
 }
 
 async function withReleaseLock(root, selected, work) {
@@ -227,6 +281,7 @@ async function record(root, selected, options, native) {
   if (options.kind === 'final-model' && value.decision === 'approved' && !subject.observedChecksPassed)
     fail('A final pass requires successful runtime checks.');
   const history = decisions(root, selected, options.kind);
+  if (value.decision === 'approved') requireRevisedContent(root, selected, subject, history);
   const retained = history.find(item => equal(item.value.evidence, evidence));
   if (retained) {
     verifyRetainedDecision(retained, subject, value);
@@ -235,10 +290,6 @@ async function record(root, selected, options, native) {
   if (history.length >= 512) fail('This version reached its retained review bound.');
   if (history.some(item => item.value.subject === subject.subject && item.value.verdict === 'revise'))
     fail('An independent revision verdict requires review of a changed exact subject.');
-  if (options.kind === 'final-model' && value.decision === 'approved'
-    && history.some(item => item.value.verdict === 'revise'
-      && priorObservationFingerprint(root, selected, item.value.subject) === subject.observationsFingerprint))
-    fail('An independent revision verdict requires changed candidate bytes or runtime observations.');
   if (history.some(item => item.value.reviewer === value.reviewer)) fail('Each review update requires a new independent invocation.');
   const name = String(history.length + 1).padStart(6, '0') + '.json';
   const ref = write(root, selected.host + '/decisions/' + options.kind + '/' + name,
@@ -283,12 +334,22 @@ function sameEntry(actual, expected) {
     && actual.birthtimeNs === expected.birthtimeNs;
 }
 
+function sameChangeState(actual, expected) {
+  return sameEntry(actual, expected) && actual.size === expected.size && actual.mtimeNs === expected.mtimeNs
+    && actual.ctimeNs === expected.ctimeNs && actual.mode === expected.mode && actual.nlink === expected.nlink;
+}
+
 function checkInventory(root, folder, output, message, owner) {
   const directory = projectFile(root, folder);
-  if (owner && !sameEntry(fileStat(directory), owner)) fail(message);
+  const before = fileStat(directory);
+  if (!before?.isDirectory() || owner && !sameEntry(before, owner)) fail(message);
   if (!equal(fs.readdirSync(directory).sort(), portableNames)) fail(message);
+  const files = output.map(file => [file.path, fileStat(projectFile(root, file.path))]);
+  if (files.some(([, stat]) => !stat?.isFile())) fail(message);
   for (const file of output) identity(root, file, BINARY_LIMIT);
-  if (owner && !sameEntry(fileStat(projectFile(root, folder)), owner)) fail(message);
+  if (!equal(fs.readdirSync(projectFile(root, folder)).sort(), portableNames)
+      || files.some(([file, stat]) => !sameChangeState(fileStat(projectFile(root, file)), stat))
+      || !sameChangeState(fileStat(projectFile(root, folder)), before)) fail(message);
 }
 
 function cleanStage(root, folder, owner, copies) {
@@ -298,10 +359,10 @@ function cleanStage(root, folder, owner, copies) {
     const relative = folder + '/' + name;
     const file = path.join(directory, name);
     const current = fileStat(file);
-    if (!sameEntry(current, copy.stat) || current.size !== copy.stat.size || current.mtimeNs !== copy.stat.mtimeNs) continue;
+    if (!sameChangeState(current, copy.stat)) continue;
     const admitted = projectFile(root, relative);
     if (runtime.hash(admitted) === copy.sha256 && sameEntry(fileStat(directory), owner)
-      && sameEntry(fileStat(admitted), current)) fs.unlinkSync(admitted);
+      && sameChangeState(fileStat(admitted), current)) fs.unlinkSync(admitted);
   }
   if (sameEntry(fileStat(directory), owner) && !fs.readdirSync(directory).length) fs.rmdirSync(directory);
 }
@@ -319,7 +380,7 @@ async function promote(root, selected, options, nativeAdapter) {
   const destination = options.destination;
   if (!/^assets\/models\/[a-z0-9][a-z0-9_-]{0,63}$/.test(destination || ''))
     fail('Select a fresh destination in assets/models with a stable lowercase name.');
-  const last = decisions(root, selected, 'final-model').at(-1);
+  const last = latest(root, selected, 'final-model');
   if (last?.value.verdict !== 'pass') fail('Promotion requires the current passing final model review.');
   const evidence = read(root, retainedTaskFile(root, selected, last.value.evidence));
   const reviewed = taskFile(root, selected, evidence.reviewedRuntimePath);
@@ -362,6 +423,7 @@ async function promote(root, selected, options, nativeAdapter) {
   fs.mkdirSync(projectFile(root, stagePath));
   const owner = fileStat(stage);
   const copies = new Map();
+  let cleanupPath = stagePath;
   try {
     for (const file of current.candidate.items) {
       const name = path.posix.basename(file.path);
@@ -373,7 +435,7 @@ async function promote(root, selected, options, nativeAdapter) {
     const renewed = await runtimeSubject(root, selected, nativeAdapter, packet.evidence);
     if (!equal(packet, renewed.packet) || !equal(current.candidate.items, renewed.candidate.items)) fail('Candidate changed while staging promotion.');
     promotionGrant(root, selected, grant, destination, renewed, last);
-    if (!equal(last.ref, decisions(root, selected, 'final-model').at(-1)?.ref)) fail('Model review changed while staging promotion.');
+    if (!equal(last.ref, latest(root, selected, 'final-model')?.ref)) fail('Model review changed while staging promotion.');
     retainedTaskFile(root, selected, last.value.evidence);
     taskFile(root, selected, reviewed);
     checkLibraryOverlap(projectFile(root, destination), renewed.state);
@@ -388,13 +450,21 @@ async function promote(root, selected, options, nativeAdapter) {
       return { promoted: true, destination, output, receipt };
     } catch (error) {
       const currentTarget = projectFile(root, destination);
-      // Only move our original directory back. Unknown or changed contents stay there for recovery.
-      if (sameEntry(fileStat(currentTarget), owner) && !fileStat(projectFile(root, stagePath)))
-        fs.renameSync(currentTarget, stage);
+      // Move only our directory, even if another writer has occupied its original staging path.
+      if (sameEntry(fileStat(currentTarget), owner)) {
+        const recoveryPath = fileStat(stage)
+          ? path.posix.dirname(destination) + '/.performance-recovery-' + crypto.randomUUID() : stagePath;
+        const recovery = projectFile(root, recoveryPath);
+        checkLibraryOverlap(recovery, renewed.state);
+        if (!fileStat(recovery) && sameEntry(fileStat(currentTarget), owner)) {
+          fs.renameSync(currentTarget, recovery);
+          cleanupPath = recoveryPath;
+        }
+      }
       throw error;
     }
   } finally {
-    cleanStage(root, stagePath, owner, copies);
+    cleanStage(root, cleanupPath, owner, copies);
   }
 }
 
@@ -411,7 +481,22 @@ async function run(operation, options, native) {
   });
 }
 
-function latest(root, selected, kind) { return decisions(root, selected, kind).at(-1); }
+function latest(root, selected, kind) {
+  const history = decisions(root, selected, kind);
+  const last = history.at(-1);
+  if (last?.value.verdict === 'pass') {
+    const observationsFingerprint = last.packet ? priorObservationFingerprint(root, selected, last.packet)
+      : rigObservationFingerprint(root, selected, last.subject.fingerprint);
+    requireRevisedContent(root, selected, { ...last.subject, observationsFingerprint }, history);
+  }
+  return last && { ref: last.ref, value: last.value };
+}
+
+function assertRigRevision(root, selected, fingerprint) {
+  const subject = { kind: 'rig', fingerprint, subject: 'rig/' + fingerprint,
+    observationsFingerprint: rigObservationFingerprint(root, selected, fingerprint) };
+  requireRevisedContent(root, selected, subject, decisions(root, selected, 'rig'));
+}
 
 // The session provides trusted model and worker invocations. Command arguments
 // never select a caller-supplied executable or fabricate a tool receipt.
@@ -456,4 +541,4 @@ async function runReviewLoop(rootValue, initial, native, session) {
   }, current);
 }
 
-module.exports = { run, latest, portable, runReviewLoop };
+module.exports = { run, latest, portable, assertRigRevision, runReviewLoop };

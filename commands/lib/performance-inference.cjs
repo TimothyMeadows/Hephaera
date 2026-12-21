@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const runtime = require('./bubo-runtime.cjs');
 const voice = require('./performance-voice-handoff.cjs');
-const { CACHE, SHA, JSON_LIMIT, TRACK_LIMIT, collect, collectPolicy, budgets, fields, equal, persistedIdentity, projectFile, currentExpiry,
+const { CACHE, SHA, JSON_LIMIT, TRACK_LIMIT, collect, collectPolicy, budgets, fields, equal, identity, persistedIdentity, projectFile, currentExpiry,
   read, fail } = require('./performance-pipeline.cjs');
 
 const SPEECH_BACKEND = 'audio2face-3d-regression';
@@ -171,19 +171,35 @@ function isNativeTrack(root, file) {
   const tasks = CACHE + '/tasks';
   const directory = projectFile(root, tasks);
   if (!fs.existsSync(directory)) return false;
-  // Read the retained host provenance envelopes only. Copies of native tracks
-  // keep their original authority even when their project paths are changed.
+  const bytes = fs.statSync(projectFile(root, file.path)).size;
+  // Native output may exist before the protected host has retained its dispatch
+  // receipt. Preserve ownership both for an interrupted attempt and for copies.
   for (const task of fs.readdirSync(directory, { withFileTypes: true })) {
     if (!task.isDirectory() || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(task.name)) continue;
-    const verified = locations(task.name).host + '/verified-speech';
-    const folder = projectFile(root, verified);
-    if (!fs.existsSync(folder)) continue;
-    for (const name of fs.readdirSync(folder)) {
-      if (!/^[a-f0-9]{32}\.json$/.test(name)) continue;
-      const proof = read(root, verified + '/' + name);
-      if (proof.schemaVersion !== 'hephaera-performance-verified-speech/v1' || !nativeTrackPath.test(proof.track?.path))
-        fail('Retained native speech provenance is invalid.');
-      if (proof.track.sha256 === file.sha256) return true;
+    const location = locations(task.name);
+    const attempts = location.output + '/audio2face/attempts';
+    const verified = location.host + '/verified-speech';
+    const names = relative => {
+      const folder = projectFile(root, relative);
+      return fs.existsSync(folder) ? fs.readdirSync(folder) : [];
+    };
+    const ids = new Set(names(attempts).filter(name => /^[a-f0-9]{32}$/.test(name)));
+    for (const name of names(verified)) if (/^[a-f0-9]{32}\.json$/.test(name)) ids.add(name.slice(0, -5));
+    for (const id of ids) {
+      const trackPath = attempts + '/' + id + '/speech-track.json';
+      const track = projectFile(root, trackPath);
+      if (fs.existsSync(track) && fs.statSync(track).size === bytes
+          && identity(root, trackPath, TRACK_LIMIT).sha256 === file.sha256) return true;
+      const nativeReceipt = attempts + '/' + id + '/receipt.json';
+      const hostReceipt = verified + '/' + id + '.json';
+      for (const [name, schema] of [[nativeReceipt, 'bubo-performance-speech/v1'],
+        [hostReceipt, 'hephaera-performance-verified-speech/v1']]) {
+        if (!fs.existsSync(projectFile(root, name))) continue;
+        const proof = read(root, name);
+        if (proof.schemaVersion !== schema || proof.track?.path !== trackPath || !SHA.test(proof.track.sha256 || ''))
+          fail('Retained native speech provenance is invalid.');
+        if (proof.track.sha256 === file.sha256) return true;
+      }
     }
   }
   return false;

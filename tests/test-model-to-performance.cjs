@@ -251,6 +251,11 @@ test('same-length replacement dialogue still requires matching speech ancestry a
   link = f.save('inputs/relabelled-native-speech.json', reviewed(nativeTrack, newWave));
   assert.throws(() => check({ ...brief, recipe: nativeRecipe }), /requires its retained verified speech dispatch/);
   link = imported;
+  // An interrupted production worker can publish the native track before it
+  // writes a receipt or the host persists its verified dispatch.
+  assert.equal(fs.existsSync(f.file(path.posix.dirname(nativeTrack.path) + '/receipt.json')), false);
+  assert.throws(() => check(), /requires its retained verified speech dispatch/);
+  fs.unlinkSync(f.file(nativeTrack.path));
   const source = f.save('models/smith.blend', 'synthetic Blender source');
   const authoring = f.save('models/authoring-review.json', { schemaVersion: 'bubo-performance-input-authorization/v1', task,
     purpose: 'model-to-performance', scope: 'rig-authoring', source, expiresAt: '2099-01-01T00:00:00Z', authorized: true });
@@ -302,10 +307,11 @@ test('voice receiving checks the exact take and leaves the original WAV untouche
 });
 
 test('bake requires the exact independently reviewed rig and keeps the Blender selection immutable', async t => {
-  let substituted;
+  let substituted, missingVerification;
   const f = fixture(t, (envelope, save) => {
     if (envelope.operation === 'verify-package' && substituted)
       envelope.data.blend = save(scope.staging + '/substitute.blend', 'substitute whose hash is valid');
+    if (envelope.operation === 'bake' && missingVerification) delete envelope.data.verification;
     return envelope;
   });
   const source = f.save('models/smith.blend', 'synthetic Blender source');
@@ -341,6 +347,9 @@ test('bake requires the exact independently reviewed rig and keeps the Blender s
   const bake = () => f.native.run('bake', { root: f.root, manifest: initialized.manifest.path, 'rig-review': review.path });
   await assert.rejects(bake(), /strictly higher reasoning effort/);
   review = f.save(review.path, { ...decision, modelReview: { ...decision.modelReview, reviewer: { ...reviewer, effort: 'high' } } });
+  missingVerification = true;
+  await assert.rejects(bake(), /omitted the exact verification artifact/);
+  missingVerification = false;
   const baked = await bake();
   assert.equal(baked.valid, true);
   assert.equal(f.calls.at(-1).request.bodyClip, 'Forge idle');
@@ -351,6 +360,11 @@ test('bake requires the exact independently reviewed rig and keeps the Blender s
   assert.deepEqual(f.calls.at(-1).context.references.find(ref => ref.path === baked.bakeReceipt.path),
     { ...baked.bakeReceipt, kind:'input' });
   assert.deepEqual((await f.later('validate')).bakeReceipt, baked.bakeReceipt);
+  const hostBake = scope.host + '/bake-result.json';
+  const legacyBake = read(f.root, hostBake);
+  delete legacyBake.verification;
+  f.save(hostBake, legacyBake);
+  assert.equal((await f.later('status')).stage, 'baked');
   assert.deepEqual((await bake()).bakeReceipt, baked.bakeReceipt);
   const retainedBytes = fs.readFileSync(f.file(baked.bakeReceipt.path));
   f.save(baked.bakeReceipt.path, { tampered:true });

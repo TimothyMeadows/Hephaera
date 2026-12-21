@@ -277,7 +277,10 @@ function admitBrief(root, name, selected, operation) {
   const required = { directed: ['authored'], generated: ['speech'], captured: ['capture'], hybrid: ['speech', 'capture'] }[brief.mode];
   if (required.some(kind => !kinds.includes(kind)) || kinds.some(kind => kind !== 'authored' && !required.includes(kind)))
     fail('The recipe source tracks must match the selected performance mode.');
-  if (brief.direction) add(brief.direction);
+  if (brief.direction) {
+    require('./performance-voice-handoff.cjs').assertNoProtectedVoiceReference(root, brief.direction);
+    add(brief.direction);
+  }
   if (brief.mode === 'directed' && (brief.audio || brief.capture)) fail('Directed mode takes authored controls without voice or performer video.');
   if (['generated', 'hybrid'].includes(brief.mode) && !brief.audio) fail('Generated and hybrid performance require an exact approved dialogue take.');
   let audio;
