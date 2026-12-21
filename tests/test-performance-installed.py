@@ -10,6 +10,7 @@ import shutil
 import struct
 import subprocess
 import tempfile
+import wave
 
 
 BASE = Path(__file__).resolve().parents[1]
@@ -93,6 +94,99 @@ def fixture(host):
         "budgets": {"timeoutSeconds": 30, "maxLogBytes": 32768},
     })
     return task
+
+
+def imported_mode_fixtures(host, base, cli, task):
+    """Exercise all imported sources through the installed CLI with original synthetic material."""
+    brief = json.loads((host / "inputs/brief.json").read_bytes())
+    clock = {"rate": 24000, "length": "24000"}
+    original_clock = {"rate": 24000, "length": "18000"}
+    folder = "inputs/imported/"
+
+    def ref(name):
+        return {"path": folder + name, "sha256": digest(host / folder / name)}
+
+    def put(name, value):
+        save(host / folder / name, value)
+        return ref(name)
+
+    def channel(name, keys):
+        return {"id": name, "neutral": 0, "keys": [{"tick": str(tick), "value": value} for tick, value in keys]}
+
+    def track(name, kind, track_clock, channels):
+        source = put(name + ".json", {"schemaVersion": "bubo-face-track/v1", "kind": kind,
+                                      "clock": track_clock, "channels": channels})
+        use = {"speech": "speech-animation", "capture": "capture-retarget"}.get(kind)
+        if not use:
+            return {"track": source}
+        grant = put(name + "-rights.json", {"schemaVersion": "bubo-performance-input-authorization/v1", "task": task,
+                                           "purpose": "model-to-performance", "source": source, "authorized": True,
+                                           "expiresAt": "2099-01-01T00:00:00Z", "scope": use})
+        return {"track": source, "authorization": grant}
+
+    rig = put("rig.json", {"schemaVersion": "bubo-face-rig/v1", "rigFingerprint": "b" * 64, "channels": [
+        {"id": name, "region": region, "neutral": 0, "minimum": 0, "maximum": 1,
+         "target": {"kind": "shapeKeyWeight", "object": "Face", "name": name}}
+        for name, region in (("jaw", "articulation"), ("seal", "articulation"),
+                             ("lid-left", "upper-face"), ("smile-left", "expression"))
+    ]})
+    speech = track("speech", "speech", clock, [channel("jaw", [(0, 0), (12000, .25), (24000, 0)]),
+                                               channel("seal", [(0, 0), (11999, 1), (12000, 0), (24000, 0)])])
+    capture = track("capture", "capture", original_clock, [channel(name, [(0, 0), (6000, value), (18000, 0)])
+                    for name, value in (("jaw", .75), ("lid-left", .6), ("smile-left", .4))])
+    smile = track("smile", "authored", clock, [channel("smile-left", [(12000, 0), (12400, None)])])
+    with wave.open(str(host / folder / "synthetic.wav"), "wb") as output:
+        output.setparams((1, 2, 24000, 0, "NONE", "not compressed"))
+        output.writeframes(bytes(48000))
+    (host / folder / "rights.txt").write_bytes(b"Original synthetic timing fixture. No recording of a performer.\n")
+    (host / folder / "timing-evidence.txt").write_bytes(b"Hand-authored sample positions for the synthetic silent WAV.\n")
+    take = {"output": ref("synthetic.wav"), "playable": clock, "language": "english"}
+    dialogue = put("dialogue-use.json", {"schemaVersion": "hephaera-performance-dialogue-use/v1", "task": task,
+                                        "purpose": brief["purpose"], "allowed": True, "take": take, "evidence": ref("rights.txt")})
+    ancestry = {"schemaVersion": "hephaera-performance-speech-ancestry/v1", "track": speech["track"], "original": take["output"],
+                "clock": clock, "playableStart": "0", "playableEnd": clock["length"], "evidence": ref("timing-evidence.txt")}
+    subject = subprocess.run(["node", "-e", "const {importedSpeechSubject} = require(process.argv[1]); "
+                              "process.stdout.write(importedSpeechSubject(JSON.parse(process.argv[2])));",
+                              str(base / "commands/lib/performance-pipeline.cjs"), json.dumps(ancestry)],
+                             cwd=host, capture_output=True, text=True, check=True, timeout=20).stdout
+    review = acceptance(brief["model"])["modelReview"]
+    review.update(subject=subject, reviewer={**review["reviewer"], "id": "fixture-speech-reviewer"})
+    ancestry_ref = put("speech-ancestry.json", {**ancestry, "reviewer": review["reviewer"]["id"], "modelReview": review})
+    dub = {**capture, "timeMap": [{"destinationTick": str(destination), "sourceTick": str(source)}
+                                 for destination, source in [(0, 0), (12000, 6000), (24000, 18000)]]}
+
+    def compose(mode, version, sources, parent=None):
+        recipe = put(version + "-recipe.json", {"schemaVersion": "bubo-performance-recipe/v1", "mode": mode, "rig": rig,
+                     "clock": original_clock if mode == "captured" else clock,
+                     "frameRate": {"numerator": 60, "denominator": 1}, "sources": sources})
+        voiced = {"audio": {"kind": "recording", **take, "authorization": dialogue},
+                  "speechAncestry": [ancestry_ref]} if mode != "captured" else {}
+        source = put(version + "-brief.json", {**brief, "mode": mode, "recipe": recipe, **voiced})
+        initialized = cli("init", "--task", task, "--asset", "smith", "--version", version, "--actor", "smith",
+                          "--brief", source["path"], *(("--parent-manifest", parent) if parent else ()))
+        manifest = initialized["manifest"]["path"]
+        result = cli("compose", "--manifest", manifest)
+        assert cli("validate", "--manifest", manifest)["valid"] is True
+        file = host / result["curves"]["path"]
+        assert digest(file) == result["curves"]["sha256"]
+        return {"manifest": manifest, "curves": result["curves"]}, {
+            item["id"]: item["keys"] for item in json.loads(file.read_bytes())["channels"]}
+
+    def value(curves, name, tick):
+        return next(item["value"] for item in curves[name] if item["tick"] == str(tick))
+
+    generated, gen_curves = compose("generated", "generated", [speech])
+    captured, cap_curves = compose("captured", "captured", [capture])
+    hybrid, mix = compose("hybrid", "hybrid", [speech, dub])
+    revision, revised = compose("hybrid", "smile-revision", [speech, dub, smile], parent=hybrid["manifest"])
+    assert value(gen_curves, "jaw", 12000) == value(mix, "jaw", 12000) == .25
+    assert value(cap_curves, "jaw", 6000) == .75 and value(mix, "seal", 11999) == 1
+    assert value(cap_curves, "lid-left", 6000) == value(mix, "lid-left", 12000) == .6
+    assert value(mix, "smile-left", 12000) == .4 and value(revised, "smile-left", 12000) == 0
+    assert all(mix[name] == revised[name] for name in ("jaw", "seal", "lid-left"))
+    assert not (host / ".hephaera/.cache/tasks" / task / "performance-inference").exists()
+    return {"generated": generated, "captured": captured, "hybrid": hybrid, "smileRevision": revision,
+            "sourceExpressionTick": 6000, "dubExpressionTick": 12000, "inferenceLaunches": 0}
 
 
 def native_fixture(host, base, blender, cli, task, *, contact=False, calibration=False):
@@ -409,6 +503,8 @@ def main():
         results[form] = {"head": head, "runtime": pin["revision"], "manifest": manifest,
                          "curveSha256": composed["curves"]["sha256"], "peak": peak}
         print(f"PASS: {form}, native directed composition and stale-source rejection", flush=True)
+        results[form]["importedModes"] = imported_mode_fixtures(host, base, cli, task)
+        print(f"PASS: {form}, real CLI generated, captured, hybrid and smile revision from synthetic imported tracks", flush=True)
         if blender:
             results[form]["blender"] = native_fixture(host, base, blender, cli, task, calibration=options.calibrate)
             print(f"PASS: {form}, protected Blender bake, export and independent re-import", flush=True)
