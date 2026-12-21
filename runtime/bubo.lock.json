@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "repository": "https://github.com/TimothyMeadows/Bubo.git",
   "path": "runtime/bubo",
-  "revision": "d1b7c3a48d90f335b45fb132c367a8334f2904b6",
+  "revision": "c970d22a79cc07a1dc1642d2064b41a9df310be6",
   "apiVersion": 2,
-  "resourceCatalogSha256": "71f39edffc5a662e24d399d8f5486307382232a9a7aa225b02fd62f615ba8581",
+  "resourceCatalogSha256": "fefa6c90e01f631125c6091e249cde598efa7aae804e586b50f46c6fcb725ed3",
   "buildReceipt": "artifacts/bubo/build-info.json",
   "trackingIssue": "https://github.com/TimothyMeadows/Hephaera/issues/256",
   "acceptedPrerequisite": {
@@ -145,6 +145,12 @@
         "requiredCi": "https://github.com/TimothyMeadows/Bubo/actions/runs/44377397481",
         "scope": "Bounded Windows RGBA native pilot; exact producer-bound verification; rendering/runtime acceptance separate"
       }
+    },
+    "facialPerformance": {
+      "pullRequest": "https://github.com/TimothyMeadows/Bubo/pull/62",
+      "reviewedHead": "5ab0b9982d2f24bae7412ebf8970a6a2b59eb88f",
+      "mergedRevision": "c970d22a79cc07a1dc1642d2064b41a9df310be6",
+      "requiredCi": 50908446509
     }
   }
 }
