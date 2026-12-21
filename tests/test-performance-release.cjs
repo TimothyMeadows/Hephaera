@@ -674,6 +674,90 @@ test('a retry that detects drift never withdraws a completed publication or repl
   assert.deepEqual(await f.promote(destination, grant), output);
 });
 
+async function interruptCompletion(t) {
+  const f = releaseFixture(t);
+  const accepted = await f.review('reviewer-one');
+  const destination = 'assets/models/smith';
+  const grant = f.grantFor(destination, (await accepted.record()).decision);
+  const publication = path.join(f.root, f.scope.host, 'promotion');
+  const directory = path.join(f.root, destination);
+  const link = fs.linkSync;
+  const interruption = t.mock.method(fs, 'linkSync', (from, to) => {
+    if (to.endsWith('-complete.json'))
+      throw Object.assign(new Error('Fixture interrupts completion before its durable link.'), {code:'ENOSPC'});
+    link(from, to);
+  });
+  await assert.rejects(f.promote(destination, grant), /interrupts completion before its durable link/);
+  interruption.mock.restore();
+  const entries = fs.readdirSync(publication);
+  assert.ok(!entries.some(name => name.endsWith('-complete.json') || name.endsWith('.pending')));
+  const receiptPath = path.join(publication, entries.find(name => name.endsWith('-published.json')));
+  const receiptRef = identity(f.root, path.relative(f.root, receiptPath).split(path.sep).join('/'));
+  const inode = fs.statSync(directory, {bigint:true}).ino;
+  assert.deepEqual(fs.readdirSync(directory).sort(), ['bindings.json', 'package.json', 'performance.glb']);
+  return { f, grant, destination, directory, inode, receiptRef, publication };
+}
+
+test('a completion write failure preserves its verified receipt and finishes without moving the output on retry', async t => {
+  const { f, grant, destination, directory, inode, receiptRef, publication } = await interruptCompletion(t);
+  const move = t.mock.method(f.adapter, 'moveDirectory', () => { throw new Error('Retry must use retained physical output.'); });
+  const output = await f.promote(destination, grant);
+  assert.equal(move.mock.callCount(), 0);
+  assert.equal(fs.statSync(directory, {bigint:true}).ino, inode);
+  assert.deepEqual(output.receipt, receiptRef);
+  assert.ok(fs.readdirSync(publication).some(name => name.endsWith('-complete.json')));
+});
+
+test('an interrupted v2 publication cannot use its receipt to adopt a foreign byte-identical directory', async t => {
+  const { f, grant, destination, directory, inode, receiptRef, publication } = await interruptCompletion(t);
+  const original = path.join(path.dirname(directory), 'original-interrupted');
+  fs.renameSync(directory, original);
+  fs.cpSync(original, directory, {recursive:true, errorOnExist:true, force:false});
+  const replacement = fs.statSync(directory, {bigint:true}).ino;
+  assert.notEqual(replacement, inode);
+  for (const name of fs.readdirSync(original)) assert.deepEqual(fs.readFileSync(path.join(directory, name)), fs.readFileSync(path.join(original, name)));
+  const move = t.mock.method(f.adapter, 'moveDirectory', () => { throw new Error('Foreign directories must not move.'); });
+  await assert.rejects(f.promote(destination, grant), /differs from its retained physical publication ownership/);
+  assert.equal(move.mock.callCount(), 0);
+  assert.equal(fs.statSync(directory, {bigint:true}).ino, replacement);
+  assert.deepEqual(identity(f.root, receiptRef), receiptRef);
+  assert.ok(!fs.readdirSync(publication).some(name => name.endsWith('-complete.json')));
+});
+
+test('POSIX publication admits a traversable runtime directory with only the sealed files', {skip:process.platform !== 'linux'}, async t => {
+  const f = releaseFixture(t);
+  const accepted = await f.review('reviewer-one');
+  const destination = 'assets/models/smith';
+  const grant = f.grantFor(destination, (await accepted.record()).decision);
+  const target = path.join(f.root, destination);
+  const models = path.dirname(target);
+  let verifiedStage = false;
+  const adapter = {async run(operation) {
+    if (fs.existsSync(models)) {
+      const name = fs.readdirSync(models).find(file => file.startsWith('.performance-'));
+      if (name) {
+        assert.equal(fs.statSync(path.join(models, name)).mode & 0o777, 0o700);
+        verifiedStage = true;
+      }
+    }
+    return f.adapter.run(operation);
+  }};
+  const mover = f.adapter.moveDirectory;
+  t.mock.method(f.adapter, 'moveDirectory', (root, scope, move, ...args) => {
+    if (move.action === 'publish') {
+      const stage = path.join(root, move.source);
+      assert.equal(fs.statSync(stage).mode & 0o777, 0o755);
+      assert.deepEqual(fs.readdirSync(stage).sort(), ['bindings.json', 'package.json', 'performance.glb']);
+      assert.ok(!fs.existsSync(target));
+    }
+    return mover(root, scope, move, ...args);
+  });
+  await f.promote(destination, grant, adapter);
+  assert.equal(verifiedStage, true);
+  assert.equal(fs.statSync(target).mode & 0o777, 0o755);
+  assert.deepEqual(fs.readdirSync(models), ['smith']);
+});
+
 test('receipt verification rehashes exact bytes after unlinking the pending receipt', async t => {
   const f = releaseFixture(t);
   const accepted = await f.review('reviewer-one');

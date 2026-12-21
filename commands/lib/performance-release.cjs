@@ -400,10 +400,11 @@ function cleanOwned(root, folder, directoryOwner, fileOwners, output) {
 
 function retainedPublicationOwner(root, ownershipFolder, intentRef, intent, target) {
   const folder = projectFile(root, ownershipFolder);
-  if (!fileStat(folder)) return null;
+  if (!fileStat(folder)) return { owner: null, requiresPhysicalOwner: false };
   const entries = fs.readdirSync(folder);
   if (entries.length > 512) fail('The performance publication ownership history exceeded its bound.');
   const matches = [];
+  let requiresPhysicalOwner = false;
   for (const name of entries) {
     if (!/^[a-f0-9-]{36}\.json$/.test(name)) fail('Unexpected performance publication ownership entry.');
     const ref = identity(root, ownershipFolder + '/' + name, undefined, singleLink);
@@ -415,10 +416,24 @@ function retainedPublicationOwner(root, ownershipFolder, intentRef, intent, targ
         || !/^\.performance-[a-f0-9-]{36}$/.test(path.posix.basename(value.stagePath)))
       fail('Retained performance publication ownership changed.');
     fields(value.files, portableNames, [], 'performance publication file ownership');
+    if (value.schemaVersion === 'hephaera-performance-publication-ownership/v2') requiresPhysicalOwner = true;
     if (owns(fileStat(target), value.directory)) matches.push({ ...value, ref });
   }
   if (matches.length > 1) fail('Multiple ownership records claim this runtime destination.');
-  return matches[0] ?? null;
+  return { owner: matches[0] ?? null, requiresPhysicalOwner };
+}
+
+function setRuntimeDirectoryMode(root, stagePath, owner) {
+  if (process.platform === 'win32') return;
+  const directory = projectFile(root, stagePath);
+  const fd = fs.openSync(directory, fs.constants.O_RDONLY | fs.constants.O_DIRECTORY | fs.constants.O_NOFOLLOW);
+  try {
+    const stat = fs.fstatSync(fd, { bigint: true });
+    if (!stat.isDirectory() || !owns(stat, owner)) fail('The sealed stage changed before setting runtime directory permissions.');
+    fs.fchmodSync(fd, 0o755);
+    if ((fs.fstatSync(fd, { bigint: true }).mode & 0o777n) !== 0o755n)
+      fail('The sealed stage could not admit runtime directory permissions.');
+  } finally { fs.closeSync(fd); }
 }
 
 async function withdrawOwned(root, intent, owner, checkLocation, move) {
@@ -539,6 +554,7 @@ async function promote(root, selected, options, nativeAdapter) {
   const intentPath = transactionPath + '-intent.json';
   const ownershipFolder = transactionPath + '-ownership';
   const completionPath = transactionPath + '-complete.json';
+  const receiptPath = transactionPath + '-published.json';
   let intentRef = fileStat(projectFile(root, intentPath)) ? identity(root, intentPath, undefined, singleLink) : null;
   if (intentRef && !equal(read(root, intentRef, undefined, singleLink), intent)) fail('Retained performance publication intent changed.');
   const completion = fileStat(projectFile(root, completionPath))
@@ -554,27 +570,30 @@ async function promote(root, selected, options, nativeAdapter) {
   }
 
   async function finish(owner, state) {
+    let receipt;
     try {
       if (owner) {
         checkLibraryOverlap(projectFile(root, owner.stagePath), state);
         cleanOwned(root, owner.stagePath, owner.stageOwner, owner.files, output);
       }
-      const receipt = publishedReceipt(root, selected, intent, owner);
-      write(root, completionPath, { schemaVersion: 'hephaera-performance-publication-completion/v1',
-        intent: intentRef, ownership: owner.ref, receipt });
-      return { promoted: true, destination, output, receipt };
+      receipt = publishedReceipt(root, selected, intent, owner);
     } catch (error) {
-      if (!fileStat(projectFile(root, completionPath)))
+      if (!fileStat(projectFile(root, completionPath)) && !fileStat(projectFile(root, receiptPath)))
         await withdrawOwned(root, intent, owner, file => checkLibraryOverlap(file, state), moveFor(state));
       throw error;
     }
+    // A durable publication receipt makes the owned output recoverable even if writing its completion marker fails.
+    write(root, completionPath, { schemaVersion: 'hephaera-performance-publication-completion/v1',
+      intent: intentRef, ownership: owner.ref, receipt });
+    return { promoted: true, destination, output, receipt };
   }
 
   if (fileStat(target)) {
     if (!intentRef) fail('The runtime destination already exists.');
-    const retained = retainedPublicationOwner(root, ownershipFolder, intentRef, intent, target);
+    const { owner: retained, requiresPhysicalOwner } = retainedPublicationOwner(root, ownershipFolder, intentRef, intent, target);
+    if (!retained && requiresPhysicalOwner) fail('The runtime destination differs from its retained physical publication ownership.');
     if (completion || !retained || retained.schemaVersion === 'hephaera-performance-publication-ownership/v1'
-        && fileStat(projectFile(root, transactionPath + '-published.json'))) {
+        && fileStat(projectFile(root, receiptPath))) {
       if (completion && !equal(completion.ownership, retained?.ref))
         fail('The completed runtime destination differs from its retained directory ownership.');
       const receipt = publishedReceipt(root, selected, intent, retained, true);
@@ -616,6 +635,7 @@ async function promote(root, selected, options, nativeAdapter) {
       fail('The performance publication ownership history exceeded its bound.');
     owner.ref = write(root, ownershipFolder + '/' + crypto.randomUUID() + '.json', owner);
     checkInventory(root, stagePath, stagedOutput, 'Staged performance inventory changed before publication.', owner, true);
+    setRuntimeDirectoryMode(root, stagePath, stageOwner);
     if (await moveFor(renewed.state)('publish', stagePath, destination, stageOwner) === 'destination-exists')
       fail('The runtime destination appeared during promotion.');
     return finish(owner, renewed.state);
