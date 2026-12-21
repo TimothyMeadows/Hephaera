@@ -830,7 +830,7 @@ test('missing or empty v2 ownership history cannot enable legacy receipt recover
   }
 });
 
-test('a genuine legacy completed receipt is still usable without manufacturing new ownership', async t => {
+async function legacyPublication(t) {
   const { f, grant, destination, directory, inode, receiptRef, publication } = await interruptCompletion(t);
   const files = fs.readdirSync(publication);
   const modernIntentPath = path.join(publication, files.find(name => name.endsWith('-intent.json')));
@@ -845,11 +845,36 @@ test('a genuine legacy completed receipt is still usable without manufacturing n
   fs.unlinkSync(modernIntentPath);
   for (const name of fs.readdirSync(modernOwnerPath)) fs.unlinkSync(path.join(modernOwnerPath, name));
   fs.rmdirSync(modernOwnerPath);
+  return { f, grant, destination, directory, inode, publication, transaction, historicalReceipt, prefix };
+}
+
+test('a genuine legacy completed receipt is still usable without manufacturing new ownership', async t => {
+  const { f, grant, destination, directory, inode, publication, transaction, historicalReceipt } = await legacyPublication(t);
   const move = t.mock.method(f.adapter, 'moveDirectory', () => { throw new Error('The legacy receipt only verifies existing output.'); });
   assert.deepEqual((await f.promote(destination, grant)).receipt, historicalReceipt);
   assert.equal(move.mock.callCount(), 0);
   assert.equal(fs.statSync(directory, {bigint:true}).ino, inode);
   assert.ok(!fs.readdirSync(publication).some(name => name.startsWith(transaction)));
+});
+
+test('orphaned legacy receipt or completion blocks any new publication', async t => {
+  for (const completionOnly of [false, true]) {
+    await t.test(completionOnly ? 'completion alone' : 'receipt alone', async t => {
+      const { f, grant, destination, directory, publication, historicalReceipt, prefix } = await legacyPublication(t);
+      fs.renameSync(directory, path.join(path.dirname(directory), 'original-retired'));
+      fs.unlinkSync(path.join(f.root, prefix + '-intent.json'));
+      if (completionOnly) {
+        f.save(prefix + '-complete.json', { receipt:historicalReceipt });
+        fs.unlinkSync(path.join(f.root, historicalReceipt.path));
+      }
+      const history = fs.readdirSync(publication);
+      const move = t.mock.method(f.adapter, 'moveDirectory', () => { throw new Error('Orphaned records cannot publish a new directory.'); });
+      await assert.rejects(f.promote(destination, grant), /Legacy publication evidence is missing its original intent/);
+      assert.equal(move.mock.callCount(), 0);
+      assert.equal(fs.existsSync(directory), false);
+      assert.deepEqual(fs.readdirSync(publication), history);
+    });
+  }
 });
 
 test('a conflicting publication receipt does not prevent withdrawal of newly exposed output', async t => {

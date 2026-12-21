@@ -577,8 +577,12 @@ async function promote(root, selected, options, nativeAdapter) {
   const hasModernHistory = ['-intent.json', '-ownership', '-published.json', '-complete.json']
     .some(suffix => inHistory(modern.transaction, suffix));
   const targetStat = fileStat(target);
-  const resumeLegacy = !hasModernHistory && inHistory(legacy.transaction, '-intent.json')
-    && (targetStat || inHistory(legacy.transaction, '-published.json') || inHistory(legacy.transaction, '-complete.json'));
+  const legacyIntent = inHistory(legacy.transaction, '-intent.json');
+  const legacyReceipt = inHistory(legacy.transaction, '-published.json');
+  const legacyCompletion = inHistory(legacy.transaction, '-complete.json');
+  if (!legacyIntent && (legacyReceipt || legacyCompletion))
+    fail('Legacy publication evidence is missing its original intent.');
+  const resumeLegacy = !hasModernHistory && legacyIntent && (targetStat || legacyReceipt || legacyCompletion);
   const intent = resumeLegacy ? legacy : modern;
   const transactionPath = history + intent.transaction;
   const intentPath = transactionPath + '-intent.json';

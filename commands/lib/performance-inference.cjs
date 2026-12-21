@@ -24,7 +24,7 @@ function overlaps(root, left, right) {
 }
 
 function installedSpeech(root, installation, selected, supplied, add, { offline = false } = {}) {
-  const target = { win32: 'win-x64', linux: 'linux-x64' }[process.platform];
+  const target = process.arch === 'x64' ? { win32: 'win-x64', linux: 'linux-x64' }[process.platform] : undefined;
   if (!offline && !target) fail('Audio2Face regression inference requires a supported Windows or Linux x64 host.');
   const value = fields(read(root, installation), ['schemaVersion', 'sdkRevision', 'target', 'profile', 'modelId', 'toolRoot',
     'worker', 'model', 'files', 'samplingRate'], [], 'Audio2Face installation');

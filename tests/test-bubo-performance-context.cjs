@@ -357,6 +357,12 @@ test('pre-init speech registers exact takes and tools under shared state without
     assert.equal(calls.length, 0);
     return;
   }
+  const architecture = Object.getOwnPropertyDescriptor(process, 'arch');
+  t.after(() => Object.defineProperty(process, 'arch', architecture));
+  Object.defineProperty(process, 'arch', { ...architecture, value:'arm64' });
+  await assert.rejects(speech(), /supported Windows or Linux x64 host/);
+  assert.equal(calls.length, 0);
+  Object.defineProperty(process, 'arch', { ...architecture, value:'x64' });
   await assert.rejects(speech(), /installation terms must authorize/);
   assert.equal(calls.length, 0);
   terms = save(terms.path, { ...termsValue, expiresAt: '2099-01-01T00:00:00Z' });
