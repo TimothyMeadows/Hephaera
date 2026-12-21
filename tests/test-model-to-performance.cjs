@@ -8,7 +8,7 @@ const { test } = require('node:test');
 const { createAdapter } = require('../commands/lib/bubo-performance-adapter.cjs');
 const { generate } = require('../commands/lib/engine-contract.cjs');
 const { parse, run } = require('../commands/lib/model-to-performance-command.cjs');
-const { admitBrief, authoringSubject, identity, locations, read } = require('../commands/lib/performance-pipeline.cjs');
+const { admitBrief, authoringSubject, importedSpeechSubject, identity, locations, read } = require('../commands/lib/performance-pipeline.cjs');
 const { runReviewLoop } = require('../commands/lib/performance-release.cjs');
 const { admit } = require('../commands/lib/performance-voice-handoff.cjs');
 
@@ -126,10 +126,14 @@ function fixture(t, response = {}, capability = true) {
           data.package = save(portable + '/package.json', { schemaVersion: 'hephaera-performance-package/v1',
             rigFingerprint: '3'.repeat(64), clip: 'PerformanceFace', clock, channels: [], glb: portableRef(glb), bindings: portableRef(bindings) });
           data.verification = save(prepared.context.roots.staging + '/verification.json', { valid: true });
-          data.bakeReceipt = request.bakeReceipt || save(output + '/bake-receipt.json',
-            { schemaVersion: 'bubo-performance-bake-receipt/v1', manifest: request.manifest, package: data.package,
-              verification: data.verification, rigReceipt: identity(root, output + '/rig-receipt.json'), rigReview: request.rigReview,
-              curves: save(output + '/composition/curves.json', { schemaVersion: 'bubo-face-curves/v1' }) });
+          data.bakeReceipt = request.bakeReceipt || save(output + '/bake-receipt.json', {
+            schemaVersion: 'bubo-performance-bake-receipt/v1', manifest: request.manifest,
+            blend: data.blend, package: data.package, verification: data.verification,
+            rigReceipt: identity(root, output + '/rig-receipt.json'), rigReview: request.rigReview,
+            curves: save(output + '/composition/curves.json', { schemaVersion: 'bubo-face-curves/v1' }),
+            authoredGlb: save(stage + '/authored.glb', 'synthetic authored input'),
+            authoredBindings: save(stage + '/authored-bindings.json', { fixture: true })
+          });
           data.valid = true;
         }
         if (operation === 'contact-qa') {
@@ -146,9 +150,9 @@ function fixture(t, response = {}, capability = true) {
             package: bake.package, glb: spec.glb, probes: request.contactProbes, evidence, passed, failureCount };
         }
       }
-      const overrides = typeof response === 'function' ? response(operation, data) : response;
-      return { schemaVersion: 'bubo-execution-result/v1', apiVersion: 2, workflow, operation, status: 'succeeded',
-        requestId: request.requestId, requestSha256: prepared.requestRef.sha256, hostContextSha256: context.sha256, data, ...overrides };
+      const envelope = { schemaVersion: 'bubo-execution-result/v1', apiVersion: 2, workflow, operation, status: 'succeeded',
+        requestId: request.requestId, requestSha256: prepared.requestRef.sha256, hostContextSha256: context.sha256, data };
+      return typeof response === 'function' ? response(envelope, save) : { ...envelope, ...response };
     }
   });
   const init = (changes = {}) => native.run('init', { root, task, asset, version, actor: 'smith', brief: brief.path, ...changes });
@@ -291,14 +295,33 @@ test('same-length replacement dialogue still requires matching speech ancestry a
   assert.throws(() => check(), /original WAV or playable interval/);
   link = f.save(link.path, { ...receipt, original: newWave });
   assert.throws(() => check(), /retained verified speech dispatch/);
-  link = f.save(link.path, { ...receipt, schemaVersion: 'hephaera-performance-speech-ancestry/v1', original: newWave,
-    evidence: f.save('inputs/approved-articulation.txt', 'Synthetic imported timing evidence.') });
+  const reviewed = (source, original) => {
+    const reviewer = 'fixture-speech-reviewer';
+    const ancestry = { ...receipt, schemaVersion: 'hephaera-performance-speech-ancestry/v1', track: source, original,
+      evidence: f.save('inputs/approved-articulation.txt', 'Synthetic imported timing evidence.') };
+    return { ...ancestry, reviewer, modelReview: { schemaVersion: 'hephaera-model-review/v1',
+      subject: importedSpeechSubject(ancestry), verdict: 'pass', summary: 'Synthetic timing test.', findings: [],
+      reviewer: { id: reviewer, model: 'fixture', effort: 'high', mode: 'higher-effort' },
+      workers: [{ id: 'fixture-speech-author', model: 'fixture', effort: 'medium' }] } };
+  };
+  link = f.save(link.path, reviewed(track, newWave));
   assert.equal(check().brief.mode, 'generated');
+  const nativeTrack = f.save(scope.taskRoot + '/performance-inference/audio2face/attempts/' + 'a'.repeat(32) + '/speech-track.json',
+    { ...f.trackValue, kind: 'speech' });
+  const nativeGrant = f.save('inputs/native-grant.json', { ...read(f.root, authorization), source: nativeTrack });
+  const nativeRecipe = f.save('inputs/native-recipe.json', { ...read(f.root, recipe), sources: [{ track:nativeTrack, authorization:nativeGrant }] });
+  const imported = link;
+  link = f.save('inputs/relabelled-native-speech.json', reviewed(nativeTrack, newWave));
+  assert.throws(() => check({ ...brief, recipe: nativeRecipe }), /requires its retained verified speech dispatch/);
+  link = imported;
   const source = f.save('models/smith.blend', 'synthetic Blender source');
   const authoring = f.save('models/authoring-review.json', { schemaVersion: 'bubo-performance-input-authorization/v1', task,
     purpose: 'model-to-performance', scope: 'rig-authoring', source, expiresAt: '2099-01-01T00:00:00Z', authorized: true });
   assert.throws(() => check({ ...brief, authoring: { source, authorization: authoring,
     blender: { path: f.file('tools/missing-blender'), sha256: '4'.repeat(64) } } }), /exact runtime audio binding/);
+  f.save(scope.taskRoot + '/performance-inference-host/verified-speech/' + 'a'.repeat(32) + '.json',
+    { schemaVersion: 'hephaera-performance-verified-speech/v1', track: nativeTrack });
+  assert.throws(() => check(), /requires its retained verified speech dispatch/);
 });
 
 test('native response substitution and unauthorized imported sources fail closed', async t => {
@@ -343,13 +366,27 @@ test('voice receiving checks the exact take and leaves the original WAV untouche
 
 test('bake requires the exact independently reviewed rig and keeps the Blender selection immutable', async t => {
   let mutateContactResult = data => data;
-  const f = fixture(t, (operation, data) => operation === 'contact-qa' ? { data: mutateContactResult(data) } : {});
+  let substituted;
+  const f = fixture(t, (envelope, save) => {
+    if (envelope.operation === 'contact-qa') envelope.data = mutateContactResult(envelope.data);
+    if (envelope.operation === 'verify-package' && substituted)
+      envelope.data.blend = save(scope.staging + '/substitute.blend', 'substitute whose hash is valid');
+    return envelope;
+  });
   const source = f.save('models/smith.blend', 'synthetic Blender source');
   const authorization = f.save('models/authoring-grant.json', { schemaVersion: 'bubo-performance-input-authorization/v1',
     task, purpose: 'model-to-performance', scope: 'rig-authoring', source, expiresAt: '2099-01-01T00:00:00Z', authorized: true });
   const fixtureTool = f.save('tools/fixture-blender', 'synthetic executable identity for transport fixture');
   const blender = { path: f.file(fixtureTool.path), sha256: fixtureTool.sha256 };
   const authoring = {source, authorization, blender, bodyClip:'Forge idle'};
+  const embeddedGrant = f.save('models/embedded-model-use.json', { ...read(f.root, f.briefValue.rights), model: source });
+  const embeddedApproval = f.save('models/embedded-approval.json', approvalForEmbedded());
+  function approvalForEmbedded() {
+    const review = read(f.root, f.briefValue.acceptance.model);
+    return { ...review, source, modelReview: { ...review.modelReview, subject: 'source-model/' + source.sha256 } };
+  }
+  f.save(f.brief.path, { ...f.briefValue, model: source, rights: embeddedGrant, acceptance: { model: embeddedApproval }, authoring });
+  await assert.rejects(f.init(), /selected body clip requires exact reviewed Blender correspondence/);
   f.save(f.brief.path, { ...f.briefValue, authoring });
   await assert.rejects(f.init(), /requires exact reviewed Blender correspondence/);
   const correspondence = fixtureCorrespondence(f, source, authoring.bodyClip);
@@ -384,6 +421,17 @@ test('bake requires the exact independently reviewed rig and keeps the Blender s
   f.save(baked.bakeReceipt.path, { tampered:true });
   await assert.rejects(f.later('verify-package'), /input changed/);
   f.save(baked.bakeReceipt.path, retainedBytes);
+  for (const file of [baked.blend.path, path.posix.dirname(baked.package.path) + '/performance.glb',
+    path.posix.dirname(baked.package.path) + '/bindings.json']) {
+    const original = fs.readFileSync(f.file(file));
+    f.save(file, 'changed');
+    assert.equal((await f.later('status')).stage, 'stale');
+    f.save(file, original);
+  }
+  assert.equal((await f.later('status')).stage, 'baked');
+  substituted = true;
+  await assert.rejects(f.later('verify-package'), /substituted a retained package/);
+  substituted = false;
   const cli = (operation, ...args) => run([operation, '--root', f.root, '--manifest', initialized.manifest.path, ...args], f.native);
   const candidateGlb = identity(f.root, path.posix.dirname(baked.package.path) + '/performance.glb');
   const probeValue = { schemaVersion: 'bubo-performance-contact-probes/v1', glb: candidateGlb, clip: 'PerformanceFace', clock, units: 'meters',

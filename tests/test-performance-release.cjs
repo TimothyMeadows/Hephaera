@@ -141,7 +141,7 @@ test('runtime observation requires exact evidence digests and cannot reinterpret
   assert.equal(measured.observedChecksPassed, false);
 });
 
-test('approved portable fixtures publish only the runtime inventory and preserve configured libraries', async t => {
+function releaseFixture(t) {
   const f = fixture(t);
   const folder = f.scope.staging + '/portable';
   const clock = {rate:24000, length:'48000'};
@@ -163,7 +163,7 @@ test('approved portable fixtures publish only the runtime inventory and preserve
     assert.equal(operation, 'verify-package');
     return {valid:true, manifest:f.manifest, package:packageRef, verification:verified};
   }};
-  const runtime = f.save(f.scope.taskRoot + '/device.json', {
+  const observations = {
     schemaVersion:'hephaera-performance-runtime/v1', qualification:'production', manifest:f.manifest, package:packageRef,
     clip:'PerformanceFace', clock, engine:{...engine, id:'THREEJS'}, device:'synthetic publication protocol fixture',
     build:f.save(f.scope.taskRoot + '/build.json', {fixtureOnly:true}),
@@ -172,32 +172,140 @@ test('approved portable fixtures publish only the runtime inventory and preserve
     checks:{actualEngine:true, normalSpeed:true, closeUp:true, gameplayCamera:true, bodyOwnership:true, pause:true,
       seek:true, interrupt:true, cleanup:true, twoActors:true, audioSync:false},
     timing:{maxDriftSamples:0, displayFramesPerSecond:60, observedFrames:120}
-  });
-  const exact = await f.call('review', {'runtime-evidence':runtime.path}, adapter);
-  const reviewer = 'fixture-runtime-reviewer';
-  const accepted = f.save(f.scope.taskRoot + '/final-review.json', {
-    kind:'final-model', human:false, decision:'approved', reviewer, fingerprint:exact.fingerprint,
-    reason:'Synthetic publication protocol fixture.', reviewedRuntimePath:exact.reviewedRuntimePath,
-    modelReview:{schemaVersion:'hephaera-model-review/v1', subject:exact.subject, verdict:'pass',
-      summary:'Synthetic publication protocol fixture.', findings:[],
-      reviewer:{id:reviewer, model:'fixture', effort:'high', mode:'higher-effort'},
-      workers:[{id:'author', model:'fixture', effort:'low'}]}
-  });
-  const decision = await f.call('record', {kind:'final-model', reviewer, evidence:accepted.path}, adapter);
-  const grantFor = destination => f.save(f.scope.taskRoot + '/publish-' + path.basename(destination) + '.json', {
+  };
+  const runtime = f.save(f.scope.taskRoot + '/device.json', observations);
+  async function review(reviewer, verdict = 'pass', runtimePath = runtime.path) {
+    const exact = await f.call('review', {'runtime-evidence':runtimePath}, adapter);
+    const evidence = f.save(f.scope.taskRoot + '/' + reviewer + '.json', {
+      kind:'final-model', human:false, decision:verdict === 'pass' ? 'approved' : 'rejected', reviewer,
+      fingerprint:exact.fingerprint, reason:'Synthetic publication protocol fixture.', reviewedRuntimePath:exact.reviewedRuntimePath,
+      modelReview:{schemaVersion:'hephaera-model-review/v1', subject:exact.subject, verdict,
+        summary:'Synthetic publication protocol fixture.', findings:verdict === 'pass' ? [] : ['Recheck playback.'],
+        reviewer:{id:reviewer, model:'fixture', effort:'high', mode:'higher-effort'},
+        workers:[{id:'author', model:'fixture', effort:'low'}]}
+    });
+    return {exact, record:() => f.call('record', {kind:'final-model', reviewer, evidence:evidence.path}, adapter)};
+  }
+  const grantFor = (destination, decision) => f.save(f.scope.taskRoot + '/publish-' + path.basename(destination) + '.json', {
     schemaVersion:'hephaera-performance-promotion-authorization/v1', task:'test-run', manifest:f.manifest,
-    package:packageRef, decision:decision.decision, destination, authorized:true, expiresAt:'2099-01-01T00:00:00Z',
+    package:packageRef, decision, destination, authorized:true, expiresAt:'2099-01-01T00:00:00Z',
     evidence:f.save(f.scope.taskRoot + '/authorization-' + path.basename(destination) + '.json', {fixtureOnly:true})
   });
+  function promote(destination, grant, native = adapter) {
+    return f.call('promote', {destination, authorization:grant.path}, native);
+  }
+  return {...f, adapter, library, observations, review, grantFor, promote};
+}
+
+test('approved portable fixtures publish only the runtime inventory and preserve configured libraries', async t => {
+  const f = releaseFixture(t);
+  const review = await f.review('fixture-runtime-reviewer');
+  const decision = (await review.record()).decision;
   const forbidden = 'assets/models/private-library';
-  const invalid = grantFor(forbidden);
-  await assert.rejects(f.call('promote', {destination:forbidden, authorization:invalid.path}, adapter), /read-only asset libraries/);
-  assert.equal(fs.existsSync(library), false);
+  const invalid = f.grantFor(forbidden, decision);
+  await assert.rejects(f.promote(forbidden, invalid), /read-only asset libraries/);
+  assert.equal(fs.existsSync(f.library), false);
   const destination = 'assets/models/smith';
-  const grant = grantFor(destination);
-  const promoted = await f.call('promote', {destination, authorization:grant.path}, adapter);
+  const grant = f.grantFor(destination, decision);
+  const promoted = await f.promote(destination, grant);
   assert.equal(promoted.promoted, true);
   assert.deepEqual(fs.readdirSync(path.join(f.root, destination)).sort(), ['bindings.json', 'package.json', 'performance.glb']);
   assert.deepEqual(fs.readdirSync(path.join(f.root, 'assets/models')), ['smith']);
-  assert.deepEqual(await f.call('promote', {destination, authorization:grant.path}, adapter), promoted);
+  assert.deepEqual(await f.promote(destination, grant), promoted);
+});
+
+test('renaming runtime evidence and its artifacts cannot convert a revised candidate to a pass', async t => {
+  const f = releaseFixture(t);
+  const revise = await f.review('reviewer-one', 'revise');
+  await revise.record();
+  const copiedArtifact = f.save(f.scope.taskRoot + '/new-movie.json', {fixture:'closeUp'});
+  assert.equal(copiedArtifact.sha256, f.observations.artifacts.closeUp.sha256);
+  const renamed = f.save(f.scope.taskRoot + '/renamed-evidence.json', {...f.observations,
+    artifacts:{...f.observations.artifacts, closeUp:copiedArtifact}});
+  const passRenamed = await f.review('reviewer-two', 'pass', renamed.path);
+  assert.notEqual(passRenamed.exact.subject, revise.exact.subject);
+  assert.equal(passRenamed.exact.observationsFingerprint, revise.exact.observationsFingerprint);
+  await assert.rejects(passRenamed.record(), /changed candidate bytes or runtime observations/);
+  const changed = f.save(f.scope.taskRoot + '/updated-evidence.json', {...f.observations,
+    timing:{...f.observations.timing, observedFrames:121}});
+  const passChanged = await f.review('reviewer-three', 'pass', changed.path);
+  assert.equal((await passChanged.record()).verdict, 'pass');
+});
+
+test('promotion rejects a retained pass event whose real review rejected the candidate', async t => {
+  const f = releaseFixture(t);
+  const revise = await f.review('reviewer-one', 'revise');
+  const event = (await revise.record()).decision;
+  const file = path.join(f.root, event.path);
+  fs.writeFileSync(file, JSON.stringify({...JSON.parse(fs.readFileSync(file)), verdict:'pass'}));
+  const destination = 'assets/models/smith';
+  const grant = f.grantFor(destination, identity(f.root, event.path));
+  await assert.rejects(f.promote(destination, grant), /retained performance review disagrees/);
+  assert.equal(fs.existsSync(path.join(f.root, destination)), false);
+  await assert.rejects(revise.record(), /retained performance review disagrees/);
+});
+
+test('promotion rechecks staged inventory and bytes after the renewed native verification', async t => {
+  for (const name of ['unapproved.txt', 'performance.glb']) {
+    await t.test(name, async t => {
+      const f = releaseFixture(t);
+      const approved = await f.review('reviewer-one');
+      const destination = 'assets/models/smith';
+      const grant = f.grantFor(destination, (await approved.record()).decision);
+      const models = path.join(f.root, 'assets/models');
+      const adapter = {async run(operation) {
+        const result = await f.adapter.run(operation);
+        if (fs.existsSync(models)) {
+          const stage = fs.readdirSync(models).find(entry => entry.startsWith('.performance-'));
+          fs.writeFileSync(path.join(models, stage, name), 'keep the unexpected bytes');
+        }
+        return result;
+      }};
+      await assert.rejects(f.promote(destination, grant, adapter), /Staged performance inventory changed|Performance input changed/);
+      assert.equal(fs.existsSync(path.join(f.root, destination)), false);
+      const stage = fs.readdirSync(models).find(entry => entry.startsWith('.performance-'));
+      assert.equal(fs.readFileSync(path.join(models, stage, name), 'utf8'), 'keep the unexpected bytes');
+    });
+  }
+});
+
+test('post-publication failure withdraws the owned directory and preserves unexpected files', async t => {
+  const f = releaseFixture(t);
+  const approved = await f.review('reviewer-one');
+  const destination = 'assets/models/smith';
+  const grant = f.grantFor(destination, (await approved.record()).decision);
+  const target = path.join(f.root, destination);
+  const rename = fs.renameSync;
+  const hook = t.mock.method(fs, 'renameSync', (from, to) => {
+    rename(from, to);
+    if (to === target) fs.writeFileSync(path.join(to, 'unapproved.txt'), 'keep the unexpected file');
+  });
+  await assert.rejects(f.promote(destination, grant), /Published performance inventory changed/);
+  assert.equal(fs.existsSync(target), false);
+  const [recovered] = fs.readdirSync(path.dirname(target));
+  assert.match(recovered, /^\.performance-/);
+  assert.deepEqual(fs.readdirSync(path.join(path.dirname(target), recovered)), ['unapproved.txt']);
+  hook.mock.restore();
+  assert.equal((await f.promote(destination, grant)).promoted, true);
+});
+
+test('post-publication verification preserves a destination directory replaced by another writer', async t => {
+  const f = releaseFixture(t);
+  const approved = await f.review('reviewer-one');
+  const destination = 'assets/models/smith';
+  const grant = f.grantFor(destination, (await approved.record()).decision);
+  const target = path.join(f.root, destination);
+  const displaced = path.join(path.dirname(target), 'displaced');
+  const rename = fs.renameSync;
+  t.mock.method(fs, 'renameSync', (from, to) => {
+    rename(from, to);
+    if (to === target) {
+      rename(to, displaced);
+      fs.mkdirSync(to);
+      fs.writeFileSync(path.join(to, 'other-owner.txt'), 'do not move');
+    }
+  });
+  await assert.rejects(f.promote(destination, grant), /Published performance inventory changed/);
+  assert.equal(fs.readFileSync(path.join(target, 'other-owner.txt'), 'utf8'), 'do not move');
+  assert.deepEqual(fs.readdirSync(displaced).sort(), ['bindings.json', 'package.json', 'performance.glb']);
 });

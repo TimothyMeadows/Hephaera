@@ -71,6 +71,7 @@ jobs:
           node tests/test-bubo-performance-context.cjs
           node tests/test-performance-gnm-host.cjs
           node tests/test-performance-release.cjs
+          node --test tests/test-performance-voice-ownership.cjs
           bash commands/test-bubo-runtime.sh model-to-performance Release
           node runtime/bubo/tests/test-performance-engine.mjs tests/fixtures/threejs-quarks/node_modules
           node runtime/bubo/tests/test-performance-web-adapters.mjs

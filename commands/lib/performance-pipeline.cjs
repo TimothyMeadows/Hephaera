@@ -205,11 +205,19 @@ function sourceAcceptance(root, add, reference, source, kind) {
   if (value.upstream) add(value.upstream, 'review');
 }
 
+function importedSpeechSubject({ track, original, clock, playableStart, playableEnd, evidence }) {
+  const digest = crypto.createHash('sha256').update(JSON.stringify(runtime.canonical({
+    track, original, clock, playableStart, playableEnd, evidence
+  }))).digest('hex');
+  return 'imported-speech/' + digest;
+}
+
 function speechAncestry(root, add, sources, receipts, audio) {
   const relevant = sources.filter(source => source.kind === 'speech');
   if (!relevant.length && receipts === undefined) return;
   if (!audio || !Array.isArray(receipts) || receipts.length !== relevant.length)
     fail('Each imported speech track requires evidence that binds it to the same approved WAV.');
+  const inference = require('./performance-inference.cjs');
   const linked = new Set();
   for (const item of receipts) {
     const ref = add(item, 'review');
@@ -218,8 +226,13 @@ function speechAncestry(root, add, sources, receipts, audio) {
     if (!track || linked.has(track.ref.path) || !equal(receipt.original, audio.output) || !equal(receipt.clock, audio.playable)
         || receipt.playableStart !== '0' || receipt.playableEnd !== audio.playable.length)
       fail('The speech track original WAV or playable interval differs from the selected dialogue.');
-    if (receipt.schemaVersion === 'hephaera-performance-speech-ancestry/v1') add(receipt.evidence, 'review');
-    else if (receipt.schemaVersion === 'bubo-performance-speech/v1') require('./performance-inference.cjs').verifySpeechProof(root, add, ref, receipt);
+    if (receipt.schemaVersion === 'hephaera-performance-speech-ancestry/v1') {
+      if (inference.isNativeTrack(root, track.ref)) fail('An Audio2Face attempt track requires its retained verified speech dispatch.');
+      fields(receipt, ['schemaVersion', 'track', 'original', 'clock', 'playableStart', 'playableEnd', 'evidence', 'reviewer',
+        'modelReview'], [], 'imported speech ancestry');
+      add(receipt.evidence, 'review');
+      modelReview.requirePass(receipt.modelReview, importedSpeechSubject(receipt), undefined, receipt.reviewer);
+    } else if (receipt.schemaVersion === 'bubo-performance-speech/v1') inference.verifySpeechProof(root, add, ref, receipt);
     else fail('Unknown speech ancestry evidence format.');
     linked.add(track.ref.path);
   }
@@ -311,8 +324,8 @@ function admitAuthoring(root, add, task, selected, { clock, audioSelection, mode
       fail('Runtime audio must identify the same authorized take and exact playable interval.');
   }
   if (body && !selected.bodyClip) fail('Select the exact clip that corresponds to the reviewed body action.');
-  if (selected.correspondence || body || !equal(source, model)) {
-    if (!selected.correspondence) fail('The editable rig or prior body action requires exact reviewed Blender correspondence.');
+  if (selected.correspondence || body || selected.bodyClip || !equal(source, model)) {
+    if (!selected.correspondence) fail('The editable rig or selected body clip requires exact reviewed Blender correspondence.');
     const ref = add(selected.correspondence, 'review');
     const receipt = fields(read(root, ref), ['schemaVersion', 'model', 'source', 'rig', 'reviewer', 'modelReview'],
       ['body', 'bodyClip'], 'editable asset correspondence');
@@ -328,4 +341,4 @@ function admitAuthoring(root, add, task, selected, { clock, audioSelection, mode
 
 module.exports = { CACHE, ID, SHA, JSON_LIMIT, TRACK_LIMIT, BINARY_LIMIT, fail, equal, fields, ident, currentExpiry, rootDirectory,
   projectFile, identity, persistedIdentity, read, persistedRead, locations, locationFromManifest, write, collect, collectPolicy, budgets,
-  admitBrief, authoringSubject };
+  admitBrief, authoringSubject, importedSpeechSubject };
