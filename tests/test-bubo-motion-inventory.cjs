@@ -53,6 +53,22 @@ assert.throws(() => verifyMotionInventory(resolve), /exact local Python bundle/)
 fs.unlinkSync(unexpected);
 verifyMotionInventory(resolve);
 
+const reader = resource(performance + 'performance_glb.py', '# fixture shared reader');
+resource(blender + 'scripts.json', {schemaVersion: 1, files: { ...v1.files, 'morph.py': helper, 'performance_glb.py': reader }});
+resource(motion + 'recipe-v2.schema.json', schema(2));
+resource(motion + 'motion-package-v2.schema.json', schema('hephaera-motion-package/v2'));
+verifyMotionInventory(resolve);
+resource(performance + 'performance_glb.py', '# different but catalogued reader');
+assert.throws(() => verifyMotionInventory(resolve), /Changed audited motion script/);
+resource(performance + 'performance_glb.py', '# fixture shared reader');
+const shadow = put(project, blender + 'performance_glb.py', '# improper local shadow');
+assert.throws(() => verifyMotionInventory(resolve), /exact local Python bundle/);
+fs.unlinkSync(shadow);
+resource(motion + 'recipe-v2.schema.json', schema(1));
+assert.throws(() => verifyMotionInventory(resolve), /mismatched motion schema/);
+resource(motion + 'recipe-v2.schema.json', schema(2));
+verifyMotionInventory(resolve);
+
 put(project, 'STYLE.md', '# STYLE.md\n\nGenerated from Hephaera style templates:\n- CEL_SHADED_COMIC\n\nPrimary Hephaera art pipeline:\n- BLENDER\n\nAllowed Hephaera art pipelines:\n- BLENDER\n\n---\n\nA prompt override does not rewrite STYLE.md. Never switch or fall back silently.\n');
 put(project, 'model.glb', 'Synthetic exact reference bytes.');
 put(project, 'rights.json', {authorized: true, scope: 'host-only fixture'});

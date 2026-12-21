@@ -7,6 +7,7 @@ const runtime = require('./bubo-runtime.cjs');
 const MOTION = 'model-to-animation/';
 const BLENDER = MOTION + 'blender/';
 const PERFORMANCE = 'model-to-performance/blender/';
+const SHARED_READER = 'performance_glb.py';
 const MORPH_AUTHORING = 'morph.py';
 
 function verifyMotionInventory(resolve = runtime.resource) {
@@ -30,8 +31,9 @@ function verifyMotionInventory(resolve = runtime.resource) {
   for (const [name, digest] of Object.entries(inventory.files)) {
     if (!/^[a-z][a-z0-9_]*\.py$/.test(name) || !/^[a-f0-9]{64}$/.test(digest))
       throw new Error('Invalid audited motion script identity.');
-    if (runtime.hash(resolve(BLENDER + name)) !== digest) throw new Error('Changed audited motion script: ' + name);
-    expectedLocal.add(name);
+    const source = name === SHARED_READER ? PERFORMANCE + name : BLENDER + name;
+    if (runtime.hash(resolve(source)) !== digest) throw new Error('Changed audited motion script: ' + name);
+    if (name !== SHARED_READER) expectedLocal.add(name);
   }
 
   const actual = fs.readdirSync(path.dirname(inventoryPath)).filter(name => name.endsWith('.py'));
@@ -45,6 +47,11 @@ function verifyMotionInventory(resolve = runtime.resource) {
   }
   if (actual.length !== expectedLocal.size || actual.some(name => !expectedLocal.has(name)))
     throw new Error('Motion script inventory does not cover the exact local Python bundle.');
+
+  if (Object.hasOwn(inventory.files, SHARED_READER)) {
+    schema('recipe-v2.schema.json', 2);
+    schema('motion-package-v2.schema.json', 'hephaera-motion-package/v2');
+  }
 }
 
 module.exports = { verifyMotionInventory };
