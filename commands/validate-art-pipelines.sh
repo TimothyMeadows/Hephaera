@@ -186,30 +186,8 @@ NODE
 bash commands/validate-media-templates.sh
 
 # MODEL_TO_ANIMATION is a downstream workflow, not another primary pipeline.
-for asset in WORKFLOW.md manifest.schema.json recipe.schema.json motion-package.schema.json blender/motion.py blender/scripts.json engines/threejs-motion.mjs; do
-  if [[ "$asset" == WORKFLOW.md ]]; then
-    [[ -f ".styles/.workflows/model-to-animation/$asset" ]] || { echo "Missing motion host contract: $asset" >&2; exit 1; }
-  else
-    node commands/lib/bubo-runtime.cjs resource "model-to-animation/$asset" >/dev/null
-  fi
-done
-"$node_bin" <<'NODE'
-const fs = require('fs'), path = require('path'), crypto = require('crypto');
-const base = path.dirname(require('./commands/lib/bubo-runtime.cjs').resource('model-to-animation/manifest.schema.json'));
-for (const name of ['manifest.schema.json', 'recipe.schema.json', 'motion-package.schema.json']) {
-  const schema = JSON.parse(fs.readFileSync(path.join(base, name), 'utf8'));
-  if (!schema.$schema || !schema.properties) throw new Error(`Incomplete motion schema: ${name}`);
-}
-const scripts = JSON.parse(fs.readFileSync(path.join(base, 'blender/scripts.json'), 'utf8'));
-if (scripts.schemaVersion !== 1 || !scripts.files?.['motion.py']) throw new Error('Motion script inventory is incomplete.');
-for (const [name, expected] of Object.entries(scripts.files)) {
-  if (!/^[a-z][a-z0-9_]*\.py$/.test(name)) throw new Error('Invalid motion script basename.');
-  const actual = crypto.createHash('sha256').update(fs.readFileSync(path.join(base, 'blender', name))).digest('hex');
-  if (actual !== expected) throw new Error(`Changed audited motion script: ${name}`);
-}
-const actual = fs.readdirSync(path.join(base, 'blender')).filter(name => name.endsWith('.py')).sort();
-if (JSON.stringify(actual) !== JSON.stringify(Object.keys(scripts.files).sort())) throw new Error('Motion script inventory does not cover the exact Python bundle.');
-NODE
+[[ -f '.styles/.workflows/model-to-animation/WORKFLOW.md' ]] || { echo 'Missing motion host contract: WORKFLOW.md' >&2; exit 1; }
+"$node_bin" -e "require('./commands/lib/bubo-motion-inventory.cjs').verifyMotionInventory()"
 # Composed actions are listed alongside motion as a downstream production path.
 for asset in WORKFLOW.md action-recipe.schema.json action-package.schema.json manifest.schema.json blender/action.py blender/scripts.json engines/threejs-action.mjs; do
   if [[ "$asset" == WORKFLOW.md ]]; then
