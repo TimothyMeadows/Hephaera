@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 import tempfile
 
@@ -94,8 +95,9 @@ def fixture(host):
     return task
 
 
-def native_fixture(host, base, blender, cli, task):
-    inputs = host / "native-inputs"
+def native_fixture(host, base, blender, cli, task, *, contact=False):
+    asset = "contact-rig" if contact else "fixture-rig"
+    inputs = host / ("contact-inputs" if contact else "native-inputs")
     inputs.mkdir()
     resources = base / "runtime/bubo/resources/model-to-performance"
     source = inputs / "actor.blend"
@@ -114,34 +116,40 @@ def native_fixture(host, base, blender, cli, task):
         save(file, value)
         return ref(file)
 
-    launch("fixtures/rigs/create_actor.py", "--output", source)
+    launch("fixtures/rigs/create_contact_actor.py" if contact else "fixtures/rigs/create_actor.py", "--output", source)
     source_ref = ref(source)
     job = put("calibration.json", {"schemaVersion": "bubo-performance-blender-job/v1", "operation": "inspect",
-                                  "root": str(host), "input": source_ref, "outputDir": "native-inputs/calibration"})
+                                  "root": str(host), "input": source_ref, "outputDir": inputs.name + "/calibration"})
     launch("blender/performance.py", "--job", host / job["path"])
     inspected = json.loads((inputs / "calibration/inspection.json").read_bytes())
-    eyes = [("blink.left", "BlinkLeft", 0.075, 0.75), ("blink.right", "BlinkRight", 0, 0.16)]
-    rig_channels = [
-        {"id": identifier, "region": "upper-face", "neutral": neutral, "minimum": 0, "maximum": 1,
-         "target": {"kind": "shapeKeyWeight", "object": "SmithFace", "name": label}}
-        for identifier, label, neutral, _ in eyes
-    ]
-    rig_channels.append({"id": "jaw.open", "region": "articulation", "neutral": 0, "minimum": 0,
-                         "maximum": 1, "target": {"kind": "boneRotation", "object": "SmithRig",
-                                                   "name": "Jaw", "axis": [1, 0, 0]}})
+    if contact:
+        rig_channels = [{"id": key, "region": "articulation", "neutral": 0, "minimum": 0, "maximum": 1,
+                         "target": {"kind": "shapeKeyWeight", "object": "LowerLip", "name": label}}
+                        for key, label in (("lip.seal", "Seal"), ("lip.intrude", "Intrude"))]
+        # Place the closure and intrusion boundaries on the 100-tick output grid.
+        keys = [("lip.seal", ((0, 0), (23600, 0), (23800, 1), (32000, 1), (32200, 0), (48000, 0))),
+                ("lip.intrude", ((0, 0), (29800, 0), (30000, 1), (31000, 1), (31200, 0), (48000, 0)))]
+    else:
+        eyes = [("blink.left", "BlinkLeft", 0.075, 0.75), ("blink.right", "BlinkRight", 0, 0.16)]
+        rig_channels = [{"id": identifier, "region": "upper-face", "neutral": neutral, "minimum": 0, "maximum": 1,
+                         "target": {"kind": "shapeKeyWeight", "object": "SmithFace", "name": label}}
+                        for identifier, label, neutral, _ in eyes]
+        rig_channels.append({"id": "jaw.open", "region": "articulation", "neutral": 0, "minimum": 0, "maximum": 1,
+                             "target": {"kind": "boneRotation", "object": "SmithRig", "name": "Jaw", "axis": [1, 0, 0]}})
+        keys = [(identifier, ((0, 0), (24000, peak), (48000, 0)))
+                for identifier, _, _, peak in [*eyes, ("jaw.open", "Jaw", 0, 0.3)]]
     rig = put("rig.json", {"schemaVersion": "bubo-face-rig/v1", "rigFingerprint": inspected["rigFingerprint"],
                           "channels": rig_channels})
     clock = {"rate": 24000, "length": "48000"}
     articulation = put("track.json", {
         "schemaVersion": "bubo-face-track/v1", "kind": "authored", "clock": clock,
         "channels": [{"id": identifier, "neutral": 0,
-                      "keys": [{"tick": at, "value": value} for at, value in
-                               zip(("0", "24000", "48000"), (0, peak, 0))]}
-                     for identifier, _, _, peak in [*eyes, ("jaw.open", "Jaw", 0, 0.3)]],
+                      "keys": [{"tick": str(at), "value": value} for at, value in samples]}
+                     for identifier, samples in keys],
     })
     recipe = put("recipe.json", {
         "schemaVersion": "bubo-performance-recipe/v1", "mode": "directed", "rig": rig,
-        "clock": clock, "frameRate": {"numerator": 60, "denominator": 1}, "sources": [{"track": articulation}],
+        "clock": clock, "frameRate": {"numerator": 240 if contact else 60, "denominator": 1}, "sources": [{"track": articulation}],
     })
     grant = put("rig-use.json", {
         "schemaVersion": "bubo-performance-input-authorization/v1", "task": task, "purpose": "model-to-performance",
@@ -150,7 +158,7 @@ def native_fixture(host, base, blender, cli, task):
     })
     purpose = "Synthetic Blender performance fixture"
     rights = put("model-use.json", {
-        "schemaVersion": "hephaera-performance-model-use/v1", "task": task, "asset": "fixture-rig",
+        "schemaVersion": "hephaera-performance-model-use/v1", "task": task, "asset": asset,
         "purpose": purpose, "model": source_ref, "allowed": True, "evidence": ref(host / "inputs/rights.txt"),
     })
     accepted = put("source-acceptance.json", acceptance(source_ref))
@@ -159,9 +167,9 @@ def native_fixture(host, base, blender, cli, task):
         "recipe": recipe, "rights": rights, "purpose": purpose, "acceptance": {"model": accepted},
         "budgets": {"timeoutSeconds": 120, "maxLogBytes": 65536},
         "authoring": {"source": source_ref, "blender": {"path": str(blender), "sha256": digest(blender)},
-                      "authorization": grant, "bodyClip": "ForgeIdle"},
+                      "authorization": grant, **({} if contact else {"bodyClip": "ForgeIdle"})},
     })
-    initialized = cli("init", "--task", task, "--asset", "fixture-rig", "--version", "v1",
+    initialized = cli("init", "--task", task, "--asset", asset, "--version", "v1",
                       "--actor", "smith", "--brief", brief["path"])
     manifest = initialized["manifest"]["path"]
     prepared = cli("prepare-rig", "--manifest", manifest)
@@ -169,7 +177,7 @@ def native_fixture(host, base, blender, cli, task):
     assert cli("validate", "--manifest", manifest)["valid"] is True
     assert cli("review", "--manifest", manifest)["subject"] == subject
     # Test the review envelope only. The synthetic receipt is never production approval.
-    rig_review = host / f".hephaera/.cache/tasks/{task}/fixture-rig-review.json"
+    rig_review = host / f".hephaera/.cache/tasks/{task}/{asset}-review.json"
     save(rig_review, {
         "kind": "rig", "human": False, "decision": "approved", "reviewer": "fixture-independent",
         "fingerprint": prepared["inspection"]["sha256"], "reason": "Synthetic review protocol fixture.",
@@ -189,14 +197,79 @@ def native_fixture(host, base, blender, cli, task):
     assert exported["package"] == baked["package"] == validation["package"]
     assert cli("validate", "--manifest", manifest)["bakeReceipt"] == baked["bakeReceipt"]
     assert cli("status", "--manifest", manifest)["stage"] == "baked"
-    return {entry: baked[entry] for entry in ("blend", "package", "verification")}
+    result = {entry: baked[entry] for entry in ("blend", "package", "verification")}
+    if contact:
+        result["measurements"] = contact_measurements(host, cli, baked, initialized["manifest"], prepared, evidence, ref, task)
+        assert ref(source) == source_ref
+    return result
+
+
+def contact_measurements(host, cli, bake, manifest, prepared, review, ref, task):
+    package_path = host / bake["package"]["path"]
+    package = json.loads(package_path.read_bytes())
+    candidate = package_path.with_name(package["glb"]["path"])
+    candidate_ref = ref(candidate)
+    data = candidate.read_bytes()
+    magic, version, size, json_bytes, chunk = struct.unpack_from("<4sIII4s", data)
+    assert (magic, version, size, chunk) == (b"glTF", 2, len(data), b"JSON")
+    document = json.loads(data[20:20 + json_bytes])
+    nodes = {node["name"]: index for index, node in enumerate(document["nodes"])}
+
+    def mesh(name):
+        return {"name": name, "node": nodes[name]}
+
+    def point(name):
+        return {"mesh": mesh(name), "triangle": 0, "vertices": [0, 1, 2], "weights": [1 / 3] * 3}
+
+    def window(name, start, end, probes):
+        return {"id": name, "startTick": str(start), "endTick": str(end), "stepTicks": "150", "probes": probes}
+
+    upper, lower = point("UpperLip"), point("LowerLip")
+    plan = {"schemaVersion": "bubo-performance-contact-probes/v1", "glb": candidate_ref,
+            "clock": package["clock"], "clip": package["clip"], "units": "meters",
+            "probes": [{"id": "seal", "kind": "lip-contact", "first": upper, "second": lower, "maximumGap": .001},
+                       {"id": "teeth", "kind": "tooth-clearance", "first": lower, "teeth": mesh("UpperTooth"), "minimumClearance": -.0001},
+                       {"id": "rest", "kind": "deformation", "first": upper, "second": lower, "minimumDistance": .024, "maximumDistance": .026}],
+            "windows": [window("rest", 0, 0, ["rest"]), window("closure", 23800, 24200, ["seal", "teeth"])]}
+    directory = host / f".hephaera/.cache/tasks/{task}/contact-probes"
+
+    def measure(name, probes, error=None):
+        path = directory / (name + ".json")
+        save(path, probes)
+        return cli("contact-qa", "--manifest", manifest["path"], "--probes", ref(path)["path"], error=error)
+
+    good = measure("closed", plan)
+    bad = measure("extra-windows", {**plan, "windows": [*plan["windows"],
+                  window("lost-contact", 8000, 8000, ["seal"]), window("penetration", 30500, 30500, ["teeth"])]})
+    measure("stale", {**plan, "glb": {**candidate_ref, "sha256": "f" * 64}}, error="exact portable GLB")
+    assert good["passed"] is True and good["failureCount"] == 0 and good["passCount"] == 9
+    assert bad["passed"] is False and bad["failureCount"] == 2 and bad["passCount"] == 9
+    for result in (good, bad):
+        evidence = host / result["evidence"]["path"]
+        receipt = host / result["receipt"]["path"]
+        assert ref(evidence) == result["evidence"] and ref(receipt) == result["receipt"]
+        retained = json.loads(receipt.read_bytes())
+        assert retained["manifest"] == manifest and retained["bakeReceipt"] == bake["bakeReceipt"]
+        assert retained["glb"] == candidate_ref and retained["evidence"] == result["evidence"]
+        assert retained["calibration"] == {"rigReceipt": prepared["rigReceipt"], "inspection": prepared["inspection"], "review": review}
+    report = json.loads((host / bad["evidence"]["path"]).read_bytes())
+    failed = {row["window"]: row["value"] for row in report["metrics"]["observations"] if not row["passed"]}
+    assert set(failed) == {"lost-contact", "penetration"} and failed["lost-contact"] > .015 and failed["penetration"] < -.005
+    assert ref(candidate) == candidate_ref and ref(package_path) == bake["package"]
+    return {"passed": good, "thresholdFailures": bad, "failedDistancesMeters": failed}
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--evidence", type=Path, required=True)
     parser.add_argument("--blender", type=Path, help="Exact Blender 4.5 LTS executable for the optional native fixture")
+    parser.add_argument("--contact-qa", action="store_true", help="Also measure the synthetic contact actor in fresh Blender")
     options = parser.parse_args()
+    if options.contact_qa and options.blender is None:
+        parser.error("--contact-qa requires an explicit --blender executable.")
+    blender = options.blender.resolve() if options.blender else None
+    if blender is not None and not blender.is_file():
+        parser.error("--blender must name an existing executable file.")
     evidence = options.evidence.resolve()
     if evidence.exists() or not evidence.is_relative_to(BASE / ".local"):
         parser.error("Choose a new evidence directory under .local.")
@@ -251,12 +324,15 @@ def main():
         task = fixture(host)
         launcher = base / "commands/model-to-performance.sh"
 
-        def cli(operation, *args):
-            return json.loads(run(host, bash, launcher, operation, "--root", host, *args))
+        def cli(operation, *args, error=None):
+            output = run(host, bash, launcher, operation, "--root", host, *args, error=error)
+            return json.loads(output) if error is None else None
 
         assert "model-to-performance" in run(host, bash, launcher, "--help")
         doctor = cli("doctor", "--brief", "inputs/brief.json")
         assert doctor["capability"] and doctor["blocker"] is None and doctor["gpuProbed"] is False
+        if options.contact_qa:
+            assert "contact-qa" in doctor["capability"]["operations"], "The verified Bubo pin must advertise contact-qa."
         assert cli("setup")["installation"] is False
         initialized = cli("init", "--task", task, "--asset", "smith", "--version", "v1",
                           "--actor", "smith", "--brief", "inputs/brief.json")
@@ -277,10 +353,14 @@ def main():
         results[form] = {"head": head, "runtime": pin["revision"], "manifest": manifest,
                          "curveSha256": composed["curves"]["sha256"], "peak": peak}
         print(f"PASS: {form}, native directed composition and stale-source rejection", flush=True)
-        if options.blender:
-            results[form]["blender"] = native_fixture(host, base, options.blender.resolve(strict=True), cli, task)
+        if blender:
+            results[form]["blender"] = native_fixture(host, base, blender, cli, task)
             print(f"PASS: {form}, protected Blender bake, export and independent re-import", flush=True)
-    save(evidence / "summary.json", {"scope": "Pinned CLI, synthetic directed clip", "results": results})
+        if options.contact_qa:
+            results[form]["contact"] = native_fixture(host, base, blender, cli, task, contact=True)
+            print(f"PASS: {form}, installed contact measurement, detected threshold failures and stale probe rejection", flush=True)
+    save(evidence / "summary.json", {"scope": "Pinned CLI and synthetic fixtures", "blenderExecutableSha256": digest(blender) if blender else None,
+                                      "contactQaRequested": options.contact_qa, "results": results})
 
 
 if __name__ == "__main__":

@@ -96,6 +96,14 @@ The `bubo-performance-contact-probes/v1` JSON binds the exact portable GLB path 
 
 The command reports `passed`, `failureCount` and `passCount`. A successful command with `passed: false` has measured threshold violations. An execution error means no usable result was retained. The private report includes per-window observations, and its host receipt links the exact manifest, bake receipt, candidate, probes and calibrated rig review. Share it with the independent reviewer as technical evidence. Creative acceptance and engine playback evidence remain separate.
 
+To verify the synthetic contact fixture in both disposable install layouts, build the exact pinned Bubo runtime and supply an existing Blender 4.5 LTS executable.
+
+```bash
+python tests/test-performance-installed.py --evidence .local/contact-check --blender "$blender" --contact-qa
+```
+
+The test keeps both private measurement outcomes and rejects stale probes. The default installed fixture runs without Blender.
+
 ## Runtime acceptance and promotion
 
 Store runtime evidence inside the active task. A `hephaera-performance-runtime/v1` document records `qualification` as `production` or `fixture`, exact manifest and package references, `clip`, `clock`, and the engine receipt identity. The `engine` object uses `id`, `contractSha256`, `definitionSha256` and `registrySha256`. Include the hashed game `build` evidence, observations for the actual `device`, and the exact runtime `audio` interval and hashed `audioFile` for voiced performances.
