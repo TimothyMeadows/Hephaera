@@ -24,9 +24,10 @@ function overlaps(root, left, right) {
 }
 
 function installedSpeech(root, installation, selected, supplied, add, { offline = false } = {}) {
+  const target = { win32: 'win-x64', linux: 'linux-x64' }[process.platform];
+  if (!offline && !target) fail('Audio2Face regression inference requires a supported Windows or Linux x64 host.');
   const value = fields(read(root, installation), ['schemaVersion', 'sdkRevision', 'target', 'profile', 'modelId', 'toolRoot',
     'worker', 'model', 'files', 'samplingRate'], [], 'Audio2Face installation');
-  const target = { win32: 'win-x64', linux: 'linux-x64' }[process.platform];
   // Bubo owns the specific SDK pin and verifies the byte inventory against it.
   if (value.schemaVersion !== 'bubo-audio2face-installation/v1' || !/^[a-f0-9]{40}$/.test(value.sdkRevision || '') || value.profile !== 'regression'
       || !['win-x64', 'linux-x64'].includes(value.target) || !offline && value.target !== target

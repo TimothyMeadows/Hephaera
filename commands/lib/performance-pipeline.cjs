@@ -82,6 +82,25 @@ function persistedRead(root, ref, limit = JSON_LIMIT) {
   return document(projectFile(root, admitted.path), limit, admitted.sha256);
 }
 
+function guardEvidence(root, ref) {
+  require('./performance-voice-handoff.cjs').assertNoProtectedVoiceReference(root, ref);
+}
+
+function evidenceIdentity(root, value, limit, discovered = false) {
+  if (!discovered) fields(value, ['path', 'sha256'], [], 'persisted file identity');
+  guardEvidence(root, value);
+  const ref = identity(root, value, limit, { singleLink: true });
+  if (typeof value === 'string') guardEvidence(root, ref);
+  return ref;
+}
+
+function readEvidence(root, value, limit = JSON_LIMIT) {
+  const ref = fields(value, ['path', 'sha256'], [], 'persisted file identity');
+  if (typeof ref.sha256 !== 'string' || !SHA.test(ref.sha256)) fail('A SHA-256 file identity is required.');
+  guardEvidence(root, ref);
+  return document(projectFile(root, ref.path), limit, ref.sha256, { singleLink: true });
+}
+
 function locations(task, asset, version) {
   const root = CACHE + '/tasks/' + ident(task, 'task');
   const lineage = ident(asset, 'asset') + '/' + ident(version, 'version');
@@ -114,13 +133,16 @@ function write(root, name, value) {
 }
 
 function collect(root, closure) {
-  return (value, kind = 'input', limit = JSON_LIMIT, discovered = false) => {
-    const ref = discovered ? identity(root, value, limit) : persistedIdentity(root, value, limit);
-    const key = process.platform === 'win32' ? ref.path.toLowerCase() : ref.path;
+  return (value, kind = 'input', limit = JSON_LIMIT, discovered = false, { protectedEvidence = false } = {}) => {
+    const name = typeof value === 'string' ? value : value?.path;
+    const key = process.platform === 'win32' && typeof name === 'string' ? name.toLowerCase() : name;
     const prior = closure.get(key);
+    const guarded = protectedEvidence || prior?.protectedEvidence;
+    const ref = guarded ? evidenceIdentity(root, value, limit, discovered)
+      : discovered ? identity(root, value, limit) : persistedIdentity(root, value, limit);
     if (prior && (prior.path !== ref.path || prior.sha256 !== ref.sha256 || prior.kind !== kind))
       fail('Conflicting performance input identity: ' + ref.path);
-    closure.set(key, { ...ref, kind, limit });
+    closure.set(key, { ...ref, kind, limit, ...(guarded && { protectedEvidence: true }) });
     return ref;
   };
 }
@@ -252,7 +274,8 @@ function admitBrief(root, name, selected, operation) {
   }
   checkMode(brief, operation);
   const provider = localOperation(brief, operation);
-  const rightsRef = add(brief.rights, 'rights'), grant = fields(read(root, rightsRef),
+  const rightsRef = add(brief.rights, 'rights', JSON_LIMIT, false, { protectedEvidence: true });
+  const grant = fields(readEvidence(root, rightsRef),
     ['schemaVersion', 'task', 'asset', 'purpose', 'model', 'allowed', 'evidence'], ['body', 'expiresAt'], 'model-use grant');
   if (grant.schemaVersion !== 'hephaera-performance-model-use/v1' || grant.task !== selected.task || grant.asset !== selected.asset
       || grant.purpose !== brief.purpose || grant.allowed !== true || !equal(grant.model, brief.model) || !equal(grant.body, brief.body))
@@ -260,7 +283,7 @@ function admitBrief(root, name, selected, operation) {
   if (grant.expiresAt !== undefined && !currentExpiry(grant.expiresAt))
     fail('Model-use grant has expired or names an invalid expiry.');
   if (grant.evidence?.path === rightsRef.path) fail('A model-use grant cannot cite itself.');
-  add(grant.evidence, 'rights');
+  add(grant.evidence, 'rights', JSON_LIMIT, false, { protectedEvidence: true });
   fields(brief.acceptance, ['model'], ['body'], 'upstream acceptance selection');
   const model = add(brief.model, 'input', BINARY_LIMIT);
   const body = brief.body ? add(brief.body, 'input', BINARY_LIMIT) : undefined;
@@ -343,5 +366,5 @@ function admitAuthoring(root, add, task, selected, { clock, audioSelection, mode
 }
 
 module.exports = { CACHE, ID, SHA, JSON_LIMIT, TRACK_LIMIT, BINARY_LIMIT, fail, equal, fields, ident, currentExpiry, rootDirectory,
-  projectFile, identity, persistedIdentity, read, persistedRead, locations, locationFromManifest, write, collect, collectPolicy, budgets,
+  projectFile, identity, persistedIdentity, read, persistedRead, evidenceIdentity, readEvidence, locations, locationFromManifest, write, collect, collectPolicy, budgets,
   admitBrief, authoringSubject, importedSpeechSubject };

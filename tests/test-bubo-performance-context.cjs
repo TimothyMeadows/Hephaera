@@ -92,6 +92,14 @@ test('paths, budgets and live capability schemas fail before native admission', 
   info.capability.performance.schemaVersions.request = 'bubo-performance-request/v1';
   assert.throws(() => requireCapability(info, 'capture'), /does not advertise/);
   assert.throws(() => requireCapability(info, 'compose', 'gnm-head'), /provider is unavailable/);
+  const audio = 'audio2face-3d-regression', performance = info.capability.performance;
+  performance.operations.push('speech');
+  for (const entry of [audio, { id: audio }, { id: audio, operation: 'poses' }]) {
+    performance.backends = [entry];
+    assert.throws(() => requireCapability(info, 'speech', audio), /provider is unavailable/);
+  }
+  performance.backends = [{ id: audio, operation: 'speech', qualified: false }];
+  assert.equal(requireCapability(info, 'speech', audio), performance);
 });
 
 test('an installed performance command accepts only the direct host root', t => {
@@ -322,10 +330,11 @@ test('pre-init speech registers exact takes and tools under shared state without
     audio: { kind: 'recording', ...take, authorization: dialogueUse }, authorization, installation, terms, map, localSelection,
     budgets: { timeoutSeconds: 30, maxLogBytes: 32768 } });
   const calls = [];
+  let advertised = ['audio2face-3d-regression'];
   const adapter = createAdapter({ lease: (_root, run) => run(), metadata: { verified: () => ({
     pinned: { apiVersion: 2, revision: '1'.repeat(40), resourceCatalogSha256: '2'.repeat(64) }, capability: { apiVersions: [2], performance: {
       schemaVersions: { request: 'bubo-performance-request/v1' }, operations: ['speech'],
-      backends: [{ id: 'audio2face-3d-regression', operation: 'speech', qualified: false }]
+      backends: advertised
     } } }) }, execute: async (workflow, operation, flags, prepared, _info, _emit, hooks) => {
     const request = read(root, flags.get('request')), context = prepared.context;
     calls.push({ request, context });
@@ -340,6 +349,9 @@ test('pre-init speech registers exact takes and tools under shared state without
       data: { operation: 'speech', stage: 'inferred-track', qualified: false, track, evidence } };
   } });
   const speech = () => adapter.run('speech', { root, task, purpose, selection: config().path });
+  await assert.rejects(speech(), /provider is unavailable/);
+  assert.equal(calls.length, 0);
+  advertised = [{ id: 'audio2face-3d-regression', operation: 'speech', qualified: false }];
   if (!windows && process.platform !== 'linux') {
     await assert.rejects(speech(), /supported Windows or Linux x64 host/);
     assert.equal(calls.length, 0);

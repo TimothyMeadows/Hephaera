@@ -10,7 +10,8 @@ const { generate } = require('../commands/lib/engine-contract.cjs');
 const { parse, run } = require('../commands/lib/model-to-performance-command.cjs');
 const { admitBrief, authoringSubject, importedSpeechSubject, identity, locations, read } = require('../commands/lib/performance-pipeline.cjs');
 const { runReviewLoop } = require('../commands/lib/performance-release.cjs');
-const { admit } = require('../commands/lib/performance-voice-handoff.cjs');
+const voiceHandoff = require('../commands/lib/performance-voice-handoff.cjs');
+const { admit } = voiceHandoff;
 
 const task = 'forge-line', asset = 'smith', version = 'take-01', purpose = 'Animate the forge reaction';
 const scope = locations(task, asset, version);
@@ -40,7 +41,7 @@ function fixtureWav() {
   return wav;
 }
 
-function fixture(t, response = {}, capability = true) {
+function fixture(t, response = {}, capability = true, beforeNativeLaunch = () => {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hephaera-performance-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const file = name => path.join(root, name);
@@ -88,6 +89,7 @@ function fixture(t, response = {}, capability = true) {
       assert.equal(emit, false);
       const request = read(root, options.get('request'));
       const context = save(prepared.stateRoot + '/context.json', prepared.context);
+      beforeNativeLaunch(operation);
       hooks.beforeLaunch({ hostContextSha256: context.sha256, contextFile: context.path });
       calls.push({ workflow, operation, request, context: prepared.context });
       let data;
@@ -288,6 +290,53 @@ test('exact upstream acceptance, bare path rejection and the transition fence pr
   assert.equal(fs.existsSync(f.file(scope.host)), false);
   assert.equal(f.calls.length, 0);
   assert.notEqual(scope.staging, locations('other-task', asset, version).staging);
+});
+
+test('model-use evidence rejects hard links before reading and rechecks immediately before native launch', async t => {
+  let linkAtLaunch = false, privateReference = true;
+  const f = fixture(t, {}, true, () => {
+    if (linkAtLaunch) fs.linkSync(evidence, alias);
+  });
+  const evidence = f.file(f.evidence.path), alias = f.file('models/evidence-alias.txt');
+  const guard = voiceHandoff.assertNoProtectedVoiceReference;
+  const open = fs.openSync, readBytes = fs.readSync;
+  let openEvidence = 0, swappedDescriptor, readSwappedDescriptor = false, linkAtOpen = false;
+  t.mock.method(fs, 'openSync', (file, ...args) => {
+    if (file !== evidence) return open(file, ...args);
+    openEvidence++;
+    if (!linkAtOpen) return open(file, ...args);
+    fs.linkSync(evidence, alias);
+    swappedDescriptor = open(file, ...args);
+    return swappedDescriptor;
+  });
+  t.mock.method(fs, 'readSync', (fd, ...args) => {
+    if (fd === swappedDescriptor) readSwappedDescriptor = true;
+    return readBytes(fd, ...args);
+  });
+  t.mock.method(voiceHandoff, 'assertNoProtectedVoiceReference', (root, ref) => {
+    if (privateReference && ref.path === f.evidence.path) throw new Error('protected VOICE cloning reference');
+    guard(root, ref);
+  });
+
+  await assert.rejects(f.init(), /protected VOICE cloning reference/);
+  assert.equal(openEvidence, 0);
+  privateReference = false;
+  fs.linkSync(evidence, alias);
+  await assert.rejects(f.init(), /single.link/);
+  assert.equal(openEvidence, 0);
+  fs.unlinkSync(alias);
+  linkAtOpen = true;
+  await assert.rejects(f.init(), /single.link|changed before it could be read/);
+  assert.equal(openEvidence, 1);
+  assert.equal(readSwappedDescriptor, false);
+  assert.equal((await f.later('status')).stage, 'uninitialized');
+  fs.unlinkSync(alias);
+
+  linkAtOpen = false;
+  linkAtLaunch = true;
+  await assert.rejects(f.init(), /single.link/);
+  assert.equal(f.calls.length, 0);
+  assert.equal((await f.later('status')).stage, 'initialization-incomplete');
 });
 
 test('setup checks the selected Blender executable without writing state or launching work', async t => {
@@ -497,6 +546,12 @@ test('bake requires the exact independently reviewed rig and keeps the Blender s
       reviewer, summary: 'Synthetic evidence matches fixture.', findings: [], verdict: 'pass' } };
   let review = f.save(scope.taskRoot + '/reviews/rig.json', decision);
   const bake = () => f.native.run('bake', { root: f.root, manifest: initialized.manifest.path, 'rig-review': review.path });
+  const reviewAlias = f.file(scope.taskRoot + '/reviews/rig-alias.json');
+  fs.linkSync(f.file(review.path), reviewAlias);
+  const callsBeforeRigAlias = f.calls.length;
+  await assert.rejects(bake(), /single.link/);
+  assert.equal(f.calls.length, callsBeforeRigAlias);
+  fs.unlinkSync(reviewAlias);
   await assert.rejects(bake(), /strictly higher reasoning effort/);
   review = f.save(review.path, { ...decision, modelReview: { ...decision.modelReview, reviewer: { ...reviewer, effort: 'high' } } });
   missingVerification = true;
@@ -539,6 +594,12 @@ test('bake requires the exact independently reviewed rig and keeps the Blender s
     probes: [{ id: 'seal', kind: 'lip-contact', maximumGap: .002 }], windows: [{ id: 'closure', startTick: '24000', endTick: '24000', stepTicks: '1', probes: ['seal'] }] };
   const plan = f.save(scope.taskRoot + '/probes/closure.json', probeValue);
   const contact = probes => cli('contact-qa', '--probes', probes.path);
+  const probeAlias = f.file(scope.taskRoot + '/probes/closure-alias.json');
+  fs.linkSync(f.file(plan.path), probeAlias);
+  const callsBeforeProbeAlias = f.calls.length;
+  await assert.rejects(contact(plan), /single.link/);
+  assert.equal(f.calls.length, callsBeforeProbeAlias);
+  fs.unlinkSync(probeAlias);
   const measured = await contact(plan);
   assert.equal(measured.passed, true);
   assert.equal(measured.failureCount, 0);
@@ -565,6 +626,13 @@ test('bake requires the exact independently reviewed rig and keeps the Blender s
   const stalePlan = f.save(scope.taskRoot + '/probes/stale.json', { ...probeValue, glb: { ...candidateGlb, sha256: 'f'.repeat(64) } });
   await assert.rejects(contact(stalePlan), /exact portable GLB/);
   assert.equal(f.calls.length, beforeStale);
+  mutateContactResult = data => {
+    fs.linkSync(f.file(plan.path), probeAlias);
+    return data;
+  };
+  await assert.rejects(contact(plan), /single.link/);
+  assert.equal(fs.existsSync(f.file(scope.host + '/dispatch/' + f.calls.at(-1).request.requestId + '/contact-qa-result.json')), false);
+  fs.unlinkSync(probeAlias);
   mutateContactResult = data => ({ ...data, failureCount: data.failureCount + 1 });
   await assert.rejects(contact(plan), /verdict and failure count/);
   const hostDispatch = scope.host + '/dispatch/' + f.calls.at(-1).request.requestId;

@@ -19,13 +19,16 @@ const transition = require('./state-transition.cjs');
 const WORKFLOW = 'model-to-performance';
 const REQUEST = 'bubo-performance-request/v1';
 const HOST = 'hephaera-performance-host/v1';
-const { JSON_LIMIT, TRACK_LIMIT, fail, equal, identity, persistedIdentity, read, persistedRead, write,
+const { JSON_LIMIT, TRACK_LIMIT, fail, equal, identity, persistedIdentity, evidenceIdentity, read, readEvidence, write,
   projectFile, rootDirectory, locations, locationFromManifest, ident, admitBrief } = pipeline;
 const plain = ({ path: file, sha256 }) => ({ path: file, sha256 });
 const nativeOperations = new Set(['inspect', 'prepare-rig', 'calibrate', 'compose',
   'bake', 'export', 'review', 'validate', 'verify-package', 'contact-qa', 'record', 'status', 'provision', 'setup']);
 const foundation = new Set(['init', 'inspect', 'prepare-rig', 'calibrate', 'compose', 'bake', 'export', 'status', 'validate', 'verify-package', 'contact-qa', 'doctor', 'setup']);
 const authoringOperations = new Set(['prepare-rig', 'calibrate', 'bake', 'export', 'verify-package', 'contact-qa']);
+
+const advertisedBackend = (capability, operation, provider) =>
+  capability.backends.find(item => item?.id === provider && item.operation === operation);
 
 function requireCapability(info, operation, provider) {
   const capability = info.capability?.performance;
@@ -37,7 +40,7 @@ function requireCapability(info, operation, provider) {
   if (!capability.operations.includes(operation)) fail('Pinned Bubo does not advertise performance ' + operation + '.');
   if (operation === 'calibrate' && capability.schemaVersions.calibration !== calibration.PLAN)
     fail('Pinned Bubo lacks the supported rig calibration plan schema.');
-  if (provider && !capability.backends.some(item => item === provider || item?.id === provider && item.operation === operation))
+  if (provider && !advertisedBackend(capability, operation, provider))
     fail('Selected performance provider is unavailable: ' + provider + '.');
   return capability;
 }
@@ -144,8 +147,7 @@ function verifyBlender(selection) {
 }
 
 function requireRigDecision(root, selected, ref, fingerprint) {
-  if (!ref.path.startsWith(selected.taskRoot + '/')) fail('A passing rig review must be retained inside the active task.');
-  const decision = persistedRead(root, ref);
+  const decision = readEvidence(root, ref);
   if (decision.kind !== 'rig' || decision.human !== false || decision.fingerprint !== fingerprint
       || decision.decision !== 'approved' || typeof decision.reviewer !== 'string') fail('The rig review must approve the exact current inspection.');
   modelReview.requirePass(decision.modelReview, 'rig/' + fingerprint, undefined, decision.reviewer);
@@ -177,17 +179,23 @@ function nativeAuthoring(root, selected, operation, admitted, options, add, requ
   const retained = require('./performance-release.cjs').latest(root, selected, 'rig');
   if (retained && (retained.value.verdict !== 'pass' || retained.value.subject !== 'rig/' + inspection.sha256))
     fail('The latest rig review requires a revision or differs from the current inspection.');
-  if (retained) requireRigDecision(root, selected, add(retained.value.evidence, 'review'), inspection.sha256);
+  const addReview = (value, discovered = false) => {
+    const name = typeof value === 'string' ? value : value?.path;
+    if (typeof name !== 'string' || !name.startsWith(selected.taskRoot + '/'))
+      fail('A passing rig review must be retained inside the active task.');
+    return add(value, 'review', JSON_LIMIT, discovered, { protectedEvidence: true });
+  };
+  if (retained) requireRigDecision(root, selected, addReview(retained.value.evidence), inspection.sha256);
   let review;
   if (operation === 'bake') {
     const selectedReview = retained?.value.evidence || options['rig-review'];
     if (!selectedReview) fail('Record a passing independent rig review or pass its exact file with --rig-review.');
-    review = add(selectedReview, 'review', JSON_LIMIT, !retained);
+    review = addReview(selectedReview, !retained);
     if (options['rig-review'] && review.path !== options['rig-review']) fail('The explicit file differs from the current retained rig review.');
     Object.assign(request, { rigReview: review, bodyClip, audio });
   } else {
     if (!baked) fail('Bake the current composition before verifying the portable package.');
-    review = add(baked.rigReview, 'review');
+    review = addReview(baked.rigReview);
   }
   requireRigDecision(root, selected, review, inspection.sha256);
   const contact = operation === 'contact-qa' ? contactQa.admit(root, selected, admitted.brief.mode,
@@ -217,7 +225,7 @@ function prepare(root, selected, operation, admitted, manifest, parentManifest, 
     ? [path.relative(root, info.folder).split(path.sep).join('/')] : [];
   const context = { schemaVersion: 'bubo-host-context/v1', projectRoot: root, task: selected.task,
     roots: { state: selected.output, staging: selected.staging, tools: [], inputs, outputs: [] },
-    policy: admitted.policy, references: [...scope.values()].map(({ limit, ...ref }) => ref), tools: tool ? [tool] : [],
+    policy: admitted.policy, references: [...scope.values()].map(({ path, sha256, kind }) => ({ path, sha256, kind })), tools: tool ? [tool] : [],
     budgets: admitted.budgets, permissions: { provisioning: false, promotion: false } };
   return { root, task: selected.task, stateRoot: dispatch, context, options, scope, requestRef, requestId, tool, review, rigDecision,
     bakeReceipt: request.bakeReceipt, contact, retainedBake, diagnostic };
@@ -231,7 +239,8 @@ function checkedResult(prepared, selected, operation, result, launched) {
     fail('Native performance result does not bind the exact workflow, operation, request and context.');
   }
   persistedIdentity(root, { path: launched.contextFile, sha256: launched.hostContextSha256 });
-  for (const ref of prepared.scope.values()) persistedIdentity(root, plain(ref), ref.limit);
+  for (const ref of prepared.scope.values())
+    (ref.protectedEvidence ? evidenceIdentity : persistedIdentity)(root, plain(ref), ref.limit);
   if (prepared.tool?.kind === 'blender') verifyBlender(prepared.tool);
   if (prepared.inference && runtime.hash(prepared.tool.path) !== prepared.tool.sha256)
     fail('Selected native inference tool changed during execution.');
@@ -296,7 +305,11 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
   async function dispatch(root, selected, operation, prepared, info) {
     let launched;
     const result = await execute(WORKFLOW, operation, prepared.options, prepared, info, false, {
-      beforeLaunch(ownership) { launched = ownership; }
+      beforeLaunch(ownership) {
+        for (const ref of prepared.scope.values())
+          if (ref.protectedEvidence) evidenceIdentity(root, plain(ref), ref.limit);
+        launched = ownership;
+      }
     });
     return { data: checkedResult(prepared, selected, operation, result, launched), launched };
   }
@@ -309,7 +322,7 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
       const speech = operation === 'speech';
       const provider = speech ? localInference.SPEECH_BACKEND : gnmInference.backends[operation];
       const capability = requireCapability(info, operation, provider);
-      const backend = capability.backends.find(item => item?.id === provider && item.operation === operation);
+      const backend = advertisedBackend(capability, operation, provider);
       if (!speech && process.platform !== 'win32') fail('GNM requires its registered Windows x64 Python and owned memory profile.');
       const admit = () => speech ? localInference.admitSpeech(root, selected, options)
         : gnmInference.admitGnm(root, selected, options, operation, backend);
@@ -422,7 +435,7 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
     let subject = null, authoring;
     if (options.manifest) subject = stateDetail(root, locationFromManifest(options.manifest));
     if (options.brief) {
-      const brief = read(root, options.brief), rights = persistedRead(root, brief.rights);
+      const brief = read(root, options.brief), rights = readEvidence(root, brief.rights);
       const task = ident(rights.task, 'task'), asset = ident(rights.asset, 'asset');
       const admitted = admitBrief(root, options.brief, { task, asset }, operation);
       subject = { brief: admitted.briefRef, mode: admitted.brief.mode, task, asset, engine: admitted.policy.engine.effectiveEngine };

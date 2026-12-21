@@ -1,7 +1,7 @@
 'use strict';
 
 const path = require('node:path');
-const { BINARY_LIMIT, JSON_LIMIT, TRACK_LIMIT, equal, fail, fields, persistedIdentity, persistedRead, write } = require('./performance-pipeline.cjs');
+const { BINARY_LIMIT, JSON_LIMIT, TRACK_LIMIT, equal, fail, fields, persistedIdentity, persistedRead, readEvidence, write } = require('./performance-pipeline.cjs');
 
 const PROBES = 'bubo-performance-contact-probes/v1';
 const REPORT = 'bubo-performance-contact-qa/v1';
@@ -29,8 +29,8 @@ function admit(root, selected, mode, { baked, rig, inspection, review, manifest,
     fail('Contact measurement requires the exact verified portable face clip and inventory.');
   const glb = add({ path: dir + '/performance.glb', sha256: pkg.glb.sha256 }, 'input', BINARY_LIMIT);
   const bindings = add({ path: dir + '/bindings.json', sha256: pkg.bindings.sha256 });
-  const probes = add(probePath, 'input', JSON_LIMIT, true);
-  const spec = fields(persistedRead(root, probes), ['schemaVersion', 'glb', 'clock', 'clip', 'units', 'probes', 'windows'], [], 'contact probe');
+  const probes = add(probePath, 'input', JSON_LIMIT, true, { protectedEvidence: true });
+  const spec = fields(readEvidence(root, probes), ['schemaVersion', 'glb', 'clock', 'clip', 'units', 'probes', 'windows'], [], 'contact probe');
   if (spec.schemaVersion !== PROBES || !equal(spec.glb, glb) || !equal(spec.clock, pkg.clock)
       || spec.clip !== CLIP || spec.units !== 'meters')
     fail('Calibrated probes must bind the exact portable GLB, face clip and master clock in meters.');
