@@ -117,7 +117,8 @@ test('offline registration uses task and selection while preserving diagnostic s
     /protected performance option/);
 });
 
-function registrationFixture(t, kind = 'gnm-head', { modelAsNotice = false, copyModelAsNotice = false } = {}) {
+function registrationFixture(t, kind = 'gnm-head',
+  { modelAsNotice = false, copyModelAsNotice = false, identicalNotices = false } = {}) {
   const { root, save, selectLocal } = fixture(t);
   const selected = providerRegistration.locations(task);
   save(selected.taskRoot + '/TASK.md', '# Synthetic provider registration');
@@ -137,8 +138,10 @@ function registrationFixture(t, kind = 'gnm-head', { modelAsNotice = false, copy
     const descriptor = { networkInfoPath:name, networkPath:name, emotionDatabasePath:name,
       modelConfigPath:name, modelDataPath:name, blendshapePaths:{ skin:{ config:name, data:name }, tongue:{ config:name, data:name } } };
     const model = save(modelAsNotice ? modelNoticePath : toolRoot + '/model.json', descriptor);
-    notices = [save(toolRoot + '/notices/sdk-license.txt', 'Synthetic SDK notice.'),
-      modelAsNotice ? model : save(modelNoticePath, copyModelAsNotice ? descriptor : 'Synthetic model notice.')];
+    const sdkNotice = 'Synthetic SDK notice.';
+    const modelNotice = copyModelAsNotice ? descriptor : identicalNotices ? sdkNotice : 'Synthetic model notice.';
+    notices = [save(toolRoot + '/notices/sdk-license.txt', sdkNotice),
+      modelAsNotice ? model : save(modelNoticePath, modelNotice)];
     install = { schemaVersion:'bubo-audio2face-installation/v1', sdkRevision:revision, target:'linux-x64', profile:'regression',
       toolRoot, modelId, worker, model, files:[worker, sdk, ...notices, weight, ...(modelAsNotice ? [] : [model])], samplingRate:16000 };
   } else {
@@ -256,6 +259,12 @@ test('a model descriptor and its exact copy cannot double as Audio2Face notice e
     await assert.rejects(f.invoke('setup', f.selection()), refusal);
     assert.equal(f.calls.length, 0);
   }
+});
+
+test('canonical notice paths cannot assign identical contents to both Audio2Face notice roles', async t => {
+  const f = registrationFixture(t, 'audio2face-3d-regression', {identicalNotices:true});
+  await assert.rejects(f.invoke('setup', f.selection()), /requires distinct SDK and model notice contents/);
+  assert.equal(f.calls.length, 0);
 });
 
 const registrationCli = process.env.HEPHAERA_TEST_REGISTRATION_BUBO;

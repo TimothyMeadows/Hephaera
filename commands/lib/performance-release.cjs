@@ -76,7 +76,9 @@ function observedRuntime(root, selected, evidence, candidate, native, state, bri
   fields(value.artifacts, artifactNames, [], 'runtime artifacts');
   const artifacts = artifactNames.map(name => retainedTaskFile(root, selected, value.artifacts[name], BINARY_LIMIT));
   const build = retainedTaskFile(root, selected, value.build);
-  if (new Set([ref, build, ...artifacts].map(file => file.path)).size !== artifacts.length + 2)
+  const evidenceFiles = [ref, build, ...artifacts].map(file => fileStat(projectFile(root, file.path)));
+  if (evidenceFiles.some(stat => !stat?.isFile() || stat.ino === 0n || stat.nlink !== 1n)
+      || new Set(evidenceFiles.map(stat => String(stat.dev) + ':' + stat.ino)).size !== evidenceFiles.length)
     fail('Runtime evidence requires distinct build, playback and profiling artifacts.');
   const maxDrift = value.clock.rate / timing.displayFramesPerSecond;
   let audioFile;
@@ -400,11 +402,11 @@ function cleanOwned(root, folder, directoryOwner, fileOwners, output) {
 
 function retainedPublicationOwner(root, ownershipFolder, intentRef, intent, target) {
   const folder = projectFile(root, ownershipFolder);
-  if (!fileStat(folder)) return { owner: null, requiresPhysicalOwner: false };
+  let requiresPhysicalOwner = intent.ownershipVersion === 2;
+  if (!fileStat(folder)) return { owner: null, requiresPhysicalOwner };
   const entries = fs.readdirSync(folder);
   if (entries.length > 512) fail('The performance publication ownership history exceeded its bound.');
   const matches = [];
-  let requiresPhysicalOwner = false;
   for (const name of entries) {
     if (!/^[a-f0-9-]{36}\.json$/.test(name)) fail('Unexpected performance publication ownership entry.');
     const ref = identity(root, ownershipFolder + '/' + name, undefined, singleLink);
@@ -564,13 +566,26 @@ async function promote(root, selected, options, nativeAdapter) {
   }
   checkLibraryOverlap(target, current.state);
   const output = current.candidate.items.map(file => ({ path: destination + '/' + path.posix.basename(file.path), sha256: file.sha256 }));
-  const intent = { destination, authorization: grant, decision: last.ref, manifest: current.native.manifest, output };
-  intent.transaction = crypto.createHash('sha256').update(JSON.stringify(intent)).digest('hex');
-  const transactionPath = selected.host + '/promotion/' + intent.transaction;
+  function withTransaction(value) {
+    return { ...value, transaction: crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex') };
+  }
+  const publicationFields = { destination, authorization: grant, decision: last.ref, manifest: current.native.manifest, output };
+  const modern = withTransaction({ ...publicationFields, ownershipVersion: 2 });
+  const legacy = withTransaction(publicationFields);
+  const history = selected.host + '/promotion/';
+  const inHistory = (transaction, suffix) => fileStat(projectFile(root, history + transaction + suffix));
+  const hasModernHistory = ['-intent.json', '-ownership', '-published.json', '-complete.json']
+    .some(suffix => inHistory(modern.transaction, suffix));
+  const targetStat = fileStat(target);
+  const resumeLegacy = !hasModernHistory && inHistory(legacy.transaction, '-intent.json')
+    && (targetStat || inHistory(legacy.transaction, '-published.json') || inHistory(legacy.transaction, '-complete.json'));
+  const intent = resumeLegacy ? legacy : modern;
+  const transactionPath = history + intent.transaction;
   const intentPath = transactionPath + '-intent.json';
   const ownershipFolder = transactionPath + '-ownership';
   const completionPath = transactionPath + '-complete.json';
   const expectedReceipt = expectedPublicationReceipt(selected, intent);
+  const previouslyReceipted = fileStat(projectFile(root, expectedReceipt.path));
   let intentRef = fileStat(projectFile(root, intentPath)) ? identity(root, intentPath, undefined, singleLink) : null;
   if (intentRef && !equal(read(root, intentRef, undefined, singleLink), intent)) fail('Retained performance publication intent changed.');
   const completion = publicationCompletion(root, completionPath, intentRef);
@@ -582,7 +597,7 @@ async function promote(root, selected, options, nativeAdapter) {
     }, state.policy, grant);
   }
 
-  async function finish(owner, state) {
+  async function finish(owner, state, recoveringReceipt = false) {
     function isCompleted() {
       try {
         const live = publicationCompletion(root, completionPath, intentRef);
@@ -603,7 +618,8 @@ async function promote(root, selected, options, nativeAdapter) {
       }
       receipt = publishedReceipt(root, selected, intent, owner, false, isCompleted);
     } catch (error) {
-      if (!isCompleted()) await withdrawOwned(root, intent, owner, file => checkLibraryOverlap(file, state), moveFor(state));
+      if (!recoveringReceipt && !isCompleted())
+        await withdrawOwned(root, intent, owner, file => checkLibraryOverlap(file, state), moveFor(state));
       throw error;
     }
     // A durable publication receipt makes the owned output recoverable even if writing its completion marker fails.
@@ -612,23 +628,22 @@ async function promote(root, selected, options, nativeAdapter) {
     return { promoted: true, destination, output, receipt };
   }
 
-  const targetStat = fileStat(target);
   if (targetStat) {
     if (!intentRef) fail('The runtime destination already exists.');
     const { owner: retained, requiresPhysicalOwner } = retainedPublicationOwner(root, ownershipFolder, intentRef, intent, targetStat);
     if (!retained && requiresPhysicalOwner) fail('The runtime destination differs from its retained physical publication ownership.');
     if (completion || !retained || retained.schemaVersion === 'hephaera-performance-publication-ownership/v1'
-        && fileStat(projectFile(root, expectedReceipt.path))) {
+        && previouslyReceipted) {
       if (completion && !equal(completion.ownership, retained?.ref))
         fail('The completed runtime destination differs from its retained directory ownership.');
       const receipt = publishedReceipt(root, selected, intent, retained, true);
       if (completion && !equal(completion.receipt, receipt)) fail('The completed publication receipt changed.');
       return { promoted: true, destination, output, receipt };
     }
-    return finish(retained, current.state);
+    return finish(retained, current.state, Boolean(previouslyReceipted));
   }
   if (completion) fail('The completed runtime destination is no longer present.');
-  if (fileStat(projectFile(root, expectedReceipt.path)))
+  if (previouslyReceipted)
     fail('The retained publication receipt requires its original runtime destination to be restored.');
   const stagePath = path.posix.dirname(destination) + '/.performance-' + crypto.randomUUID();
   const stage = projectFile(root, stagePath);

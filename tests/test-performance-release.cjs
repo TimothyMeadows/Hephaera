@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const { spawn, spawnSync } = require('node:child_process');
 const { once } = require('node:events');
 const fs = require('node:fs');
+const { createHash } = require('node:crypto');
 const os = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
@@ -341,6 +342,17 @@ test('every supplied runtime observation is checked for clone protection before 
     const ref = f.save(f.scope.host + '/private-observation-' + index + '.json', observation);
     await assert.rejects(f.call('review', {'runtime-evidence':ref.path}, f.adapter), /Protected VOICE observation/);
   }
+});
+
+test('different case spellings cannot reuse one physical runtime observation for two roles', async t => {
+  const f = releaseFixture(t);
+  const original = f.observations.artifacts.closeUp;
+  const alias = path.posix.join(path.posix.dirname(original.path), path.posix.basename(original.path).toUpperCase());
+  if (!fs.existsSync(path.join(f.root, alias))) return t.skip('The fixture filesystem distinguishes path case.');
+  const evidence = f.save(f.scope.host + '/case-alias-evidence.json', {
+    ...f.observations, artifacts:{...f.observations.artifacts, profile:{...original, path:alias}}
+  });
+  await assert.rejects(f.review('runtime-reviewer', 'pass', evidence.path), /requires distinct build, playback and profiling artifacts/);
 });
 
 test('an observation replaced with a private hard link during open is rejected before reading its descriptor', async t => {
@@ -708,6 +720,23 @@ test('a completion write failure preserves its verified receipt and finishes wit
   assert.ok(fs.readdirSync(publication).some(name => name.endsWith('-complete.json')));
 });
 
+test('recovery preserves an owned output when a crash leaves its published receipt with a pending link', async t => {
+  const { f, grant, destination, directory, inode, receiptRef, publication } = await interruptCompletion(t);
+  const receipt = path.join(f.root, receiptRef.path);
+  const pending = receipt + '-0d786cf3-86da-4cf0-9f09-39bf1d73cb46.pending';
+  fs.linkSync(receipt, pending);
+  const move = t.mock.method(f.adapter, 'moveDirectory', () => { throw new Error('An already receipted directory must not be withdrawn.'); });
+  await assert.rejects(f.promote(destination, grant), /publication receipt must have a single link/);
+  assert.equal(move.mock.callCount(), 0);
+  assert.equal(fs.statSync(receipt).nlink, 2);
+  assert.equal(fs.statSync(directory, {bigint:true}).ino, inode);
+  assert.deepEqual(fs.readdirSync(directory).sort(), ['bindings.json', 'package.json', 'performance.glb']);
+  assert.ok(!fs.readdirSync(publication).some(name => name.endsWith('-complete.json')));
+  fs.unlinkSync(pending);
+  assert.deepEqual((await f.promote(destination, grant)).receipt, receiptRef);
+  assert.equal(move.mock.callCount(), 0);
+});
+
 test('an interrupted v2 publication cannot use its receipt to adopt a foreign byte-identical directory', async t => {
   const { f, grant, destination, directory, inode, receiptRef, publication } = await interruptCompletion(t);
   const original = path.join(path.dirname(directory), 'original-interrupted');
@@ -775,6 +804,52 @@ test('an existing v2 history takes precedence over a matching v1 physical owner'
   assert.deepEqual(physical(directory), legacy.directory);
   assert.deepEqual(identity(f.root, receiptRef), receiptRef);
   assert.ok(!fs.readdirSync(publication).some(name => name.endsWith('-complete.json')));
+});
+
+test('missing or empty v2 ownership history cannot enable legacy receipt recovery', async t => {
+  for (const emptyFolder of [true, false]) {
+    await t.test(emptyFolder ? 'empty ownership history' : 'missing ownership history', async t => {
+      const { f, grant, destination, directory, receiptRef, publication } = await interruptCompletion(t);
+      const original = path.join(path.dirname(directory), 'original-interrupted');
+      fs.renameSync(directory, original);
+      fs.cpSync(original, directory, {recursive:true, errorOnExist:true, force:false});
+      const replacement = fs.statSync(directory, {bigint:true}).ino;
+      const entries = fs.readdirSync(publication);
+      const intentPath = entries.find(name => name.endsWith('-intent.json'));
+      assert.equal(JSON.parse(fs.readFileSync(path.join(publication, intentPath))).ownershipVersion, 2);
+      const ownership = path.join(publication, entries.find(name => name.endsWith('-ownership')));
+      for (const name of fs.readdirSync(ownership)) fs.unlinkSync(path.join(ownership, name));
+      if (!emptyFolder) fs.rmdirSync(ownership);
+      const move = t.mock.method(f.adapter, 'moveDirectory', () => { throw new Error('Unowned output must stay in place.'); });
+      await assert.rejects(f.promote(destination, grant), /differs from its retained physical publication ownership/);
+      assert.equal(move.mock.callCount(), 0);
+      assert.equal(fs.statSync(directory, {bigint:true}).ino, replacement);
+      assert.deepEqual(identity(f.root, receiptRef), receiptRef);
+      assert.ok(!fs.readdirSync(publication).some(name => name.endsWith('-complete.json')));
+    });
+  }
+});
+
+test('a genuine legacy completed receipt is still usable without manufacturing new ownership', async t => {
+  const { f, grant, destination, directory, inode, receiptRef, publication } = await interruptCompletion(t);
+  const files = fs.readdirSync(publication);
+  const modernIntentPath = path.join(publication, files.find(name => name.endsWith('-intent.json')));
+  const modernOwnerPath = path.join(publication, files.find(name => name.endsWith('-ownership')));
+  const { transaction, ownershipVersion, ...fields } = JSON.parse(fs.readFileSync(modernIntentPath));
+  assert.equal(ownershipVersion, 2);
+  const historical = { ...fields, transaction:createHash('sha256').update(JSON.stringify(fields)).digest('hex') };
+  const prefix = f.scope.host + '/promotion/' + historical.transaction;
+  const historicalReceipt = f.save(prefix + '-published.json', historical);
+  f.save(prefix + '-intent.json', historical);
+  fs.unlinkSync(path.join(f.root, receiptRef.path));
+  fs.unlinkSync(modernIntentPath);
+  for (const name of fs.readdirSync(modernOwnerPath)) fs.unlinkSync(path.join(modernOwnerPath, name));
+  fs.rmdirSync(modernOwnerPath);
+  const move = t.mock.method(f.adapter, 'moveDirectory', () => { throw new Error('The legacy receipt only verifies existing output.'); });
+  assert.deepEqual((await f.promote(destination, grant)).receipt, historicalReceipt);
+  assert.equal(move.mock.callCount(), 0);
+  assert.equal(fs.statSync(directory, {bigint:true}).ino, inode);
+  assert.ok(!fs.readdirSync(publication).some(name => name.startsWith(transaction)));
 });
 
 test('a conflicting publication receipt does not prevent withdrawal of newly exposed output', async t => {
