@@ -64,6 +64,8 @@ Action resources live under `.hephaera/runtime/bubo/resources/model-to-action/`.
 
 Use `model-to-performance.sh --help` for operation-specific arguments. `doctor` reports the pinned runtime capability and `setup` plans prerequisites. Start a new version with `init --task TASK --asset ASSET --version VERSION --actor ACTOR --brief FILE`. All subsequent stages take the task-local `--manifest FILE`. The wrapper builds the protected execution context and binds the operation, request, selected engine and exact references to the runtime result. See the [facial performance guide](../docs/MODEL_TO_PERFORMANCE.md) for the directed fixture and provider requirements.
 
+Use `setup --task TASK --selection FILE` for offline inventory verification. `provision --task TASK --selection FILE --execute` records the exact verified local installation with separate setup authorization. [Provider registration](../docs/MODEL_TO_PERFORMANCE.md#register-an-existing-offline-provider)
+
 When the pinned runtime advertises the corresponding backend, use `poses --task TASK --selection FILE` or `capture --task TASK --selection FILE` before `init`. These operations receive a registered local GNM installation and explicit source authorization. `capture` requires the exact consented original, chosen performer and independently prepared RGB and timestamp evidence. [Local GNM sources](../docs/MODEL_TO_PERFORMANCE.md#local-gnm-sources)
 
 Use `stream --task TASK --selection FILE` for an explicitly opted-in local session with an approved, completed PCM take and prepared face curves. The game connects over the verified local pipe while the command runs and supplies the device playback cursor. [Buffered local NPC playback](../docs/MODEL_TO_PERFORMANCE.md#buffered-local-npc-playback)

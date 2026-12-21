@@ -1,6 +1,8 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
+const { spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -9,7 +11,8 @@ const { generate } = require('../commands/lib/engine-contract.cjs');
 const { admitBrief, collect, identity, projectFile, read } = require('../commands/lib/performance-pipeline.cjs');
 const { createAdapter, requireCapability } = require('../commands/lib/bubo-performance-adapter.cjs');
 const { MEDIA_STATE, verifySpeechProof } = require('../commands/lib/performance-inference.cjs');
-const { assertCommandRoot } = require('../commands/lib/model-to-performance-command.cjs');
+const { assertCommandRoot, parse, run } = require('../commands/lib/model-to-performance-command.cjs');
+const providerRegistration = require('../commands/lib/performance-registration.cjs');
 
 const task = 'context-test', asset = 'actor';
 const clock = { rate: 24000, length: '24000' };
@@ -99,6 +102,161 @@ test('an installed performance command accepts only the direct host root', t => 
   assert.doesNotThrow(() => assertCommandRoot(root, installed, ''));
   assert.throws(() => assertCommandRoot(other, installed, ''), /Explicit --root must match/);
   assert.throws(() => assertCommandRoot(root, installed, other), /HEPHAERA_PROJECT_ROOT must match/);
+});
+
+test('offline registration uses task and selection while preserving diagnostic setup', t => {
+  const { root } = fixture(t);
+  assert.equal(parse(['setup', '--root', root, '--brief', 'inputs/brief.json']).options.brief, 'inputs/brief.json');
+  assert.deepEqual(parse(['provision', '--root', root, '--task', task, '--selection', 'inputs/provider.json', '--execute']).options,
+    {root, task, selection:'inputs/provider.json', execute:true});
+  assert.throws(() => parse(['setup', '--root', root, '--task', task]), /--task and --selection together/);
+  assert.throws(() => parse(['setup', '--root', root, '--task', task, '--selection', 'provider.json', '--brief', 'brief.json']), /Choose a brief/);
+  assert.throws(() => parse(['setup', '--root', root, '--execute']), /protected performance option/);
+  assert.throws(() => parse(['provision', '--root', root, '--manifest', 'manifest.json']), /protected performance option/);
+  assert.throws(() => parse(['provision', '--root', root, '--task', task, '--selection', 'provider.json', '--host-context', 'hidden.json']),
+    /protected performance option/);
+});
+
+function registrationFixture(t, kind = 'gnm-head') {
+  const { root, save, selectLocal } = fixture(t);
+  const selected = providerRegistration.locations(task);
+  save(selected.taskRoot + '/TASK.md', '# Synthetic provider registration');
+  save('MEDIA.md', media);
+  const localSelection = save(selected.taskRoot + '/local.json', selectLocal);
+  const audio = kind === 'audio2face-3d-regression';
+  const modelId = 'fixture-package', toolRoot = 'tools/' + kind;
+  const revision = audio ? '1ca0f02535ed774f5dbcd724a31cd486368dc783' : 'c665e65c75c016c48e118fa160d2d3db5fcf3de4';
+  const notice = save(toolRoot + '/NOTICE', 'Synthetic notices for this fixture.');
+  let install, worker;
+  if (audio) {
+    worker = save(toolRoot + '/bubo-audio2face', 'Fixture executable identity. Registration must never start this file.');
+    const sdk = save(toolRoot + '/libaudio2x.so', 'Synthetic SDK identity');
+    const weight = save(toolRoot + '/synthetic-artifact.bin', 'Fixture identity. No model weights.');
+    const name = path.posix.basename(weight.path);
+    const model = save(toolRoot + '/model.json', { networkInfoPath:name, networkPath:name, emotionDatabasePath:name,
+      modelConfigPath:name, modelDataPath:name, blendshapePaths:{ skin:{ config:name, data:name }, tongue:{ config:name, data:name } } });
+    install = { schemaVersion:'bubo-audio2face-installation/v1', sdkRevision:revision, target:'linux-x64', profile:'regression',
+      toolRoot, modelId, worker, model, files:[worker, sdk, notice, weight, model], samplingRate:16000 };
+  } else {
+    const home = toolRoot + '/runtime', sitePackages = home + '/Lib/site-packages';
+    worker = save(home + '/python.exe', 'Fixture executable identity. Registration must never start this file.');
+    const models = { headBasis: save(toolRoot + '/head.npz', 'fixture basis'), mapper: save(toolRoot + '/mapper.tflite', 'fixture mapper'),
+      decoder: save(toolRoot + '/decoder.npz', 'fixture decoder') };
+    const dependencies = [home + '/python312.dll', home + '/python312.zip', sitePackages + '/gnm/gnm_specs.py',
+      sitePackages + '/numpy/__init__.py', sitePackages + '/jax/__init__.py', sitePackages + '/ai_edge_litert/__init__.py', toolRoot + '/metadata.json']
+      .map(name => save(name, 'Synthetic inventory fixture'));
+    install = { schemaVersion:'bubo-gnm-installation/v1', sourceRevision:revision, target:'win-x64', backend:kind,
+      modelId, pythonVersion:'3.12.1', toolRoot, python:worker, sitePackages, notices:notice, models,
+      files:[worker, notice, ...Object.values(models), ...dependencies] };
+  }
+  const installation = save('inputs/provider-installation.json', install);
+  const expiresAt = '2099-01-01T00:00:00Z';
+  const termsValue = { schemaVersion:audio ? 'bubo-audio2face-terms/v1' : 'bubo-gnm-terms/v1', task, modelId, installation,
+    purpose:audio ? 'local-audio2face-inference' : 'local-gnm-inference', expiresAt, authorized:true, maximumAttempts:1,
+    ...(!audio && { backend:kind, sharedState:MEDIA_STATE }) };
+  const terms = save('inputs/provider-terms.json', termsValue);
+  const evidence = save('inputs/registration-authority.txt', 'Fixture authorization evidence.');
+  const authorizationValue = { schemaVersion:'hephaera-performance-registration-authorization/v1', task,
+    purpose:'verify-existing-local', backend:kind, installation, terms, notices:[notice], authorized:true, expiresAt, evidence };
+  const authorization = save('inputs/provider-authorization.json', authorizationValue);
+  const selection = changes => save('inputs/registration-selection.json', { schemaVersion:'hephaera-performance-registration-selection/v1',
+    backend:kind, installation, terms, budgets:{timeoutSeconds:30, maxLogBytes:32768}, localSelection, ...(audio && {notices:[notice]}), ...changes });
+  const capability = { apiVersions:[2], build:{cliSha256:'a'.repeat(64), resourceCatalogSha256:'b'.repeat(64)}, performance:{
+    schemaVersions:{request:'bubo-performance-request/v1'}, operations:['setup', 'provision', 'speech', 'poses'],
+    providerRegistration:{operation:'provision', mode:'verify-existing-local', canDownload:false, canInstall:false, permitsInference:false},
+    backends: audio ? [{id:kind, operation:'speech'}] : [{id:kind, operation:'poses', sourceRevision:revision, target:'win-x64', sharedMediaState:MEDIA_STATE}]
+  }};
+  const inventory = {backend:kind, target:install.target, modelId, sourceRevision:revision, installation, terms, notices:[notice],
+    termsExpiresAt:expiresAt, closedBytesVerified:true, smokeTested:false, qualified:false};
+  const pinned = {apiVersion:2, revision:'c'.repeat(40), resourceCatalogSha256:'b'.repeat(64)};
+  const calls = [];
+  let mutate;
+  const adapter = createAdapter({lease:(_root, work) => work(), metadata:{verified:() => ({pinned, capability})},
+    execute:async (workflow, operation, flags, prepared, _info, _emit, hooks) => {
+      const { context, stateRoot, requestRef } = prepared;
+      const request = read(root, requestRef), execute = flags.get('execute') === 'true';
+      const protectedContext = save(stateRoot + '/context.json', context);
+      hooks.beforeLaunch({contextFile:protectedContext.path, hostContextSha256:protectedContext.sha256});
+      calls.push({workflow, operation, request, context, execute, flags});
+      const data = {operation, stage:execute ? 'installation-registered' : 'registration-plan', mode:'verify-existing-local', inventory};
+      const receiptValue = {schemaVersion:'bubo-performance-provider-registration/v1', mode:data.mode, task, request:requestRef,
+        hostContextSha256:protectedContext.sha256, runtimeBuildSha256:crypto.createHash('sha256').update(JSON.stringify(capability.build)).digest('hex'),
+        inventory, recordedAt:new Date().toISOString()};
+      if (mutate) mutate({data, receiptValue, prepared});
+      if (execute && !data.receipt) data.receipt = save(selected.output + '/provider-registrations/' + kind + '/' + requestRef.sha256 + '/receipt.json', receiptValue);
+      return {schemaVersion:'bubo-execution-result/v1', apiVersion:2, workflow, operation, status:'succeeded', requestId:request.requestId,
+        requestSha256:requestRef.sha256, hostContextSha256:protectedContext.sha256, data};
+    }});
+  const invoke = (operation, ref, ...flags) => run([operation, '--root', root, '--task', task, '--selection', ref.path, ...flags], adapter);
+  return {root, save, selected, worker, notice, installation, terms, termsValue, authorization, authorizationValue,
+    selection, capability, pinned, invoke, calls, setMutation: action => { mutate = action; }};
+}
+
+test('protected setup and provision verify a local GNM inventory with a separate exact execution grant', async t => {
+  const f = registrationFixture(t);
+  const plan = f.selection();
+  assert.equal((await f.invoke('setup', plan)).stage, 'registration-plan');
+  assert.equal((await f.invoke('provision', plan)).stage, 'registration-plan');
+  assert.ok(!fs.existsSync(path.join(f.root, f.selected.output)));
+  await assert.rejects(f.invoke('provision', plan, '--execute'), /separate current provider registration authorization/);
+  const exact = f.selection({authorization:f.authorization});
+  const registered = await f.invoke('provision', exact, '--execute');
+  assert.equal(registered.inventory.qualified, false);
+  assert.match(registered.receipt.path, /performance-provider-registration\/provider-registrations\/gnm-head\/[a-f0-9]{64}\/receipt.json$/);
+  assert.deepEqual(f.calls.map(call => call.execute), [false, false, true]);
+  for (const call of f.calls) {
+    assert.deepEqual(call.context.permissions, {provisioning:call.execute, promotion:false});
+    assert.equal(call.context.policy.pipeline, 'LOCAL');
+    assert.equal(call.context.policy.engine.effectiveEngine, 'THREEJS');
+    assert.equal(call.context.roots.mediaState, MEDIA_STATE);
+    assert.deepEqual(call.request.registration, {backend:'gnm-head', installation:f.installation, terms:f.terms});
+    assert.ok(call.context.references.some(ref => ref.path === f.notice.path && ref.sha256 === f.notice.sha256));
+    assert.deepEqual(call.context.tools, [{path:projectFile(f.root, f.worker.path), sha256:f.worker.sha256, kind:'python'}]);
+  }
+  assert.equal(identity(f.root, f.worker).sha256, f.worker.sha256);
+});
+
+test('registration rejects substituted scope, rights and native receipts before retaining eligibility', async t => {
+  const f = registrationFixture(t, 'audio2face-3d-regression');
+  let ref = f.selection({hostContext:'caller.json'});
+  await assert.rejects(f.invoke('setup', ref), /registration selection fields/);
+  const outsiders = f.save('inputs/notice-other.txt', 'Different notice');
+  ref = f.selection({notices:[outsiders]});
+  await assert.rejects(f.invoke('setup', ref), /notices must belong to the exact installed/);
+  const expired = f.save('inputs/terms-expired.json', {...f.termsValue, expiresAt:'2000-01-01T00:00:00Z'});
+  await assert.rejects(f.invoke('setup', f.selection({terms:expired})), /installation terms must authorize/i);
+  const unbound = f.save('inputs/setup-unbound.json', {...f.authorizationValue, task:'different-task'});
+  await assert.rejects(f.invoke('provision', f.selection({authorization:unbound}), '--execute'), /authorization must bind/);
+  assert.equal(f.calls.length, 0);
+  const approved = f.selection({authorization:f.authorization});
+  f.setMutation(({receiptValue}) => { receiptValue.runtimeBuildSha256 = '1'.repeat(64); });
+  await assert.rejects(f.invoke('provision', approved, '--execute'), /receipt does not bind/);
+  f.setMutation(({data}) => { data.inventory = {...data.inventory, smokeTested:true}; });
+  await assert.rejects(f.invoke('setup', approved), /result differs from the exact admitted/);
+  f.setMutation(({data}) => { data.receipt = outsiders; });
+  await assert.rejects(f.invoke('provision', approved, '--execute'), /receipt escaped its exact request scope/);
+  f.setMutation(({prepared}) => fs.writeFileSync(projectFile(f.root, prepared.registration.authorization.path), '{}'));
+  await assert.rejects(f.invoke('provision', approved, '--execute'), /Performance input changed/);
+  assert.ok(fs.readdirSync(path.join(f.root, f.selected.host, 'dispatch')).every(name =>
+    !fs.existsSync(path.join(f.root, f.selected.host, 'dispatch', name, 'registration-result.json'))));
+});
+
+const registrationCli = process.env.HEPHAERA_TEST_REGISTRATION_BUBO;
+test('real Bubo registers the closed synthetic provider inventory without launching the worker', {skip:!registrationCli}, async t => {
+  for (const backend of ['gnm-head', 'audio2face-3d-regression']) {
+    const f = registrationFixture(t, backend);
+    const result = spawnSync(registrationCli, ['capabilities', '--api-version', '2'], { encoding:'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+    const capability = JSON.parse(result.stdout);
+    const adapter = createAdapter({ metadata:{ verified:() => ({ pinned:f.pinned, capability, executable:registrationCli }) } });
+    const selection = f.selection({authorization:f.authorization});
+    const options = {root:f.root, task, selection:selection.path};
+    assert.equal((await adapter.run('setup', options)).stage, 'registration-plan');
+    const registered = await adapter.run('provision', {...options, execute:true});
+    assert.equal(registered.stage, 'installation-registered');
+    assert.equal(read(f.root, registered.receipt).inventory.closedBytesVerified, true);
+    assert.equal(identity(f.root, f.worker).sha256, f.worker.sha256);
+  }
 });
 
 test('pre-init speech registers exact takes and tools under shared state without authorizing setup', async t => {

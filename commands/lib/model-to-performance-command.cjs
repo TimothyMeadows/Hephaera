@@ -14,7 +14,7 @@ const manifestOperations = [
 const grammar = new Map([
   ['init', { required: ['root', 'task', 'asset', 'version', 'actor', 'brief'], optional: ['parent-manifest'] }],
   ['doctor', { required: ['root'], optional: ['brief', 'manifest'] }],
-  ['setup', { required: ['root'], optional: ['brief'] }],
+  ['setup', { required: ['root'], optional: ['brief', 'task', 'selection'] }],
   ['speech', { required: ['root', 'task', 'purpose', 'selection'] }],
   ['poses', { required: ['root', 'task', 'selection'] }],
   ['capture', { required: ['root', 'task', 'selection'] }],
@@ -22,7 +22,7 @@ const grammar = new Map([
   ['bake', { required: ['root', 'manifest'], optional: ['rig-review'] }],
   ['contact-qa', { required: ['root', 'manifest', 'probes'] }],
   ['review', { required: ['root', 'manifest'], optional: ['runtime-evidence'] }],
-  ['provision', { required: ['root', 'manifest'], optional: ['execute'] }],
+  ['provision', { required: ['root', 'task', 'selection'], optional: ['execute'] }],
   ['record', { required: ['root', 'manifest', 'kind', 'reviewer', 'evidence'] }],
   ['promote', { required: ['root', 'manifest', 'destination', 'authorization'] }],
   ['admit-voice', { required: ['root', 'task', 'purpose', 'selection'] }],
@@ -34,6 +34,7 @@ function help() {
     'model-to-performance <operation> [unique --option value arguments]',
     'doctor --root ROOT [--brief BRIEF | --manifest MANIFEST]',
     'setup --root ROOT [--brief BRIEF] (read-only dependency plan)',
+    'setup --root ROOT --task ID --selection REGISTRATION_JSON (verify existing offline inventory)',
     'init --root ROOT --task ID --asset ID --version ID --actor ID --brief BRIEF [--parent-manifest MANIFEST]',
     'speech --root ROOT --task ID --purpose PURPOSE --selection SPEECH_JSON (local pre-init source)',
     'poses|capture --root ROOT --task ID --selection GNM_JSON (local pre-init source)',
@@ -43,7 +44,7 @@ function help() {
     'contact-qa --root ROOT --manifest MANIFEST --probes CALIBRATED_JSON (private measurement)',
     'review --root ROOT --manifest MANIFEST [--runtime-evidence RUNTIME_JSON]',
     'admit-voice --root ROOT --task ID --purpose PURPOSE --selection AUDIO_SELECTION_JSON (read-only)',
-    'provision --root ROOT --manifest MANIFEST [--execute]',
+    'provision --root ROOT --task ID --selection REGISTRATION_JSON [--execute] (record an authorized local registration)',
     'record --root ROOT --manifest MANIFEST --kind KIND --reviewer ID --evidence FILE',
     'promote --root ROOT --manifest MANIFEST --destination PATH --authorization FILE',
     'Operations require current versioned host admission and a verified native capability. Provider setup, native inference and promotion may be unavailable in the recorded revision.'
@@ -68,6 +69,8 @@ function parse(values) {
   }
   for (const key of contract.required) if (!Object.hasOwn(options, key)) pipeline.fail('Explicit --' + key + ' is required.');
   if (options.brief && options.manifest) pipeline.fail('Select a brief or manifest for diagnostics.');
+  if (operation === 'setup' && (Boolean(options.task) !== Boolean(options.selection) || options.brief && options.selection))
+    pipeline.fail('Choose a brief or use --task and --selection together for offline registration.');
   return { operation, options };
 }
 

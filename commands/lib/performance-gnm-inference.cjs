@@ -51,6 +51,7 @@ function installation(root, selected, supplied, capability, operation, add) {
     registered(install.models.decoder, '.npz');
     if (install.glrPreset !== undefined) fail('GNM Head does not select a capture preset.');
   } else {
+    if (!['edge_xxs', 'vit_large'].includes(install.glrPreset)) fail('GNM Prediction requires a registered GLR preset.');
     for (const key of ['glr', 'gmr']) {
       const folder = install.models[key];
       if (typeof folder !== 'string' || !folder.startsWith(toolRoot + '/') || !entries.has((folder + '/metadata.json').toLowerCase()))
@@ -65,6 +66,19 @@ function installation(root, selected, supplied, capability, operation, add) {
   projectFile(root, install.sitePackages);
   const python = persistedIdentity(root, install.python, 256 * MB);
   return { ref, install, tool: { path: projectFile(root, python.path), sha256: python.sha256, kind: 'python' }, toolRoot };
+}
+
+function installedGnm(root, selected, value, capability, operation, add) {
+  const admitted = installation(root, selected, value, capability, operation, add);
+  const terms = add(value.terms, 'rights');
+  const covered = fields(read(root, terms), ['schemaVersion', 'task', 'purpose', 'backend', 'modelId', 'installation', 'sharedState', 'expiresAt', 'authorized', 'maximumAttempts'],
+    [], 'GNM installation terms');
+  if (covered.schemaVersion !== 'bubo-gnm-terms/v1' || covered.task !== selected.task || covered.purpose !== 'local-gnm-inference'
+      || covered.backend !== value.backend || covered.modelId !== admitted.install.modelId || !equal(covered.installation, admitted.ref)
+      || covered.sharedState !== MEDIA_STATE || covered.authorized !== true || !currentExpiry(covered.expiresAt)
+      || !Number.isInteger(covered.maximumAttempts) || covered.maximumAttempts < 1 || covered.maximumAttempts > 16)
+    fail('GNM terms must bind the exact local installation, shared state, task, and finite attempt allowance.');
+  return { ...admitted, terms, expiresAt: covered.expiresAt };
 }
 
 function preparedCapture(root, selected, ref, capture, preparation, preset, add) {
@@ -118,15 +132,7 @@ function admitGnm(root, selected, options, operation, capability) {
       || BigInt(packet.clock.length) > BigInt(packet.clock.rate) * 3600n) fail('Select the exact bounded GNM clock.');
   if (!equal(grant.original ?? null, packet.capture?.original ?? null) || !equal(grant.performer ?? null, packet.capture?.performer ?? null))
     fail('GNM consent does not cover the exact original or selected performer.');
-  const { ref: registration, install, tool, toolRoot } = installation(root, selected, value, capability, operation, add);
-  const terms = add(value.terms, 'rights');
-  const covered = fields(read(root, terms), ['schemaVersion', 'task', 'purpose', 'backend', 'modelId', 'installation', 'sharedState', 'expiresAt', 'authorized', 'maximumAttempts'],
-    [], 'GNM installation terms');
-  if (covered.schemaVersion !== 'bubo-gnm-terms/v1' || covered.task !== selected.task || covered.purpose !== 'local-gnm-inference'
-      || covered.backend !== value.backend || covered.modelId !== install.modelId || !equal(covered.installation, registration)
-      || covered.sharedState !== MEDIA_STATE || covered.authorized !== true || !currentExpiry(covered.expiresAt)
-      || !Number.isInteger(covered.maximumAttempts) || covered.maximumAttempts < 1 || covered.maximumAttempts > 16)
-    fail('GNM terms must bind the exact local installation, shared state, task, and finite attempt allowance.');
+  const { ref: registration, install, tool, toolRoot, terms } = installedGnm(root, selected, value, capability, operation, add);
   if (poses && value.capturePreparation !== undefined) fail('GNM Head does not accept capture evidence.');
   const preparation = poses ? undefined : preparedCapture(root, selected, source, packet.capture, value.capturePreparation, install.glrPreset, add);
   for (const item of refs.values()) {
@@ -156,4 +162,4 @@ function checkGnmResult(root, selected, operation, data, admitted, capability) {
   return data;
 }
 
-module.exports = { backends, admitGnm, checkGnmResult };
+module.exports = { backends, installedGnm, admitGnm, checkGnmResult };

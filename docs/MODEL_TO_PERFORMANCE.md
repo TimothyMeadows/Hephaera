@@ -2,6 +2,24 @@
 
 `MODEL_TO_PERFORMANCE` is an optional downstream workflow. It keeps the selected engine and primary art pipeline, and receives reviewed character, action and dialogue assets by exact file identity. Run the wrapper from a project with Hephaera installed at `.hephaera/`.
 
+## Register an existing offline provider
+
+With a compatible pinned Bubo revision, use `setup --task TASK --selection FILE` to check a local installation. Use `provision --task TASK --selection FILE --execute` to record the verified inventory. Omit `--execute` from `provision` to get the same read-only inventory verification as selected `setup`. `setup --brief FILE` continues to plan general prerequisites.
+
+```bash
+performance=./.hephaera/commands/model-to-performance.sh
+bash "$performance" setup --task forge-line --selection inputs/gnm-registration.json
+bash "$performance" provision --task forge-line --selection inputs/gnm-registration.json --execute
+```
+
+Use a `hephaera-performance-registration-selection/v1` document with `backend`, `installation`, `terms` and `budgets`. Supported backends are `audio2face-3d-regression`, `gnm-head` and `gnm-prediction`. `installation` and `terms` are exact project-local `{ "path", "sha256" }` references to the Bubo provider inventory and current accepted terms. `budgets` uses `timeoutSeconds`, `maxLogBytes` and optional `maxPrivateBytes`. Set `localSelection` to the current task-local LOCAL selection if LOCAL is an allowed alternative to the project's primary pipeline. An optional `engine` asserts the already selected engine. Audio2Face requires `notices`, an array of exact references within its installation inventory. GNM uses the notices declared in its installation.
+
+Execution also requires an `authorization` reference to a separate `hephaera-performance-registration-authorization/v1` decision. That decision binds `task`, `purpose` set to `verify-existing-local`, `backend`, `installation`, `terms`, the exact `notices` array, `authorized: true`, a current `expiresAt` and distinct `evidence`. For GNM, put its installation-declared notice reference in the authorization array. The shared context uses the exact LOCAL media policy, worker executable and bounded dispatch. It verifies existing files without launching a worker or changing the installation. Downloads, installation, accepted terms, smoke tests and native qualification have independent lifecycles.
+
+The host retains dispatch evidence in the private task cache. Explicit execution adds a receipt under `.hephaera/.cache/tasks/<task>/performance-provider-registration/provider-registrations/`. The receipt confirms verified inventory bytes for its declared target. Inference continues to require current source rights and its own runtime checks.
+
+## Run a directed take
+
 ```bash
 performance=./.hephaera/commands/model-to-performance.sh
 manifest=.hephaera/.cache/tasks/forge-line/model-to-performance/smith/take-01/manifest.json

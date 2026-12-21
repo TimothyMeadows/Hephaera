@@ -9,6 +9,7 @@ const maintenance = require('./installation-maintenance.cjs');
 const pipeline = require('./performance-pipeline.cjs');
 const localInference = require('./performance-inference.cjs');
 const gnmInference = require('./performance-gnm-inference.cjs');
+const providerRegistration = require('./performance-registration.cjs');
 const bufferedPlayback = require('./performance-stream.cjs');
 const contactQa = require('./performance-contact-qa.cjs');
 const modelReview = require('./model-review.cjs');
@@ -225,7 +226,12 @@ function checkedResult(prepared, selected, operation, result, launched) {
   if (prepared.tool?.kind === 'blender') verifyBlender(prepared.tool);
   if (prepared.inference && runtime.hash(prepared.tool.path) !== prepared.tool.sha256)
     fail('Selected native inference tool changed during execution.');
+  if (prepared.registration && runtime.hash(prepared.tool.path) !== prepared.tool.sha256)
+    fail('The registered provider executable changed during inventory verification.');
   if (!result.data || typeof result.data !== 'object' || Array.isArray(result.data)) fail('Native performance data envelope is missing.');
+  if (prepared.registration)
+    return providerRegistration.checkedResult(root, selected, result.data, operation, prepared.registration,
+      requestRef, launched.hostContextSha256, prepared.build);
   if (prepared.stream)
     return bufferedPlayback.checkedResult(root, selected, result.data, prepared.stream, requestRef, launched.hostContextSha256);
   if (prepared.inference) {
@@ -355,6 +361,46 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
     });
   }
 
+  async function registerProvider(root, operation, options) {
+    const selected = providerRegistration.locations(ident(options.task, 'task'));
+    if (options.manifest || options.brief || !options.selection || options.execute !== undefined && (options.execute !== true || operation !== 'provision'))
+      fail('Provider registration needs an exact task and selection. Execute is valid on provision only.');
+    return lease(root, async () => {
+      transition.assertProductionAllowed(root, WORKFLOW + ' ' + operation);
+      const info = metadata.verified(), capability = requireCapability(info, operation);
+      if (!info.capability.build) fail('Provider registration requires the exact verified Bubo build.');
+      const executeRegistration = options.execute === true;
+      const admit = () => providerRegistration.admit(root, selected, options.selection, capability, executeRegistration);
+      const admitted = admit();
+      const { tool, toolRoot } = admitted, scope = new Map(admitted.scope);
+      const requestId = 'perf-' + crypto.randomUUID(), stateRoot = selected.host + '/dispatch/' + requestId;
+      const inputs = info.folder && runtime.within(root, info.folder)
+        ? [path.relative(root, info.folder).split(path.sep).join('/')] : [];
+      if (inputs.some(folder => [selected.output, selected.staging, selected.host, toolRoot, localInference.MEDIA_STATE]
+          .some(name => localInference.overlaps(root, folder, name)))) fail('Provider registration overlaps the verified Bubo dependency.');
+      const requestRef = write(root, stateRoot + '/request.json', { schemaVersion: REQUEST, requestId, operation, registration: admitted.request });
+      pipeline.collect(root, scope)(requestRef);
+      const context = { schemaVersion: 'bubo-host-context/v1', projectRoot: root, task: selected.task,
+        roots: { state: selected.output, staging: selected.staging, tools: [toolRoot], inputs, outputs: [], mediaState: localInference.MEDIA_STATE },
+        policy: admitted.policy, references: [...scope.values()].map(({ limit, ...ref }) => ref), tools: [tool],
+        budgets: admitted.bounds, permissions: { provisioning: executeRegistration, promotion: false } };
+      const flags = new Map([['root', root], ['request', requestRef.path]]);
+      if (executeRegistration) flags.set('execute', 'true');
+      const prepared = { root, task: selected.task, stateRoot, context, options: flags, scope, requestRef, requestId,
+        tool, registration: admitted, build: info.capability.build };
+      const { data, launched } = await dispatch(root, selected, operation, prepared, info);
+      const fresh = admit();
+      if (!equal(fresh, admitted) || !equal([...fresh.scope.values()], [...admitted.scope.values()]))
+        fail('Provider registration authority or selected installation changed during inventory verification.');
+      if (executeRegistration) write(root, stateRoot + '/registration-result.json', {
+        schemaVersion: 'hephaera-performance-verified-registration/v1', request: requestRef,
+        context: { path: launched.contextFile, sha256: launched.hostContextSha256 }, pinned: diagnosticIdentity(info),
+        authorization: admitted.authorization, receipt: data.receipt
+      });
+      return data;
+    });
+  }
+
   async function doctor(options, operation = 'doctor') {
     const root = rootDirectory(options.root);
     let dependency = null, capability = null, blocker = null;
@@ -386,6 +432,7 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
   }
   async function run(operation, options) {
     const root = rootDirectory(options.root);
+    if (operation === 'provision' || operation === 'setup' && options.selection) return registerProvider(root, operation, options);
     if (operation === 'doctor' || operation === 'setup') return doctor(options, operation);
     if (operation === 'speech' || Object.hasOwn(gnmInference.backends, operation)) return inference(root, operation, options);
     if (operation === 'stream') return stream(root, options);

@@ -23,14 +23,14 @@ function overlaps(root, left, right) {
   return runtime.within(a, b) || runtime.within(b, a);
 }
 
-function installedSpeech(root, installation, selected, supplied, add) {
+function installedSpeech(root, installation, selected, supplied, add, { offline = false } = {}) {
   const value = fields(read(root, installation), ['schemaVersion', 'sdkRevision', 'target', 'profile', 'modelId', 'toolRoot',
     'worker', 'model', 'files', 'samplingRate'], [], 'Audio2Face installation');
   const target = { win32: 'win-x64', linux: 'linux-x64' }[process.platform];
-  if (!target) fail('Audio2Face regression requires a supported Windows or Linux x64 host.');
   // Bubo owns the specific SDK pin and verifies the byte inventory against it.
   if (value.schemaVersion !== 'bubo-audio2face-installation/v1' || !/^[a-f0-9]{40}$/.test(value.sdkRevision || '') || value.profile !== 'regression'
-      || value.target !== target || !/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}$/.test(value.modelId || '')
+      || !['win-x64', 'linux-x64'].includes(value.target) || !offline && value.target !== target
+      || !/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}$/.test(value.modelId || '')
       || !Number.isInteger(value.samplingRate) || value.samplingRate < 8000 || value.samplingRate > 96000
       || typeof value.toolRoot !== 'string' || !Array.isArray(value.files) || value.files.length < 4 || value.files.length > 256)
     fail('Select an exact local installation of the pinned Audio2Face regression worker for this platform.');
@@ -48,7 +48,7 @@ function installedSpeech(root, installation, selected, supplied, add) {
   }
   const worker = persistedIdentity(root, value.worker, WORKER_LIMIT);
   fields(value.model, ['path', 'sha256'], [], 'Audio2Face model identity');
-  const filename = process.platform === 'win32' ? 'bubo-audio2face.exe' : 'bubo-audio2face';
+  const filename = value.target === 'win-x64' ? 'bubo-audio2face.exe' : 'bubo-audio2face';
   if (path.posix.basename(worker.path) !== filename || !value.model.path?.endsWith('/model.json')
       || !equal(worker, refs.get(key(worker.path))) || !equal(value.model, refs.get(key(value.model.path))))
     fail('The exact Audio2Face model and worker must belong to the installed inventory.');
@@ -59,7 +59,8 @@ function installedSpeech(root, installation, selected, supplied, add) {
       || !equal(grant.installation, installation) || grant.modelId !== value.modelId || grant.authorized !== true
       || !currentExpiry(grant.expiresAt) || !Number.isInteger(grant.maximumAttempts) || grant.maximumAttempts < 1 || grant.maximumAttempts > 16)
     fail('The installation terms must authorize this task, model, exact installation and finite attempt allowance.');
-  return { terms, tool: { path: projectFile(root, worker.path), sha256: worker.sha256, kind: 'audio2face' }, toolRoot: value.toolRoot };
+  return { terms, expiresAt: grant.expiresAt, install: value,
+    tool: { path: projectFile(root, worker.path), sha256: worker.sha256, kind: 'audio2face' }, toolRoot: value.toolRoot };
 }
 
 function admitSpeech(root, selected, options) {
@@ -205,4 +206,5 @@ function isNativeTrack(root, file) {
   return false;
 }
 
-module.exports = { MEDIA_STATE, SPEECH_BACKEND, locations, overlaps, admitSpeech, checkSpeechResult, retainSpeech, verifySpeechProof, isNativeTrack };
+module.exports = { MEDIA_STATE, SPEECH_BACKEND, locations, overlaps, installedSpeech, admitSpeech, checkSpeechResult,
+  retainSpeech, verifySpeechProof, isNativeTrack };
