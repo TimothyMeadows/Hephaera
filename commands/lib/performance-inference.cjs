@@ -164,4 +164,4 @@ function verifySpeechProof(root, add, receiptRef, receipt) {
     fail('Native speech ancestry differs from the verified take, request or protected context.');
 }
 
-module.exports = { MEDIA_STATE, SPEECH_BACKEND, locations, admitSpeech, checkSpeechResult, retainSpeech, verifySpeechProof };
+module.exports = { MEDIA_STATE, SPEECH_BACKEND, locations, overlaps, admitSpeech, checkSpeechResult, retainSpeech, verifySpeechProof };

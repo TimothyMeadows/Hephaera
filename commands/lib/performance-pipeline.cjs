@@ -274,7 +274,7 @@ function admitBrief(root, name, selected, operation) {
     if (data.clock?.rate !== audio.playable.rate || data.clock?.length !== audio.playable.length) fail('Recipe clock differs from the admitted playable audio interval.');
   }
   speechAncestry(root, add, sources, brief.speechAncestry, audio);
-  if (brief.capture) fail('Raw performer video admission requires the separate consented-capture provider task. Use an approved imported track until it is available.');
+  if (brief.capture) fail('Use the protected capture command before initialization. The performance brief receives the authorized derived track.');
   const authoring = brief.authoring ? admitAuthoring(root, add, selected.task, brief.authoring, {
     clock: data.clock, audioSelection: brief.audio, model, body, rig
   }) : undefined;

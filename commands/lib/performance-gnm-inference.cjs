@@ -1,0 +1,159 @@
+'use strict';
+
+const path = require('node:path');
+const runtime = require('./bubo-runtime.cjs');
+const { SHA, JSON_LIMIT, TRACK_LIMIT, fields, equal, currentExpiry, collect, collectPolicy, budgets, persistedIdentity,
+  projectFile, read, fail } = require('./performance-pipeline.cjs');
+const { MEDIA_STATE, overlaps } = require('./performance-inference.cjs');
+
+const backends = Object.freeze({ poses: 'gnm-head', capture: 'gnm-prediction' });
+const ModelId = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}$/;
+const SHA40 = /^[a-f0-9]{40}$/;
+const SELECTION = 'hephaera-performance-gnm-selection/v1';
+const CAPTURE = 'hephaera-performance-capture-preparation/v1';
+const MB = 1024 * 1024;
+
+function installation(root, selected, supplied, capability, operation, add) {
+  const ref = add(supplied.installation, 'input', 8 * MB);
+  const install = fields(read(root, ref, 8 * MB),
+    ['schemaVersion', 'sourceRevision', 'target', 'backend', 'modelId', 'pythonVersion', 'toolRoot', 'python', 'sitePackages', 'notices', 'models', 'files'],
+    ['glrPreset'], 'GNM installation');
+  const { toolRoot } = install;
+  if (install.schemaVersion !== 'bubo-gnm-installation/v1' || install.backend !== supplied.backend
+      || !SHA40.test(install.sourceRevision || '') || install.sourceRevision !== capability.sourceRevision
+      || install.target !== 'win-x64' || install.target !== capability.target || !ModelId.test(install.modelId || '')
+      || !/^3\.12\.(0|[1-9][0-9]*)$/.test(install.pythonVersion || '') || typeof toolRoot !== 'string'
+      || !Array.isArray(install.files) || install.files.length < 12 || install.files.length > 32768)
+    fail('Select the exact pinned GNM backend and registered Windows x64 Python installation.');
+  if ([selected.taskRoot, MEDIA_STATE].some(scope => overlaps(root, scope, toolRoot)))
+    fail('The GNM installation overlaps task state or shared media state.');
+  const entries = new Map();
+  for (const file of install.files) {
+    fields(file, ['path', 'sha256'], [], 'GNM installation inventory entry');
+    if (typeof file.path !== 'string' || !file.path.startsWith(toolRoot + '/') || file.path.includes('\\') || file.path.includes('//')
+        || !SHA.test(file.sha256 || '') || entries.has(file.path.toLowerCase()))
+      fail('The GNM installation inventory contains repeated or out-of-root files.');
+    runtime.syntax(file.path);
+    entries.set(file.path.toLowerCase(), file);
+  }
+  function registered(value, suffix = '') {
+    fields(value, ['path', 'sha256'], [], 'GNM installed file');
+    if (typeof value.path !== 'string' || !value.path.endsWith(suffix) || !equal(value, entries.get(value.path.toLowerCase())))
+      fail('The selected GNM executable, model or notices differ from the registered inventory.');
+    projectFile(root, value.path);
+  }
+  registered(install.python, '/python.exe');
+  registered(install.notices);
+  fields(install.models, operation === 'poses' ? ['headBasis', 'mapper', 'decoder'] : ['headBasis', 'mapper', 'glr', 'gmr'], [], 'GNM installed model selection');
+  registered(install.models.headBasis, '.npz');
+  registered(install.models.mapper, '.tflite');
+  if (operation === 'poses') {
+    registered(install.models.decoder, '.npz');
+    if (install.glrPreset !== undefined) fail('GNM Head does not select a capture preset.');
+  } else {
+    for (const key of ['glr', 'gmr']) {
+      const folder = install.models[key];
+      if (typeof folder !== 'string' || !folder.startsWith(toolRoot + '/') || !entries.has((folder + '/metadata.json').toLowerCase()))
+        fail('GNM Prediction needs separately inventoried GLR and GMR directories.');
+      projectFile(root, folder);
+    }
+    if (install.models.glr.toLowerCase() === install.models.gmr.toLowerCase()) fail('GNM Prediction needs distinct GLR and GMR directories.');
+  }
+  const pythonHome = path.posix.dirname(install.python.path);
+  if (typeof install.sitePackages !== 'string' || !install.sitePackages.startsWith(pythonHome + '/'))
+    fail('GNM site packages must be inside the same standalone installation as Python.');
+  projectFile(root, install.sitePackages);
+  const python = persistedIdentity(root, install.python, 256 * MB);
+  return { ref, install, tool: { path: projectFile(root, python.path), sha256: python.sha256, kind: 'python' }, toolRoot };
+}
+
+function preparedCapture(root, selected, ref, capture, preparation, preset, add) {
+  fields(capture, ['original', 'rgb', 'timeline', 'performer', 'accelerator', 'preset', 'minimumLandmarks', 'captureEyes', 'maximumGapMs'], [], 'prepared GNM capture');
+  if (capture.preset !== preset || !['edge_xxs', 'vit_large'].includes(preset) || !ModelId.test(capture.performer || '')
+      || !['cpu', 'gpu'].includes(capture.accelerator) || !Number.isInteger(capture.minimumLandmarks)
+      || capture.minimumLandmarks < 364 || capture.minimumLandmarks > 729 || typeof capture.captureEyes !== 'boolean'
+      || !Number.isInteger(capture.maximumGapMs) || capture.maximumGapMs < 0 || capture.maximumGapMs > 80)
+    fail('Select one consented performer and the registered GNM capture preset and device.');
+  const prep = add(preparation, 'review');
+  const evidence = fields(read(root, prep), ['schemaVersion', 'task', 'source', 'original', 'rgb', 'timeline', 'performer', 'decoder', 'evidence'],
+    [], 'capture preparation evidence');
+  if (evidence.schemaVersion !== CAPTURE || evidence.task !== selected.task || !equal(evidence.source, ref)
+      || !equal(evidence.original, capture.original) || !equal(evidence.rgb, capture.rgb) || !equal(evidence.timeline, capture.timeline)
+      || evidence.performer !== capture.performer || typeof evidence.decoder !== 'string' || !evidence.decoder.trim() || evidence.decoder.length > 256)
+    fail('Prepared RGB and timeline must bind the consented original, performer and decoding evidence.');
+  add(evidence.evidence, 'review');
+  const original = add(capture.original, 'input', 2 * 1024 * MB), rgb = add(capture.rgb, 'input', 512 * MB + 4096), timeline = add(capture.timeline, 'input', 2 * MB);
+  if (new Set([original.path, rgb.path, timeline.path].map(file => file.toLowerCase())).size !== 3
+      || !['.mp4', '.mov', '.webm', '.mkv'].includes(path.posix.extname(original.path).toLowerCase())
+      || !rgb.path.endsWith('.npy') || !timeline.path.endsWith('.json')) fail('Capture needs distinct approved video, RGB and timeline files.');
+  return prep;
+}
+
+function admitGnm(root, selected, options, operation, capability) {
+  const refs = new Map(), add = collect(root, refs);
+  const selection = add(options.selection, 'input', JSON_LIMIT, true);
+  const value = fields(read(root, selection), ['schemaVersion', 'backend', 'installation', 'terms', 'source', 'authorization', 'budgets'],
+    ['localSelection', 'engine', 'capturePreparation'], 'GNM inference selection');
+  if (value.schemaVersion !== SELECTION || value.backend !== backends[operation] || capability?.id !== value.backend
+      || capability.operation !== operation || capability.sharedMediaState !== MEDIA_STATE)
+    fail('Select the advertised GNM backend, operation and canonical shared media state.');
+  const bounds = budgets(value.budgets);
+  if (!bounds.maxPrivateBytes || bounds.maxLogBytes < 1024) fail('GNM needs a finite private-memory ceiling and at least 1024 log bytes.');
+  const policy = collectPolicy(root, selected.task, { selection: value.localSelection, engine: value.engine }, value.backend, add);
+  add(selected.taskRoot + '/TASK.md', 'policy', JSON_LIMIT, true);
+  const poses = operation === 'poses';
+  const authorization = add(value.authorization, poses ? 'rights' : 'consent');
+  const grant = fields(read(root, authorization), ['schemaVersion', 'task', 'purpose', 'scope', 'source', 'expiresAt', 'authorized'],
+    ['original', 'performer'], 'GNM source authority');
+  if (grant.schemaVersion !== 'bubo-gnm-source-authorization/v1' || grant.task !== selected.task || grant.purpose !== 'model-to-performance'
+      || grant.scope !== (poses ? 'gnm-pose' : 'gnm-capture') || !equal(grant.source, value.source)
+      || grant.authorized !== true || !currentExpiry(grant.expiresAt)) fail('Current GNM source authority must bind the exact task, scope and source.');
+  const source = add(value.source);
+  const packet = fields(read(root, source), ['schemaVersion', 'clock', 'bindings', poses ? 'pose' : 'capture'], [], 'GNM source');
+  if (packet.schemaVersion !== 'bubo-gnm-source/v1' || !Array.isArray(packet.bindings) || packet.bindings.length < 1
+      || packet.bindings.length > 68) fail('Select a versioned GNM source with a bounded semantic mapping.');
+  fields(packet.clock, ['rate', 'length'], [], 'GNM clock');
+  if (!Number.isInteger(packet.clock.rate) || packet.clock.rate < 1 || packet.clock.rate > 1_000_000_000
+      || typeof packet.clock.length !== 'string' || !/^[1-9][0-9]{0,12}$/.test(packet.clock.length)
+      || BigInt(packet.clock.length) > BigInt(packet.clock.rate) * 3600n) fail('Select the exact bounded GNM clock.');
+  if (!equal(grant.original ?? null, packet.capture?.original ?? null) || !equal(grant.performer ?? null, packet.capture?.performer ?? null))
+    fail('GNM consent does not cover the exact original or selected performer.');
+  const { ref: registration, install, tool, toolRoot } = installation(root, selected, value, capability, operation, add);
+  const terms = add(value.terms, 'rights');
+  const covered = fields(read(root, terms), ['schemaVersion', 'task', 'purpose', 'backend', 'modelId', 'installation', 'sharedState', 'expiresAt', 'authorized', 'maximumAttempts'],
+    [], 'GNM installation terms');
+  if (covered.schemaVersion !== 'bubo-gnm-terms/v1' || covered.task !== selected.task || covered.purpose !== 'local-gnm-inference'
+      || covered.backend !== value.backend || covered.modelId !== install.modelId || !equal(covered.installation, registration)
+      || covered.sharedState !== MEDIA_STATE || covered.authorized !== true || !currentExpiry(covered.expiresAt)
+      || !Number.isInteger(covered.maximumAttempts) || covered.maximumAttempts < 1 || covered.maximumAttempts > 16)
+    fail('GNM terms must bind the exact local installation, shared state, task, and finite attempt allowance.');
+  if (poses && value.capturePreparation !== undefined) fail('GNM Head does not accept capture evidence.');
+  const preparation = poses ? undefined : preparedCapture(root, selected, source, packet.capture, value.capturePreparation, install.glrPreset, add);
+  for (const item of refs.values()) {
+    if ([selected.output, selected.host, selected.staging, MEDIA_STATE, toolRoot].some(scope => overlaps(root, scope, item.path)))
+      fail('Inference inputs overlap mutable execution state or the immutable installation.');
+  }
+  return { scope: refs, policy, bounds, tool, toolRoot, preparation, clock: packet.clock, original: poses ? source : packet.capture.original,
+    gnm: { backend: value.backend, installation: registration, terms, source, authorization } };
+}
+
+function checkGnmResult(root, selected, operation, data, admitted, capability) {
+  fields(data, ['operation', 'stage', 'track', 'evidence', 'qualified'], [], 'GNM result');
+  const track = persistedIdentity(root, data.track, TRACK_LIMIT), evidence = persistedIdentity(root, data.evidence);
+  const prefix = selected.output + '/gnm/attempts/';
+  const attempt = path.posix.dirname(track.path);
+  if (data.operation !== operation || data.stage !== 'inferred-track' || data.qualified !== false || !attempt.startsWith(prefix)
+      || !/^[a-f0-9]{32}$/.test(attempt.slice(prefix.length)) || track.path !== attempt + '/track.json' || evidence.path !== attempt + '/receipt.json')
+    fail('The GNM result differs from its allocated private attempt.');
+  const receipt = read(root, evidence), canonical = read(root, track, TRACK_LIMIT), request = admitted.gnm;
+  if (canonical.schemaVersion !== 'bubo-face-track/v1' || canonical.kind !== (operation === 'poses' ? 'authored' : 'capture')
+      || !equal(canonical.clock, admitted.clock) || receipt.schemaVersion !== 'bubo-performance-gnm/v1'
+      || receipt.backend !== request.backend || receipt.sourceRevision !== capability.sourceRevision || receipt.operation !== operation
+      || !equal(receipt.original, admitted.original) || !equal(receipt.track, track) || !equal(receipt.clock, admitted.clock)
+      || !['source', 'installation', 'terms', 'authorization'].every(name => equal(receipt[name], request[name]))
+      || receipt.observations?.path !== attempt + '/worker-evidence.json') fail('The GNM result does not bind the selected source, model and protected request.');
+  persistedIdentity(root, receipt.observations, 2 * MB);
+  return data;
+}
+
+module.exports = { backends, admitGnm, checkGnmResult };

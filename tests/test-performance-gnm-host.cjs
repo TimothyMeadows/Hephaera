@@ -1,0 +1,158 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { test } = require('node:test');
+const { generate } = require('../commands/lib/engine-contract.cjs');
+const { createAdapter } = require('../commands/lib/bubo-performance-adapter.cjs');
+const { parse } = require('../commands/lib/model-to-performance-command.cjs');
+const { MEDIA_STATE, locations } = require('../commands/lib/performance-inference.cjs');
+const { admitGnm, checkGnmResult } = require('../commands/lib/performance-gnm-inference.cjs');
+const { identity, read } = require('../commands/lib/performance-pipeline.cjs');
+
+const task = 'gnm-fixture', version = '2'.repeat(40), sourceRevision = '3'.repeat(40), clock = { rate: 1000, length: '100' };
+const media = '# MEDIA.md\nGenerated from Hephaera media pipeline templates:\n- CLOUD\n- LOCAL\n---\n'
+  + ['Pipeline Availability', 'Capability Matrix', 'Destinations And Budgets', 'Rights, Consent, And Provenance', 'Review And Promotion']
+    .map(heading => '## ' + heading + '\n').join('\n')
+  + 'Image, music, sound-effect SFX and voice are separately declared. Require the user to choose a provider. Never switch or fall back between providers silently.\n';
+
+function fixture(t, operation) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hephaera-protected-gnm-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const file = name => path.join(root, name);
+  const save = (name, body) => {
+    fs.mkdirSync(path.dirname(file(name)), { recursive: true });
+    fs.writeFileSync(file(name), typeof body === 'string' ? body : JSON.stringify(body));
+    return identity(root, name);
+  };
+  const isCapture = operation === 'capture', backendId = isCapture ? 'gnm-prediction' : 'gnm-head';
+  const selected = locations(task);
+  generate(root, 'THREEJS', { inline: true });
+  save(selected.taskRoot + '/TASK.md', '# Original synthetic GNM fixture');
+  const style = save('STYLE.md', fs.readFileSync(path.join(__dirname, '..', 'STYLE.md'), 'utf8'));
+  const localSelection = save(selected.taskRoot + '/local.json', { schemaVersion: 1, pipeline: 'LOCAL', fallbackPolicy: 'stop',
+    styleContract: 'STYLE.md', styleSha256: style.sha256, selectionSource: 'prompt' });
+  save('MEDIA.md', media);
+  const toolRoot = 'tools/gnm', pythonHome = toolRoot + '/python';
+  const python = save(pythonHome + '/python.exe', 'synthetic tool identity, never executed');
+  const headBasis = save(toolRoot + '/head.npz', 'synthetic model identity');
+  const mapper = save(toolRoot + '/map.tflite', 'synthetic model identity');
+  const mapperMetadata = save(toolRoot + '/metadata.json', {});
+  const notices = save(toolRoot + '/NOTICE', 'synthetic notices');
+  const glr = toolRoot + '/glr', gmr = toolRoot + '/gmr';
+  const decoder = save(toolRoot + '/decoder.npz', 'synthetic model identity');
+  const stdlib = [python, notices, headBasis, mapper, mapperMetadata, decoder,
+    ...['Lib/os.py', 'Lib/encodings/__init__.py', 'Lib/site-packages/gnm/gnm_specs.py', 'Lib/site-packages/numpy/__init__.py',
+      'Lib/site-packages/jax/__init__.py', 'python312.dll'].map(name => save(pythonHome + '/' + name, 'synthetic dependency'))];
+  const captureModels = [glr, gmr].flatMap(folder => [save(folder + '/metadata.json', {}), save(folder + '/weights.tflite', 'synthetic checkpoint')]);
+  const installValue = { schemaVersion: 'bubo-gnm-installation/v1', sourceRevision, target: 'win-x64', backend: backendId, modelId: 'fixture',
+    pythonVersion: '3.12.1', toolRoot, python, sitePackages: pythonHome + '/Lib/site-packages', notices,
+    models: isCapture ? { headBasis, mapper, glr, gmr } : { headBasis, mapper, decoder },
+    files: isCapture ? [...stdlib, ...captureModels] : stdlib, ...(isCapture ? { glrPreset: 'edge_xxs' } : {}) };
+  const installation = save('inputs/installation.json', installValue);
+  const termsValue = { schemaVersion: 'bubo-gnm-terms/v1', task, purpose: 'local-gnm-inference', backend: backendId, modelId: 'fixture',
+    installation, sharedState: MEDIA_STATE, expiresAt: '2099-01-01T00:00:00Z', authorized: true, maximumAttempts: 2 };
+  const terms = save('inputs/terms.json', termsValue);
+  const original = save('private/original.mp4', 'synthetic receiving fixture only');
+  const rgb = save('private/prepared.npy', 'synthetic receiving fixture only');
+  const timeline = save('private/timeline.json', { fixture: true });
+  const performer = 'fixture-performer';
+  const capture = { original, rgb, timeline, performer, accelerator: 'cpu', preset: 'edge_xxs', minimumLandmarks: 450, captureEyes: true, maximumGapMs: 80 };
+  const pose = { label: 'WINK_LEFT', seed: '23', cue: [{ tick: '0', value: 0 }, { tick: '100', value: 0 }] };
+  const source = save('inputs/source.json', { schemaVersion: 'bubo-gnm-source/v1', clock,
+    bindings: [{ providerName: 'eyes_closed_l', semanticId: 'blink.left', neutral: 0 }], ...(isCapture ? { capture } : { pose }) });
+  const grant = { schemaVersion: 'bubo-gnm-source-authorization/v1', task, purpose: 'model-to-performance', scope: isCapture ? 'gnm-capture' : 'gnm-pose',
+    source, expiresAt: '2099-01-01T00:00:00Z', authorized: true, ...(isCapture ? { original, performer } : {}) };
+  const authorization = save('inputs/authorization.json', grant);
+  const report = save('private/prep-method.txt', 'Mock fixture preparation.');
+  const prep = { schemaVersion: 'hephaera-performance-capture-preparation/v1', task, source, original, rgb, timeline, performer,
+    decoder: 'Synthetic timing fixture', evidence: report };
+  const capturePreparation = isCapture ? save('private/prep.json', prep) : undefined;
+  const value = { schemaVersion: 'hephaera-performance-gnm-selection/v1', backend: backendId, installation, terms, source, authorization,
+    localSelection, capturePreparation, budgets: { timeoutSeconds: 30, maxLogBytes: 32768, maxPrivateBytes: 268435456 } };
+  const config = (changes = {}) => ({ root, task, selection: save('inputs/selection.json', { ...value, ...changes }).path });
+  const backend = { id: backendId, operation, qualified: false, sourceRevision, target: 'win-x64', sharedMediaState: MEDIA_STATE };
+  const calls = [];
+  function result(admitted, changes = {}) {
+    const attempt = selected.output + '/gnm/attempts/' + 'a'.repeat(32);
+    const track = save(attempt + '/track.json', { schemaVersion: 'bubo-face-track/v1', kind: isCapture ? 'capture' : 'authored', clock,
+      channels: [{ id: 'blink.left', neutral: 0, keys: [{ tick: '50', value: 0.7 }] }] });
+    const observations = save(attempt + '/worker-evidence.json', { fixture: true });
+    const evidence = save(attempt + '/receipt.json', { schemaVersion: 'bubo-performance-gnm/v1', ...admitted.gnm,
+      operation, sourceRevision, original: admitted.original, track, clock, observations, ...changes });
+    return { operation, stage: 'inferred-track', track, evidence, qualified: false };
+  }
+  const adapter = createAdapter({ lease: (_root, work) => work(), metadata: { verified: () => ({
+    pinned: { apiVersion: 2, revision: version, resourceCatalogSha256: 'd'.repeat(64) }, capability: { apiVersions: [2], performance: {
+      schemaVersions: { request: 'bubo-performance-request/v1' }, operations: [operation], backends: [backend]
+    } } }) }, execute: async (workflow, op, flags, prepared, _info, _emit, hooks) => {
+    const request = read(root, flags.get('request'));
+    calls.push({ workflow, request, context: prepared.context, dispatch: prepared.stateRoot });
+    const context = save(prepared.stateRoot + '/context.json', prepared.context);
+    hooks.beforeLaunch({ contextFile: context.path, hostContextSha256: context.sha256 });
+    return { schemaVersion: 'bubo-execution-result/v1', apiVersion: 2, status: 'succeeded', workflow, operation: op, requestId: request.requestId,
+      requestSha256: prepared.requestRef.sha256, hostContextSha256: context.sha256, data: result(prepared.inference) };
+  } });
+  return { root, file, save, selected, backend, config, calls, grant, prep, original, source, python, termsValue, installValue, result,
+    admit: (changes = {}) => admitGnm(root, selected, config(changes), operation, backend), run: () => adapter.run(operation, config()) };
+}
+
+test('public GNM routes select private pre-init requests with no protected options', () => {
+  for (const operation of ['poses', 'capture']) {
+    assert.deepEqual(parse([operation, '--root', 'project', '--task', 'gnm', '--selection', 'selection.json']).options,
+      { root: 'project', task: 'gnm', selection: 'selection.json' });
+    assert.throws(() => parse([operation, '--root', 'project', '--manifest', 'bad']), /protected/);
+    assert.throws(() => parse([operation, '--root', 'project', '--execute']), /protected/);
+  }
+});
+
+test('protected capture checks the exact original, prepared provenance and consent before reading media', t => {
+  const f = fixture(t, 'capture');
+  const ready = f.admit();
+  assert.equal(ready.scope.get(ready.gnm.authorization.path).kind, 'consent');
+  assert.deepEqual(ready.original, f.original);
+  const forged = f.save('private/prep-swapped.json', { ...f.prep, decoder: 'Synthetic fixture', performer: 'other-person' });
+  assert.throws(() => f.admit({ capturePreparation: forged }), /consented original, performer and decoding evidence/);
+  const expired = f.save('inputs/expired.json', { ...f.grant, expiresAt: '2000-01-01T00:00:00Z' });
+  fs.unlinkSync(f.file(f.original.path));
+  assert.throws(() => f.admit({ authorization: expired }), /GNM source authority/);
+});
+
+test('GNM host refuses stale shared terms, alternate model closure, and mismatched returned ancestry', t => {
+  const f = fixture(t, 'poses');
+  const admitted = f.admit();
+  const movedTerms = f.save('inputs/other-terms.json', { ...f.termsValue, sharedState: MEDIA_STATE + '-new' });
+  assert.throws(() => f.admit({ terms: movedTerms }), /must bind the exact local installation/);
+  const escaped = f.save('inputs/other-installation.json', { ...f.installValue,
+    files: [...f.installValue.files, { path: f.installValue.toolRoot + '/../rogue.py', sha256: 'a'.repeat(64) }] });
+  assert.throws(() => f.admit({ installation: escaped }), /Traversal/);
+  const valid = f.result(admitted);
+  assert.equal(checkGnmResult(f.root, f.selected, 'poses', valid, admitted, f.backend).qualified, false);
+  const bad = f.result(admitted, { original: f.original });
+  assert.throws(() => checkGnmResult(f.root, f.selected, 'poses', bad, admitted, f.backend), /does not bind the selected source/);
+});
+
+for (const operation of ['poses', 'capture']) test(`GNM ${operation} uses the shared native context and retains fixture provenance`, async t => {
+  const f = fixture(t, operation);
+  if (process.platform !== 'win32') {
+    await assert.rejects(f.run(), /Windows x64/);
+    assert.equal(f.calls.length, 0);
+    return;
+  }
+  const data = await f.run();
+  assert.equal(data.qualified, false);
+  const { request, context, dispatch } = f.calls[0];
+  assert.equal(request.operation, operation);
+  assert.equal(request.manifest, undefined);
+  assert.deepEqual(request.gnm.source, f.source);
+  assert.equal(context.policy.pipeline, 'LOCAL');
+  assert.equal(context.roots.mediaState, MEDIA_STATE);
+  assert.deepEqual(context.permissions, { provisioning: false, promotion: false });
+  assert.deepEqual(context.tools, [{ path: f.file(f.python.path), sha256: f.python.sha256, kind: 'python' }]);
+  const retained = read(f.root, dispatch + '/gnm-provenance.json');
+  assert.deepEqual(retained.track, data.track);
+  assert.deepEqual(retained.evidence, data.evidence);
+  assert.equal(Boolean(retained.capturePreparation), operation === 'capture');
+});

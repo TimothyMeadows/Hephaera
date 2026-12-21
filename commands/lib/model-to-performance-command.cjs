@@ -8,7 +8,7 @@ const release = require('./performance-release.cjs');
 const runtime = require('./bubo-runtime.cjs');
 
 const manifestOperations = [
-  'inspect', 'prepare-rig', 'calibrate', 'poses', 'capture', 'compose', 'export',
+  'inspect', 'prepare-rig', 'calibrate', 'compose', 'export',
   'validate', 'verify-package', 'status', 'stream'
 ];
 const grammar = new Map([
@@ -16,6 +16,8 @@ const grammar = new Map([
   ['doctor', { required: ['root'], optional: ['brief', 'manifest'] }],
   ['setup', { required: ['root'], optional: ['brief'] }],
   ['speech', { required: ['root', 'task', 'purpose', 'selection'] }],
+  ['poses', { required: ['root', 'task', 'selection'] }],
+  ['capture', { required: ['root', 'task', 'selection'] }],
   ['bake', { required: ['root', 'manifest'], optional: ['rig-review'] }],
   ['review', { required: ['root', 'manifest'], optional: ['runtime-evidence'] }],
   ['provision', { required: ['root', 'manifest'], optional: ['execute'] }],
@@ -32,6 +34,7 @@ function help() {
     'setup --root ROOT [--brief BRIEF] (read-only dependency plan)',
     'init --root ROOT --task ID --asset ID --version ID --actor ID --brief BRIEF [--parent-manifest MANIFEST]',
     'speech --root ROOT --task ID --purpose PURPOSE --selection SPEECH_JSON (local pre-init source)',
+    'poses|capture --root ROOT --task ID --selection GNM_JSON (local pre-init source)',
     manifestOperations.join('|') + ' --root ROOT --manifest MANIFEST',
     'bake --root ROOT --manifest MANIFEST [--rig-review REVIEW]',
     'review --root ROOT --manifest MANIFEST [--runtime-evidence RUNTIME_JSON]',

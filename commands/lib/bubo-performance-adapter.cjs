@@ -8,6 +8,7 @@ const transport = require('./bubo-host-adapter.cjs');
 const maintenance = require('./installation-maintenance.cjs');
 const pipeline = require('./performance-pipeline.cjs');
 const localInference = require('./performance-inference.cjs');
+const gnmInference = require('./performance-gnm-inference.cjs');
 const modelReview = require('./model-review.cjs');
 const transition = require('./state-transition.cjs');
 
@@ -17,7 +18,7 @@ const HOST = 'hephaera-performance-host/v1';
 const { JSON_LIMIT, TRACK_LIMIT, fail, equal, identity, persistedIdentity, read, persistedRead, write,
   projectFile, rootDirectory, locations, locationFromManifest, ident, admitBrief } = pipeline;
 const plain = ({ path: file, sha256 }) => ({ path: file, sha256 });
-const nativeOperations = new Set(['inspect', 'prepare-rig', 'calibrate', 'poses', 'capture', 'compose',
+const nativeOperations = new Set(['inspect', 'prepare-rig', 'calibrate', 'compose',
   'bake', 'export', 'review', 'validate', 'verify-package', 'record', 'status', 'stream', 'provision', 'setup']);
 const foundation = new Set(['init', 'inspect', 'prepare-rig', 'compose', 'bake', 'export', 'status', 'validate', 'verify-package', 'doctor', 'setup']);
 const authoringOperations = new Set(['prepare-rig', 'bake', 'export', 'verify-package']);
@@ -197,10 +198,13 @@ function checkedResult(prepared, selected, operation, result, launched) {
   persistedIdentity(root, { path: launched.contextFile, sha256: launched.hostContextSha256 });
   for (const ref of prepared.scope.values()) persistedIdentity(root, plain(ref), ref.limit);
   if (prepared.tool?.kind === 'blender') verifyBlender(prepared.tool);
-  if (prepared.tool?.kind === 'audio2face' && runtime.hash(prepared.tool.path) !== prepared.tool.sha256)
-    fail('Selected native speech worker changed during execution.');
+  if (prepared.inference && runtime.hash(prepared.tool.path) !== prepared.tool.sha256)
+    fail('Selected native inference tool changed during execution.');
   if (!result.data || typeof result.data !== 'object' || Array.isArray(result.data)) fail('Native performance data envelope is missing.');
-  if (operation === 'speech') return localInference.checkSpeechResult(root, selected, result.data, prepared.speech);
+  if (prepared.inference) {
+    if (operation === 'speech') return localInference.checkSpeechResult(root, selected, result.data, prepared.inference.speech);
+    return gnmInference.checkGnmResult(root, selected, operation, result.data, prepared.inference, prepared.backend);
+  }
   if (prepared.rigDecision !== undefined && !equal(prepared.rigDecision,
     require('./performance-release.cjs').latest(root, selected, 'rig')?.ref ?? null)) fail('The latest rig review changed during execution.');
   if (['init', 'compose'].includes(operation) || result.data.manifest) {
@@ -246,35 +250,46 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
     return { data: checkedResult(prepared, selected, operation, result, launched), launched };
   }
 
-  async function speech(root, options) {
+  async function inference(root, operation, options) {
     const selected = localInference.locations(ident(options.task, 'task'));
     return lease(root, async () => {
-      transition.assertProductionAllowed(root, WORKFLOW + ' speech');
+      transition.assertProductionAllowed(root, WORKFLOW + ' ' + operation);
       const info = metadata.verified();
-      requireCapability(info, 'speech', localInference.SPEECH_BACKEND);
-      const admitted = localInference.admitSpeech(root, selected, options);
-      const { scope, speech, tool, toolRoot } = admitted;
+      const speech = operation === 'speech';
+      const provider = speech ? localInference.SPEECH_BACKEND : gnmInference.backends[operation];
+      const capability = requireCapability(info, operation, provider);
+      const backend = capability.backends.find(item => item?.id === provider && item.operation === operation);
+      if (!speech && process.platform !== 'win32') fail('GNM requires its registered Windows x64 Python and owned memory profile.');
+      const admit = () => speech ? localInference.admitSpeech(root, selected, options)
+        : gnmInference.admitGnm(root, selected, options, operation, backend);
+      const admitted = admit();
+      const { tool, toolRoot } = admitted, scope = new Map(admitted.scope);
+      const key = speech ? 'speech' : 'gnm';
       const requestId = 'perf-' + crypto.randomUUID(), stateRoot = selected.host + '/dispatch/' + requestId;
       const inputs = info.folder && runtime.within(root, info.folder)
         ? [path.relative(root, info.folder).split(path.sep).join('/')] : [];
       if (inputs.some(folder => [selected.output, selected.staging, localInference.MEDIA_STATE, toolRoot].some(candidate =>
         runtime.within(projectFile(root, folder), projectFile(root, candidate)) || runtime.within(projectFile(root, candidate), projectFile(root, folder)))))
         fail('The local inference roots overlap the verified Bubo dependency.');
-      const requestRef = write(root, stateRoot + '/request.json', { schemaVersion: REQUEST, requestId, operation: 'speech', speech });
+      const requestRef = write(root, stateRoot + '/request.json', { schemaVersion: REQUEST, requestId, operation, [key]: admitted[key] });
       pipeline.collect(root, scope)(requestRef);
       const context = { schemaVersion: 'bubo-host-context/v1', projectRoot: root, task: selected.task,
         roots: { state: selected.output, staging: selected.staging, tools: [toolRoot], inputs, outputs: [], mediaState: localInference.MEDIA_STATE },
         policy: admitted.policy, references: [...scope.values()].map(({ limit, ...ref }) => ref), tools: [tool],
         budgets: admitted.bounds, permissions: { provisioning: false, promotion: false } };
       const nativeOptions = new Map([['root', root], ['request', requestRef.path]]);
-      const prepared = { root, task: selected.task, stateRoot, context, options: nativeOptions, scope, requestRef, requestId, tool, speech };
-      const { data, launched } = await dispatch(root, selected, 'speech', prepared, info);
-      const fresh = localInference.admitSpeech(root, selected, options);
-      if (!equal(fresh.speech, speech) || !equal(fresh.policy, admitted.policy) || !equal(fresh.tool, tool))
-        fail('The speech selection changed during execution.');
+      const prepared = { root, task: selected.task, stateRoot, context, options: nativeOptions, scope, requestRef, requestId, tool,
+        inference: admitted, backend };
+      const { data, launched } = await dispatch(root, selected, operation, prepared, info);
+      const fresh = admit();
+      if (!equal(fresh[key], admitted[key]) || !equal(fresh.policy, admitted.policy) || !equal(fresh.tool, tool)
+          || !equal([...fresh.scope.values()], [...admitted.scope.values()])) fail('The inference selection changed during execution.');
       const pinned = diagnosticIdentity(info);
-      const outcome = write(root, stateRoot + '/speech-result.json', { ...data, pinned, requestId });
-      localInference.retainSpeech(write, root, data, prepared, launched, pinned, outcome);
+      const outcome = write(root, stateRoot + '/' + operation + '-result.json', { ...data, pinned, requestId });
+      if (speech) localInference.retainSpeech(write, root, data, prepared, launched, pinned, outcome);
+      else write(root, stateRoot + '/gnm-provenance.json', { schemaVersion: 'hephaera-performance-verified-gnm/v1', requestId, pinned,
+        request: requestRef, context: { path: launched.contextFile, sha256: launched.hostContextSha256 }, result: outcome,
+        capturePreparation: admitted.preparation, track: data.track, evidence: data.evidence });
       return data;
     });
   }
@@ -311,7 +326,7 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
   async function run(operation, options) {
     const root = rootDirectory(options.root);
     if (operation === 'doctor' || operation === 'setup') return doctor(options, operation);
-    if (operation === 'speech') return speech(root, options);
+    if (operation === 'speech' || Object.hasOwn(gnmInference.backends, operation)) return inference(root, operation, options);
     let selected;
     if (operation === 'init') {
       const task = ident(options.task, 'task'), asset = ident(options.asset, 'asset'), version = ident(options.version, 'version');

@@ -43,6 +43,21 @@ Run `speech --task TASK --purpose PURPOSE --selection SPEECH_JSON` before `init`
 
 The source operation returns a private track and receipt. Bind a separate `speech-animation` grant for that track in the recipe, and include the returned receipt under `speechAncestry`. Add the full recipe during `init` once its exact sources are known. Windows and Linux x64 installations require the pinned NVIDIA SDK, compatible CUDA and TensorRT, exact worker and model inventory and applicable terms.
 
+## Local GNM sources
+
+Run `poses` or `capture` before `init`. `doctor` must list the selected GNM operation and backend from the verified Bubo revision. This route initially requires a registered Windows x64 Python 3.12 and GNM model closure, current rights and terms, and finite process, memory and log budgets. The host uses the existing LOCAL media policy and `.hephaera/.cache/local-media/shared-state`. The commands install nothing and reserve attempts through Bubo's shared native owner.
+
+```bash
+bash "$performance" poses --task forge-line --selection private/pose-selection.json
+bash "$performance" capture --task forge-line --selection private/capture-selection.json
+```
+
+Use `hephaera-performance-gnm-selection/v1` with `backend` (`gnm-head` for `poses`, `gnm-prediction` for `capture`), exact `installation`, `terms`, `source` and `authorization` references, and `budgets` including `maxPrivateBytes`. Set `localSelection` to the task's LOCAL selection when STYLE has a different primary pipeline. The optional `engine` only asserts the current project engine. Use the pinned Bubo provider guide for the source, installation and authority document fields. Every persisted file reference includes its canonical project-relative path and SHA-256.
+
+For capture, supply `capturePreparation` as a digest-bound `hephaera-performance-capture-preparation/v1` record containing `task`, exact `source`, `original` video, prepared `rgb`, `timeline`, the selected `performer`, the `decoder` identity, and an exact `evidence` reference documenting the preparation. Consent must cover this same source, original and performer. Preparation happens separately with authorized footage. The command opens the exact prepared buffers and does not acquire footage or select a performer. The original recording stays out of the GNM worker and portable package.
+
+Both commands return the private `track` and `evidence` identities. Hephaera retains the request, protected context, result and preparation lineage under the task's inference dispatch. Use the authored pose or separately authorize the captured result for retargeting in the performance recipe. These tracks remain unqualified until the actual rig, performance and runtime playback pass review. `node --test tests/test-performance-gnm-host.cjs` exercises the host boundary using synthetic inputs and a fixture transport.
+
 ## Corrections and review
 
 For an installed runtime that advertises Blender authoring, add `authoring` to the brief before initializing the version. It takes the exact editable `.blend` as `source`, an absolute executable path and digest as `blender`, and `authorization` using `bubo-performance-input-authorization/v1` with `rig-authoring` scope. Use the same certified 4.5 LTS executable throughout. Optionally name an existing `bodyClip`. For generated and hybrid takes, set `audio` with `assetId`, `playableStart` of `"0"` and `playableEnd` equal to the take's master clock length. The portable inventory refers to that separately played audio asset.
