@@ -12,7 +12,9 @@ const TASKS = '.hephaera/.cache/tasks';
 const SHA256 = /^[a-f0-9]{64}$/;
 const ID = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}$/;
 const VOICE_STATE = /^\.hephaera\/\.cache\/tasks\/[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}\/media\/voice\/[a-f0-9]{64}\/[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}\/asset\.json$/;
+const SCAN_BYTE_LIMIT = 2 * 1024 * 1024 * 1024;
 const voiceMetadataError = () => fail('Cannot establish VOICE ownership from malformed or incomplete managed state.');
+const physicalKey = name => process.platform === 'win32' ? name.toLowerCase() : name;
 
 function storedPath(name) {
   if (typeof name !== 'string' || !name || name.includes('\\') || name.includes(':')
@@ -42,6 +44,7 @@ function identityIndex() {
 function voiceOwnership(root, currentBytes = false) {
   const managed = identityIndex(), protectedInputs = identityIndex(), declaredCloneInputs = identityIndex();
   const directories = new Set(), states = new Map(), cloneStates = [], currentOutputs = new Map();
+  const pendingRoots = new Set();
   let entries = 0;
   function* children(relative, optional) {
     const folder = projectFile(root, relative);
@@ -63,7 +66,7 @@ function voiceOwnership(root, currentBytes = false) {
   }
   function keepOutput(ref, recordedAt) {
     managed.add(ref);
-    const name = storedReference(ref);
+    const name = physicalKey(ref.path);
     const time = Date.parse(recordedAt);
     if (!Number.isFinite(time)) voiceMetadataError();
     const previous = currentOutputs.get(name);
@@ -88,6 +91,16 @@ function voiceOwnership(root, currentBytes = false) {
         states.set(stateFile, state.identity.sha256);
         const staging = storedPath(state.asset.stagingRoot);
         directories.add(staging);
+        if (currentBytes && !state.events.some(event => event.kind === 'candidate')) {
+          const started = state.events.find(event => event.kind === 'dispatch-started');
+          let output = state.asset.stagingRoot;
+          if (started) {
+            storedPath(started.data?.workspace);
+            output = started.data.workspace + '/staging/voice/' + state.asset.nativeRequestId;
+            if (!runtime.within(projectFile(root, state.asset.stagingRoot), projectFile(root, output))) voiceMetadataError();
+          }
+          pendingRoots.add(output);
+        }
         if (state.asset.modality === 'consented-cloning') {
           keepFiles(state.asset.references, declaredCloneInputs.add);
           cloneStates.push(state.asset);
@@ -122,7 +135,16 @@ function voiceOwnership(root, currentBytes = false) {
   }
 
   let uncertainOutput = false;
+  let unrecordedProtected = false;
   if (currentBytes) {
+    let hashedBytes = 0;
+    function keepCurrent(name, size) {
+      if (!size) return;
+      const remaining = SCAN_BYTE_LIMIT - hashedBytes;
+      if (size > remaining) fail('VOICE ownership scan exceeds its byte bound.');
+      managed.add(identity(root, name, Math.min(BINARY_LIMIT, remaining)));
+      hashedBytes += size;
+    }
     for (const { ref, time } of currentOutputs.values()) {
       const file = projectFile(root, ref.path);
       let stat;
@@ -135,7 +157,24 @@ function voiceOwnership(root, currentBytes = false) {
         if (Math.max(stat.mtimeMs, stat.ctimeMs) > time + 1) uncertainOutput = true;
         continue;
       }
-      if (stat.size) managed.add(identity(root, ref.path, BINARY_LIMIT));
+      keepCurrent(ref.path, stat.size);
+    }
+    const scanned = new Set(), pending = [...pendingRoots];
+    while (pending.length) {
+      const directory = pending.pop(), key = physicalKey(directory);
+      if (scanned.has(key)) continue;
+      scanned.add(key);
+      if (protectedInputs.has(directory)) { unrecordedProtected = true; continue; }
+      for (const entry of children(directory, true)) {
+        const name = directory + '/' + entry.name;
+        if (entry.isDirectory()) { pending.push(name); continue; }
+        if (!/\.wav$/i.test(entry.name) || currentOutputs.has(physicalKey(name))) continue;
+        if (protectedInputs.has(name)) { unrecordedProtected = true; continue; }
+        if (!entry.isFile()) voiceMetadataError();
+        const stat = fs.lstatSync(projectFile(root, name));
+        if (!stat.isFile() || stat.size > BINARY_LIMIT) voiceMetadataError();
+        keepCurrent(name, stat.size);
+      }
     }
   }
   const claims = '.hephaera/.cache/media-promotions/claims';
@@ -164,6 +203,7 @@ function voiceOwnership(root, currentBytes = false) {
       fail('VOICE-managed input requires the exact VOICE asset and current VOICE decisions. Select the VOICE route for reviewed speech output.');
     }
     if (uncertainOutput) fail('Cannot establish recording ownership while a managed VOICE output has changed and is a protected cloning reference.');
+    if (unrecordedProtected) fail('Cannot establish recording ownership while an unrecorded VOICE output is a protected cloning reference.');
   }
   return { assertNoProtected, assertUnmanaged };
 }

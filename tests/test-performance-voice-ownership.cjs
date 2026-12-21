@@ -41,7 +41,7 @@ function fixture(t) {
   const lib = name => require(path.join(install, 'commands/lib', name + '.cjs'));
   const lifecycle = lib('media-pipeline-state'), contracts = lib('media-pipeline-contract');
   const coordinator = lib('media-pipeline-command'), engine = lib('engine-contract');
-  const voice = lib('voice-pipeline'), promotion = lib('media-pipeline-promotion');
+  const voice = lib('voice-pipeline'), promotion = lib('media-pipeline-promotion'), adapter = lib('bubo-media-adapter');
   function save(name, contents) {
     const filename = path.join(root, name);
     fs.mkdirSync(path.dirname(filename), { recursive: true });
@@ -80,13 +80,14 @@ function fixture(t) {
   }
   async function makeCandidate(kind, name, sample, shared = {}) {
     const cloned = kind === 'consented-cloning';
+    const local = cloned || shared.native;
     const reference = cloned ? cloneReferences(shared) : null;
-    const backend = cloned ? 'qwen3-tts-base' : 'fixture-preset';
-    const provider = cloned ? 'LOCAL' : 'CLOUD';
+    const backend = cloned ? 'qwen3-tts-base' : local ? 'qwen3-tts-customvoice' : 'fixture-preset';
+    const provider = local ? 'LOCAL' : 'CLOUD';
     const budget = { maximumOutputs: 1, maximumBytesPerOutput: 4096, maximumTotalBytes: 4096, maximumAudioSeconds: 10 };
-    const speech = { language: 'english', preset: cloned ? null : 'fixture', expression: '' };
+    const speech = { language: 'english', preset: cloned ? null : local ? 'aiden' : 'fixture', expression: '' };
     let extra = {};
-    if (cloned) {
+    if (local) {
       const license = save('voice-admin/license.json', { schemaVersion: 'bubo-media-license-evidence/v1',
         accepted: true, backends: [backend], licenseIds: ['fixture-only'] });
       const installation = save('voice-admin/installation.json', { schemaVersion: 'bubo-media-installation/v1',
@@ -98,18 +99,21 @@ function fixture(t) {
         subtalkerDoSample: true, subtalkerTemperature: .9, subtalkerTopK: 50, subtalkerTopP: 1 };
     }
     const item = { id: 'line', prompt: 'Fictional synthetic fixture.', voice: speech,
-      ...(cloned ? { negativePrompt: '', seed: 4, loopCandidate: false } : {}) };
+      ...(local ? { negativePrompt: '', seed: 4, loopCandidate: false } : {}) };
     const localUse = cloned ? save('voice-admin/local-use.json', { schemaVersion: 'hephaera-voice-local-use/v1',
       task, purpose, scope: 'local-voice-cloning', references: [{ itemId: item.id, ...reference }],
       generationAllowed: false, sourceEvidence: evidence }) : undefined;
+    const selectedRights = shared.native ? save('voice-admin/native-fixture-rights.json', { schemaVersion: 'bubo-media-rights/v1',
+      task, owner: 'Synthetic fixture', promptRightsConfirmed: true, generationAllowed: true }) : rights;
     const brief = save('voice-admin/' + name + '-brief.json', { schemaVersion: 'hephaera-voice-brief/v1',
       kind, purpose, provider, spatialization: '2d', loopIntent: false, ...(cloned ? { localUse } : {}),
-      request: { rights, budget, items: [item], ...extra },
+      request: { rights: selectedRights, budget, items: [item], ...extra },
       technical: { maxPeak: 1, maxClippedFraction: 0, maxSilentFraction: 1 }
     });
-    const staging = '.art-staging/custom-takes/' + name;
+    const staging = shared.staging ?? '.art-staging/custom-takes/' + name;
     const initialized = await coordinator.run(voice, ['init', '--root', root, '--task', task, '--asset', name,
       '--version', 'v1', '--brief', brief.path, '--staging-root', staging]);
+    if (shared.pending) return { stateFile: initialized.stateFile, brief, staging };
     const output = save(staging + '/dialogue.wav', wav(sample));
     const manifest = save('voice-admin/' + name + '-manifest.json', { schemaVersion: 1, modality: 'voice',
       runId: name + '-fixture', createdAt: new Date().toISOString(),
@@ -135,7 +139,20 @@ function fixture(t) {
     const file = save(filename, mediaEvidence(root, filename, 'VOICE', base));
     lifecycle.recordReview({ root, stateFile: candidate.stateFile, review: file.path });
   }
-  return { root, save, evidence, selection, makeCandidate, review, lifecycle, promotion };
+  async function interrupt(candidate, workspace, bytes) {
+    let output;
+    t.mock.method(adapter, 'invoke', async (operation, options) => {
+      assert.equal(operation, 'generate');
+      const request = JSON.parse(fs.readFileSync(path.join(root, options.get('manifest')), 'utf8'));
+      assert.equal(request.outputDirectory, candidate.staging);
+      output = save(`${request.outputDirectory}/${request.requestId}/native/000.wav`, bytes);
+      throw new Error('Synthetic provider interrupted before publishing its candidate.');
+    });
+    await assert.rejects(coordinator.run(voice, ['generate', '--root', root, '--state', candidate.stateFile, '--provider', 'LOCAL',
+      '--workspace', workspace, '--media-state', '.hephaera/.cache/voice-shared']), /Synthetic provider interrupted/);
+    return output;
+  }
+  return { root, save, evidence, selection, makeCandidate, review, lifecycle, promotion, interrupt };
 }
 
 function monitorProtectedReads(t, root, references) {
@@ -171,6 +188,49 @@ test('rejected and stale VOICE candidates retain ownership at custom source path
   assert.throws(() => admit(f.root, performance, purpose, f.selection('VOICE', mutated, candidate.state)), /stale evidence/);
   const unrelated = f.save('recordings/approved.wav', wav(.125));
   assert.deepEqual(admit(f.root, performance, purpose, f.selection('recording', unrelated)).output, unrelated);
+});
+
+test('the actual VOICE lifecycle retains unrecorded producer WAV ownership after interruption', async t => {
+  const f = fixture(t);
+  const workspace = '.hephaera/.cache/custom-voice-workspace';
+  const staging = workspace + '/staging/voice';
+  const candidate = await f.makeCandidate('preset-speech', 'interrupted', .375, { native: true, pending: true, staging });
+  const leftover = await f.interrupt(candidate, workspace, wav(.375));
+  assert.deepEqual(f.lifecycle.load({ root: f.root, stateFile: candidate.stateFile }).events.map(event => event.kind),
+    ['dispatch-started', 'dispatch-failed']);
+  const copy = f.save('recordings/copied-interrupted.wav', wav(.375));
+  assert.throws(() => admit(f.root, performance, purpose, f.selection('recording', leftover)), managed);
+  assert.throws(() => admit(f.root, performance, purpose, f.selection('recording', copy)), managed);
+  const unrelated = f.save('recordings/unrelated.wav', wav(.125));
+  assert.deepEqual(admit(f.root, performance, purpose, f.selection('recording', unrelated)).output, unrelated);
+});
+
+test('pending external VOICE staging protects unrecorded output without opening a cloning reference', async t => {
+  const f = fixture(t);
+  const candidate = await f.makeCandidate('preset-speech', 'pending-external', .375, { pending: true });
+  const recording = f.save(candidate.staging + '/nested/approved.wav', wav(.375));
+  const copy = f.save('recordings/copied-pending.wav', wav(.375));
+  assert.throws(() => admit(f.root, performance, purpose, f.selection('recording', copy)), managed);
+  const clone = await f.makeCandidate('consented-cloning', 'uses-pending-wav', .5, { audio: recording });
+  const unrelated = f.save('recordings/unrelated.wav', wav(.125));
+  const opened = monitorProtectedReads(t, f.root, Object.values(clone.reference));
+  assert.throws(() => admit(f.root, performance, purpose, f.selection('recording', copy)), managed);
+  assert.throws(() => admit(f.root, performance, purpose, f.selection('recording', unrelated)), /unrecorded VOICE output is a protected cloning reference/);
+  assert.deepEqual(opened, []);
+});
+
+test('case-distinct managed output paths both protect their current bytes on a case-sensitive filesystem', async t => {
+  const f = fixture(t);
+  f.save('case-probe/Upper', 'case sensitivity');
+  if (fs.existsSync(path.join(f.root, 'case-probe/upper'))) { t.skip('The fixture filesystem folds path case.'); return; }
+  const first = await f.makeCandidate('preset-speech', 'Case', .125);
+  const second = await f.makeCandidate('preset-speech', 'case', .25);
+  f.save(first.output.path, wav(.5));
+  f.save(second.output.path, wav(.75));
+  for (const [index, sample] of [.5, .75].entries()) {
+    const copied = f.save(`recordings/copy-${index}.wav`, wav(sample));
+    assert.throws(() => admit(f.root, performance, purpose, f.selection('recording', copied)), managed);
+  }
 });
 
 test('clone output and cloning source are refused before reference files are opened', async t => {
