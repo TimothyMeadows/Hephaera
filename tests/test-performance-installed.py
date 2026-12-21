@@ -166,8 +166,10 @@ def native_fixture(host, base, blender, cli, task):
     manifest = initialized["manifest"]["path"]
     prepared = cli("prepare-rig", "--manifest", manifest)
     subject = prepared["review"]["subject"]
+    assert cli("review", "--manifest", manifest)["subject"] == subject
     # Test the review envelope only. The synthetic receipt is never production approval.
-    rig_review = put("rig-review.json", {
+    rig_review = host / f".hephaera/.cache/tasks/{task}/fixture-rig-review.json"
+    save(rig_review, {
         "kind": "rig", "human": False, "decision": "approved", "reviewer": "fixture-independent",
         "fingerprint": prepared["inspection"]["sha256"], "reason": "Synthetic review protocol fixture.",
         "modelReview": {"schemaVersion": "hephaera-model-review/v1", "subject": subject,
@@ -175,8 +177,11 @@ def native_fixture(host, base, blender, cli, task):
                         "reviewer": {"id": "fixture-independent", "mode": "higher-effort", "model": "fixture", "effort": "high"},
                         "workers": [{"id": "fixture-author", "model": "fixture", "effort": "medium"}]},
     })
+    evidence = ref(rig_review)
+    assert cli("record", "--manifest", manifest, "--kind", "rig", "--reviewer", "fixture-independent",
+               "--evidence", evidence["path"])["verdict"] == "pass"
     assert cli("compose", "--manifest", manifest)["stage"] == "composed"
-    baked = cli("bake", "--manifest", manifest, "--rig-review", rig_review["path"])
+    baked = cli("bake", "--manifest", manifest)
     assert baked["stage"] == "baked" and baked["valid"] and ref(source) == source_ref
     exported = cli("export", "--manifest", manifest)
     validation = cli("verify-package", "--manifest", manifest)
