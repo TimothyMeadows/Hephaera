@@ -145,6 +145,7 @@ function requireRigDecision(root, selected, ref, fingerprint) {
   if (decision.kind !== 'rig' || decision.human !== false || decision.fingerprint !== fingerprint
       || decision.decision !== 'approved' || typeof decision.reviewer !== 'string') fail('The rig review must approve the exact current inspection.');
   modelReview.requirePass(decision.modelReview, 'rig/' + fingerprint, undefined, decision.reviewer);
+  require('./performance-release.cjs').assertRigRevision(root, selected, fingerprint);
 }
 
 function nativeAuthoring(root, selected, operation, admitted, options, add, request) {
@@ -250,6 +251,7 @@ function checkedResult(prepared, selected, operation, result, launched) {
   }
   if (['bake', 'export', 'verify-package'].includes(operation) || operation === 'validate' && prepared.bakeReceipt) {
     if (result.data.valid !== true) fail('Native verification did not validate the candidate.');
+    if (!result.data.verification) fail('Native verification omitted the exact verification artifact identity.');
     const received = { receipt: result.data.bakeReceipt, package: result.data.package, blend: result.data.blend,
       verification: result.data.verification };
     if (prepared.bakeReceipt && !equal(prepared.bakeReceipt, received.receipt))
@@ -267,7 +269,11 @@ function retainStage(root, selected, name, result) {
   const destination = selected.host + '/' + name + '-result.json';
   const prior = stageReceipt(root, selected, name);
   if (!prior) write(root, destination, result);
-  else if (!equal(prior, result)) fail('The immutable ' + name + ' identities changed.');
+  else {
+    const retained = name === 'bake' && prior.verification === undefined
+      ? { ...prior, verification: bakedInventory(root, selected, prior).verification } : prior;
+    if (!equal(retained, result)) fail('The immutable ' + name + ' identities changed.');
+  }
 }
 
 function createAdapter({ metadata = runtime, execute = transport.execute, lease = maintenance.run } = {}) {
