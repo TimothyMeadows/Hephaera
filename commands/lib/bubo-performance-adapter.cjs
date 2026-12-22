@@ -258,8 +258,14 @@ function verifyRetainedBake(root, selected, baked, approval, retained, observe, 
   if (!equal(rig?.inspection, approval.inspection) || !equal(rig?.receipt, approval.receipt))
     fail('The retained rig changed before native verification.');
   custody.observe(selected.host + '/decisions/rig');
-  const latest = require('./performance-release.cjs').latest(root, selected, 'rig');
-  if (!equal(latest?.ref ?? null, approval.decision)) fail('The latest rig review changed before native verification.');
+  const release = require('./performance-release.cjs');
+  function verifyCurrentRig() {
+    const current = release.latest(root, selected, 'rig');
+    if (!equal(current?.ref ?? null, approval.decision)) fail('The latest rig review changed before native verification.');
+    if (!current) release.assertRigRevision(root, selected, approval.inspection.sha256);
+    return current;
+  }
+  const latest = verifyCurrentRig();
   if (latest) {
     retainFile(latest.ref);
     retainFile(latest.value.evidence);
@@ -283,6 +289,8 @@ function verifyRetainedBake(root, selected, baked, approval, retained, observe, 
     const settled = custody.verify();
     function verify() {
       inventory.recheck();
+      settled();
+      verifyCurrentRig();
       settled();
     }
     verify();

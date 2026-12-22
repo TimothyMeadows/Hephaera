@@ -3189,6 +3189,61 @@ test('bake requires the exact independently reviewed rig and keeps the Blender s
   const plan = f.save(scope.taskRoot + '/probes/closure.json', probeValue);
   const contact = probes => cli('contact-qa', '--probes', probes.path);
   const contactReceipt = () => f.file(scope.host + '/dispatch/' + f.calls.at(-1).request.requestId + '/contact-qa-result.json');
+  await t.test('a sibling rig rejection invalidates retained verification and receipt commitment', async sub => {
+    const sibling = await f.init({ version: 'sibling-rig-review' });
+    const siblingCli = (operation, ...args) => run([operation, '--root', f.root, '--manifest', sibling.manifest.path, ...args], f.native);
+    const siblingRig = await siblingCli('prepare-rig');
+    assert.equal(siblingRig.inspection.sha256, prepared.inspection.sha256);
+    const rejectingReviewer = { ...reviewer, id: 'sibling-rig-rejection', effort: 'high' };
+    const rejection = f.save(scope.taskRoot + '/reviews/sibling-rig-rejection.json', {
+      ...decision, decision: 'rejected', reviewer: rejectingReviewer.id,
+      modelReview: { ...decision.modelReview, reviewer: rejectingReviewer, verdict: 'revise', findings: ['Correct the shared rig clearance.'] }
+    });
+    const rejected = await siblingCli('record', '--kind', 'rig', '--reviewer', rejectingReviewer.id, '--evidence', rejection.path);
+    assert.equal(rejected.verdict, 'revise');
+    const history = path.dirname(path.dirname(f.file(rejected.decision.path)));
+    const held = f.file('private/sibling-rig-history');
+    fs.mkdirSync(path.dirname(held), { recursive: true });
+    fs.renameSync(history, held);
+    try {
+      for (const approval of ['inline', 'retained']) {
+        let parked;
+        if (approval === 'retained') {
+          const recorded = await cli('record', '--kind', 'rig', '--reviewer', reviewer.id, '--evidence', review.path);
+          assert.equal(recorded.verdict, 'pass');
+          parked = parkRigDecision({ ...recorded, reviewer: 'sibling-rig-parent-pass' });
+        }
+        try {
+          for (const boundary of ['launch', 'native result', 'commit']) await sub.test(`${approval} at ${boundary}`, async phase => {
+            let restored = false;
+            const restore = () => {
+              fs.renameSync(held, history);
+              restored = true;
+            };
+            if (boundary === 'launch') beforeBakeConsumer = operation => { if (operation === 'verify-package') restore(); };
+            if (boundary === 'native result') afterBakeConsumer = operation => { if (operation === 'verify-package') restore(); };
+            const link = fs.linkSync;
+            const onPublish = boundary === 'commit' ? phase.mock.method(fs, 'linkSync', (from, to) => {
+              link(from, to);
+              if (to === contactReceipt()) restore();
+            }) : undefined;
+            const before = f.calls.length;
+            try {
+              await assert.rejects(boundary === 'commit' ? contact(plan) : cli('verify-package'), /requires review of a changed exact subject/);
+              assert.equal(restored, true);
+              assert.equal(f.calls.length, before + Number(boundary !== 'launch'));
+              if (boundary === 'commit') assert.ok(!fs.existsSync(contactReceipt()));
+            } finally {
+              onPublish?.mock.restore();
+              beforeBakeConsumer = afterBakeConsumer = () => {};
+              if (restored) fs.renameSync(history, held);
+            }
+          });
+        } finally { parked?.hide(); }
+      }
+      assert.equal((await cli('verify-package')).valid, true);
+    } finally { fs.renameSync(held, f.file('private/sibling-rig-history-complete')); }
+  });
   await t.test('native bake consumers reject a removed original host result even when the native candidate is unchanged', async sub => {
     const file = f.file(hostBake), held = file + '.held';
     const refs = [baked.bakeReceipt, baked.blend, candidateGlb];
