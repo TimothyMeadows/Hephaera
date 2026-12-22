@@ -3,7 +3,7 @@
 const crypto = require('node:crypto');
 const runtime = require('./bubo-runtime.cjs');
 const { CACHE, JSON_LIMIT, BINARY_LIMIT, collect, collectPolicy, budgets, currentExpiry, fields, equal, fail,
-  evidenceIdentity, read, readEvidence, projectFile, observeAuthorizations } = require('./performance-pipeline.cjs');
+  evidenceIdentity, read, readEvidence, projectFile, observeAuthorizations, protectProducerMetadata } = require('./performance-pipeline.cjs');
 const { MEDIA_STATE, SPEECH_BACKEND, installedSpeech, overlaps } = require('./performance-inference.cjs');
 const { backends, installedGnm } = require('./performance-gnm-inference.cjs');
 const { assertNoProtectedVoiceReference } = require('./performance-voice-handoff.cjs');
@@ -49,7 +49,7 @@ function admit(root, selected, input, capability, execute) {
     if (kind === 'rights') rights.observe(value);
     return collectReference(value, kind, limit, discovered);
   }
-  assertNoProtectedVoiceReference(root, input);
+  protectProducerMetadata(root, input);
   const selection = add(input, 'input', JSON_LIMIT, true);
   const supplied = fields(read(root, selection), ['schemaVersion', 'backend', 'installation', 'terms', 'budgets'],
     ['notices', 'authorization', 'localSelection', 'engine'], 'performance registration selection');

@@ -689,8 +689,8 @@ function admitSnapshot(root, task, purpose, audio, maximumBytes = BINARY_LIMIT, 
   fail('Select an explicitly approved recording or an exact reviewed VOICE output.');
 }
 
-function admit(root, task, purpose, audio, maximumBytes) {
-  return admitSnapshot(root, task, purpose, audio, maximumBytes).handoff;
+function admit(root, task, purpose, audio, maximumBytes, guardMetadata) {
+  return admitSnapshot(root, task, purpose, audio, maximumBytes, undefined, guardMetadata).handoff;
 }
 
 module.exports = { admit, admitSnapshot, assertNoProtectedVoiceIdentity, assertNoProtectedVoiceReference,

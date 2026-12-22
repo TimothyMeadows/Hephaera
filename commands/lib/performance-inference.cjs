@@ -182,19 +182,23 @@ function verifySpeechDispatch(root, receiptRef, track, value, readOriginal, obse
       || proof.pinned?.apiVersion !== 2 || !/^[a-f0-9]{40}$/.test(proof.pinned?.revision || '') || !SHA.test(proof.pinned?.resourceCatalogSha256 || ''))
     fail('Native speech ancestry differs from its retained verified speech dispatch.');
   const dispatch = producer.host + '/dispatch/' + proof.requestId;
-  if (proof.request?.path !== dispatch + '/request.json' || proof.context?.path !== dispatch + '/host-context.json'
+  const context = proof.context?.path;
+  const contextSuffix = typeof context === 'string' && context.startsWith(dispatch + '/') ? context.slice(dispatch.length) : '';
+  if (proof.request?.path !== dispatch + '/request.json'
+      || !/^\/(?:host-context\.json|bubo-host\/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\/host-context\.json)$/.test(contextSuffix)
       || proof.result?.path !== dispatch + '/speech-result.json')
     fail('Native speech evidence points outside its verified dispatch.');
   for (const ref of [proof.request, proof.context, proof.result]) observe?.(ref);
   const request = readOriginal(proof.request, 'review');
-  const context = readOriginal(proof.context, 'review');
+  const protectedContext = readOriginal(proof.context, 'review');
   const output = readOriginal(proof.result, 'review');
   if (request.schemaVersion !== 'bubo-performance-request/v1' || request.operation !== 'speech' || request.requestId !== proof.requestId
-      || context.schemaVersion !== 'bubo-host-context/v1' || context.projectRoot !== root || context.task !== producer.task || context.roots?.state !== producer.output
-      || context.roots?.mediaState !== MEDIA_STATE || context.policy?.pipeline !== 'LOCAL'
+      || protectedContext.schemaVersion !== 'bubo-host-context/v1' || protectedContext.projectRoot !== root
+      || protectedContext.task !== producer.task || protectedContext.roots?.state !== producer.output
+      || protectedContext.roots?.mediaState !== MEDIA_STATE || protectedContext.policy?.pipeline !== 'LOCAL'
       || !isUnqualifiedSpeechResult(output) || output.requestId !== proof.requestId
       || !equal(output.evidence, receiptRef) || !equal(output.track, proof.track) || !equal(output.pinned, proof.pinned)
-      || !Array.isArray(context.references))
+      || !Array.isArray(protectedContext.references))
     fail('Native speech ancestry differs from the verified take, request or protected context.');
   const { wav, installation, map, authorization, terms } = fields(request.speech,
     ['wav', 'installation', 'map', 'authorization', 'terms', 'clock', 'playableStart', 'playableEnd'], [], 'original protected speech selection');
@@ -202,7 +206,7 @@ function verifySpeechDispatch(root, receiptRef, track, value, readOriginal, obse
   for (const [kind, refs] of [['input', [proof.request, wav, installation, map]], ['rights', [authorization, terms]]]) {
     for (const file of refs) {
       fields(file, ['path', 'sha256'], [], 'original protected speech reference');
-      const registered = context.references.filter(item => item?.path === file.path);
+      const registered = protectedContext.references.filter(item => item?.path === file.path);
       if (registered.length !== 1 || !equal(registered[0], { ...file, kind }))
         fail('Native speech ancestry differs from its original protected ' + kind + ' reference.');
     }
@@ -299,6 +303,7 @@ function isNativeTrack(root, file, metadata = false) {
     // track bytes. A damaged outcome cannot clear that claim. Only the full
     // producer provenance and native receipt can authorize reuse.
     const dispatchTracks = new Map();
+    const unresolvedAttempts = new Set();
     for (const entry of entries(dispatch)) {
       if (!entry.isDirectory() || !requestIdentity.test(entry.name)) continue;
       const outcomePath = dispatch + '/' + entry.name + '/speech-result.json';
@@ -306,11 +311,14 @@ function isNativeTrack(root, file, metadata = false) {
       const outcome = read(root, outcomePath);
       if (typeof file.sha256 === 'string' && outcome?.track?.sha256 === file.sha256) return true;
       const ref = outcome?.track;
+      if (typeof ref?.path !== 'string' || !ref.path.startsWith(attempts + '/') || !nativeTrackPath.test(ref.path)) continue;
       if (outcome?.operation !== 'speech' || outcome.stage !== 'inferred-track' || outcome.requestId !== entry.name
-          || typeof ref?.path !== 'string' || !ref.path.startsWith(attempts + '/') || !nativeTrackPath.test(ref.path)
           || typeof ref.sha256 !== 'string' || !SHA.test(ref.sha256) || outcome.qualified !== false || outcome.pinned?.apiVersion !== 2
           || !/^[a-f0-9]{40}$/.test(outcome.pinned.revision || '') || !SHA.test(outcome.pinned.resourceCatalogSha256 || '')
-          || outcome.evidence?.path !== path.posix.dirname(ref.path) + '/receipt.json' || !SHA.test(outcome.evidence.sha256 || '')) continue;
+          || outcome.evidence?.path !== path.posix.dirname(ref.path) + '/receipt.json' || !SHA.test(outcome.evidence.sha256 || '')) {
+        unresolvedAttempts.add(ref.path);
+        continue;
+      }
       const candidateDigests = dispatchTracks.get(ref.path) ?? new Set();
       candidateDigests.add(ref.sha256);
       dispatchTracks.set(ref.path, candidateDigests);
@@ -321,6 +329,7 @@ function isNativeTrack(root, file, metadata = false) {
     for (const entry of entries(attempts)) if (/^[a-f0-9]{32}$/.test(entry.name)) ids.add(entry.name);
     for (const entry of entries(verified)) if (/^[a-f0-9]{32}\.json$/.test(entry.name)) ids.add(entry.name.slice(0, -5));
     for (const track of dispatchTracks.keys()) ids.add(path.posix.basename(path.posix.dirname(track)));
+    for (const track of unresolvedAttempts) ids.add(path.posix.basename(path.posix.dirname(track)));
     for (const id of ids) {
       const trackPath = attempts + '/' + id + '/speech-track.json';
       const candidateDigests = dispatchTracks.get(trackPath) ?? new Set();
@@ -333,11 +342,12 @@ function isNativeTrack(root, file, metadata = false) {
       const receiptPath = path.posix.dirname(trackPath) + '/receipt.json';
       if (metadata && [trackPath, receiptPath, path.posix.dirname(trackPath) + '/receipt.pending.json']
         .some(name => matchesPrivate({ path: name }))) return true;
-      const unresolved = !physical && (proof || candidateDigests.size !== 0
+      const unresolved = !physical && (proof || candidateDigests.size !== 0 || unresolvedAttempts.has(trackPath)
         || fs.existsSync(projectFile(root, receiptPath)));
       const ambiguous = identity && (physical?.size === bytes || unresolved);
       if (!ambiguous && !metadata) continue;
       if (physical && (!physical.isFile() || physical.nlink !== 1n)) fail('Retained native speech track requires a regular single-link file.');
+      if (ambiguous && unresolvedAttempts.has(trackPath)) return true;
       let speech;
       if (candidateDigests.size === 1 && candidateDigests.has(proof?.track?.sha256)
           && proof?.track?.path === trackPath && proof?.evidence?.path === receiptPath) {

@@ -1514,7 +1514,12 @@ test('VOICE rejection during durable launch bookkeeping prevents a spawn and ret
   assert.equal(closed.spawned, false);
   assert.equal(closed.pid, null);
   assert.equal(fs.existsSync(path.join(attempt, 'child.json')), false);
-  assert.equal(await nativeOwnership.run(f.root, selected, 'compose', async owner => owner.predecessor.observation), 'failed');
+  await assert.rejects(nativeOwnership.run(f.root, selected, 'compose', async () => {
+    assert.fail('A failed init cannot authorize composition.');
+  }), /Performance initialization is incomplete/);
+  const failedOwner = JSON.parse(fs.readFileSync(path.join(attempt, 'owner.json'), 'utf8'));
+  assert.equal(await nativeOwnership.run(f.root, selected, 'init', async owner => owner.predecessor.observation,
+    failedOwner.initializationSha256), 'failed');
 });
 
 test('guarded host receipt commitment returns the exact serialized single-link result', t => {
@@ -2109,7 +2114,7 @@ for (const [failure, expected] of speechCommitFailures) test('speech receipt rej
       operations: ['speech'], backends: [{ id: SPEECH_BACKEND, operation: 'speech' }] } }
   }) }, async execute(workflow, operation, _options, prepared, _info, _emit, hooks) {
     dispatchFolder = prepared.stateRoot;
-    const context = f.save(dispatchFolder + '/context.json', prepared.context);
+    const context = f.save(dispatchFolder + '/bubo-host/12345678-1234-4234-a234-123456789abc/host-context.json', prepared.context);
     hooks.beforeLaunch({ hostContextSha256: context.sha256, contextFile: context.path });
     const attempt = scope.output + '/audio2face/attempts/' + 'c'.repeat(32);
     const input = prepared.inference.speech;
@@ -2184,7 +2189,8 @@ for (const [failure, expected] of speechCommitFailures) test('speech receipt rej
     assert.notEqual(identity(f.root, nativeTrack.path).sha256, nativeTrack.sha256);
     return;
   }
-  const copiedTrack = f.save('test-performance/copied-native.json', fs.readFileSync(path.join(f.root, nativeTrack.path)));
+  const originalTrack = fs.readFileSync(path.join(f.root, nativeTrack.path));
+  const copiedTrack = f.save('test-performance/copied-native.json', originalTrack);
   assert.equal(copiedTrack.sha256, nativeTrack.sha256);
   fs.unlinkSync(path.join(f.root, nativeTrack.path));
   fs.unlinkSync(path.join(f.root, nativeEvidence.path));
@@ -2197,16 +2203,20 @@ for (const [failure, expected] of speechCommitFailures) test('speech receipt rej
     return () => admitBrief(f.root, written, { task: performance, asset, version: 'v1' }, 'init');
   }
   const admitCopy = admission(copiedTrack);
-  const needsProof = /Audio2Face attempt track requires its retained verified speech dispatch/;
+  const needsProof = /Audio2Face attempt track requires its retained verified speech dispatch|A private native track cannot serve as performance metadata/;
   assert.throws(admitCopy, needsProof);
   f.save(outcomePath, { ...outcome, requestId: 'perf-00000000-0000-0000-0000-000000000000' });
-  assert.throws(admitCopy, needsProof);
+  assert.throws(admitCopy, /A private native track cannot serve as performance metadata/);
+  f.save(outcomePath, outcome);
 
   const unrelated = f.save('test-performance/reviewed-authored-track.json', {
     schemaVersion: 'bubo-face-track/v1', kind: 'speech', clock: playable,
     channels: [{ id: 'jaw.open', neutral: 0, keys: [{ tick: '0', value: 0 }, { tick: playable.length, value: 0.25 }] }]
   });
   assert.notEqual(unrelated.sha256, copiedTrack.sha256);
+  assert.throws(admission(unrelated), needsProof, 'an unverifiable archived attempt cannot exclude the unrelated track yet');
+  f.save(nativeTrack.path, originalTrack);
+  assert.notEqual(fs.statSync(path.join(f.root, nativeTrack.path)).size, fs.statSync(path.join(f.root, unrelated.path)).size);
   assert.equal(admission(unrelated)().brief.mode, 'generated');
 });
 

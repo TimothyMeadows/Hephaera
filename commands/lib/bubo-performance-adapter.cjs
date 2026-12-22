@@ -1025,7 +1025,8 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
         ? pipeline.observeReceiptEvidence(root, 'The interrupted initialization input changed:')
         : undefined;
       const stage = nativeOwnership.stageName(operation);
-      const stageEvidence = stage
+      const forPublication = operation === 'verify-package' && options.forPublication === true;
+      const stageEvidence = stage || forPublication
         ? pipeline.observeFiles(root, 'Performance stage evidence changed during receipt commitment:')
         : undefined;
       const taskPolicy = selected.taskRoot + '/TASK.md';
@@ -1163,14 +1164,14 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
           const permission = prepared.revalidateAdmission?.();
           prepared.recheckRetainedBake?.(permission);
         }
-        if (operation === 'verify-package' && options.forPublication === true) {
+        if (forPublication) {
           const output = admitted.brief.audio?.output;
           const reference = output && [...prepared.scope.values()].find(ref => ref.path === output.path);
           if (output && (reference?.sha256 !== output.sha256 || typeof reference.assertReadAuthority !== 'function'))
             fail('Publication requires the exact registered dialogue read authority.');
           const dialogueRead = output && { output, assertReadAuthority: reference.assertReadAuthority };
           return { ...data, rigApproval: { ...prepared.rigApproval, bakeReceipt: prepared.bakeReceipt }, dialogueRead,
-            revalidateSource: admitted.revalidateRights };
+            revalidateSource: stageCommitCheck(prepared, admitted)() };
         }
         return forRigReview(data, prepared);
       }, initBinding?.initializationSha256);

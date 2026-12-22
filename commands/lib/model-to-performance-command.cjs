@@ -82,9 +82,13 @@ async function run(values, native = adapter) {
   if (native === adapter) assertCommandRoot(options.root);
   if (operation === 'admit-voice') {
     const root = pipeline.rootDirectory(options.root), task = pipeline.ident(options.task, 'task');
-    pipeline.evidenceIdentity(root, pipeline.CACHE + '/tasks/' + task + '/TASK.md', pipeline.JSON_LIMIT, true);
+    const taskPolicy = pipeline.CACHE + '/tasks/' + task + '/TASK.md';
+    pipeline.protectProducerMetadata(root, taskPolicy);
+    pipeline.evidenceIdentity(root, taskPolicy, pipeline.JSON_LIMIT, true);
+    pipeline.protectProducerMetadata(root, options.selection);
     const selected = pipeline.readEvidence(root, options.selection);
-    const { references, ...handoff } = voice.admit(root, task, options.purpose, selected);
+    const { references, ...handoff } = voice.admit(root, task, options.purpose, selected, undefined,
+      pipeline.dialogueMetadataGuard(root, selected.output));
     return handoff;
   }
   if (['review', 'record', 'promote'].includes(operation)) return release.run(operation, options, native);

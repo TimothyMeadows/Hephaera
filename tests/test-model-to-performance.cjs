@@ -2647,6 +2647,9 @@ test('a canonical Audio2Face track stays unopened until its grant and original s
     for (const source of [receipt, model, speech.map]) {
       f.save(f.brief.path, { ...f.briefValue, direction: source });
       await expectUnread(privateMetadata);
+      const recipe = f.save('inputs/provider-artifact-as-track.json', { ...f.recipeValue, sources: [{ track: source }] });
+      f.save(f.brief.path, { ...f.briefValue, recipe });
+      await expectUnread(privateMetadata);
     }
     for (const operation of ['doctor', 'setup']) {
       f.save(f.brief.path, { ...f.briefValue, rights: receipt });
@@ -2661,7 +2664,22 @@ test('a canonical Audio2Face track stays unopened until its grant and original s
   const matchingBrief = read(f.root, f.brief.path);
   f.save(f.brief.path, { ...matchingBrief, audio: { ...matchingBrief.audio, authorization: copy } });
   protectSelectedTrack = false;
-  try { await expectUnread(privateMetadata); }
+  try {
+    await expectUnread(privateMetadata);
+    const args = ['admit-voice', '--root', f.root, '--task', task, '--purpose', purpose, '--selection'];
+    const role = f.save('inputs/private-track-as-dialogue-grant.json', { ...matchingBrief.audio, authorization: copy });
+    for (const selection of [copy, role]) {
+      opened.length = descriptorReads.length = directReads.length = 0;
+      await assert.rejects(run([...args, selection.path], f.native), privateMetadata);
+      assert.deepEqual([opened, descriptorReads, directReads], [[], [], []]);
+    }
+    const registration = require('../commands/lib/performance-registration.cjs');
+    const capability = { providerRegistration: { operation: 'provision', mode: 'verify-existing-local',
+      canDownload: false, canInstall: false, permitsInference: false } };
+    opened.length = descriptorReads.length = directReads.length = 0;
+    assert.throws(() => registration.admit(f.root, registration.locations(task), copy.path, capability, false), privateMetadata);
+    assert.deepEqual([opened, descriptorReads, directReads], [[], [], []]);
+  }
   finally { protectSelectedTrack = true; }
   async function rejectUnread(grant, diagnostic, ancestry, selectedTrack) {
     updateBrief(grant, ancestry, selectedTrack);
@@ -2897,8 +2915,15 @@ test('unrelated retained native speech tracks are identified without opening the
   fs.unlinkSync(f.file(hostProof));
   fs.unlinkSync(f.file(outcome));
   assert.equal(speechInference.isNativeTrack(f.root, copies), true, 'a surviving private receipt reserves the claim without its track');
+  fs.unlinkSync(f.file(nativeReceipt));
+  const otherRequest = 'perf-22345678-1234-4234-a234-123456789abc';
+  const damaged = f.save(producer.host + '/dispatch/' + otherRequest + '/speech-result.json',
+    { ...publicIdentity, requestId: otherRequest, track: { path: trackPath } });
+  assert.equal(speechInference.isNativeTrack(f.root, candidate), true, 'a damaged result still reserves the absent capture of speech');
   f.save(outcome, publicIdentity);
   retain();
+  assert.equal(speechInference.isNativeTrack(f.root, candidate), true, 'a later valid proof cannot conceal a separate unresolved claim');
+  fs.unlinkSync(f.file(damaged.path));
   assert.equal(speechInference.isNativeTrack(f.root, candidate), false, 'intact linked evidence resolves an absent track');
   assert.equal(speechInference.isNativeTrack(f.root, copies), true);
   assert.deepEqual(opened, []);
@@ -3333,9 +3358,10 @@ isolatedTest('publication', 'a rig decision rechecks live rights and the verifie
   }
 });
 
-isolatedTest('publication', 'silent review commitments retain the exact model and rig authority', async t => {
-  for (const role of ['model', 'rig']) {
-    for (const operation of ['review', 'record']) {
+isolatedTest('publication', 'silent review commitments retain authority and the exact verified bake', async t => {
+  for (const role of ['model', 'rig', 'editable source', 'rig map', 'bake receipt']) {
+    const authority = role === 'model' || role === 'rig';
+    for (const operation of authority ? ['review', 'record'] : ['record']) {
       for (const boundary of ['before link', 'after link']) await t.test(role + ' ' + operation + ' ' + boundary, async phase => {
         const f = fixture(phase);
         const deadline = '2044-01-01T00:00:00Z', permanent = '2099-01-01T00:00:00Z';
@@ -3374,14 +3400,20 @@ isolatedTest('publication', 'silent review commitments retain the exact model an
         const current = operation === 'record' && await review();
         const decision = current && acceptance('final-model', current.fingerprint, current.subject, current.reviewedRuntimePath);
         const folder = f.file(scope.host + (operation === 'review' ? '/runtime-review' : '/decisions/final-model'));
+        const asset = { 'editable source': source, 'rig map': f.recipeValue.rig, 'bake receipt': baked.bakeReceipt }[role];
+        const changedReference = asset ?? (role === 'model' ? modelUse : rigUse);
         const { openSync, fsyncSync, linkSync } = fs;
         const calls = f.calls.length;
-        let pending, expired = false, linked = false;
+        let pending, changed = false, linked = false;
         const realNow = Date.now;
-        phase.mock.method(Date, 'now', () => expired ? Date.parse(deadline) + 1 : realNow());
-        function expire() {
+        phase.mock.method(Date, 'now', () => changed && authority ? Date.parse(deadline) + 1 : realNow());
+        function changeEvidence() {
           assert.equal(f.calls.slice(calls).filter(call => call.operation === 'verify-package').length, 1);
-          expired = true;
+          changed = true;
+          if (!authority) {
+            assert.ok(asset?.path);
+            fs.appendFileSync(f.file(asset.path), ' ');
+          }
         }
         phase.mock.method(fs, 'openSync', (file, ...args) => {
           const fd = openSync(file, ...args);
@@ -3390,18 +3422,22 @@ isolatedTest('publication', 'silent review commitments retain the exact model an
         });
         phase.mock.method(fs, 'fsyncSync', fd => {
           fsyncSync(fd);
-          if (boundary === 'before link' && fd === pending && !expired) expire();
+          if (boundary === 'before link' && fd === pending && !changed) changeEvidence();
         });
         phase.mock.method(fs, 'linkSync', (from, to) => {
           linkSync(from, to);
           if (path.dirname(to) === folder && /^(?:[a-f0-9]{64}|000001)\.json$/.test(path.basename(to))) {
             linked = true;
-            if (boundary === 'after link') expire();
+            if (boundary === 'after link') changeEvidence();
           }
         });
         const command = current ? cli('record', '--kind', 'final-model', '--reviewer', reviewer.id, '--evidence', decision.path) : review();
-        await assert.rejects(command, new RegExp('source authorization expired.*' + (role === 'model' ? 'silent-model-use' : 'silent-rig-use')));
-        assert.ok(expired);
+        await assert.rejects(command, error => {
+          assert.match(error.message, authority ? /source authorization expired/ : /chang/i);
+          assert.ok(error.message.includes(changedReference.path));
+          return true;
+        });
+        assert.ok(changed);
         assert.equal(linked, boundary === 'after link');
         assert.ok(!fs.readdirSync(folder).some(name => /^(?:[a-f0-9]{64}|000001)\.json$/.test(name)));
       });

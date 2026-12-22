@@ -460,6 +460,7 @@ function registerTrack(root, selected, source, add, rights, ancestry, protectDia
   const nativeGnm = gnm.isNativeGnmTrackPath(sourceRef.path);
   if (!nativeSpeech && !nativeGnm && speech.isNativeTrack(root, sourceRef))
     fail('An Audio2Face attempt track requires its retained verified speech dispatch at the exact native path.');
+  if (!nativeSpeech && !nativeGnm) rejectPrivateProducerArtifact(root, sourceRef);
   let expectedKind = 'authored';
   if (source.authorization) {
     const authorization = fields(source.authorization, ['path', 'sha256'], [], 'track-use authorization identity');
@@ -512,9 +513,24 @@ function sourceAcceptance(root, add, reference, source, kind) {
 }
 
 function protectProducerMetadata(root, reference, dialogue) {
-  require('./performance-voice-handoff.cjs').assertDialogueMetadata(reference, dialogue);
+  const voice = require('./performance-voice-handoff.cjs');
+  voice.assertDialogueMetadata(reference, dialogue);
+  voice.assertNoProtectedVoiceReference(root, reference);
+  rejectPrivateProducerArtifact(root, reference);
+}
+
+function rejectPrivateProducerArtifact(root, reference) {
+  if (reference == null) return;
   require('./performance-inference.cjs').rejectPrivateProducerMetadata(root, reference);
   require('./performance-gnm-inference.cjs').rejectPrivateProducerMetadata(root, reference);
+}
+
+function dialogueMetadataGuard(root, output) {
+  return ref => {
+    // The VOICE validator describes the selected output before authorizing its
+    // read and separately excludes it from metadata roles.
+    if (!equal(ref, output)) rejectPrivateProducerArtifact(root, ref);
+  };
 }
 
 function importedSpeechSubject({ track, original, clock, playableStart, playableEnd, evidence }) {
@@ -641,7 +657,7 @@ function admitBrief(root, name, selected, operation, observe) {
   let audio, revalidateVoice;
   if (brief.audio) {
     const dialogue = admitDialogue(root, selected.task, brief.purpose, brief.audio, undefined, rights.verify,
-      ref => protectProducerMetadata(root, ref, dialogueRef));
+      dialogueMetadataGuard(root, dialogueRef));
     ({ handoff: audio, revalidateVoice } = dialogue);
     dialogue.registerReferences((ref, ...options) => (equal(ref, audio.output) ? addAuthorized : addMetadata)(ref, ...options));
     if (data.clock?.rate !== audio.playable.rate || data.clock?.length !== audio.playable.length) fail('Recipe clock differs from the admitted playable audio interval.');
@@ -724,4 +740,5 @@ function admitAuthoring(root, add, task, selected, { clock, audioSelection, mode
 module.exports = { CACHE, ID, SHA, JSON_LIMIT, TRACK_LIMIT, BINARY_LIMIT, fail, equal, fields, ident, currentExpiry, rootDirectory,
   projectFile, identity, persistedIdentity, read, persistedRead, evidenceIdentity, readEvidence, locations, locationFromManifest, write,
   reconcileInterruptedWrite, collect, collectPolicy, budgets, admitAtCommit, observeReceiptEvidence,
-  admitBrief, admitDialogue, protectProducerMetadata, authoringSubject, importedSpeechSubject, observeFiles, observeAuthorizations };
+  admitBrief, admitDialogue, protectProducerMetadata, dialogueMetadataGuard, authoringSubject, importedSpeechSubject,
+  observeFiles, observeAuthorizations };

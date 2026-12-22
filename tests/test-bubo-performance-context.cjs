@@ -513,7 +513,7 @@ test('pre-init speech registers exact takes and tools under shared state without
       backends: advertised
     } } }) }, execute: async (workflow, operation, flags, prepared, _info, _emit, hooks) => {
     const request = read(root, flags.get('request')), context = prepared.context;
-    const protectedContext = save(prepared.stateRoot + '/context.json', context);
+    const protectedContext = save(prepared.stateRoot + '/bubo-host/12345678-1234-4234-a234-123456789abc/host-context.json', context);
     calls.push({ request, context, protectedContext, dispatch: prepared.stateRoot });
     atLaunch?.();
     hooks.beforeLaunch({ hostContextSha256: protectedContext.sha256, contextFile: protectedContext.path });
