@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { test } = require('node:test');
 const { admit, admitSnapshot, assertNoProtectedVoiceIdentity, assertNoProtectedVoiceReference } = require('../commands/lib/performance-voice-handoff.cjs');
-const { admitBrief, collect, collectPolicy, identity, importedSpeechSubject, locations, write: writePerformance } =
+const { admitBrief, admitDialogue, collect, collectPolicy, identity, importedSpeechSubject, locations, write: writePerformance } =
   require('../commands/lib/performance-pipeline.cjs');
 const runtimeFiles = require('../commands/lib/bubo-runtime.cjs');
 const { canonical } = runtimeFiles;
@@ -973,6 +973,47 @@ test('guarded host receipt commitment returns the exact serialized single-link r
   assert.deepEqual(fs.readFileSync(path.join(f.root, destination)), bytes);
   assert.equal(fs.statSync(path.join(f.root, destination)).nlink, 1);
   assert.deepEqual(fs.readdirSync(path.join(f.root, 'test-performance')), ['result.json']);
+});
+
+test('a late edit to verified preset review or timing evidence blocks the host receipt', async t => {
+  for (const role of ['technical report', 'content review', 'independent decision', 'native timing provenance']) {
+    await t.test(role, async sub => {
+      const f = fixture(sub);
+      const candidate = await f.makeCandidate('preset-speech', 'receipt-evidence', .25, { native: true, reviewable: true });
+      const { technical, content } = await f.acceptPreset(candidate);
+      const contentReview = JSON.parse(fs.readFileSync(path.join(f.root, content.path), 'utf8'));
+      const manifest = JSON.parse(fs.readFileSync(path.join(f.root, candidate.manifest.path), 'utf8'));
+      const target = {
+        'technical report': technical, 'content review': content,
+        'independent decision': contentReview.sourceEvidence, 'native timing provenance': manifest.generation.parameters.nativeSettings
+      }[role];
+      const grant = f.selection('VOICE', candidate.output, candidate.state);
+      const admission = admitDialogue(f.root, performance, purpose, grant);
+      const open = fs.openSync, stateFile = path.join(f.root, candidate.stateFile);
+      const evidencePath = path.join(f.root, target.path);
+      let revalidated = false, changed = false;
+      sub.mock.method(fs, 'openSync', (file, flags, ...args) => {
+        if (revalidated && !changed && typeof file === 'string' && path.resolve(file) === stateFile) {
+          changed = true;
+          fs.appendFileSync(evidencePath, ' ');
+        }
+        return open(file, flags, ...args);
+      });
+      const receipt = 'test-performance/approved-result.json';
+      let failure;
+      try {
+        writePerformance(f.root, receipt, { stage: 'initialized' }, () => {
+          const verify = admission.revalidateVoice();
+          revalidated = true;
+          return verify;
+        });
+      } catch (error) { failure = error; }
+      assert.equal(changed, true);
+      assert.notEqual(f.lifecycle.identity(f.root, target.path).sha256, target.sha256);
+      assert.equal(fs.existsSync(path.join(f.root, receipt)), false);
+      assert.match(failure?.message ?? '', /The VOICE approval evidence changed during handoff/);
+    });
+  }
 });
 
 test('native initialization commits only the verified dialogue and owned result', async t => {

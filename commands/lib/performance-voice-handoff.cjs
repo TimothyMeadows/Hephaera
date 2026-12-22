@@ -471,8 +471,13 @@ function preset(root, task, purpose, audio, maximumBytes) {
     denyDeclared(ref);
     denyLinkedReference(root, ref);
   };
-  function selectedMetadata(ref) {
+  const approval = observeFiles(root, 'The VOICE approval evidence changed during handoff.');
+  function observeApproval(ref) {
     assertNoProtected(ref);
+    approval.observe(ref);
+  }
+  function selectedMetadata(ref) {
+    observeApproval(ref);
     return persistedRead(root, ref, JSON_LIMIT, singleLink);
   }
   assertNoProtected(audio.state);
@@ -506,6 +511,11 @@ function preset(root, task, purpose, audio, maximumBytes) {
   guardPresetReferences(assertNoProtected, technical, brief.historicalRoot);
   guardPresetReferences(assertNoProtected, content, brief.historicalRoot);
   guardPresetValidation(root, assertNoProtected, brief, candidate);
+  // The current technical validator verifies and compares this exact reference
+  // list, including the native timing evidence used to derive the samples.
+  if (!Array.isArray(technical.references)) voiceMetadataError();
+  for (const ref of technical.references) observeApproval(ref);
+  observeApproval(content.sourceEvidence);
   const context = { root, state, status, candidate, brief };
   voice.validateTechnicalReport(technical, context);
   voice.validateReview(content, context);
@@ -531,6 +541,7 @@ function preset(root, task, purpose, audio, maximumBytes) {
     changed();
   function verify() {
     requireCurrentGrant();
+    approval.verify();
     snapshot.verify();
     if (fs.existsSync(projectFile(root, nextEvent))) changed();
   }
