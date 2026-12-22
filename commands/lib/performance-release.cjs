@@ -9,7 +9,7 @@ const maintenance = require('./installation-maintenance.cjs');
 const modelReview = require('./model-review.cjs');
 const voiceHandoff = require('./performance-voice-handoff.cjs');
 const { BINARY_LIMIT, SHA, currentExpiry, equal, fail, fields, identity, locationFromManifest, persistedIdentity,
-  persistedRead, projectFile, read, rootDirectory, write } = require('./performance-pipeline.cjs');
+  projectFile, read, rootDirectory, write } = require('./performance-pipeline.cjs');
 
 const portableNames = ['bindings.json', 'package.json', 'performance.glb'];
 const reviewKinds = ['rig', 'final-model'];
@@ -32,10 +32,17 @@ function retainedTaskFile(root, selected, value, limit) {
   return persistedIdentity(root, value, limit, singleLink);
 }
 
+function stagingFile(root, selected, value, limit) {
+  if (typeof value?.path !== 'string' || !value.path.startsWith(selected.staging + '/'))
+    fail('Verified performance evidence must belong to this candidate staging root.');
+  voiceHandoff.assertNoProtectedVoiceReference(root, value);
+  return persistedIdentity(root, value, limit, singleLink);
+}
+
 function portable(root, selected, approved) {
-  const ref = persistedIdentity(root, approved.package), folder = path.posix.dirname(ref.path);
-  if (!ref.path.startsWith(selected.staging + '/') || path.posix.basename(ref.path) !== 'package.json')
+  if (typeof approved.package?.path !== 'string' || path.posix.basename(approved.package.path) !== 'package.json')
     fail('A verified portable package must belong to this candidate version.');
+  const ref = stagingFile(root, selected, approved.package), folder = path.posix.dirname(ref.path);
   const packet = fields(read(root, ref), ['schemaVersion', 'rigFingerprint', 'clip', 'clock', 'channels', 'glb', 'bindings'], ['audio'], 'portable package');
   if (packet.schemaVersion !== 'hephaera-performance-package/v1' || !SHA.test(packet.rigFingerprint || '')
       || packet.clip !== 'PerformanceFace' || !Number.isSafeInteger(packet.clock?.rate) || packet.clock.rate < 1
@@ -43,7 +50,7 @@ function portable(root, selected, approved) {
   function artifact(value, expected) {
     fields(value, ['path', 'sha256', 'bytes'], [], 'portable asset');
     if (value.path !== expected || !Number.isSafeInteger(value.bytes) || value.bytes < 1) fail('Invalid portable asset name or size.');
-    const ref = persistedIdentity(root, { path: folder + '/' + expected, sha256: value.sha256 }, BINARY_LIMIT);
+    const ref = stagingFile(root, selected, { path: folder + '/' + expected, sha256: value.sha256 }, BINARY_LIMIT);
     if (fs.statSync(projectFile(root, ref.path)).size !== value.bytes) fail('The portable asset length changed.');
     return ref;
   }
@@ -113,7 +120,7 @@ function rigObservationFingerprint(root, selected, sha256) {
   const rig = read(root, selected.host + '/rig-result.json');
   if (rig.inspection?.sha256 !== sha256 || !rig.inspection?.path?.startsWith(selected.staging + '/'))
     fail('The retained rig review differs from its version inspection.');
-  const inspection = persistedRead(root, rig.inspection);
+  const inspection = read(root, rig.inspection);
   if (inspection.schemaVersion !== 'bubo-performance-blender-inspection/v1') return sha256;
   if (!SHA.test(inspection.rigFingerprint || '') || !SHA.test(inspection.input?.sha256 || ''))
     fail('The retained rig inspection lacks its source and rig fingerprints.');
@@ -121,8 +128,7 @@ function rigObservationFingerprint(root, selected, sha256) {
 }
 
 async function rigSubject(root, selected, native) {
-  const rig = read(root, selected.host + '/rig-result.json'), inspection = persistedIdentity(root, rig.inspection);
-  if (!inspection.path.startsWith(selected.staging + '/')) fail('Rig inspection is outside the version staging root.');
+  const rig = read(root, selected.host + '/rig-result.json'), inspection = stagingFile(root, selected, rig.inspection);
   const verified = await native.run('prepare-rig', { root, manifest: selected.manifest });
   if (!equal(verified.inspection, inspection) || !equal(verified.rigReceipt, rig.receipt))
     fail('The prepared rig evidence changed before review.');
@@ -135,7 +141,7 @@ async function runtimeSubject(root, selected, nativeAdapter, evidence) {
   if (native.valid !== true) fail('Native verification must pass before runtime review.');
   const candidate = portable(root, selected, native);
   const state = read(root, selected.host + '/state.json');
-  const brief = persistedRead(root, state.brief);
+  const brief = read(root, state.brief);
   if (Boolean(brief.audio) !== Boolean(candidate.packet.audio)
       || brief.audio && !equal(brief.authoring?.audio, candidate.packet.audio))
     fail('The exported audio binding differs from the exact approved dialogue interval.');
@@ -203,9 +209,14 @@ function decisions(root, selected, kind) {
   });
 }
 
+function initializedManifest(root, selected) {
+  const manifest = read(root, selected.host + '/init-result.json').manifest;
+  if (manifest?.path !== selected.manifest) fail('Retained performance initialization refers to another version.');
+  return retainedTaskFile(root, selected, manifest);
+}
+
 function* reviewAncestors(root, selected) {
-  let child = persistedIdentity(root, read(root, selected.host + '/init-result.json').manifest);
-  if (child.path !== selected.manifest) fail('Retained performance initialization refers to another version.');
+  let child = initializedManifest(root, selected);
   const visited = new Set([child.path]);
   while (true) {
     const parent = read(root, child).parentManifest;
@@ -214,7 +225,7 @@ function* reviewAncestors(root, selected) {
     if (scope.task !== selected.task || scope.asset !== selected.asset || visited.has(scope.manifest))
       fail('Performance review ancestry changed or escaped the original task and asset.');
     if (visited.size >= 512) fail('This performance version exceeded its retained ancestry bound.');
-    child = persistedIdentity(root, read(root, scope.host + '/init-result.json').manifest);
+    child = initializedManifest(root, scope);
     if (!equal(child, parent)) fail('Retained performance parent manifest identity changed.');
     visited.add(child.path);
     yield scope;
@@ -398,7 +409,7 @@ function checkInventory(root, folder, output, message, ownership, requireSingleL
   const files = output.map(file => [file.path, fileStat(projectFile(root, file.path))]);
   if (files.some(([file, stat]) => !stat?.isFile() || requireSingleLink && stat.nlink !== 1n
       || ownership && !owns(stat, ownership.files[path.posix.basename(file)]))) fail(message);
-  for (const file of output) identity(root, file, BINARY_LIMIT);
+  for (const file of output) identity(root, file, BINARY_LIMIT, { singleLink: requireSingleLink });
   if (!equal(fs.readdirSync(projectFile(root, folder)).sort(), names)
       || files.some(([file, stat]) => !sameChangeState(fileStat(projectFile(root, file)), stat))
       || !sameChangeState(fileStat(projectFile(root, folder)), before)) fail(message);
@@ -741,8 +752,7 @@ async function run(operation, options, native) {
   const root = rootDirectory(options.root), selected = locationFromManifest(options.manifest);
   const initialization = selected.host + '/init-result.json';
   if (!fs.existsSync(projectFile(root, initialization))) fail('Initialize the performance version before recording or publishing its evidence.');
-  const manifest = persistedIdentity(root, read(root, initialization).manifest);
-  if (manifest.path !== selected.manifest) fail('Retained performance initialization refers to another version.');
+  initializedManifest(root, selected);
   return withReleaseLock(root, selected, () => {
     if (operation === 'review') return review(root, selected, options, native);
     if (operation === 'record') return record(root, selected, options, native);

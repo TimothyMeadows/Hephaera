@@ -289,6 +289,24 @@ test('approved portable fixtures publish only the runtime inventory and preserve
   assert.deepEqual(await f.promote(destination, grant), promoted);
 });
 
+test('portable evidence refuses private aliases before opening any package member', async t => {
+  for (const name of ['package.json', 'bindings.json', 'performance.glb']) {
+    await t.test(name, async t => {
+      const f = releaseFixture(t);
+      const candidate = path.join(f.root, f.scope.staging, 'portable', name);
+      const alias = path.join(f.root, f.save('private/capture.bin', 'fixture').path);
+      fs.unlinkSync(candidate);
+      fs.linkSync(alias, candidate);
+      const open = fs.openSync;
+      t.mock.method(fs, 'openSync', (file, ...args) => {
+        assert.notEqual(file, candidate, 'a staged private alias must stay unopened');
+        return open(file, ...args);
+      });
+      await assert.rejects(f.review('fixture-runtime-reviewer'), /single-link/);
+    });
+  }
+});
+
 test('renaming runtime evidence and its artifacts cannot convert a revised candidate to a pass', async t => {
   const f = releaseFixture(t);
   const revise = await f.review('reviewer-one', 'revise');
