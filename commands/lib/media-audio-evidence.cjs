@@ -101,6 +101,10 @@ function technical(spec,context){
   const {root,state,brief,status}=context,candidate=candidateData(context.candidate),record=state?.asset||state;
   const checked=spec.validateBrief(brief,{root,task:record?.task});
   if(!candidate||!Array.isArray(candidate.outputs)||!status?.assetSha256)fail('Current candidate and composite fingerprint are required.');
+  const { selectedVoiceOutput }=context;
+  const selectedOutput=ref=>ref.path===selectedVoiceOutput.path&&ref.sha256===selectedVoiceOutput.sha256;
+  if(selectedVoiceOutput&&(spec.domain!=='VOICE'||checked.kind!=='preset-speech'||candidate.outputs.filter(selectedOutput).length!==1))
+    fail('A selected output must identify one exact preset VOICE candidate take.');
   if(candidate.provider!==checked.provider)fail('Candidate provider differs from its explicit audio brief.');
   const report={schemaVersion:'hephaera-media-technical/v1',assetSha256:status.assetSha256,outputs:candidate.outputs,status:'passed',checks:[],measurements:[],references:[],generationIdentities:[],unavailable:{lufs:{unavailable:true,reason:'No loudness analyzer was selected; native metrics are peak/RMS/clipping/silence.'},loopQuality:{unavailable:true,reason:'Only an actual complete listening/seam review establishes a usable loop.'},cleanupCounters:{unavailable:true,reason:spec.cleanupUnavailable||'This domain supplied no independent allocator/driver memory counters.'}}};
   const check=(id,passed,reason)=>{report.checks.push({id,status:passed?'passed':'failed',reason});if(!passed)report.status='failed';};
@@ -169,9 +173,13 @@ function technical(spec,context){
   if(mapped.size!==candidate.outputs.length||candidate.outputs.length!==checked.request.items.length)fail('Provenance does not cover exactly the complete requested candidate set.');
   let total=0;const coveredItems=new Set();
   for(const output of candidate.outputs){
-    readIdentity(root,output,context.readOptions);const match=mapped.get(output.path);if(!match||match.measured.sha256!==output.sha256)fail('Candidate/native measurements differ.');
-    const actual=match.measured,bytes=fs.statSync(runtime.projectPath(root,output.path)).size;
-    if(actual.bytes!==bytes||actual.sampleRate!==spec.sampleRate||actual.channels!==spec.channels||!Number.isSafeInteger(actual.frames)||actual.frames<=0||!Number.isFinite(actual.peak)||actual.peak<0||!Number.isFinite(actual.rms)||actual.rms<0||!Number.isFinite(actual.clippedFraction)||actual.clippedFraction<0||actual.clippedFraction>1||!Number.isFinite(actual.silentFraction)||actual.silentFraction<0||actual.silentFraction>1)fail('Actual native measured audio format/counters are invalid.');
+    const match=mapped.get(output.path);if(!match||match.measured.sha256!==output.sha256)fail('Candidate/native measurements differ.');
+    const actual=match.measured;
+    // The retained native manifest supplies the other items' reviewed sizes. A
+    // receiving grant for one take permits rehashing just that exact output.
+    const bytes=!selectedVoiceOutput||selectedOutput(output)
+      ? fs.statSync(readIdentity(root,output,context.readOptions)).size : actual.bytes;
+    if(!Number.isSafeInteger(bytes)||bytes<=0||actual.bytes!==bytes||actual.sampleRate!==spec.sampleRate||actual.channels!==spec.channels||!Number.isSafeInteger(actual.frames)||actual.frames<=0||!Number.isFinite(actual.peak)||actual.peak<0||!Number.isFinite(actual.rms)||actual.rms<0||!Number.isFinite(actual.clippedFraction)||actual.clippedFraction<0||actual.clippedFraction>1||!Number.isFinite(actual.silentFraction)||actual.silentFraction<0||actual.silentFraction>1)fail('Actual native measured audio format/counters are invalid.');
     const requested=checked.request.items.find(item=>item.id===actual.id);
     if(!requested||coveredItems.has(actual.id))fail('Native output coverage requires each requested item exactly once; duplicate or missing item identity.');
     coveredItems.add(actual.id);same(spec.normalizeItem(actual.requested),requested,'Measured native request');

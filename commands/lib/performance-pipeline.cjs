@@ -547,6 +547,8 @@ function admitBrief(root, name, selected, operation, observe) {
   const references = new Map(), collectReference = collect(root, references);
   const rights = observeAuthorizations(root);
   const { assertDialogueMetadata } = require('./performance-voice-handoff.cjs');
+  const gnm = require('./performance-gnm-inference.cjs');
+  const speech = require('./performance-inference.cjs');
   let dialogueRef;
   function protectDialogue(value) {
     assertDialogueMetadata(value, dialogueRef);
@@ -559,8 +561,16 @@ function admitBrief(root, name, selected, operation, observe) {
     protectDialogue(value);
     return addAuthorized(value, ...options);
   }
-  assertDialogueMetadata(name);
-  const briefRef = add(name, 'input', JSON_LIMIT, typeof name === 'string');
+  function addMetadata(value, ...options) {
+    protectDialogue(value);
+    const file = typeof value === 'string' ? value : value?.path;
+    if (typeof file === 'string' && (gnm.isNativeGnmTrackPath(file) || speech.isNativeSpeechTrackPath(file))
+        || typeof value?.sha256 === 'string' && speech.isNativeTrack(root, value))
+      fail('A private native track cannot serve as performance metadata.');
+    if (typeof value?.sha256 === 'string') gnm.rejectCopiedNativeTrack(root, value);
+    return addAuthorized(value, ...options);
+  }
+  const briefRef = addMetadata(name, 'input', JSON_LIMIT, typeof name === 'string');
   const brief = fields(read(root, briefRef),
     ['schemaVersion', 'mode', 'recipe', 'model', 'rights', 'purpose', 'budgets', 'acceptance'],
     ['body', 'audio', 'capture', 'selection', 'engine', 'providers', 'direction', 'authoring', 'speechAncestry'], 'brief');
@@ -574,7 +584,7 @@ function admitBrief(root, name, selected, operation, observe) {
   checkMode(brief, operation);
   const provider = localOperation(brief, operation);
   rights.observe(brief.rights);
-  const rightsRef = add(brief.rights, 'rights');
+  const rightsRef = addMetadata(brief.rights, 'rights');
   const grant = fields(readEvidence(root, rightsRef),
     ['schemaVersion', 'task', 'asset', 'purpose', 'model', 'allowed', 'evidence'], ['body', 'expiresAt'], 'model-use grant');
   if (grant.schemaVersion !== 'hephaera-performance-model-use/v1' || grant.task !== selected.task || grant.asset !== selected.asset
@@ -585,15 +595,15 @@ function admitBrief(root, name, selected, operation, observe) {
   rights.deadline(rightsRef, grant.expiresAt);
   if (grant.evidence?.path === rightsRef.path) fail('A model-use grant cannot cite itself.');
   rights.observe(grant.evidence);
-  add(grant.evidence, 'rights');
+  addMetadata(grant.evidence, 'rights');
   fields(brief.acceptance, ['model'], ['body'], 'upstream acceptance selection');
   const modelOptions = { assertReadAuthority: rights.verify };
-  const model = add(brief.model, 'input', BINARY_LIMIT, false, modelOptions);
-  const body = brief.body ? add(brief.body, 'input', BINARY_LIMIT, false, modelOptions) : undefined;
-  sourceAcceptance(root, add, brief.acceptance.model, model, 'source-model');
-  if (body) sourceAcceptance(root, add, brief.acceptance.body, body, 'source-action');
+  const model = addMetadata(brief.model, 'input', BINARY_LIMIT, false, modelOptions);
+  const body = brief.body ? addMetadata(brief.body, 'input', BINARY_LIMIT, false, modelOptions) : undefined;
+  sourceAcceptance(root, addMetadata, brief.acceptance.model, model, 'source-model');
+  if (body) sourceAcceptance(root, addMetadata, brief.acceptance.body, body, 'source-action');
   else if (brief.acceptance.body) fail('The source-action decision requires a selected body action.');
-  const recipe = add(brief.recipe), data = fields(read(root, recipe),
+  const recipe = addMetadata(brief.recipe), data = fields(read(root, recipe),
     ['schemaVersion', 'mode', 'rig', 'clock', 'frameRate', 'sources'], [], 'native recipe');
   if (data.schemaVersion !== 'bubo-performance-recipe/v1' || data.mode !== brief.mode) fail('Native recipe mode must bind the brief.');
   if (!Array.isArray(data.sources) || data.sources.length > 16) fail('Performance recipe requires a bounded source-track list.');
@@ -604,36 +614,28 @@ function admitBrief(root, name, selected, operation, observe) {
     if (trackRefs.some(track => physical(track.path) === physical(ref.path) || track.sha256 === ref.sha256))
       fail('A performance source track cannot also supply rig or direction metadata.');
   }
-  const gnm = require('./performance-gnm-inference.cjs');
-  const speech = require('./performance-inference.cjs');
-  for (const ref of metadata) {
-    protectDialogue(ref);
-    if (gnm.isNativeGnmTrackPath(ref.path) || speech.isNativeSpeechTrackPath(ref.path) || speech.isNativeTrack(root, ref))
-      fail('A private native track cannot serve as performance metadata.');
-    gnm.rejectCopiedNativeTrack(root, ref);
-  }
-  const rig = add(data.rig);
+  const rig = addMetadata(data.rig);
+  if (brief.direction) addMetadata(brief.direction);
   const sources = data.sources.map(source => registerTrack(root, selected, source, add, rights, brief.speechAncestry, protectDialogue));
   const kinds = sources.map(source => source.kind);
   const required = { directed: ['authored'], generated: ['speech'], captured: ['capture'], hybrid: ['speech', 'capture'] }[brief.mode];
   if (required.some(kind => !kinds.includes(kind)) || kinds.some(kind => kind !== 'authored' && !required.includes(kind)))
     fail('The recipe source tracks must match the selected performance mode.');
-  if (brief.direction) add(brief.direction);
   if (brief.mode === 'directed' && (brief.audio || brief.capture)) fail('Directed mode takes authored controls without voice or performer video.');
   if (['generated', 'hybrid'].includes(brief.mode) && !brief.audio) fail('Generated and hybrid performance require an exact approved dialogue take.');
   let audio, revalidateVoice;
   if (brief.audio) {
     const dialogue = admitDialogue(root, selected.task, brief.purpose, brief.audio, undefined, rights.verify);
     ({ handoff: audio, revalidateVoice } = dialogue);
-    dialogue.registerReferences((ref, ...options) => (equal(ref, audio.output) ? addAuthorized : add)(ref, ...options));
+    dialogue.registerReferences((ref, ...options) => (equal(ref, audio.output) ? addAuthorized : addMetadata)(ref, ...options));
     if (data.clock?.rate !== audio.playable.rate || data.clock?.length !== audio.playable.length) fail('Recipe clock differs from the admitted playable audio interval.');
   }
-  speechAncestry(root, add, sources, brief.speechAncestry, audio, rights);
+  speechAncestry(root, addMetadata, sources, brief.speechAncestry, audio, rights, add);
   if (brief.capture) fail('Use the protected capture command before initialization. The performance brief receives the authorized derived track.');
-  const authoring = brief.authoring ? admitAuthoring(root, add, selected.task, brief.authoring, {
+  const authoring = brief.authoring ? admitAuthoring(root, addMetadata, selected.task, brief.authoring, {
     clock: data.clock, audioSelection: brief.audio, model, body, rig
   }, rights) : undefined;
-  const policy = collectPolicy(root, selected.task, brief, provider, add, observe);
+  const policy = collectPolicy(root, selected.task, brief, provider, addMetadata, observe);
   const revalidatePolicy = observe ? () => {
     // Engine discovery includes directory membership and paths absent at admission.
     const discoveries = [];

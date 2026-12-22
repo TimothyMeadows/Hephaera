@@ -398,16 +398,17 @@ function guardPresetReferences(assertNoProtected, value, historicalRoot) {
   visit(value);
 }
 
-function guardPresetValidation(root, assertNoProtected, brief, candidate) {
+function guardPresetValidation(root, assertNoProtected, guardMetadata, brief, candidate) {
   const { historicalRoot } = brief;
   const check = value => guardPresetReferences(assertNoProtected, value, historicalRoot);
   function guardedMetadata(ref, maximum = JSON_LIMIT) {
-    assertNoProtected(ref);
+    guardMetadata(ref);
     const value = persistedRead(root, ref, maximum, singleLink);
     check(value);
     return value;
   }
   check(brief);
+  guardMetadata(brief.request?.rights);
   if (brief.provider !== 'LOCAL') return;
   const installation = guardedMetadata(brief.request.installation, 32 * JSON_LIMIT);
   if (!Array.isArray(installation.licenses) || installation.licenses.length < 1 || installation.licenses.length > 16)
@@ -572,7 +573,7 @@ function preset(root, task, purpose, audio, maximumBytes, verifyScope) {
   };
   const approval = observeFiles(root, 'The VOICE approval evidence changed during handoff.');
   function observeApproval(ref) {
-    assertNoProtected(ref);
+    guardOutputMetadata(ref);
     approval.observe(ref);
   }
   function selectedMetadata(ref) {
@@ -592,6 +593,16 @@ function preset(root, task, purpose, audio, maximumBytes, verifyScope) {
       snapshot.observe(ref);
     }, guardReference: assertNoProtected };
   const state = media.load(lifecycle);
+  const voiceOutputs = state.events.flatMap(({ kind, data }) => kind === 'candidate' ? data.outputs
+    : kind === 'promotion-completed' ? data.runtimeOutputs || [] : []);
+  function guardOutputMetadata(ref) {
+    assertDialogueMetadata(ref, audio.output);
+    const name = typeof ref === 'string' ? ref : ref?.path;
+    if (voiceOutputs.some(output => typeof name === 'string' && physicalKey(name) === physicalKey(output.path)
+        || typeof ref?.sha256 === 'string' && ref.sha256 === output.sha256))
+      fail('A VOICE audio output cannot supply supporting metadata.');
+    assertNoProtected(ref);
+  }
   const nextEvent = eventFolder + '/' + String(state.events.length + 1).padStart(6, '0') + '.json';
   if (state.asset.domain !== 'VOICE') fail('The selected state is not a VOICE asset.');
   // Existing validators traverse cloning reference files. Keep those bytes
@@ -601,7 +612,7 @@ function preset(root, task, purpose, audio, maximumBytes, verifyScope) {
     state.asset.selection?.media ?? 'MEDIA.md']) assertNoProtected(ref);
   guardPresetReferences(assertNoProtected, state.asset);
   for (const event of state.events) guardPresetReferences(assertNoProtected, event);
-  const { references, requireCurrentGrant } = grantFor(root, task, purpose, audio, assertNoProtected);
+  const { references, requireCurrentGrant } = grantFor(root, task, purpose, audio, guardOutputMetadata);
   snapshot.observe(audio.output);
   function assertReadAuthority() {
     requireCurrentGrant();
@@ -626,7 +637,7 @@ function preset(root, task, purpose, audio, maximumBytes, verifyScope) {
   const content = selectedMetadata(contentEvent.evidence);
   guardPresetReferences(assertNoProtected, technical, brief.historicalRoot);
   guardPresetReferences(assertNoProtected, content, brief.historicalRoot);
-  guardPresetValidation(root, assertNoProtected, brief, candidate);
+  guardPresetValidation(root, assertNoProtected, guardOutputMetadata, brief, candidate);
   // The current technical validator verifies and compares this exact reference
   // list, including the native timing evidence used to derive the samples.
   if (!Array.isArray(technical.references)) voiceMetadataError();
@@ -636,12 +647,14 @@ function preset(root, task, purpose, audio, maximumBytes, verifyScope) {
   modelReview.requirePass(selectedMetadata(content.sourceEvidence), media.mediaReviewSubject('VOICE', content), undefined, content.reviewer);
   assertReadAuthority();
   const readOptions = { ...singleLink, assertReadAuthority };
-  const status = media.statusFromState(state, { ...lifecycle, assertReadAuthority });
+  const selectedVoiceOutput = audio.output;
+  const status = media.statusFromState(state, { ...lifecycle, assertReadAuthority, selectedVoiceOutput,
+    guardReference: ref => (equal(ref, selectedVoiceOutput) ? assertNoProtected : guardOutputMetadata)(ref) });
   assertReadAuthority();
-  if (status.stale.length) fail('The selected VOICE take has stale evidence.');
+  if (status.stale.length) fail('The selected VOICE take has stale evidence: ' + status.stale.join(', ') + '.');
   if (technicalEvent.assetSha256 !== status.assetSha256 || contentEvent.assetSha256 !== status.assetSha256)
     fail('Current VOICE technical and independent content decisions are required.');
-  const context = { root, state, status, candidate, brief, readOptions };
+  const context = { root, state, status, candidate, brief, readOptions, selectedVoiceOutput };
   voice.validateTechnicalReport(technical, context);
   voice.validateReview(content, context);
   const hits = technical.measurements.filter(item => item.path === audio.output.path && item.sha256 === audio.output.sha256);

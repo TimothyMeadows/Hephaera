@@ -2435,6 +2435,15 @@ test('a canonical Audio2Face track stays unopened until its grant and original s
     f.save(f.brief.path, { ...f.briefValue, recipe });
     await expectUnread(/A private native track cannot serve as performance metadata/);
   }
+  const modelUse = read(f.root, f.briefValue.rights);
+  const privateMetadata = /A private native track cannot serve as performance metadata/;
+  for (const source of [track, copy]) {
+    f.save(f.brief.path, { ...f.briefValue, recipe: source });
+    await expectUnread(privateMetadata);
+    const rights = f.save('inputs/native-track-as-model-rights-support.json', { ...modelUse, evidence: source });
+    f.save(f.brief.path, { ...f.briefValue, rights });
+    await expectUnread(privateMetadata);
+  }
   async function rejectUnread(grant, diagnostic, ancestry, selectedTrack) {
     updateBrief(grant, ancestry, selectedTrack);
     await expectUnread(diagnostic);

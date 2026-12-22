@@ -184,9 +184,19 @@ function load(options) {
   return {...header,events};
 }
 const latest = (state,kind,predicate=()=>true) => [...state.events].reverse().find(event=>event.kind===kind && predicate(event.data));
-function observe(state, readOptions, guardReference) {
+function observe(state, readOptions, guardReference, selectedVoiceOutput) {
   const {root,asset} = state, stale = [];
+  const candidate = latest(state,'candidate'), promoted=latest(state,'promotion-completed');
+  const matchesOutput = (ref, output) => ref?.path === output.path && ref?.sha256 === output.sha256;
+  if (selectedVoiceOutput && (asset.domain !== 'VOICE' || asset.modality !== 'preset-speech'
+      || candidate?.data.outputs.filter(ref => matchesOutput(ref, selectedVoiceOutput)).length !== 1))
+    fail('A selected output must identify one exact preset VOICE candidate take.');
+  const otherVoiceOutputs = selectedVoiceOutput ? [...candidate.data.outputs, ...(promoted?.data.runtimeOutputs || [])]
+    .filter(ref => !matchesOutput(ref, selectedVoiceOutput)) : [];
   function verify(ref) {
+    // The complete output set still contributes to the reviewed fingerprint.
+    // Its other WAV files are outside the single-take receiving grant.
+    if (otherVoiceOutputs.some(output => matchesOutput(ref, output))) return;
     if (guardReference) {
       if (!ref || typeof ref !== 'object' || Array.isArray(ref) || Object.keys(ref).length !== 2
           || typeof ref.path !== 'string' || typeof ref.sha256 !== 'string' || !SHA.test(ref.sha256))
@@ -203,7 +213,6 @@ function observe(state, readOptions, guardReference) {
   for (const ref of [asset.brief,...asset.references,...(asset.parent?[asset.parent]:[])]) {
     try { verify(ref); } catch { stale.push('input-changed'); }
   }
-  const candidate = latest(state,'candidate');
   if (candidate) for (const ref of [...(candidate.data.manifests || [candidate.data.manifest]),...candidate.data.outputs,...(candidate.data.references || [])]) {
     try { verify(ref); } catch { stale.push('candidate-or-provenance-changed'); }
   }
@@ -215,7 +224,6 @@ function observe(state, readOptions, guardReference) {
     try { verify(event.data.request); for (const ref of [...(event.data.provenance || []),...(event.data.controlReferences || [])]) verify(ref); }
     catch { stale.push('native-request-or-returned-provenance-changed'); }
   }
-  const promoted=latest(state,'promotion-completed');
   for(const ref of latest(state,'dispatch-started')?.data.policyReferences||[]){
     try{verify(ref);}catch{stale.push('dispatch-policy-changed');}
   }
@@ -253,7 +261,7 @@ function status(options) { return statusFromState(load(options),options); }
 function statusFromState(state, options) {
   const readOptions = options.singleLink === true || options.assertReadAuthority
     ? {singleLink:options.singleLink === true,assertReadAuthority:options.assertReadAuthority} : undefined;
-  const observed = observe(state, readOptions, options.guardReference);
+  const observed = observe(state, readOptions, options.guardReference, options.selectedVoiceOutput);
   const content = latest(state,'review',data=>data.kind==='content');
   const technical = latest(state,'technical'), promoted=latest(state,'promotion-completed');
   const promotionStarted=latest(state,'promotion-started'),promotionFailed=latest(state,'promotion-failed');
