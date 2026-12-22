@@ -757,7 +757,7 @@ function blenderBrief(f, tool) {
     authoring: { source: model, authorization, blender: { path: path.resolve(f.root, tool.path), sha256: tool.sha256 } } });
   const pinned = { apiVersion: 2, revision: 'c'.repeat(40), resourceCatalogSha256: 'd'.repeat(64) };
   const info = { pinned, capability: { apiVersions: [2], performance: {
-    schemaVersions: { request: 'bubo-performance-request/v1' }, operations: ['setup', 'prepare-rig'], backends: []
+    schemaVersions: { request: 'bubo-performance-request/v1' }, operations: ['setup', 'prepare-rig', 'bake'], backends: []
   } } };
   return { selected, brief, pinned, metadata: { verified: () => info, dependency: () => info }, lease: (_root, work) => work() };
 }
@@ -776,6 +776,53 @@ test('Blender setup accepts an exact installed executable outside the project ro
   fs.writeFileSync(executable, 'Different executable bytes.');
   const stale = await adapter.run('setup', { root: f.root, brief: configured.brief.path });
   assert.match(stale.blocker, /Selected Blender executable changed/);
+});
+
+test('Blender refuses an absolute external hard link to a managed cloning input before opening it', async t => {
+  const f = fixture(t);
+  const transcript = (await f.makeCandidate('consented-cloning', 'external-blender-source', .375)).reference.transcript;
+  const executable = path.join(path.dirname(f.root), path.basename(f.root) + '-external-blender');
+  fs.linkSync(path.join(f.root, transcript.path), executable);
+  t.after(() => fs.unlinkSync(executable));
+  const configured = blenderBrief(f, { path: executable, sha256: transcript.sha256 });
+  const opened = monitorProtectedReads(t, f.root, [transcript, { path: executable }]);
+  const result = await createAdapter(configured).run('setup', { root: f.root, brief: configured.brief.path });
+  assert.match(result.blocker, /single-link file/);
+  assert.deepEqual(opened, []);
+});
+
+test('status and bake reject a substituted retained rig inspection before opening any cloning input', async t => {
+  const f = fixture(t);
+  const transcript = (await f.makeCandidate('consented-cloning', 'rig-inspection-source', .375)).reference.transcript;
+  const tool = f.save('actor/blender.exe', 'Synthetic valid tool identity for the protected dispatch fixture.');
+  const configured = blenderBrief(f, tool);
+  const { selected, brief, pinned } = configured;
+  const admitted = admitBrief(f.root, brief, selected, 'init');
+  const manifest = f.save(selected.manifest, { fixture: true });
+  f.save(selected.host + '/state.json', { schemaVersion: 'hephaera-performance-host/v1', task: performance, asset: selected.asset,
+    version: selected.version, mode: 'directed', pinned, policy: admitted.policy, brief });
+  f.save(selected.host + '/init-result.json', { manifest });
+  const size = fs.statSync(path.join(f.root, transcript.path)).size;
+  const inspection = f.save(selected.staging + '/rig-' + 'a'.repeat(32) + '/inspect/inspection.json', Buffer.alloc(size, 0x31));
+  const receipt = f.save(selected.output + '/rig-receipt.json', { fixture: true });
+  const retained = selected.host + '/rig-result.json';
+  f.save(retained, { inspection, receipt });
+  fs.unlinkSync(path.join(f.root, inspection.path));
+  fs.linkSync(path.join(f.root, transcript.path), path.join(f.root, inspection.path));
+  const opened = monitorProtectedReads(t, f.root, [transcript, inspection]);
+  const adapter = createAdapter({ ...configured, execute() { assert.fail('A rejected rig must never dispatch.'); } });
+  const options = { root: f.root, manifest: selected.manifest };
+  const status = await adapter.run('status', options);
+  assert.equal(status.stage, 'stale');
+  assert.match(status.reason, /single-link file/);
+  await assert.rejects(adapter.run('bake', options), /single-link file/);
+
+  f.save(retained, { inspection: transcript, receipt });
+  const escaped = await adapter.run('status', options);
+  assert.equal(escaped.stage, 'stale');
+  assert.match(escaped.reason, /rig evidence differs from the allocated version/);
+  await assert.rejects(adapter.run('bake', options), /rig evidence differs from the allocated version/);
+  assert.deepEqual(opened, []);
 });
 
 test('Blender setup and native dispatch protect cloning inputs before tool hash verification', async t => {

@@ -80,7 +80,7 @@ function stateDetail(root, selected) {
       status.stage = 'composed';
     }
     const rig = stageReceipt(root, selected, 'rig');
-    if (rig) status.rig = { inspection: persistedIdentity(root, rig.inspection), receipt: persistedIdentity(root, rig.receipt) };
+    if (rig) status.rig = rigEvidence(root, selected, rig);
     const baked = stageReceipt(root, selected, 'bake');
     if (baked) {
       const verified = bakedInventory(root, selected, baked);
@@ -120,6 +120,12 @@ function stageReceipt(root, selected, name) {
   return fs.existsSync(projectFile(root, file)) ? read(root, file) : null;
 }
 
+function rigEvidence(root, selected, { inspection, receipt }, bind = ref => evidenceIdentity(root, ref)) {
+  if (typeof inspection?.path !== 'string' || !inspection.path.startsWith(selected.staging + '/')
+      || receipt?.path !== selected.output + '/rig-receipt.json') fail('Native rig evidence differs from the allocated version.');
+  return { inspection: bind(inspection), receipt: bind(receipt) };
+}
+
 function bakedInventory(root, selected, baked) {
   const receipt = persistedIdentity(root, baked.receipt);
   const value = read(root, receipt);
@@ -147,7 +153,7 @@ function verifyBlender(root, selection) {
     const relative = path.relative(root, executable).split(path.sep).join('/');
     assertNoProtectedVoiceReference(root, { path: relative, sha256: selection.sha256 });
   }
-  if (!fs.lstatSync(executable).isFile() || runtime.hash(executable, { singleLink: projectLocal }) !== selection.sha256)
+  if (!fs.lstatSync(executable).isFile() || runtime.hash(executable, { singleLink: true }) !== selection.sha256)
     fail('Selected Blender executable changed. Use the exact verified Blender selection.');
   return { path: executable, sha256: selection.sha256, kind: 'blender' };
 }
@@ -186,7 +192,7 @@ function nativeAuthoring(root, selected, operation, admitted, options, add, requ
   }
   if (operation === 'prepare-rig' || operation === 'validate' && !baked) return { tool };
   if (!rig) fail('Run prepare-rig and obtain an independent review of its exact inspection before baking.');
-  const inspection = persistedIdentity(root, rig.inspection);
+  const { inspection } = rigEvidence(root, selected, rig, add);
   const retained = require('./performance-release.cjs').latest(root, selected, 'rig');
   if (retained && (retained.value.verdict !== 'pass' || retained.value.subject !== 'rig/' + inspection.sha256))
     fail('The latest rig review requires a revision or differs from the current inspection.');
@@ -288,9 +294,9 @@ function checkedResult(prepared, selected, operation, result, launched) {
       fail('Native composition files escaped their allocated output.');
   }
   if (operation === 'prepare-rig') {
-    const inspection = persistedIdentity(root, result.data.inspection), receipt = persistedIdentity(root, result.data.rigReceipt);
-    if (!inspection.path.startsWith(selected.staging + '/') || receipt.path !== selected.output + '/rig-receipt.json'
-        || result.data.review?.subject !== 'rig/' + inspection.sha256) fail('Native rig evidence differs from the allocated version or review subject.');
+    const { inspection } = rigEvidence(root, selected, { inspection: result.data.inspection, receipt: result.data.rigReceipt });
+    if (result.data.review?.subject !== 'rig/' + inspection.sha256)
+      fail('Native rig evidence differs from the allocated version or review subject.');
   }
   if (['bake', 'export', 'verify-package'].includes(operation) || operation === 'validate' && prepared.bakeReceipt) {
     if (result.data.valid !== true) fail('Native verification did not validate the candidate.');
