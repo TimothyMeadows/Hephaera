@@ -70,7 +70,7 @@ function hash(file, options) {
     return digest.digest('hex');
   }, options);
 }
-function json(file, maximumBytes = 8 * 1024 * 1024) {
+function json(file, maximumBytes = 8 * 1024 * 1024, options) {
   if (!Number.isSafeInteger(maximumBytes) || maximumBytes < 1 || maximumBytes > 8 * 1024 * 1024) fail('Invalid JSON byte limit.');
   return regularFile(file, (fd, size) => {
     if (size > maximumBytes) fail('Missing or oversized JSON: ' + file);
@@ -82,7 +82,7 @@ function json(file, maximumBytes = 8 * 1024 * 1024) {
     }
     if (total !== size) fail('JSON shrank while it was being read.');
     return JSON.parse(bytes.subarray(0, total).toString('utf8'));
-  });
+  }, options);
 }
 function canonical(value) {
   if (Array.isArray(value)) return value.map(canonical);

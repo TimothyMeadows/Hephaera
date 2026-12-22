@@ -25,17 +25,17 @@ function project(value) {
   if (!fs.statSync(root).isDirectory()) fail('Project root must be a real directory.');
   return root;
 }
-function document(root, name) {
+function document(root, name, readOptions) {
   const file = runtime.projectPath(root, name);
-  const value = runtime.json(file,1048576);
+  const value = runtime.json(file,1048576,readOptions);
   if (!value || typeof value !== 'object' || Array.isArray(value)) fail('Lifecycle JSON must be an object.');
   return value;
 }
-function identity(root, value) {
+function identity(root, value, readOptions) {
   const name = typeof value === 'string' ? value : value?.path;
   const file = runtime.projectPath(root, name);
   if (!fs.statSync(file).isFile()) fail('Lifecycle reference must be a regular file.');
-  const result = {path:relative(root, file), sha256:runtime.hash(file)};
+  const result = {path:relative(root, file), sha256:runtime.hash(file,readOptions)};
   if (typeof value !== 'string' && (!SHA.test(value?.sha256 || '') || value.path !== result.path || value.sha256 !== result.sha256))
     fail('Lifecycle reference is noncanonical or changed.');
   return result;
@@ -114,7 +114,8 @@ function init(options) {
   return {stateFile,asset:assetRecord};
 }
 function load(options) {
-  const root = project(options.root), ref = identity(root,options.stateFile), asset = document(root,ref.path);
+  const readOptions = options.singleLink === true ? {singleLink:true,maximumBytes:1048576} : undefined;
+  const root = project(options.root), ref = identity(root,options.stateFile,readOptions), asset = document(root,ref.path,readOptions);
   if (asset.schemaVersion !== 'hephaera-media-asset/v1' || !SHA.test(asset.policySha256 || '')
       || statePath(asset) !== ref.path || nativeId(asset) !== asset.nativeRequestId) fail('Invalid asset identity or state ownership.');
   const directory = path.posix.dirname(ref.path), eventsDirectory = runtime.projectPath(root,directory+'/events');
@@ -135,11 +136,11 @@ function load(options) {
     for (let index=0;index<files.length;index++) {
       const expected = String(index+1).padStart(6,'0')+'.json';
       if (files[index] !== expected) fail('Incomplete or unexpected lifecycle event; inspect retained state.');
-      const name = directory+'/events/'+files[index], event = document(root,name);
+      const name = directory+'/events/'+files[index], event = document(root,name,readOptions);
       if (event.schemaVersion !== 'hephaera-media-event/v1' || event.sequence !== index+1 || event.assetSha256 !== ref.sha256
           || event.previousSha256 !== previous || !['dispatch-started','dispatch-failed','dispatch-returned','candidate','technical','review','promotion-started','promotion-completed','promotion-failed'].includes(event.kind))
         fail('Lifecycle event chain or asset identity changed.');
-      previous = identity(root,name).sha256; events.push(event);
+      previous = identity(root,name,readOptions).sha256; events.push(event);
     }
   }
   return {root,stateFile:ref.path,identity:ref,asset,directory,events};

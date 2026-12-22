@@ -58,7 +58,7 @@ function projectFile(root, name) {
 
 function identity(root, value, limit = JSON_LIMIT, options = {}) {
   const ref = typeof value === 'string' ? { path: value } : fields(value, ['path', 'sha256'], [], 'file identity');
-  if (typeof value !== 'string' && !SHA.test(ref.sha256 || '')) fail('A SHA-256 file identity is required.');
+  if (typeof value !== 'string' && (typeof ref.sha256 !== 'string' || !SHA.test(ref.sha256))) fail('A SHA-256 file identity is required.');
   const file = projectFile(root, ref.path);
   const stat = fs.lstatSync(file);
   if (!stat.isFile() || stat.size < 1 || stat.size > limit) fail('Missing, linked or oversized performance input: ' + ref.path);
@@ -72,9 +72,9 @@ function persistedIdentity(root, value, limit = JSON_LIMIT, options) {
   return identity(root, value, limit, options);
 }
 
-function persistedRead(root, ref, limit = JSON_LIMIT) {
-  const admitted = persistedIdentity(root, ref, limit);
-  return document(projectFile(root, admitted.path), limit, admitted.sha256);
+function persistedRead(root, ref, limit = JSON_LIMIT, options) {
+  const admitted = persistedIdentity(root, ref, limit, options);
+  return document(projectFile(root, admitted.path), limit, admitted.sha256, options);
 }
 
 function guardEvidence(root, ref) {

@@ -435,6 +435,27 @@ test('clone output and cloning source are refused before reference files are ope
   assert.deepEqual(opened, []);
 });
 
+test('the ownership scan rejects protected VOICE aliases at metadata paths before opening them', async t => {
+  for (const kind of ['cloning brief', 'promotion claim', 'lifecycle state', 'lifecycle event']) {
+    await t.test(kind, async t => {
+      const f = fixture(t);
+      const candidate = await f.makeCandidate('consented-cloning', 'metadata-alias', .375);
+      const selection = f.selection('recording', f.save('recordings/unrelated.wav', wav(.25)));
+      const claim = '.hephaera/.cache/media-promotions/claims/' + 'f'.repeat(64) + '.json';
+      const paths = { 'cloning brief': candidate.brief.path, 'promotion claim': claim,
+        'lifecycle state': candidate.stateFile, 'lifecycle event': path.posix.dirname(candidate.stateFile) + '/events/000001.json' };
+      const alias = paths[kind];
+      if (alias === claim) f.save(claim, { fixture: true });
+      const transcript = candidate.reference.transcript;
+      fs.unlinkSync(path.join(f.root, alias));
+      fs.linkSync(path.join(f.root, transcript.path), path.join(f.root, alias));
+      const opened = monitorProtectedReads(t, f.root, [transcript, { path: alias }]);
+      assert.throws(() => admit(f.root, performance, purpose, selection), /single-link file/);
+      assert.deepEqual(opened, []);
+    });
+  }
+});
+
 test('preset handoff rejects output and nested VOICE provenance shared with a clone before reading them', async t => {
   const f = fixture(t);
   const sharedOutput = await f.makeCandidate('preset-speech', 'preset-audio', .25);

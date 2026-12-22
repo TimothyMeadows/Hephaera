@@ -14,6 +14,7 @@ const SHA256 = /^[a-f0-9]{64}$/;
 const ID = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}$/;
 const VOICE_STATE = /^\.hephaera\/\.cache\/tasks\/[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}\/media\/voice\/[a-f0-9]{64}\/[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}\/asset\.json$/;
 const SCAN_BYTE_LIMIT = 2 * 1024 * 1024 * 1024;
+const singleLink = { singleLink: true };
 const voiceMetadataError = () => fail('Cannot establish VOICE ownership from malformed or incomplete managed state.');
 const physicalKey = name => process.platform === 'win32' ? name.toLowerCase() : name;
 
@@ -91,6 +92,10 @@ function voiceOwnership(root, currentBytes = false) {
   const directories = new Set(), states = new Map(), cloneStates = [], currentOutputs = new Map();
   const pendingRoots = new Set();
   let entries = 0;
+  function admitScanMetadata(ref) {
+    if (declaredCloneInputs.has(ref) || protectedInputs.has(ref)) voiceMetadataError();
+    denyLinkedReference(root, ref);
+  }
   function* children(relative, optional) {
     const folder = projectFile(root, relative);
     let handle;
@@ -131,7 +136,8 @@ function voiceOwnership(root, currentBytes = false) {
       for (const version of children(assetFolder, false)) {
         if (!version.isDirectory() || !ID.test(version.name)) voiceMetadataError();
         const stateFile = assetFolder + '/' + version.name + '/asset.json';
-        const state = media.load({ root, stateFile });
+        admitScanMetadata(stateFile);
+        const state = media.load({ root, stateFile, singleLink: true });
         if (state.asset.domain !== 'VOICE' || !voice.modalities.includes(state.asset.modality)) voiceMetadataError();
         states.set(stateFile, state.identity.sha256);
         const staging = storedPath(state.asset.stagingRoot);
@@ -166,8 +172,8 @@ function voiceOwnership(root, currentBytes = false) {
   }
   for (const asset of cloneStates) {
     // The immutable brief is VOICE metadata. Never dereference the source identities it declares.
-    if (declaredCloneInputs.has(asset.brief)) voiceMetadataError();
-    const brief = voice.validateBrief(persistedRead(root, asset.brief));
+    admitScanMetadata(asset.brief);
+    const brief = voice.validateBrief(persistedRead(root, asset.brief, JSON_LIMIT, singleLink));
     if (brief.kind !== asset.modality) voiceMetadataError();
     const keepProtected = ref => {
       if (!asset.references.some(item => equal(item, ref))) voiceMetadataError();
@@ -227,7 +233,9 @@ function voiceOwnership(root, currentBytes = false) {
   const claims = '.hephaera/.cache/media-promotions/claims';
   for (const claimEntry of children(claims, true)) {
     if (!claimEntry.isFile() || !/^[a-f0-9]{64}\.json$/.test(claimEntry.name)) voiceMetadataError();
-    const claim = runtime.json(projectFile(root, claims + '/' + claimEntry.name), JSON_LIMIT);
+    const name = claims + '/' + claimEntry.name;
+    admitScanMetadata(name);
+    const claim = runtime.json(projectFile(root, name), JSON_LIMIT, singleLink);
     const owner = storedReference(claim?.state);
     if (claim.schemaVersion !== 'hephaera-media-target-claim/v1'
         || !/^\.hephaera\/\.cache\/tasks\/[^/]+\/media\/(audio|music|voice)\/[^/]+\/[^/]+\/asset\.json$/.test(owner)) voiceMetadataError();
@@ -421,7 +429,7 @@ function preset(root, task, purpose, audio, maximumBytes) {
   };
   assertNoProtected(audio.state);
   const stateRef = persistedIdentity(root, audio.state);
-  const state = media.load({ root, stateFile: stateRef.path });
+  const state = media.load({ root, stateFile: stateRef.path, singleLink: true });
   if (state.asset.domain !== 'VOICE') fail('The selected state is not a VOICE asset.');
   // Existing validators traverse cloning reference files. Keep those bytes
   // private until a narrow cloned-output admission is available.
@@ -433,7 +441,7 @@ function preset(root, task, purpose, audio, maximumBytes) {
   const references = grantFor(root, task, purpose, audio, assertNoProtected);
   const brief = persistedRead(root, state.asset.brief);
   if (brief.kind !== state.asset.modality) fail('The selected VOICE brief differs from the state modality.');
-  const status = media.status({ root, stateFile: state.stateFile });
+  const status = media.status({ root, stateFile: state.stateFile, singleLink: true });
   if (status.stale.length) fail('The selected VOICE take has stale evidence.');
   const latest = (kind, select = () => true) => [...state.events].reverse().find(event => event.kind === kind && select(event.data))?.data;
   const candidate = latest('candidate');

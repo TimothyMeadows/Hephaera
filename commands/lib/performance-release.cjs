@@ -474,7 +474,7 @@ function verifyMoveEvidence(root, selected, intent, owner, launch) {
 
 function publicationOwner(root, ref) {
   const value = fields(read(root, ref),
-    ['schemaVersion', 'intent', 'directory', 'stagePath', 'stageOwner', 'files'], [], 'performance publication ownership');
+    ['schemaVersion', 'intent', 'directory', 'stagePath', 'stageOwner', 'files'], ['initialization'], 'performance publication ownership');
   if (!['hephaera-performance-publication-ownership/v1', 'hephaera-performance-publication-ownership/v2'].includes(value.schemaVersion))
     fail('Unsupported publication ownership record.');
   return { ...value, ref };
@@ -850,6 +850,8 @@ async function publish(root, selected, options, nativeAdapter, retainRecovery) {
   }
 
   async function finish(owner, state) {
+    if (!equal(owner.initialization, current.initialization))
+      fail('The retained publication belongs to a different performance initialization.');
     checkLibraryOverlap(projectFile(root, owner.stagePath), state.policy);
     cleanOwned(root, owner.stagePath, owner.stageOwner, owner.files, output);
     const reverified = await runtimeSubject(root, selected, nativeAdapter, packet.evidence);
@@ -881,8 +883,7 @@ async function publish(root, selected, options, nativeAdapter, retainRecovery) {
     if (!intentRef) fail('The runtime destination already exists.');
     const { owner: retained, requiresPhysicalOwner } = retainedPublicationOwner(root, ownershipFolder, intentRef, intent, targetStat);
     if (!retained && requiresPhysicalOwner) fail('The runtime destination differs from its retained physical publication ownership.');
-    if (completion || !retained || retained.schemaVersion === 'hephaera-performance-publication-ownership/v1'
-        && previouslyReceipted) {
+    if (completion || !retained || (!retained.initialization && previouslyReceipted)) {
       if (completion && !equal(completion.ownership, retained?.ref))
         fail('The completed runtime destination differs from its retained directory ownership.');
       const receipt = publishedReceipt(root, selected, intent, retained, { recoverExistingOnly: true });
@@ -923,7 +924,7 @@ async function publish(root, selected, options, nativeAdapter, retainRecovery) {
     if (!intentRef) intentRef = write(root, intentPath, intent);
     const stagedOutput = output.map(file => ({ path: stagePath + '/' + path.posix.basename(file.path), sha256: file.sha256 }));
     const owner = { schemaVersion: 'hephaera-performance-publication-ownership/v2', intent: intentRef,
-      directory: stageOwner, stagePath, stageOwner, files };
+      directory: stageOwner, stagePath, stageOwner, files, initialization: current.initialization };
     fs.mkdirSync(projectFile(root, ownershipFolder), { recursive: true });
     if (fs.readdirSync(projectFile(root, ownershipFolder)).filter(name => ownerEntryName.test(name)).length >= 512)
       fail('The performance publication ownership history exceeded its bound.');

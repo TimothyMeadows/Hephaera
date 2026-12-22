@@ -1134,6 +1134,37 @@ test('runtime verification cannot substitute the retained initialization result 
   assert.equal(fs.existsSync(path.join(f.root, destination)), false);
 });
 
+test('an interrupted move retains the exact initialized request through retry and withdrawal', async t => {
+  const f = releaseFixture(t);
+  const accepted = await f.review('reviewer-one');
+  const destination = 'assets/models/smith';
+  const grant = f.grantFor(destination, (await accepted.record()).decision);
+  const target = path.join(f.root, destination);
+  const init = path.join(f.root, f.scope.host, 'init-result.json');
+  const history = path.join(f.root, f.scope.host, 'promotion');
+  const move = f.adapter.moveDirectory;
+  const interrupted = t.mock.method(f.adapter, 'moveDirectory', async (...args) => {
+    if (args[2].action === 'withdraw') throw new Error('Fixture withdrawal interrupted.');
+    await move(...args);
+    throw new Error('Fixture stopped after native exposure.');
+  });
+  await assert.rejects(f.promote(destination, grant), /stopped after native exposure/);
+  assert.ok(fs.existsSync(target));
+  interrupted.mock.restore();
+  const original = JSON.parse(fs.readFileSync(init, 'utf8'));
+  fs.writeFileSync(init, JSON.stringify({ ...original, requestId: 'changed-initialization-request' }));
+  const link = fs.linkSync;
+  const linked = [];
+  t.mock.method(fs, 'linkSync', (from, to) => {
+    if (to.endsWith('-published.json')) linked.push(to);
+    return link(from, to);
+  });
+  await assert.rejects(f.promote(destination, grant), /different performance initialization/);
+  assert.deepEqual(linked, []);
+  assert.equal(fs.existsSync(target), false);
+  assert.ok(!fs.readdirSync(history).some(name => /-(published|complete)\.json$/.test(name)));
+});
+
 test('a retry that detects drift never withdraws a completed publication or replaces its receipt', async t => {
   const f = releaseFixture(t);
   const accepted = await f.review('reviewer-one');
