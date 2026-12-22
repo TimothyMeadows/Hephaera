@@ -205,8 +205,64 @@ function decision(root, selected, options, subject) {
 }
 
 const decisionName = /^[0-9]{6}\.json$/;
-const decisionPendingName = new RegExp('^([0-9]{6}\\.json)\\.' + uuid + '\\.pending$');
+const decisionPendingName = new RegExp('^([0-9]{6}\\.json)\\.(' + uuid + ')\\.pending$');
 const abandonedDecisionBinding = new RegExp('^[a-f0-9]{64}\\.abandoned\\.' + uuid + '$');
+const decisionWitnessName = new RegExp('^pending\\.(' + uuid + ')\\.([0-9]{1,24})\\.([0-9]{1,24})\\.(-?[0-9]{1,24})$');
+
+function activeDecisionBinding(root, folder, name, directory, digest) {
+  const relative = directory + '/' + digest;
+  const file = projectFile(root, relative);
+  const changed = () => fail('Retained performance decision bindings changed.');
+  let snapshot = fileStat(file);
+  if (!snapshot?.isDirectory()) changed();
+  const entries = fs.readdirSync(file, { withFileTypes: true });
+  if (entries.length > 2 || entries.some(entry => !entry.isDirectory()
+      || entry.name !== 'committed' && entry.name !== 'aborted' && !decisionWitnessName.test(entry.name))) changed();
+  const markers = new Set(entries.map(entry => entry.name));
+  const witnesses = entries.filter(entry => decisionWitnessName.test(entry.name));
+  if (witnesses.length > 1 || markers.has('committed') && markers.has('aborted')) changed();
+  const witness = witnesses.length ? decisionWitnessName.exec(witnesses[0].name) : undefined;
+
+  function recheck() {
+    if (!sameChangeState(fileStat(projectFile(root, relative)), snapshot)) changed();
+  }
+  function mark(marker) {
+    recheck();
+    if (markers.has(marker)) return;
+    fs.mkdirSync(projectFile(root, relative + '/' + marker), { mode: 0o700 });
+    const updated = fileStat(file);
+    markers.add(marker);
+    if (!sameEntry(updated, snapshot) || !equal(fs.readdirSync(file).sort(), [...markers].sort())) changed();
+    snapshot = updated;
+  }
+  function assertUncommitted() {
+    recheck();
+    if (!markers.has('committed')) {
+      if (markers.has('aborted')) return;
+      if (witness) {
+        // The pending name is only a recovery witness. Its bytes are never read here.
+        const pending = fileStat(projectFile(root, folder + '/' + name + '.' + witness[1] + '.pending'));
+        const owner = { dev: witness[2], ino: witness[3], birthtimeNs: witness[4] };
+        if (pending?.isFile() && pending.nlink === 1n && owns(pending, owner)) return;
+      }
+    }
+    fail('Performance review history is missing a committed or unwitnessed decision: ' + name);
+  }
+  return { sha256: digest, recheck, assertUncommitted, commit: () => mark('committed'), abort: () => mark('aborted'),
+    assertReadable() {
+      recheck();
+      if (markers.has('aborted')) changed();
+    },
+    witness(staged) {
+      const match = decisionPendingName.exec(staged.pending.slice(folder.length + 1));
+      const { device, inode, birthtimeNs } = staged.physical;
+      const marker = 'pending.' + match?.[2] + '.' + device + '.' + inode + '.' + birthtimeNs;
+      if (staged.sha256 !== digest || !staged.pending.startsWith(folder + '/') || match?.[1] !== name
+          || !decisionWitnessName.test(marker)) changed();
+      mark(marker);
+    }
+  };
+}
 
 function decisionBinding(root, folder, name, expected) {
   const directory = folder + '-bindings/' + name.slice(0, -5);
@@ -218,26 +274,18 @@ function decisionBinding(root, folder, name, expected) {
     fail('Retained performance decision bindings changed.');
   const active = entries.filter(entry => digestName(entry.name));
   if (active.length > 1) fail('A performance review record has conflicting decision bindings.');
-  let digest = active[0]?.name;
-  if (expected !== undefined && expected !== digest) {
-    if (fileStat(projectFile(root, folder + '/' + name))) fail('The existing decision cannot acquire a new content binding.');
-    if (digest) {
-      const abandoned = projectFile(root, directory + '/' + digest);
-      if (fs.readdirSync(abandoned).length) fail('Retained performance decision bindings changed.');
-      fs.renameSync(abandoned, projectFile(root, directory + '/' + digest + '.abandoned.' + crypto.randomUUID()));
-    }
-    fs.mkdirSync(file, { recursive: true, mode: 0o700 });
-    fs.mkdirSync(projectFile(root, directory + '/' + expected), { mode: 0o700 });
-    digest = expected;
+  const digest = active[0]?.name;
+  const binding = digest ? activeDecisionBinding(root, folder, name, directory, digest) : null;
+  if (expected === undefined) return binding;
+  if (fileStat(projectFile(root, folder + '/' + name))) fail('The existing decision cannot acquire a new content binding.');
+  if (binding) {
+    binding.assertUncommitted();
+    const relative = directory + '/' + digest;
+    fs.renameSync(projectFile(root, relative), projectFile(root, relative + '.abandoned.' + crypto.randomUUID()));
   }
-  if (!digest) return null;
-  const nameOfBinding = directory + '/' + digest;
-  const bound = projectFile(root, nameOfBinding);
-  const snapshot = fileStat(bound);
-  if (!snapshot?.isDirectory() || fs.readdirSync(bound).length) fail('Retained performance decision bindings changed.');
-  return { sha256: digest, recheck() {
-    if (!sameChangeState(fileStat(projectFile(root, nameOfBinding)), snapshot)) fail('Retained performance decision bindings changed.');
-  } };
+  fs.mkdirSync(file, { recursive: true, mode: 0o700 });
+  fs.mkdirSync(projectFile(root, directory + '/' + expected), { mode: 0o700 });
+  return activeDecisionBinding(root, folder, name, directory, expected);
 }
 
 function retireDecisions(recovery) {
@@ -251,6 +299,15 @@ function decisions(root, selected, kind, recovery) {
   const entries = fs.existsSync(directory) ? fs.readdirSync(directory).sort() : [];
   const names = entries.filter(name => decisionName.test(name));
   if (names.length > 512 || entries.length > 1536) fail('This version exceeded its retained review bound.');
+  const bindings = projectFile(root, folder + '-bindings');
+  const allocated = fileStat(bindings) ? fs.readdirSync(bindings, { withFileTypes: true }) : [];
+  if (allocated.length > 512) fail('This version exceeded its retained review bound.');
+  for (const slot of allocated) {
+    if (!slot.isDirectory() || !/^[0-9]{6}$/.test(slot.name) || Number(slot.name) < 1
+        || Number(slot.name) > Math.min(names.length + 1, 512)) fail('Performance review history has a gap or unknown decision binding.');
+    const name = slot.name + '.json';
+    if (!names.includes(name)) decisionBinding(root, folder, name)?.assertUncommitted();
+  }
   const pending = new Map();
   for (const name of entries) {
     if (decisionName.test(name)) continue;
@@ -329,7 +386,7 @@ function requireRevisedContent(root, selected, subject, history) {
     if (!entry.isDirectory() || checked.has(entry.name)) continue;
     const scope = locationFromManifest(path.posix.dirname(selected.output) + '/' + entry.name + '/manifest.json');
     const decisionsPath = projectFile(root, scope.host + '/decisions/' + subject.kind);
-    if (fs.existsSync(decisionsPath)) {
+    if (fs.existsSync(decisionsPath) || fs.existsSync(projectFile(root, scope.host + '/decisions/' + subject.kind + '-bindings'))) {
       const init = taskFile(root, scope, requireSettledInitialization(root, scope));
       const initialized = retainedTaskFile(root, scope, read(root, init, undefined, singleLink).manifest);
       if (initialized.path !== scope.manifest) fail('A reviewed performance version lost its exact initialization.');
@@ -348,6 +405,7 @@ function readReleaseRecord(root, folder, name, pending, label, expected, binding
   const entry = fileStat(file);
   const changed = () => fail('Performance ' + label + ' changed: ' + name);
   if (!entry?.isFile()) changed();
+  binding?.assertReadable();
   if (entry.nlink === 1n) {
     binding?.recheck();
     const ref = evidenceIdentity(root, binding ? { path: record, sha256: binding.sha256 } : record, undefined, true);
@@ -399,6 +457,7 @@ function readReleaseRecord(root, folder, name, pending, label, expected, binding
     const committed = fileStat(file);
     if (!sameEntry(committed, entry) || committed.nlink !== 1n || committed.size !== entry.size
         || committed.mtimeNs !== entry.mtimeNs || committed.mode !== entry.mode) changed();
+    binding?.commit();
   } };
 }
 
@@ -526,11 +585,18 @@ async function record(root, selected, options, native) {
     reviewer: value.reviewer, verdict: value.modelReview.verdict };
   const expected = crypto.createHash('sha256').update(JSON.stringify(retainedValue, null, 2) + '\n').digest('hex');
   retireDecisions(recovery);
-  const binding = decisionBinding(root, folder, name, expected);
-  const ref = write(root, folder + '/' + name, retainedValue, () => {
-    binding.recheck();
-    return binding.recheck;
-  });
+  let binding, ref;
+  try {
+    ref = write(root, folder + '/' + name, retainedValue, staged => {
+      binding = decisionBinding(root, folder, name, expected);
+      binding.witness(staged);
+      return binding.recheck;
+    });
+  } catch (error) {
+    if (binding && !fileStat(projectFile(root, folder + '/' + name))) binding.abort();
+    throw error;
+  }
+  binding.commit();
   return { decision: ref, subject: subject.subject, verdict: value.modelReview.verdict };
 }
 
@@ -1318,9 +1384,11 @@ async function publish(root, selected, options, nativeAdapter, retainRecovery) {
     return false;
   }
 
+  let publicationDialogue;
   function publicationChecks(reverified, owner, moveEvidence) {
     const original = nativeAdapter.revalidatePublication(root, selected, reverified.state, reverified.packet.manifest,
-      current.initialization, current.native.rigApproval);
+      current.initialization, current.native.rigApproval, publicationDialogue);
+    publicationDialogue ??= original?.revalidateDialogue;
     let observedAtCommit;
     function checkCommit() {
       const observe = reverified.observed.value;
@@ -1337,7 +1405,7 @@ async function publish(root, selected, options, nativeAdapter, retainRecovery) {
       observedAtCommit = observedRuntime(root, selected, packet.evidence, reverified.candidate, reverified.native,
         reverified.state, brief);
       const source = nativeAdapter.revalidatePublication(root, selected, stateAtCommit, reverified.packet.manifest,
-        current.initialization, current.native.rigApproval, original?.revalidateDialogue);
+        current.initialization, current.native.rigApproval, publicationDialogue);
       return () => {
         const checkSource = source?.prepareRecheck ? source.prepareRecheck() : undefined;
         if (!source?.prepareRecheck) source?.recheck();
@@ -1465,8 +1533,14 @@ async function publish(root, selected, options, nativeAdapter, retainRecovery) {
         attempt = write(root, moveEvidencePath(owner), evidence);
         retainRecoveryIndex(root, selected, intent, owner, attempt);
         retainRecovery(intent, owner, attempt);
+        const { checkCommit, checkLedger } = publicationChecks(renewed, owner, attempt);
+        const prepareEvidence = checkCommit();
+        const ledger = checkLedger();
+        const checkEvidence = prepareEvidence();
         voiceHandoff.assertNoProtectedVoiceReferences(root, stagedOutput);
+        checkEvidence();
         checkStaged();
+        ledger();
       } });
     if (moved === 'destination-exists') fail('The runtime destination appeared during promotion.');
     if (!attempt) fail('The exact publication dispatch was not retained before the directory move.');

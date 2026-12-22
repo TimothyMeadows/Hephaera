@@ -2046,6 +2046,41 @@ test('durable dispatch bookkeeping cannot release a changed staged inventory', a
   assert.equal(fs.readFileSync(replacedFile, 'utf8'), 'different member in the owned staging directory');
 });
 
+test('the native publication launch rechecks authority, source rights and the current review', async t => {
+  for (const [change, failure] of [
+    ['authorization expires', /Promotion authorization is stale/],
+    ['source rights change', /Performance input changed: .*model-rights\.json/],
+    ['passing review disappears', /missing a committed or unwitnessed decision/]
+  ]) {
+    await t.test(change, async t => {
+      const f = releaseFixture(t);
+      const approved = await f.review('reviewer-one'), destination = 'assets/models/smith';
+      const { decision } = await approved.record();
+      const expiresAt = '2099-01-01T00:00:00Z';
+      const grant = f.grantFor(destination, decision, expiresAt);
+      const target = path.join(f.root, destination);
+      const link = fs.linkSync, rename = fs.renameSync, now = Date.now;
+      let armed = false, publicMoves = 0;
+      t.mock.method(Date, 'now', () => armed && change === 'authorization expires' ? Date.parse(expiresAt) : now());
+      t.mock.method(fs, 'linkSync', (from, to) => {
+        link(from, to);
+        if (!to.includes(path.sep + 'promotion-destinations' + path.sep)) return;
+        armed = true;
+        if (change === 'source rights change') fs.appendFileSync(path.join(f.root, f.rights.path), '\n');
+        if (change === 'passing review disappears') fs.unlinkSync(path.join(f.root, decision.path));
+      });
+      t.mock.method(fs, 'renameSync', (from, to) => {
+        if (to === target) publicMoves++;
+        return rename(from, to);
+      });
+      await assert.rejects(f.promote(destination, grant), failure);
+      assert.ok(armed, 'the request, protected context and move ownership have been retained');
+      assert.equal(publicMoves, 0);
+      assert.equal(fs.existsSync(target), false);
+    });
+  }
+});
+
 test('the final distribution check cannot supersede the exact native publication ledger or grant', async t => {
   for (const boundary of ['before receipt link', 'after receipt link']) {
     for (const change of ['intent removed', 'dispatch context edited', 'recovery index edited', 'authorization evidence edited']) {
@@ -2555,11 +2590,16 @@ test('a destination changed during first receipt admission never gets a durable 
   const destination = 'assets/models/smith';
   const grant = f.grantFor(destination, (await approved.record()).decision);
   const target = path.join(f.root, destination);
-  const revalidate = f.adapter.revalidatePublication;
-  let validations = 0;
+  const revalidate = f.adapter.revalidatePublication, moveDirectory = f.adapter.moveDirectory;
+  let validations = 0, moved = false;
+  t.mock.method(f.adapter, 'moveDirectory', async (root, selected, move, ...args) => {
+    const status = await moveDirectory(root, selected, move, ...args);
+    if (move.action === 'publish' && status === 'moved') moved = true;
+    return status;
+  });
   t.mock.method(f.adapter, 'revalidatePublication', (...args) => {
     revalidate(...args);
-    if (++validations === 2) fs.writeFileSync(path.join(target, 'performance.glb'), 'replacement during first admission');
+    if (moved && ++validations === 2) fs.writeFileSync(path.join(target, 'performance.glb'), 'replacement during first admission');
   });
   const link = fs.linkSync;
   let linked = false;
@@ -3308,4 +3348,36 @@ test('a different decision can follow an interruption before any canonical decis
   assert.ok(names.includes(result.decision.sha256));
   assert.ok(names.some(name => name.startsWith(original + '.abandoned.')));
   assert.equal(names.length, 2);
+});
+
+test('erasing the latest rejection cannot revive an older approval or permit a replacement', async t => {
+  for (const history of ['current witnessed writer', 'historical digest-only writer']) {
+    await t.test(history, async t => {
+      const f = releaseFixture(t);
+      const accepted = await f.review('accepted-reviewer');
+      const { decision: oldApproval } = await accepted.record();
+      const destination = 'assets/models/smith', grant = f.grantFor(destination, oldApproval);
+      const rejected = await f.review('rejecting-reviewer', 'revise');
+      const { decision: rejection } = await rejected.record();
+      assert.equal(latest(f.root, f.scope, 'final-model').value.verdict, 'revise');
+      const binding = path.join(f.root, f.scope.host, 'decisions/final-model-bindings/000002', rejection.sha256);
+      const file = path.join(f.root, rejection.path);
+      if (history === 'historical digest-only writer') {
+        for (const marker of fs.readdirSync(binding)) fs.rmdirSync(path.join(binding, marker));
+        assert.equal(latest(f.root, f.scope, 'final-model').value.verdict, 'revise');
+        fs.unlinkSync(file);
+      } else {
+        const witness = fs.readdirSync(binding).find(name => name.startsWith('pending.'));
+        const pending = file + '.' + witness.split('.')[1] + '.pending';
+        fs.renameSync(file, pending);
+      }
+      const missing = /missing a committed or unwitnessed decision: 000002\.json/;
+      assert.throws(() => latest(f.root, f.scope, 'final-model'), missing);
+      await assert.rejects(f.promote(destination, grant), missing);
+      const replacement = await f.review('replacement-reviewer');
+      await assert.rejects(replacement.record(), missing);
+      assert.equal(fs.existsSync(path.join(f.root, destination)), false);
+      assert.deepEqual(fs.readdirSync(path.dirname(binding)), [rejection.sha256]);
+    });
+  }
 });
