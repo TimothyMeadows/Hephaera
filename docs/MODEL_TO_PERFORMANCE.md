@@ -256,11 +256,13 @@ The verified Bubo `model-to-performance/engines` resources include the shared pa
 
 | Target | Evidence |
 | --- | --- |
-| Three.js r182 | Two-actor hardware playback in Edge 159 with RTX Spark. A Blender-exported GLB played in the same browser against a silent Web Audio output clock. Windows CI also requires the synthetic playback fixture on Edge SwiftShader. Acoustic timing remains unqualified. |
-| Babylon.js 9.40.0 | Imported the GLB through NullEngine. Hardware renderer playback remains unqualified. |
-| Phaser | Exercised the 2D sprite playback port with a timing fixture. |
-| Unity | Included a C# receiver shim. Editor and target-device verification remain pending. |
-| Unreal and Godot | Included receiver source. Editor and target-device verification remain pending. |
+| Three.js r182 | Two-actor hardware playback in Edge 159 with RTX Spark and a Blender-exported GLB against a Web Audio output clock. Windows CI also requires the synthetic playback fixture on Edge SwiftShader. |
+| Babylon.js 9.40.0 | Two independently posed actors using the same GLB in Edge 159 WebGL 2 on RTX Spark. Verified pause, seek, resume and interruption against the decoded WAV's Web Audio output clock. |
+| Phaser 3.90.0 | Tested the explicit 2D sprite atlas handoff in Edge 159 Canvas. Two sprites used independent poses with bounded frame selection, pause, seek and interruption against the decoded WAV clock. |
+| Godot 4.8 | Verified the imported project and an exported `.pck` in the Windows ARM64 runtime using OpenGL on RTX Spark and WASAPI. Measured seek-origin errors below 3 ms. Checked the asymmetrical wink, signed jaw, separate body action and prop, and actor removal and reinstantiation. |
+| Unity and Unreal | Receiver source and conversion fixtures are included. Native editor and packaged-device playback checks remain pending. |
+
+The browser and Godot fixtures verify rendered motion against playback clocks with synthetic audio. Production speech timing still needs an independently observed performance in the game's actual build, camera and device. Godot's exported pack played in the official local engine. A separately distributed game executable requires its own check.
 
 ## Buffered local NPC playback
 
