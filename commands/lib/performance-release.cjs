@@ -764,8 +764,12 @@ async function promote(root, selected, options, nativeAdapter) {
   try {
     return await publish(root, selected, options, nativeAdapter, (intent, owner) => { active = { intent, owner }; });
   } catch (error) {
-    if (active) await withdrawIncomplete(root, selected, active.intent, active.owner, nativeAdapter);
-    else await reconcilePublication(root, selected, destination, nativeAdapter);
+    try {
+      if (active) await withdrawIncomplete(root, selected, active.intent, active.owner, nativeAdapter);
+      else await reconcilePublication(root, selected, destination, nativeAdapter);
+    } catch (recoveryError) {
+      throw new AggregateError([error, recoveryError], error.message + ' Recovery also failed. ' + recoveryError.message);
+    }
     throw error;
   }
 }
