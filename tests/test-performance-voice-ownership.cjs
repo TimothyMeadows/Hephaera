@@ -194,7 +194,7 @@ function fixture(t) {
       // Reproduce retained state from before VOICE reserved lifecycle records.
       const { stateFile } = lifecycle.init({ root, task, domain: 'VOICE', modality: kind, asset: name, version: 'v1',
         brief: brief.path, stagingRoot: staging });
-      return { reference, stateFile };
+      return { reference, stateFile, brief };
     }
     const initialized = await coordinator.run(voice, ['init', '--root', root, '--task', task, '--asset', name,
       '--version', 'v1', '--brief', brief.path, '--staging-root', staging]);
@@ -254,7 +254,9 @@ function fixture(t) {
       '--workspace', workspace, '--media-state', '.hephaera/.cache/voice-shared']), /Synthetic provider interrupted/);
     return output;
   }
-  return { root, save, evidence, selection, makeCandidate, review, acceptPreset, lifecycle, promotion, interrupt };
+  const revise = candidate => coordinator.run(voice, ['revise', '--root', root, '--state', candidate.stateFile,
+    '--version', 'v2', '--brief', candidate.brief.path]);
+  return { root, save, evidence, selection, makeCandidate, review, acceptPreset, lifecycle, promotion, interrupt, revise };
 }
 
 function monitorProtectedReads(t, root, references) {
@@ -343,6 +345,33 @@ test('native cloning consent evidence, reference audio and their exact copies st
   assert.ok(asset.references.some(ref => ref.path === consentSource.path && ref.sha256 === consentSource.sha256));
 });
 
+test('legacy consent recordings remain unopened until VOICE indexes its exact consent source', async t => {
+  const f = fixture(t);
+  const source = f.save('sealed/legacy-consent.wav', wav(.25));
+  const old = await f.makeCandidate('consented-cloning', 'legacy-consent-source', .375, { consentSource: source, legacyDeclaration: true });
+  const original = f.lifecycle.load({ root: f.root, stateFile: old.stateFile });
+  assert.equal(original.asset.cloningConsentSources, undefined);
+  const copied = f.save('recordings/legacy-consent-copy.wav', wav(.25));
+  const independent = f.save('recordings/independent-after-consent-index.wav', wav(.5));
+  assert.equal(copied.sha256, source.sha256);
+  const requests = [source, copied, independent].map(ref => f.selection('recording', ref));
+  const monitored = [...Object.values(old.reference), source, copied, independent];
+  const earlier = monitorProtectedReads(t, f.root, monitored);
+  for (const request of requests)
+    assert.throws(() => admit(f.root, performance, purpose, request), /Cannot establish recording ownership for retained VOICE consent evidence/);
+  assert.deepEqual(earlier, []);
+  t.mock.restoreAll();
+  const indexed = await f.revise(old);
+  const newState = f.lifecycle.load({ root: f.root, stateFile: indexed.stateFile });
+  assert.deepEqual(newState.asset.parent, original.identity);
+  assert.deepEqual(newState.asset.cloningConsentSources,
+    [{ itemId: 'line', consent: old.reference.consent, sourceEvidence: source }]);
+  assert.equal(f.lifecycle.identity(f.root, old.stateFile).sha256, original.identity.sha256);
+  const later = monitorProtectedReads(t, f.root, monitored.slice(0, -1));
+  for (const request of requests.slice(0, -1)) assert.throws(() => admit(f.root, performance, purpose, request), managed);
+  assert.deepEqual(admit(f.root, performance, purpose, requests.at(-1)).output, independent);
+  assert.deepEqual(later, []);
+});
 test('pending VOICE ownership rejects a hard-linked cloning WAV without opening either name', async t => {
   const f = fixture(t);
   const clone = await f.makeCandidate('consented-cloning', 'private-pending-link', .375);

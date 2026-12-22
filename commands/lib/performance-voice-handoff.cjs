@@ -92,6 +92,7 @@ function denyLinkedReference(root, ref) {
 function voiceOwnership(root, recording) {
   const managed = identityIndex(), protectedInputs = identityIndex(), declaredCloneInputs = identityIndex();
   const directories = new Set(), states = new Map(), stateRefs = [], cloneStates = [], currentOutputs = new Map();
+  const indexedConsent = new Map(), unindexedConsent = new Set();
   const pendingRoots = new Set();
   let entries = 0;
   function admitScanMetadata(ref) {
@@ -161,20 +162,24 @@ function voiceOwnership(root, recording) {
       if (!asset.references.some(item => equal(item, ref))) voiceMetadataError();
       protectedInputs.add(ref);
     };
-    for (const item of brief.request.items) {
+    const sources = asset.cloningConsentSources;
+    if (sources !== undefined && (!Array.isArray(sources) || sources.length !== brief.request.items.length)) voiceMetadataError();
+    for (const [index, item] of brief.request.items.entries()) {
       for (const ref of Object.values(item.voice.reference)) keepProtected(originalIdentity(root, ref, brief.historicalRoot));
+      const consent = originalIdentity(root, item.voice.reference.consent, brief.historicalRoot);
+      const key = storedReference(consent) + ':' + consent.sha256;
+      if (sources === undefined) {
+        unindexedConsent.add(key);
+        continue;
+      }
+      const source = fields(sources[index], ['itemId', 'consent', 'sourceEvidence'], [], 'retained native consent source');
+      if (source.itemId !== item.id || !equal(source.consent, consent)) voiceMetadataError();
+      const earlier = indexedConsent.get(key);
+      if (earlier && !equal(earlier, source.sourceEvidence)) voiceMetadataError();
+      indexedConsent.set(key, source.sourceEvidence);
+      keepProtected(source.sourceEvidence);
     }
     keepProtected(brief.localUse);
-    if (asset.cloningConsentSources !== undefined) {
-      const sources = asset.cloningConsentSources;
-      if (!Array.isArray(sources) || sources.length !== brief.request.items.length) voiceMetadataError();
-      for (const [index, item] of brief.request.items.entries()) {
-        const source = fields(sources[index], ['itemId', 'consent', 'sourceEvidence'], [], 'retained native consent source');
-        const consent = originalIdentity(root, item.voice.reference.consent, brief.historicalRoot);
-        if (source.itemId !== item.id || !equal(source.consent, consent)) voiceMetadataError();
-        keepProtected(source.sourceEvidence);
-      }
-    }
   }
   // An exact declared protected digest can reject an offered recording before
   // the managed-output inventory needs to read any staging WAV bytes.
@@ -213,6 +218,8 @@ function voiceOwnership(root, recording) {
   let uncertainOutput = false;
   let unrecordedProtected = false;
   if (recording) {
+    for (const key of unindexedConsent) if (!indexedConsent.has(key))
+      fail('Cannot establish recording ownership for retained VOICE consent evidence. Validate a VOICE revision with the same exact consent to index its source.');
     let hashedBytes = 0;
     function keepCurrent(name, stat) {
       if (stat.nlink !== 1n) fail('VOICE WAV requires a regular single-link file to exclude private aliases.');

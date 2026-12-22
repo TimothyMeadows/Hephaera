@@ -1869,6 +1869,7 @@ function declareReleaseTranscript(f, name) {
   const asset = { task: 'voice-test', domain: 'VOICE', modality: 'consented-cloning', asset: 'clone', version: 'v1' };
   const fixture = label => f.save('private/clone-' + label + '.json', { fixture: label });
   const reference = { audio: fixture('audio'), transcript, rights: fixture('rights'), consent: fixture('consent') };
+  const sourceEvidence = fixture('consent-source');
   const localUse = fixture('use');
   const brief = f.save('private/clone-brief.json', { schemaVersion: 'hephaera-voice-brief/v1', kind: asset.modality,
     purpose: 'Synthetic ownership scan fixture', provider: 'LOCAL', spatialization: '2d', loopIntent: false, localUse,
@@ -1882,7 +1883,8 @@ function declareReleaseTranscript(f, name) {
     technical: { maxPeak: 1, maxClippedFraction: 0, maxSilentFraction: 1 } });
   f.save(mediaState.statePath(asset), { ...asset, schemaVersion: 'hephaera-media-asset/v1',
     nativeRequestId: mediaState.nativeId(asset), policySha256: 'f'.repeat(64), brief, stagingRoot: '.art-staging/voice-test',
-    references: [...Object.values(reference), localUse] });
+    references: [...Object.values(reference), localUse, sourceEvidence],
+    cloningConsentSources: [{ itemId: 'one', consent: reference.consent, sourceEvidence }] });
   return path.join(f.root, transcript.path);
 }
 
