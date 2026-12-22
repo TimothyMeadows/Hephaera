@@ -62,6 +62,7 @@ function regularFile(file, action, options = {}) {
       if (options.assertReadAuthority) requireExpected(fs.lstatSync(file, { bigint: true }));
     }
     const value = action(fd, opened.size);
+    options.assertReadAuthority?.();
     const current = fs.lstatSync(file), after = fs.fstatSync(fd);
     if (!current.isFile() || current.isSymbolicLink() || signature(opened) !== signature(after)
         || signature(after) !== signature(current)) fail('File changed while it was being read.');

@@ -251,7 +251,9 @@ function mutate(options,action) {
 }
 function status(options) { return statusFromState(load(options),options); }
 function statusFromState(state, options) {
-  const observed = observe(state, options.singleLink === true ? {singleLink:true} : undefined, options.guardReference);
+  const readOptions = options.singleLink === true || options.assertReadAuthority
+    ? {singleLink:options.singleLink === true,assertReadAuthority:options.assertReadAuthority} : undefined;
+  const observed = observe(state, readOptions, options.guardReference);
   const content = latest(state,'review',data=>data.kind==='content');
   const technical = latest(state,'technical'), promoted=latest(state,'promotion-completed');
   const promotionStarted=latest(state,'promotion-started'),promotionFailed=latest(state,'promotion-failed');

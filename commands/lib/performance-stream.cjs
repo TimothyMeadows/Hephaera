@@ -54,14 +54,19 @@ function admit(root, selected, selection, profile) {
     return grant.expiresAt;
   }
   const initialExpiry = verifyAdmission(value);
+  function assertSessionAuthority() {
+    sessionFiles.verify();
+    if (!currentExpiry(initialExpiry)) rejectAdmission();
+  }
+  if (!equal(supplied.audio?.output, value.wav))
+    fail('The buffered interval must belong to the selected authorized dialogue take.');
   add(value.face, 'input', FACE_LIMIT);
-  const dialogue = admitDialogue(root, selected.task, PURPOSE, supplied.audio, VOICE_LIMIT);
+  const dialogue = admitDialogue(root, selected.task, PURPOSE, supplied.audio, VOICE_LIMIT, assertSessionAuthority);
   const { handoff } = dialogue;
   if (!equal(handoff.output, value.wav) || BigInt(value.playableEnd) > BigInt(handoff.playable.length))
     fail('The buffered interval must belong to the selected authorized dialogue take.');
-  for (const ref of handoff.references) add(ref.file, ref.kind, ref.limit);
-  sessionFiles.verify();
-  if (!currentExpiry(initialExpiry)) rejectAdmission();
+  dialogue.registerReferences(add);
+  assertSessionAuthority();
   function revalidateVoice() {
     const expiresAt = verifyAdmission(read(root, open));
     dialogue.revalidateVoice();

@@ -458,6 +458,7 @@ test('pre-init speech registers exact takes and tools under shared state without
     budgets: { timeoutSeconds: 30, maxLogBytes: 32768 } });
   const calls = [];
   let advertised = ['audio2face-3d-regression'];
+  let atLaunch, afterLaunch, launches = 0;
   const adapter = createAdapter({ lease: (_root, run) => run(), metadata: { verified: () => ({
     pinned: { apiVersion: 2, revision: '1'.repeat(40), resourceCatalogSha256: '2'.repeat(64) }, capability: { apiVersions: [2], performance: {
       schemaVersions: { request: 'bubo-performance-request/v1' }, operations: ['speech'],
@@ -466,7 +467,10 @@ test('pre-init speech registers exact takes and tools under shared state without
     const request = read(root, flags.get('request')), context = prepared.context;
     calls.push({ request, context });
     const protectedContext = save(prepared.stateRoot + '/context.json', context);
+    atLaunch?.();
     hooks.beforeLaunch({ hostContextSha256: protectedContext.sha256, contextFile: protectedContext.path });
+    launches++;
+    afterLaunch?.();
     const attempt = context.roots.state + '/audio2face/attempts/' + 'a'.repeat(32);
     const track = save(attempt + '/speech-track.json', { schemaVersion: 'bubo-face-track/v1', kind: 'speech', clock, channels: [] });
     const evidence = save(attempt + '/receipt.json', { schemaVersion: 'bubo-performance-speech/v1', backend: 'audio2face-3d-regression',
@@ -506,4 +510,41 @@ test('pre-init speech registers exact takes and tools under shared state without
   assert.doesNotThrow(() => verifySpeechProof(root, collect(root, new Map()), result.evidence, original));
   const replacement = save(result.evidence.path, { ...original, forged: true });
   assert.throws(() => verifySpeechProof(root, collect(root, new Map()), replacement, read(root, replacement)), /retained verified speech dispatch/);
+
+  for (const [phase, scope, expired] of [['admission', authorization], ['launch', terms], ['result', authorization], ['launch', authorization, true]]) {
+    const kind = scope === terms ? 'model terms' : 'analysis authority';
+    await t.test('speech ' + phase + ' catches ' + (expired ? 'expiry of ' : 'withdrawal of ') + kind + ' per WAV read', async sub => {
+      const file = projectFile(root, scope.path), originalGrant = fs.readFileSync(file);
+      const approvedWav = projectFile(root, output.path);
+      const stat = fs.statSync(approvedWav, { bigint: true });
+      const readSync = fs.readSync;
+      let armed = phase === 'admission', ended = false, lateBytes = 0, interruptedReads = 0;
+      const now = Date.now;
+      if (expired) sub.mock.method(Date, 'now', () => ended ? Date.parse('2099-01-01T00:00:00Z') : now());
+      const priorLaunches = launches;
+      atLaunch = () => { if (phase === 'launch') armed = true; };
+      afterLaunch = () => { if (phase === 'result') armed = true; };
+      sub.after(() => {
+        fs.writeFileSync(file, originalGrant);
+        atLaunch = afterLaunch = undefined;
+      });
+      sub.mock.method(fs, 'readSync', (fd, bytes, offset, length, position) => {
+        if (!armed) return readSync(fd, bytes, offset, length, position);
+        const opened = fs.fstatSync(fd, { bigint: true });
+        if (opened.ino !== stat.ino || opened.dev !== stat.dev) return readSync(fd, bytes, offset, length, position);
+        const count = readSync(fd, bytes, offset, ended ? length : Math.min(length, 13), position);
+        if (ended) lateBytes += count;
+        if (count > 0 && !ended) {
+          interruptedReads++;
+          if (!expired) fs.appendFileSync(file, ' ');
+          ended = true;
+        }
+        return count;
+      });
+      await assert.rejects(speech(), expired ? /performance source authorization expired/ : /Performance source authorization changed/);
+      assert.equal(interruptedReads, 1);
+      assert.equal(lateBytes, 0);
+      assert.equal(launches - priorLaunches, phase === 'result' ? 1 : 0);
+    });
+  }
 });

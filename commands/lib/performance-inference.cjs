@@ -101,8 +101,9 @@ function admitSpeech(root, selected, options) {
   const mapping = fields(read(root, map), ['schemaVersion', 'bindings'], [], 'Audio2Face channel mapping');
   if (mapping.schemaVersion !== 'bubo-audio2face-map/v1' || !Array.isArray(mapping.bindings) || !mapping.bindings.length || mapping.bindings.length > 512)
     fail('A bounded explicit Audio2Face channel mapping is required.');
-  const { handoff, revalidateVoice } = admitDialogue(root, selected.task, options.purpose, supplied.audio, WAV_LIMIT);
-  for (const ref of handoff.references) add(ref.file, ref.kind, ref.limit);
+  const dialogue = admitDialogue(root, selected.task, options.purpose, supplied.audio, WAV_LIMIT, rights.verify);
+  const { handoff, revalidateVoice } = dialogue;
+  dialogue.registerReferences(add);
   for (const item of references.values()) {
     if ([selected.output, selected.host, selected.staging, MEDIA_STATE, toolRoot].some(scope => overlaps(root, scope, item.path)))
       fail('Inference inputs overlap mutable execution state or the immutable installation.');

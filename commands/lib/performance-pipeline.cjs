@@ -176,16 +176,22 @@ function readEvidence(root, value, limit = JSON_LIMIT, { assertReadAuthority } =
 
 const read = readEvidence;
 
-function admitDialogue(root, task, purpose, audio, maximumBytes) {
+function admitDialogue(root, task, purpose, audio, maximumBytes, verifyScope) {
   const { admitSnapshot } = require('./performance-voice-handoff.cjs');
-  const initial = admitSnapshot(root, task, purpose, audio, maximumBytes);
+  const initial = admitSnapshot(root, task, purpose, audio, maximumBytes, verifyScope);
   function revalidateVoice() {
-    const snapshot = admitSnapshot(root, task, purpose, audio, maximumBytes);
+    const snapshot = admitSnapshot(root, task, purpose, audio, maximumBytes, verifyScope);
     if (snapshot.eventHeadSha256 !== initial.eventHeadSha256 || !equal(snapshot.handoff, initial.handoff))
       fail('The selected dialogue admission changed during native execution.');
     return snapshot.verify;
   }
-  return { handoff: initial.handoff, revalidateVoice };
+  function registerReferences(add) {
+    for (const ref of initial.handoff.references) {
+      const options = equal(ref.file, initial.handoff.output) ? { assertReadAuthority: initial.assertReadAuthority } : undefined;
+      add(ref.file, ref.kind, ref.limit, false, options);
+    }
+  }
+  return { handoff: initial.handoff, revalidateVoice, registerReferences };
 }
 
 function locations(task, asset, version) {
@@ -558,8 +564,9 @@ function admitBrief(root, name, selected, operation, observe) {
   if (['generated', 'hybrid'].includes(brief.mode) && !brief.audio) fail('Generated and hybrid performance require an exact approved dialogue take.');
   let audio, revalidateVoice;
   if (brief.audio) {
-    ({ handoff: audio, revalidateVoice } = admitDialogue(root, selected.task, brief.purpose, brief.audio));
-    for (const ref of audio.references) add(ref.file, ref.kind, ref.limit);
+    const dialogue = admitDialogue(root, selected.task, brief.purpose, brief.audio, undefined, rights.verify);
+    ({ handoff: audio, revalidateVoice } = dialogue);
+    dialogue.registerReferences(add);
     if (data.clock?.rate !== audio.playable.rate || data.clock?.length !== audio.playable.length) fail('Recipe clock differs from the admitted playable audio interval.');
   }
   speechAncestry(root, add, sources, brief.speechAncestry, audio);

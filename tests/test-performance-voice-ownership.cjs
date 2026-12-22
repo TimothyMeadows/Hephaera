@@ -690,6 +690,61 @@ test('a preset snapshot binds the exact reviewed event head across rejection and
   assert.notEqual(latest.eventHeadSha256, initial.eventHeadSha256);
 });
 
+test('dialogue handoff stops reading the selected WAV when the current grant ends', async t => {
+  for (const [route, stage] of [['recording', 'open'], ['recording', 'digest'], ['recording', 'header'],
+    ['recording', 'float samples'], ['VOICE', 'status digest'], ['VOICE', 'technical digest']]) {
+    await t.test(route + ' ' + stage, async sub => {
+      const f = fixture(sub);
+      const preset = route === 'VOICE';
+      const candidate = preset ? await f.makeCandidate('preset-speech', 'scoped-preset', .25, { native: true, reviewable: true })
+        : { output: f.save('recordings/scoped.wav', wav(.125)) };
+      if (preset) await f.acceptPreset(candidate);
+      const selection = f.selection(route, candidate.output, candidate.state);
+      const grant = path.join(f.root, selection.authorization.path);
+      const approved = path.join(f.root, candidate.output.path);
+      const edits = () => fs.appendFileSync(grant, ' ');
+      let armed = false, ended = false, reads = 0, laterReads = 0, descriptor;
+      const open = fs.openSync, read = fs.readSync;
+      sub.mock.method(fs, 'openSync', (name, flags, ...rest) => {
+        const selected = typeof name === 'string' && path.resolve(name) === approved;
+        const fd = open(name, flags, ...rest);
+        if (selected) {
+          descriptor = fd;
+          if (armed && !ended && stage === 'open') { edits(); ended = true; }
+        }
+        return fd;
+      });
+      const close = fs.closeSync;
+      sub.mock.method(fs, 'closeSync', fd => {
+        if (fd === descriptor) descriptor = undefined;
+        return close(fd);
+      });
+      sub.mock.method(fs, 'readSync', (fd, bytes, offset, length, position) => {
+        if (fd !== descriptor) return read(fd, bytes, offset, length, position);
+        reads++;
+        if (ended) laterReads++;
+        const stack = new Error().stack;
+        const match = stage === 'digest' ? stack.includes('hashWavDescriptor')
+          : stage === 'header' ? length === 12 && position === 0
+            : stage === 'float samples' ? position === 44
+              : stage === 'status digest' ? stack.includes('statusFromState') : stage === 'technical digest' && stack.includes('validateTechnicalReport');
+        const count = read(fd, bytes, offset, armed && !ended && match && stage.endsWith('digest') ? Math.min(13, length) : length, position);
+        if (armed && match && count > 0 && !ended) { edits(); ended = true; }
+        return count;
+      });
+      assert.deepEqual(admit(f.root, performance, purpose, selection).output, candidate.output);
+      assert.ok(reads > 0);
+      armed = true;
+      reads = 0;
+      assert.throws(() => admit(f.root, performance, purpose, selection), /authorization or supporting evidence changed during handoff/);
+      assert.ok(ended, 'the expected physical read boundary was reached');
+      assert.equal(laterReads, 0, 'no WAV bytes were read after the authorization changed');
+      if (stage === 'open') assert.equal(reads, 0);
+      else assert.ok(reads > 0);
+    });
+  }
+});
+
 test('reviewed preset admission rechecks cloning custody after its final WAV descriptor read', async t => {
   const f = fixture(t);
   const copy = f.save('sealed/preset-copy.wav', wav(.25, 3840));

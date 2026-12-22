@@ -70,7 +70,7 @@ function nested(root,value,depth=0,historicalRoot,guardReference){
   }
   for(const item of Object.values(value))nested(root,item,depth+1,historicalRoot,guardReference);
 }
-function readIdentity(root,identity){typed(identity);const file=runtime.projectPath(root,identity.path);if(path.relative(root,file).split(path.sep).join('/')!==identity.path||!fs.statSync(file).isFile()||runtime.hash(file)!==identity.sha256)fail('Nested media assertion source changed.');return file;}
+function readIdentity(root,identity,readOptions){typed(identity);const file=runtime.projectPath(root,identity.path);if(path.relative(root,file).split(path.sep).join('/')!==identity.path||!fs.statSync(file).isFile()||runtime.hash(file,readOptions)!==identity.sha256)fail('Nested media assertion source changed.');return file;}
 function requireRights(backend,brief,{root,task,requireGeneration=false,guardReference}={}){
   typed(brief.request.rights,'rights');
   if(!root)return;
@@ -169,7 +169,7 @@ function technical(spec,context){
   if(mapped.size!==candidate.outputs.length||candidate.outputs.length!==checked.request.items.length)fail('Provenance does not cover exactly the complete requested candidate set.');
   let total=0;const coveredItems=new Set();
   for(const output of candidate.outputs){
-    readIdentity(root,output);const match=mapped.get(output.path);if(!match||match.measured.sha256!==output.sha256)fail('Candidate/native measurements differ.');
+    readIdentity(root,output,context.readOptions);const match=mapped.get(output.path);if(!match||match.measured.sha256!==output.sha256)fail('Candidate/native measurements differ.');
     const actual=match.measured,bytes=fs.statSync(runtime.projectPath(root,output.path)).size;
     if(actual.bytes!==bytes||actual.sampleRate!==spec.sampleRate||actual.channels!==spec.channels||!Number.isSafeInteger(actual.frames)||actual.frames<=0||!Number.isFinite(actual.peak)||actual.peak<0||!Number.isFinite(actual.rms)||actual.rms<0||!Number.isFinite(actual.clippedFraction)||actual.clippedFraction<0||actual.clippedFraction>1||!Number.isFinite(actual.silentFraction)||actual.silentFraction<0||actual.silentFraction>1)fail('Actual native measured audio format/counters are invalid.');
     const requested=checked.request.items.find(item=>item.id===actual.id);
