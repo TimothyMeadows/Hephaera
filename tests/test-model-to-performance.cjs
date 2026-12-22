@@ -4456,7 +4456,7 @@ isolatedTest('bake', 'bake requires the exact independently reviewed rig and kee
       assert.deepEqual(f.calls.slice(start).filter(item => item.operation === 'move-directory').map(item => item.request.directoryMove.action),
         ['publish', 'withdraw']);
     });
-    await sub.test('an already-committed older receipt can still be read after upgrading', async phase => {
+    await sub.test('only consistent older publication receipts can still be read after upgrading', async phase => {
       const destination = 'assets/models/legacy-rig';
       const legacyGrant = f.save(evidenceRoot + 'legacy-grant.json', { ...read(f.root, grant), destination });
       const nativeRun = f.native.run;
@@ -4477,14 +4477,43 @@ isolatedTest('bake', 'bake requires the exact independently reviewed rig and kee
       const indexFolder = scope.host + '/promotion-destinations/legacy-rig';
       const [indexName] = fs.readdirSync(f.file(indexFolder));
       const indexPath = indexFolder + '/' + indexName;
-      const { intent, ownership } = read(f.root, indexPath);
+      const { intent, ownership, moveEvidence } = read(f.root, indexPath);
+      const receipt = intent.path.replace(/-intent\.json$/, '-published.json');
+      const receiptName = f.file(receipt), publication = path.dirname(receiptName);
+      const witnessPrefix = path.basename(receiptName) + '-';
+      const witnesses = fs.readdirSync(publication).filter(name => name.startsWith(witnessPrefix)
+        && name.endsWith('.pending.witness.json'));
+      assert.equal(witnesses.length, 1);
+      const witness = path.join(publication, witnesses[0]);
+      const moveSidecar = f.file(moveEvidence.path);
+      assert.deepEqual(JSON.parse(fs.readFileSync(witness)).ownership, ownership);
+      assert.deepEqual(JSON.parse(fs.readFileSync(moveSidecar)).ownership, ownership);
+      const originalReceipt = fs.statSync(receiptName, { bigint: true });
+      assert.equal(originalReceipt.nlink, 1n);
       const { dispatchBound, ...legacyOwner } = read(f.root, ownership);
       assert.equal(dispatchBound, true);
       f.save(indexPath, { intent, ownership: f.save(ownership.path, legacyOwner) });
       const ownerInode = fs.statSync(f.file(destination), { bigint: true }).ino, start = f.calls.length;
-      const verified = await cli('promote', '--destination', destination, '--authorization', legacyGrant.path);
+      const promoteLegacy = () => cli('promote', '--destination', destination, '--authorization', legacyGrant.path);
+      const receiptReads = [];
+      const stopMonitoring = monitorPathReads(phase, file => { if (file === receiptName) receiptReads.push(file); });
+      await assert.rejects(promoteLegacy(), /native publication evidence names another physical owner/i);
+      assert.ok(fs.existsSync(moveSidecar) && fs.existsSync(witness));
+      fs.unlinkSync(moveSidecar);
+      await assert.rejects(promoteLegacy(), /retained publication receipt requires its original physical link witness/);
+      assert.ok(fs.existsSync(witness));
+      assert.equal(fs.statSync(receiptName, { bigint: true }).ino, originalReceipt.ino);
+      assert.deepEqual(receiptReads, []);
+      stopMonitoring();
+
+      // Synthetic archive: retain the older intent, owner, index and authentic receipt without newer dispatch records.
+      fs.unlinkSync(witness);
+      assert.deepEqual(fs.readdirSync(path.dirname(f.file(ownership.path))), [path.basename(ownership.path)]);
+      const verified = await promoteLegacy();
+      assert.equal(verified.receipt.path, receipt);
       assert.ok(f.calls.slice(start).every(item => item.operation !== 'move-directory'));
       assert.equal(fs.statSync(f.file(destination), { bigint: true }).ino, ownerInode);
+      assert.equal(fs.statSync(receiptName, { bigint: true }).ino, originalReceipt.ino);
       assert.equal(fs.existsSync(f.file(verified.receipt.path.replace(/-published\.json$/, '-complete.json'))), false);
     });
     await sub.test('publication rechecks private bake custody after the final distribution evidence read', async phase => {

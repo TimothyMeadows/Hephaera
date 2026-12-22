@@ -2079,8 +2079,17 @@ test('the next host reconciles a witnessed completion pair after its writer is k
 });
 
 test('an edited modern owner cannot revive an unfinished publication as historical v2', async t => {
-  for (const retained of ['original destination index', 'edited destination index', 'original dispatch sidecar', 'original receipt witness']) {
+  const failures = {
+    'original destination index': /retained publication index differs from its exact physical owner/,
+    'edited destination index': /retained publication owner lost its recorded dispatch binding/,
+    'original dispatch sidecar': /native publication evidence names another physical owner/i,
+    'original receipt witness': /retained publication receipt requires its original physical link witness/,
+    'original receipt witness with authentic receipt': /retained publication receipt requires its original physical link witness/
+  };
+  for (const [retained, diagnostic] of Object.entries(failures)) {
     await t.test(retained, async t => {
+      const preserveReceipt = retained === 'original receipt witness with authentic receipt';
+      const witnessOnly = preserveReceipt || retained === 'original receipt witness';
       const f = releaseFixture(t), destination = 'assets/models/smith', target = path.join(f.root, destination);
       const approved = await f.review('reviewer-one');
       const grant = f.grantFor(destination, (await approved.record()).decision);
@@ -2108,12 +2117,14 @@ test('an edited modern owner cannot revive an unfinished publication as historic
       fs.writeFileSync(ownerPath, JSON.stringify(archived));
       if (retained === 'edited destination index')
         fs.writeFileSync(index, JSON.stringify({ ...indexed, ownership: identity(f.root, indexed.ownership.path) }));
-      if (retained === 'original dispatch sidecar' || retained === 'original receipt witness') fs.unlinkSync(index);
-      if (retained === 'original receipt witness') fs.unlinkSync(sidecar);
-      fs.renameSync(receipt, held);
-      fs.copyFileSync(held, receipt, fs.constants.COPYFILE_EXCL);
-      const foreign = fs.statSync(receipt, { bigint:true });
-      assert.notEqual(foreign.ino, original.ino);
+      if (retained === 'original dispatch sidecar' || witnessOnly) fs.unlinkSync(index);
+      if (witnessOnly) fs.unlinkSync(sidecar);
+      if (!preserveReceipt) {
+        fs.renameSync(receipt, held);
+        fs.copyFileSync(held, receipt, fs.constants.COPYFILE_EXCL);
+      }
+      const current = fs.statSync(receipt, { bigint:true });
+      assert.equal(current.ino === original.ino, preserveReceipt);
 
       const reads = [], unlinks = [];
       const monitor = monitorPathReads(t, file => { if (file === receipt || file === held) reads.push(file); });
@@ -2123,20 +2134,18 @@ test('an edited modern owner cannot revive an unfinished publication as historic
         return unlink(file);
       });
       const move = t.mock.method(f.adapter, 'moveDirectory', () => { throw new Error('Cannot move the retained publication.'); });
-      const failure = {
-        'original destination index': /retained publication index differs from its exact physical owner/,
-        'edited destination index': /retained publication owner lost its recorded dispatch binding/,
-        'original dispatch sidecar': /native publication evidence names another physical owner/i,
-        'original receipt witness': /retained publication receipt requires its original physical link witness/
-      };
-      await assert.rejects(f.promote(destination, grant), failure[retained]);
+      await assert.rejects(f.promote(destination, grant), diagnostic);
       monitor();
       assert.deepEqual(reads, []);
       assert.deepEqual(unlinks, []);
       assert.equal(move.mock.callCount(), 0);
-      assert.equal(fs.statSync(receipt, { bigint:true }).ino, foreign.ino);
-      assert.equal(fs.statSync(held, { bigint:true }).ino, original.ino);
-      assert.deepEqual([fs.readFileSync(receipt), fs.readFileSync(held)], [bytes, bytes]);
+      assert.equal(fs.statSync(receipt, { bigint:true }).ino, current.ino);
+      assert.deepEqual(fs.readFileSync(receipt), bytes);
+      if (preserveReceipt) assert.ok(!fs.existsSync(held));
+      else {
+        assert.equal(fs.statSync(held, { bigint:true }).ino, original.ino);
+        assert.deepEqual(fs.readFileSync(held), bytes);
+      }
       assert.equal(fs.statSync(target, { bigint:true }).ino, output.ino);
       assert.ok(!fs.readdirSync(publication).some(name => name.endsWith('-complete.json')));
     });
