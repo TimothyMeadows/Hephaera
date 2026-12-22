@@ -982,6 +982,108 @@ createAdapter({ metadata, execute() { throw Error('Recovery must not launch Bubo
   }
 });
 
+test('a killed rig receipt publication resumes its exact native result without reopening unrelated aliases', async t => {
+  const f = fixture(t);
+  const source = f.save('models/rig.blend', 'synthetic reviewed Blender source');
+  const authorization = f.save('models/rig-use.json', { schemaVersion: 'bubo-performance-input-authorization/v1', task,
+    purpose: 'model-to-performance', scope: 'rig-authoring', source, expiresAt: '2099-01-01T00:00:00Z', authorized: true });
+  const executable = f.save('tools/blender', 'synthetic fixed tool identity');
+  f.save(f.brief.path, { ...f.briefValue, authoring: { source, authorization, correspondence: fixtureCorrespondence(f, source),
+    blender: { path: f.file(executable.path), sha256: executable.sha256 } } });
+  const { manifest } = await f.init();
+  const metadata = { executable: process.execPath, pinned: { revision, apiVersion: 2, resourceCatalogSha256 },
+    capability: { apiVersions: [2], build: fixtureBuild, performance: { schemaVersions: { request: 'bubo-performance-request/v1' },
+      operations: ['prepare-rig'], backends: [] } } };
+  const options = { root: f.root, manifest: manifest.path };
+  const receipt = f.file(scope.host + '/rig-result.json');
+  const nativeLog = f.file('rig-native-log');
+  f.save('model-to-performance', `
+const fs = require('node:fs'), path = require('node:path'), crypto = require('node:crypto');
+const [operation, ...args] = process.argv.slice(2), flags = Object.fromEntries(Array.from({length: args.length / 2}, (_, index) => args.slice(index * 2, index * 2 + 2)));
+const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
+const requestBytes = fs.readFileSync(flags['--request']), contextBytes = fs.readFileSync(flags['--host-context']);
+const request = JSON.parse(requestBytes), context = JSON.parse(contextBytes);
+const attempt = context.roots.staging + '/rig-' + 'a'.repeat(32);
+function durable(name, value) {
+  const text = JSON.stringify(value);
+  fs.mkdirSync(path.posix.dirname(name), { recursive: true });
+  fs.writeFileSync(name, text, { flag: 'wx' });
+  return { path: name, sha256: hash(text) };
+}
+const inspection = durable(attempt + '/inspect/inspection.json', { features: ['fixture'], source: request.source });
+const rigReceipt = durable(context.roots.state + '/rig-receipt.json', {
+  schemaVersion: 'bubo-performance-rig-receipt/v1', manifest: request.manifest, source: request.source, authorization: request.authorization,
+  blender: request.blender, blenderSha256: context.tools[0].sha256, resourceCatalogSha256: ${JSON.stringify(resourceCatalogSha256)},
+  attempt, inspection, rigFingerprint: '3'.repeat(64)
+});
+fs.appendFileSync('rig-native-log', operation + '\\n');
+process.stdout.write(JSON.stringify({ schemaVersion: 'bubo-execution-result/v1', apiVersion: 2, workflow: 'model-to-performance',
+  operation, status: 'succeeded', requestId: request.requestId, requestSha256: hash(requestBytes), hostContextSha256: hash(contextBytes),
+  data: { stage: 'rig-inspected', mode: 'directed', manifest: request.manifest, inspection, rigReceipt,
+    review: { kind: 'rig', subject: 'rig/' + inspection.sha256 } } }));
+`);
+  const script = f.save('rig-host.cjs', `
+const fs = require('node:fs'), path = require('node:path');
+const { createAdapter } = require(${JSON.stringify(require.resolve('../commands/lib/bubo-performance-adapter.cjs'))});
+const adapter = createAdapter({ metadata: { verified: () => (${JSON.stringify(metadata)}) } });
+const link = fs.linkSync;
+fs.linkSync = (from, to) => {
+  link(from, to);
+  if (path.resolve(to) === ${JSON.stringify(receipt)}) {
+    fs.writeFileSync('rig-link-checkpoint.pending', JSON.stringify({ pending: from }));
+    fs.renameSync('rig-link-checkpoint.pending', 'rig-link-checkpoint.json');
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30000);
+  }
+};
+adapter.run('prepare-rig', ${JSON.stringify(options)}).catch(error => { console.error(error); process.exitCode = 1; });
+`);
+  const child = startTestHost(f.root, f.file(script.path));
+  t.after(async () => {
+    if (child.child.exitCode === null && child.child.signalCode === null) child.child.kill('SIGKILL');
+    await child.closed;
+  });
+  const checkpoint = await waitUntil(() => {
+    if (child.child.exitCode !== null) assert.fail(child.errors);
+    return fs.existsSync(f.file('rig-link-checkpoint.json')) && read(f.root, 'rig-link-checkpoint.json');
+  }, 'the ordinary stage receipt and its pending link');
+  const initial = fs.statSync(receipt, { bigint: true });
+  const nativeReceipt = f.file(scope.output + '/rig-receipt.json');
+  const nativeBefore = fs.statSync(nativeReceipt, { bigint: true });
+  assert.equal(initial.nlink, 2n);
+  assert.equal(fs.statSync(checkpoint.pending, { bigint: true }).ino, initial.ino);
+  assert.ok(child.child.kill('SIGKILL'));
+  await child.closed;
+  const adapter = createAdapter({ metadata: { verified: () => metadata } });
+
+  const ownedAlias = f.file('original-pending-link');
+  fs.renameSync(checkpoint.pending, ownedAlias);
+  fs.copyFileSync(receipt, checkpoint.pending);
+  let opens = 0;
+  const open = fs.openSync;
+  const spy = t.mock.method(fs, 'openSync', (file, ...args) => {
+    if ([receipt, checkpoint.pending, ownedAlias].includes(file)) opens++;
+    return open(file, ...args);
+  });
+  await assert.rejects(adapter.run('prepare-rig', options), /does not match its retained publication/);
+  assert.equal(opens, 0);
+  assert.equal(fs.existsSync(checkpoint.pending), true);
+  assert.equal(fs.existsSync(ownedAlias), true);
+  spy.mock.restore();
+  fs.unlinkSync(checkpoint.pending);
+  fs.renameSync(ownedAlias, checkpoint.pending);
+
+  const adopted = await adapter.run('prepare-rig', options);
+  assert.equal(adopted.stage, 'rig-inspected');
+  const settled = fs.statSync(receipt, { bigint: true });
+  assert.equal(settled.ino, initial.ino);
+  assert.equal(settled.mtimeNs, initial.mtimeNs);
+  assert.equal(settled.nlink, 1n);
+  assert.equal(fs.existsSync(checkpoint.pending), false);
+  assert.equal(fs.statSync(nativeReceipt, { bigint: true }).ino, nativeBefore.ino);
+  assert.deepEqual(read(f.root, scope.host + '/rig-result.json'), { inspection: adopted.inspection, receipt: adopted.rigReceipt });
+  assert.equal(fs.readFileSync(nativeLog, 'utf8').trim(), 'prepare-rig');
+});
+
 test('a terminated performance host leaves a live native owner protected and admits retry after it exits', async t => {
   const f = fixture(t);
   await f.init();

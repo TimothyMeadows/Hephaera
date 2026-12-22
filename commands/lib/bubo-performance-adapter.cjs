@@ -22,6 +22,9 @@ const transition = require('./state-transition.cjs');
 const WORKFLOW = 'model-to-performance';
 const REQUEST = 'bubo-performance-request/v1';
 const HOST = 'hephaera-performance-host/v1';
+const ID_PATTERN = '[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}';
+const STAGE_REQUEST = new RegExp('^perf-' + ID_PATTERN + '/request\\.json$');
+const STAGE_CONTEXT = new RegExp('^/bubo-host/' + ID_PATTERN + '/host-context\\.json$');
 const { JSON_LIMIT, TRACK_LIMIT, fail, equal, persistedIdentity, evidenceIdentity, read, readEvidence, write,
   projectFile, rootDirectory, locations, locationFromManifest, ident, admitBrief } = pipeline;
 const plain = ({ path: file, sha256 }) => ({ path: file, sha256 });
@@ -245,9 +248,11 @@ function admitRigApproval(root, selected, { rig, baked, explicit, baking = false
   return { inspection, receipt, review, decision: retained?.ref ?? null };
 }
 
-function nativeAuthoring(root, selected, operation, admitted, options, add, request, info, observe) {
-  const baked = operation === 'calibrate' ? null : stageReceipt(root, selected, 'bake');
-  const rig = stageReceipt(root, selected, 'rig', operation === 'bake' ? observe : undefined);
+function nativeAuthoring(root, selected, operation, admitted, options, add, request, info, observe, recovering) {
+  if (!authoringOperations.has(operation) && operation !== 'validate') return {};
+  const baked = ['calibrate', 'prepare-rig'].includes(operation) || recovering && operation === 'bake'
+    ? null : stageReceipt(root, selected, 'bake');
+  const rig = operation === 'prepare-rig' ? null : stageReceipt(root, selected, 'rig', operation === 'bake' ? observe : undefined);
   if (!authoringOperations.has(operation) && !(operation === 'validate' && (rig || baked))) return {};
   if (!admitted.authoring) fail('The immutable brief must name an authorized editable source and Blender executable.');
   const { source, blender, authorization, bodyClip, audio } = admitted.authoring;
@@ -312,24 +317,47 @@ function verifyAdmission(admitted, dialogue = admitted.revalidateVoice) {
   };
 }
 
-function prepare(root, selected, operation, admitted, manifest, parentManifest, info, command, stageEvidence) {
+function prepare(root, selected, operation, admitted, manifest, parentManifest, info, command, stageEvidence, recovery) {
   const observe = stageEvidence?.observe;
   const { scope, add } = protectedScope(root, selected, admitted, manifest, parentManifest, observe);
-  const requestId = 'perf-' + crypto.randomUUID();
+  let original, dispatch, requestId;
+  if (recovery) {
+    const prefix = selected.host + '/dispatch/';
+    const requestPath = recovery.launch.request?.path, contextPath = recovery.launch.context?.path;
+    if (typeof requestPath !== 'string' || !requestPath.startsWith(prefix) || !STAGE_REQUEST.test(requestPath.slice(prefix.length)))
+      fail('The interrupted stage request escaped its original dispatch.');
+    dispatch = path.posix.dirname(requestPath);
+    if (typeof contextPath !== 'string' || !contextPath.startsWith(dispatch) || !STAGE_CONTEXT.test(contextPath.slice(dispatch.length)))
+      fail('The interrupted stage context escaped its original dispatch.');
+    observe(recovery.launch.request);
+    original = readEvidence(root, recovery.launch.request);
+    requestId = path.posix.basename(dispatch);
+    if (operation === 'bake' && command['rig-review'] === undefined)
+      command = { ...command, 'rig-review': original.rigReview?.path };
+  } else {
+    requestId = 'perf-' + crypto.randomUUID();
+    dispatch = selected.host + '/dispatch/' + requestId;
+  }
   const request = { schemaVersion: REQUEST, requestId, operation };
   if (operation === 'init') {
     Object.assign(request, { recipe: admitted.nativeRecipe, output: selected.output });
     if (parentManifest) request.parentManifest = parentManifest;
   }
   else request.manifest = manifest;
-  const { tool, rigApproval, contact, retainedBake, diagnostic } = nativeAuthoring(root, selected, operation, admitted, command, add, request, info, observe);
-  const dispatch = selected.host + '/dispatch/' + requestId;
-  const requestRef = write(root, dispatch + '/request.json', request);
+  const { tool, rigApproval, contact, retainedBake, diagnostic } = nativeAuthoring(root, selected, operation, admitted, command, add, request, info, observe, recovery);
+  if (recovery && !equal(original, request)) fail('The interrupted stage differs from the exact current request.');
+  const requestRef = recovery?.launch.request ?? write(root, dispatch + '/request.json', request);
   add(requestRef);
   const options = new Map([['root', root], ['request', requestRef.path]]);
   const context = performanceContext(root, selected, admitted, info, scope, tool);
+  const stageBuild = stageEvidence && crypto.createHash('sha256').update(JSON.stringify(info.capability.build ?? null)).digest('hex');
+  if (recovery) {
+    observe(recovery.launch.context);
+    if (stageBuild !== recovery.build || !equal(readEvidence(root, recovery.launch.context), context))
+      fail('The interrupted stage differs from the exact current context or runtime build.');
+  }
   return { root, task: selected.task, stateRoot: dispatch, context, options, scope, requestRef, requestId, tool, rigApproval,
-    bakeReceipt: request.bakeReceipt, contact, retainedBake, diagnostic, stageEvidence, revalidateAdmission: verifyAdmission(admitted) };
+    bakeReceipt: request.bakeReceipt, contact, retainedBake, diagnostic, stageEvidence, stageBuild, revalidateAdmission: verifyAdmission(admitted) };
 }
 
 function checkedResult(prepared, selected, operation, result, launched) {
@@ -404,10 +432,9 @@ function checkedResult(prepared, selected, operation, result, launched) {
   return result.data;
 }
 
-function retainStage(root, selected, name, result, prepared, admitted) {
-  const destination = selected.host + '/' + name + '-result.json';
+function stageCommitCheck(prepared, admitted) {
   const observed = prepared.stageEvidence;
-  const beforeCommit = pipeline.admitAtCommit(prepared.revalidateAdmission, () => {
+  return pipeline.admitAtCommit(prepared.revalidateAdmission, () => {
     observed.verify();
     const verifyCustody = prepared.receiptEvidence.verify();
     const verifyDiscovery = admitted.revalidatePolicy();
@@ -418,15 +445,45 @@ function retainStage(root, selected, name, result, prepared, admitted) {
       observed.verify();
     };
   });
+}
+
+function stageResult(stage, prepared, data) {
+  if (stage === 'composition') return { curves: data.curves, composition: data.composition };
+  if (stage === 'rig') return { inspection: data.inspection, receipt: data.rigReceipt };
+  return { rigReview: prepared.rigApproval.review, blend: data.blend, package: data.package,
+    verification: data.verification, receipt: data.bakeReceipt };
+}
+
+function retainStage(root, selected, name, data, envelope, prepared, admitted, owner) {
+  const destination = selected.host + '/' + name + '-result.json';
+  const observed = prepared.stageEvidence;
+  const result = stageResult(name, prepared, data);
+  const beforeCommit = stageCommitCheck(prepared, admitted);
   if (fs.existsSync(projectFile(root, destination))) observed.observe(destination);
   const prior = stageReceipt(root, selected, name);
-  if (!prior) write(root, destination, result, beforeCommit);
+  if (!prior) write(root, destination, result, publication => {
+    owner.retainStagePublication(publication, result, envelope, prepared.stageBuild);
+    return beforeCommit();
+  });
   else {
     const retained = name === 'bake' && prior.verification === undefined
       ? { ...prior, verification: bakedInventory(root, selected, prior).verification } : prior;
     if (!equal(retained, result)) fail('The immutable ' + name + ' identities changed.');
     beforeCommit()();
   }
+}
+
+function recoverStage(root, selected, operation, stage, prepared, admitted, witness) {
+  const context = witness.launch.context;
+  const data = checkedResult(prepared, selected, operation, witness.envelope, { contextFile: context.path, hostContextSha256: context.sha256 });
+  const result = stageResult(stage, prepared, data);
+  if (!equal(result, witness.result)) fail('The interrupted stage result differs from its verified native evidence.');
+  const verifyCommit = stageCommitCheck(prepared, admitted)();
+  pipeline.reconcileInterruptedWrite(root, selected.host + '/' + stage + '-result.json', witness, result, () => {
+    witness.verify();
+    verifyCommit();
+  });
+  return data;
 }
 
 function createAdapter({ metadata = runtime, execute = transport.execute, lease = maintenance.run } = {}) {
@@ -456,7 +513,7 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
     prepared.revalidateAdmission?.();
     const data = checkedResult(prepared, selected, operation, result, launched);
     prepared.revalidateAdmission?.();
-    return { data, launched };
+    return { data, launched, envelope: result };
   }
 
   async function inference(root, operation, options) {
@@ -727,7 +784,8 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
       const initInputs = operation === 'init'
         ? pipeline.observeReceiptEvidence(root, 'The interrupted initialization input changed:')
         : undefined;
-      const stageEvidence = ['compose', 'prepare-rig', 'bake'].includes(operation)
+      const stage = nativeOwnership.stageName(operation);
+      const stageEvidence = stage
         ? pipeline.observeFiles(root, 'Performance stage evidence changed during receipt commitment:')
         : undefined;
       const taskPolicy = selected.taskRoot + '/TASK.md';
@@ -770,6 +828,11 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
         }
       } else ({ admitted, manifest } = nextState(root, selected, info, operation, stageEvidence?.observe));
       return nativeOwnership.run(root, selected, operation, async owner => {
+        const recovery = stage && owner.previousStagePublication();
+        if (recovery) {
+          const prepared = prepare(root, selected, operation, admitted, manifest, parentManifest, info, options, stageEvidence, recovery);
+          return recoverStage(root, selected, operation, stage, prepared, admitted, recovery);
+        }
         let resumed, reservation;
         if (operation === 'init') {
           reservation = initialization.reserve(root, selected, state, admitted.recipe, initBinding, owner);
@@ -787,7 +850,7 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
           for (const ref of prepared.scope.values()) initInputs.observe(ref);
           prepared.auditLaunch = ({ context }) => initInputs.observe(context);
         }
-        const { data, launched } = await dispatch(root, selected, nativeOperation, prepared, info, owner);
+        const { data, launched, envelope } = await dispatch(root, selected, nativeOperation, prepared, info, owner);
         const fresh = admitBrief(root, admitted.briefRef, selected, operation);
         if (!equal(fresh.policy, admitted.policy) || !equal([...fresh.references.values()], [...admitted.references.values()]))
           fail('Performance source policy or evidence changed during execution.');
@@ -814,14 +877,8 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
           });
           return resumed ? { manifest: data.manifest, mode: data.mode, stage: data.stage } : data;
         }
-        if (operation === 'compose') {
-          retainStage(root, selected, 'composition', { curves: data.curves, composition: data.composition }, prepared, admitted);
-        } else if (operation === 'prepare-rig') {
-          retainStage(root, selected, 'rig', { inspection: data.inspection, receipt: data.rigReceipt }, prepared, admitted);
-        } else if (operation === 'bake') {
-          retainStage(root, selected, 'bake', {
-            rigReview: prepared.rigApproval.review, blend: data.blend, package: data.package, verification: data.verification, receipt: data.bakeReceipt
-          }, prepared, admitted);
+        if (stage) {
+          retainStage(root, selected, stage, data, envelope, prepared, admitted, owner);
         } else if (prepared.diagnostic) {
           const receipt = calibration.retain(root, prepared, launched, diagnosticIdentity(info), data);
           return { ...data, receipt };

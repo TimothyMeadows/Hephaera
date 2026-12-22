@@ -145,9 +145,8 @@ function outcome(root, owner) {
   return { state: native === 'live' ? 'active-native' : 'unverified-native', nativePid: child.pid };
 }
 
-function* initializationHistory(root, selected, history) {
+function* operationHistory(root, history) {
   for (let owner = history.prior; owner;) {
-    if (owner.value.operation !== 'init' || owner.value.manifest !== selected.manifest) return;
     yield owner;
     if (owner.value.sequence === 1) return;
     const earlier = ownerAt(root, history.folder, owner.value.sequence - 1, history.attempts);
@@ -155,6 +154,16 @@ function* initializationHistory(root, selected, history) {
     owner = earlier;
   }
 }
+
+function* initializationHistory(root, selected, history) {
+  for (const owner of operationHistory(root, history)) {
+    if (owner.value.operation !== 'init' || owner.value.manifest !== selected.manifest) return;
+    yield owner;
+  }
+}
+
+const stageNames = new Map([['compose', 'composition'], ['prepare-rig', 'rig'], ['bake', 'bake']]);
+const stageName = operation => stageNames.get(operation);
 
 function unfinishedInitRecovery(root, selected, history) {
   for (const owner of initializationHistory(root, selected, history)) {
@@ -262,6 +271,54 @@ function acquire(root, selected, operation, initializationSha256, recoverInitRes
   const priorInits = () => initializationHistory(root, selected, history);
   return {
     predecessor: prior && { operation: prior.value.operation, observation: observed.observation },
+    retainStagePublication(publication, result, envelope, build) {
+      if (!stageName(operation) || !launch || !safeToFinish) invalid();
+      recordEvent('stage-result-publication', { publication, result, envelope, build });
+    },
+    previousStagePublication() {
+      const stage = stageName(operation);
+      if (!stage || launch) invalid();
+      const destination = selected.host + '/' + stage + '-result.json';
+      const file = fs.lstatSync(projectFile(root, destination), { throwIfNoEntry: false });
+      if (!file) return;
+      if (!file.isFile() || ![1, 2].includes(file.nlink)) fail('The performance stage receipt link ownership is unverified.');
+      function inspect() {
+        if (!equal(latest(root, selected).prior?.ref, owner.ref)) invalid();
+        for (const previous of operationHistory(root, history)) {
+          if (previous.value.manifest !== selected.manifest) invalid();
+          if (previous.value.operation !== operation) continue;
+          const retired = outcome(root, previous);
+          if (retired.state === 'completed' || !retired.observation) return null;
+          const published = event(root, previous, 'stage-result-publication');
+          if (!published) continue;
+          const dispatch = event(root, previous, 'launch');
+          const closed = retiredNativePublication(root, previous, retired, dispatch);
+          if (!closed || !published.publication || !published.result || !published.envelope || !SHA.test(published.build || ''))
+            fail('The linked performance stage result has no exact retired publication witness.');
+          return { owner: previous.ref, retired, launch: dispatch, closed, published };
+        }
+        return null;
+      }
+      const retained = inspect();
+      if (!retained) {
+        if (file.nlink !== 1) fail('The linked performance stage result has no exact retired publication witness.');
+        return;
+      }
+      const { publication, result, envelope, build } = retained.published;
+      let recovery;
+      return {
+        publication, result, envelope, build, launch: retained.launch,
+        reconcilesSingleLink: file.nlink === 1,
+        arm() {
+          recovery = recordEvent('stage-result-recovery', { origin: retained.owner, resultSha256: publication.sha256 });
+        },
+        verify() {
+          if (!recovery) invalid();
+          evidenceIdentity(root, recovery, 16384);
+          if (!equal(inspect(), retained)) fail('The retired performance stage publication witness changed.');
+        }
+      };
+    },
     retainInitReservation(reservation) {
       for (const previous of priorInits()) {
         const witness = event(root, previous, 'init-reservation');
@@ -358,4 +415,4 @@ async function run(root, selected, operation, work, initializationSha256, { reco
   } finally { owner.finish(result); }
 }
 
-module.exports = { describe, canReconcileInitResult, unsettledInitialization, requireSettledInitialization, run };
+module.exports = { describe, canReconcileInitResult, unsettledInitialization, requireSettledInitialization, stageName, run };

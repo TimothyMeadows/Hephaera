@@ -221,7 +221,7 @@ function writtenPhysical(stat) {
 }
 
 function reconcileInterruptedWrite(root, name, witness, value, revalidate) {
-  const invalid = () => fail('The linked initialization result does not match its retained publication: ' + name);
+  const invalid = () => fail('The linked performance result does not match its retained publication: ' + name);
   const { pending, sha256, physical } = witness.publication;
   const suffix = typeof pending === 'string' && pending.startsWith(name + '.') && pending.slice(name.length + 1);
   const serialized = Buffer.from(JSON.stringify(value, null, 2) + '\n');
