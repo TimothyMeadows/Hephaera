@@ -209,6 +209,7 @@ function admitBakeComposition(root, selected, manifest, observe, expected, requi
   });
   const pathToComposition = projectFile(root, directory), inventory = [];
   if (fs.existsSync(pathToComposition)) {
+    observe?.(directory);
     const entries = fs.opendirSync(pathToComposition);
     try {
       for (let entry; inventory.length < 3 && (entry = entries.readSync());) inventory.push(entry.name);
@@ -502,6 +503,7 @@ function prepare(root, selected, operation, admitted, manifest, parentManifest, 
   }
   return { root, task: selected.task, stateRoot: dispatch, context, options, scope, requestRef, requestId, tool, rigApproval,
     bakeReceipt: request.bakeReceipt, contact, retainedBake, retainedComposition, diagnostic, stageEvidence, stageBuild,
+    priorStage: stageOptions.priorStage, priorStageReference: stageOptions.priorStageReference,
     bakeEvidence: operation === 'bake' && retainedComposition ? { origin, composition: retainedComposition } : undefined,
     retiredBakeEvidence: retiredBake && [retiredBake.launchRef, retiredBake.closed, retiredBake.launch.request, retiredBake.launch.context],
     revalidateRetiredBake: retiredBake?.verify, revalidateAdmission: verifyAdmission(admitted),
@@ -512,6 +514,7 @@ function checkedResult(prepared, selected, operation, result, launched) {
   const { root, requestRef, requestId } = prepared;
   const custody = prepared.stageEvidence || prepared.inference || prepared.diagnostic || prepared.contact
     ? pipeline.observeReceiptEvidence(root) : undefined;
+  if (prepared.priorStageReference) custody.observe(prepared.priorStageReference);
   const observe = prepared.stageEvidence ? ref => {
     prepared.stageEvidence.observe(ref);
     custody.observe(ref);
@@ -626,11 +629,11 @@ function stageResult(stage, prepared, data) {
 
 function retainStage(root, selected, name, data, envelope, prepared, admitted, owner) {
   const destination = selected.host + '/' + name + '-result.json';
-  const observed = prepared.stageEvidence;
   const result = stageResult(name, prepared, data);
   const beforeCommit = stageCommitCheck(prepared, admitted);
-  if (fs.existsSync(projectFile(root, destination))) observed.observe(destination);
-  const prior = stageReceipt(root, selected, name);
+  const prior = prepared.priorStage;
+  if (!prior && fs.existsSync(projectFile(root, destination)))
+    fail('The host ' + name + ' receipt appeared during native execution.');
   if (!prior) write(root, destination, result, publication => {
     owner.retainStagePublication(publication, result, envelope, prepared.stageBuild, prepared.bakeEvidence);
     return beforeCommit();
@@ -681,7 +684,8 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
           const verifyLaunchEvidence = () => {
             if (prepared.revalidateRetainedBake) permission?.();
             prepared.recheckBakeAdmission?.();
-            if (operation === 'bake' || prepared.retainedComposition) prepared.stageEvidence?.verify();
+            if (prepared.priorStageReference) assertNoProtectedVoiceReference(root, prepared.priorStageReference);
+            if (operation === 'bake' || prepared.retainedComposition || prepared.priorStage) prepared.stageEvidence?.verify();
           };
           if (prepared.recheckRetainedBake) prepared.recheckRetainedBake(verifyLaunchEvidence);
           else verifyLaunchEvidence();
@@ -1038,8 +1042,21 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
         }
         const bakeAdmission = operation === 'bake'
           ? pipeline.observeFiles(root, 'The host bake receipt changed before native launch:') : undefined;
-        const retainedHostBake = bakeAdmission ? stageReceipt(root, selected, 'bake', bakeAdmission.observe) : undefined;
-        if (retainedHostBake) stageEvidence.observe(selected.host + '/bake-result.json');
+        let priorStage, priorStageReference;
+        if (stage) {
+          const stagePath = selected.host + '/' + stage + '-result.json';
+          bakeAdmission?.observe(stagePath);
+          if (fs.existsSync(projectFile(root, stagePath))) {
+            priorStage = stageReceipt(root, selected, stage, ref => {
+              stageEvidence.observe(ref);
+              if (typeof ref !== 'string') priorStageReference = ref;
+            });
+            if (!priorStage) fail('The existing host ' + stage + ' receipt changed before native launch.');
+          } else if (nativeOwnership.requireSettledStage(root, selected, stage).exists) {
+            fail('The host ' + stage + ' receipt appeared before native launch.');
+          }
+        }
+        const retainedHostBake = operation === 'bake' ? priorStage ?? null : undefined;
         const retiredBake = operation === 'bake' && !retainedHostBake ? owner.previousBakeCompletion() : undefined;
         const recoveredBake = retiredBake && verifyRetiredBake(selected,
           prepare(root, selected, operation, admitted, manifest, parentManifest, info, options, stageEvidence,
@@ -1054,7 +1071,7 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
         }
         const nativeOperation = resumed ? 'validate' : operation;
         const prepared = prepare(root, selected, nativeOperation, admitted, resumed?.manifest ?? manifest, parentManifest, info, options,
-          stageEvidence, { recoveredBake, retiredBake, retainedHostBake });
+          stageEvidence, { recoveredBake, retiredBake, retainedHostBake, priorStage, priorStageReference });
         prepared.recheckBakeAdmission = bakeAdmission?.verify;
         if (initInputs) {
           for (const ref of prepared.scope.values()) initInputs.observe(ref);
