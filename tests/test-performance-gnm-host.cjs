@@ -253,8 +253,9 @@ test('capture preparation stays unopened after either grant changes during the f
     const grant = { ...(kind === 'terms' ? f.termsValue : f.grant), expiresAt };
     const reference = f.save(`inputs/preparation-${kind}.json`, grant);
     const prepFile = f.file(f.capturePreparation.path);
+    const sourceFile = f.file(f.source.path);
     const otherInputs = [f.original, f.prep.rgb, f.prep.timeline, f.prep.evidence].map(ref => f.file(ref.path));
-    const observed = monitorCaptureResultReads(sub, new Set([prepFile, ...otherInputs]), prepFile, () => true);
+    const observed = monitorCaptureResultReads(sub, new Set([sourceFile, prepFile, ...otherInputs]), prepFile, () => true);
     let revoked = false;
     if (mutation === 'expiration') sub.mock.method(Date, 'now', () => observed.originalBytes > 0 ? expiry + 1 : expiry - 1);
     else {
@@ -271,9 +272,9 @@ test('capture preparation stays unopened after either grant changes during the f
     assert.throws(() => f.admit({ [kind]: reference }),
       new RegExp(`source authorization ${mutation === 'expiration' ? 'expired' : 'changed'}.*preparation-${kind}`, 'i'));
     assert.ok(observed.originalBytes > 0 && (mutation === 'expiration' || revoked), 'the first preparation read yielded physical bytes');
-    assert.deepEqual([...observed.openedWhileCurrent], [prepFile]);
-    assert.deepEqual(observed.reopenedAfterExpiry, [], 'the preparation and its capture inputs remain closed after authority loss');
-    assert.deepEqual(observed.readsAfterExpiry, [], 'no second preparation read can reach the JSON parser');
+    assert.deepEqual([...observed.openedWhileCurrent], [sourceFile, prepFile]);
+    assert.deepEqual(observed.reopenedAfterExpiry, [], 'the source, preparation and other capture inputs stay closed after authority loss');
+    assert.deepEqual(observed.readsAfterExpiry, [], 'no more protected bytes can reach a parser after authority loss');
   });
 });
 
