@@ -352,8 +352,10 @@ test('buffered live admission binds a prepared local take, exact audio and priva
 
 test('buffered playback rechecks the separate session grant through outcome admission', async t => {
   const executable = process.env.HEPHAERA_TEST_BUFFERED_BUBO;
-  const cases = ['before launch', 'during receipt admission', ...(executable ? ['during actual pipe receipt admission'] : [])];
-  for (const timing of cases) await t.test(timing, async sub => {
+  const cases = ['before launch', 'during receipt admission', 'during actual pipe receipt admission'];
+  for (const timing of cases) await t.test(timing, {
+    skip: timing === 'during actual pipe receipt admission' && !executable ? 'Set HEPHAERA_TEST_BUFFERED_BUBO to the verified Bubo apphost.' : false
+  }, async sub => {
     const realNow = Date.now, expires = realNow() + 300_000;
     let expired = false, receiptOpened = false;
     sub.mock.method(Date, 'now', () => expired ? expires + 1 : realNow());
@@ -543,8 +545,13 @@ test('silent native initialization enforces model-use expiry and revocation at b
 
 test('source, action and editable rig reads each retain their current rights through descriptor reads', async t => {
   for (const role of ['model', 'body', 'editable']) {
-    await t.test(role, sub => {
-      const f = fixture(sub), deadline = '2098-01-01T00:00:00Z';
+    for (const boundary of ['unchanged', 'descriptor open', 'launch read', 'result read']) await t.test(role + ' ' + boundary, async sub => {
+      let phase = 'intake';
+      const f = fixture(sub, envelope => {
+        phase = 'result read';
+        return envelope;
+      }, true, () => { phase = 'launch read'; });
+      const deadline = '2098-01-01T00:00:00Z';
       const originalBrief = f.briefValue;
       const file = f.save(role === 'editable' ? 'models/approved.blend' : 'models/approved-' + role + '.glb', Buffer.alloc(150000, 0x2a));
       const upstream = read(f.root, originalBrief.acceptance.model);
@@ -568,46 +575,55 @@ test('source, action and editable rig reads each retain their current rights thr
       const selected = { ...scope, task, version, asset };
       const source = f.file(file.path), permission = f.file((authoring?.authorization ?? grant).path);
       const { openSync, readSync, closeSync, readFileSync } = fs;
-      const descriptors = new Set(), after = [];
-      let armed = false, revoked = false, total = 0;
-      sub.after(() => Object.assign(fs, { openSync, closeSync, readSync, readFileSync }));
-      fs.openSync = (name, ...args) => {
-        const selected = typeof name === 'string' && path.resolve(name) === source;
-        if (selected && revoked) after.push('open');
+      const descriptors = new Set(), after = [], totals = new Map();
+      let revoked = false;
+      function revoke() {
+        fs.appendFileSync(permission, ' ');
+        revoked = true;
+      }
+      sub.mock.method(fs, 'openSync', (name, ...args) => {
+        const exact = typeof name === 'string' && path.resolve(name) === source;
+        if (exact && revoked) after.push('open');
         const fd = openSync(name, ...args);
-        if (selected) descriptors.add(fd);
+        if (exact) {
+          descriptors.add(fd);
+          if (!revoked && phase === 'intake' && boundary === 'descriptor open') revoke();
+        }
         return fd;
-      };
-      fs.closeSync = fd => {
+      });
+      sub.mock.method(fs, 'closeSync', fd => {
         descriptors.delete(fd);
         return closeSync(fd);
-      };
-      fs.readFileSync = (value, ...args) => {
+      });
+      sub.mock.method(fs, 'readFileSync', (value, ...args) => {
         if (revoked && (descriptors.has(value) || typeof value === 'string' && path.resolve(value) === source)) after.push('readFileSync');
         return readFileSync(value, ...args);
-      };
-      fs.readSync = (fd, ...args) => {
+      });
+      sub.mock.method(fs, 'readSync', (fd, ...args) => {
         const owned = descriptors.has(fd);
         if (owned && revoked) after.push('readSync');
-        const read = readSync(fd, ...args);
+        const count = readSync(fd, ...args);
         if (owned) {
-          total += read;
-          if (armed && !revoked && read === 65536) {
-            fs.appendFileSync(permission, ' ');
-            revoked = true;
-          }
+          totals.set(phase, (totals.get(phase) ?? 0) + count);
+          if (!revoked && phase === boundary && count === 65536) revoke();
         }
-        return read;
-      };
-      assert.equal(admitBrief(f.root, brief, selected, 'init').references.get(file.path).sha256, file.sha256);
-      assert.equal(total, 150000);
-      armed = true;
-      total = 0;
-      assert.throws(() => admitBrief(f.root, brief, selected, 'init'), /Performance source authorization changed/);
+        return count;
+      });
+      if (boundary === 'unchanged') {
+        assert.equal(admitBrief(f.root, brief, selected, 'init').references.get(file.path).sha256, file.sha256);
+        assert.equal(totals.get('intake'), 150000);
+        assert.equal((await f.init()).stage, 'initialized');
+        assert.equal(f.calls.length, 1);
+        for (const step of ['launch read', 'result read']) assert.ok(totals.get(step) >= 150000);
+        return;
+      }
+      await assert.rejects(f.init(), /Performance source authorization changed/);
       assert.equal(revoked, true);
-      assert.equal(total, 65536);
+      const monitoredPhase = boundary === 'descriptor open' ? 'intake' : boundary;
+      assert.equal(totals.get(monitoredPhase) ?? 0, boundary === 'descriptor open' ? 0 : 65536);
       assert.deepEqual(after, []);
-      assert.equal(f.calls.length, 0);
+      assert.equal(f.calls.length, boundary === 'result read' ? 1 : 0);
+      assert.equal(fs.existsSync(f.file(scope.host + '/init-result.json')), false);
     });
   }
 });
@@ -2335,7 +2351,7 @@ test('same-length replacement dialogue still requires matching speech ancestry a
 test('a canonical Audio2Face track stays unopened until its grant and original speech dispatch are verified', async t => {
   const f = fixture(t), producer = speechInference.locations('native-speech-producer');
   const attempt = producer.output + '/audio2face/attempts/' + 'a'.repeat(32);
-  const track = f.save(attempt + '/speech-track.json', { ...f.trackValue, kind: 'speech' });
+  const track = f.save(attempt + '/speech-track.json', JSON.stringify({ ...f.trackValue, kind: 'speech' }) + '\n' + ' '.repeat(140000));
   const output = f.save('inputs/native-speech.wav', fixtureWav());
   const take = { output, language: 'english', playable: clock };
   const use = f.save('inputs/native-dialogue-use.json', { schemaVersion: 'hephaera-performance-dialogue-use/v1', task,
@@ -2368,6 +2384,12 @@ test('a canonical Audio2Face track stays unopened until its grant and original s
       ...[analysisGrant, producerTerms].map(ref => ({ ...ref, kind: 'rights' }))] });
   const result = f.save(directory + '/speech-result.json', { requestId, operation: 'speech',
     stage: 'inferred-track', evidence: receipt, track, pinned });
+  const originalBytes = new Map([receipt, request, context, result].map(ref => [ref.path, fs.readFileSync(f.file(ref.path))]));
+  function retainEvidence(nativeReceipt, nativeRequest, nativeContext, nativeResult) {
+    speechInference.retainSpeech((_root, name, value) => f.save(name, value), f.root,
+      { evidence: nativeReceipt, track }, { requestId, requestRef: nativeRequest },
+      { contextFile: nativeContext.path, hostContextSha256: nativeContext.sha256 }, pinned, nativeResult);
+  }
   function updateBrief(auth, ancestry = [receipt], selectedTrack = track) {
     const recipe = f.save('inputs/receiving-native-speech-recipe.json', { ...f.recipeValue, mode: 'generated',
       sources: [{ track: selectedTrack, authorization: auth }] });
@@ -2398,8 +2420,7 @@ test('a canonical Audio2Face track stays unopened until its grant and original s
   await rejectUnread(authorization, /requires its retained verified speech dispatch/, []);
   await rejectUnread(authorization, /no retained verified speech dispatch/);
 
-  speechInference.retainSpeech((_root, name, value) => f.save(name, value), f.root,
-    { evidence: receipt, track }, { requestId, requestRef: request }, { contextFile: context.path, hostContextSha256: context.sha256 }, pinned, result);
+  retainEvidence(receipt, request, context, result);
   await rejectUnread(undefined, /Audio2Face attempt track requires a current speech-animation grant/);
   await rejectUnread(mismatched, /Audio2Face attempt track requires a current speech-animation grant/);
   await rejectUnread(track, /A private native track cannot serve as a track-use grant/);
@@ -2411,9 +2432,76 @@ test('a canonical Audio2Face track stays unopened until its grant and original s
       await rejectUnread(authorization, /Performance input changed/);
     } finally { fs.writeFileSync(file, original); }
   }
+  const authorityCases = [
+    ['authorization', analysisGrant, { authorized: false }, /Current Audio2Face producer authority/],
+    ['authorization', analysisGrant, { expiresAt: '2000-01-01T00:00:00Z' }, /Current Audio2Face producer authority/],
+    ['authorization', analysisGrant, { scope: 'speech-animation' }, /Current Audio2Face producer authority/],
+    ['terms', producerTerms, { authorized: false }, /Current Audio2Face producer terms/],
+    ['terms', producerTerms, { expiresAt: '2000-01-01T00:00:00Z' }, /Current Audio2Face producer terms/],
+    ['terms', producerTerms, { purpose: 'model-to-performance' }, /Current Audio2Face producer terms/]
+  ];
+  for (const [role, ref, change, diagnostic] of authorityCases) {
+    const changed = f.save('inputs/invalid-producer-' + role + '.json', { ...read(f.root, ref), ...change });
+    const nextSpeech = { ...speech, [role]: changed };
+    const nextReceipt = f.save(receipt.path, { ...JSON.parse(originalBytes.get(receipt.path)), [role]: changed });
+    const nextRequest = f.save(request.path, { ...JSON.parse(originalBytes.get(request.path)), speech: nextSpeech });
+    const nextContext = f.save(context.path, { ...JSON.parse(originalBytes.get(context.path)), references: [
+      ...[nextRequest, output, installation, speech.map].map(ref => ({ ...ref, kind: 'input' })),
+      ...[nextSpeech.authorization, nextSpeech.terms].map(ref => ({ ...ref, kind: 'rights' }))
+    ] });
+    const nextResult = f.save(result.path, { ...JSON.parse(originalBytes.get(result.path)), evidence: nextReceipt });
+    retainEvidence(nextReceipt, nextRequest, nextContext, nextResult);
+    await rejectUnread(authorization, diagnostic, [nextReceipt]);
+  }
+  for (const [ref, kind] of [[analysisGrant, undefined], [producerTerms, undefined],
+    [analysisGrant, 'input'], [producerTerms, 'input'], [output, 'rights']]) {
+    const baseline = JSON.parse(originalBytes.get(context.path));
+    const references = baseline.references.filter(item => item.path !== ref.path);
+    if (kind) references.push({ ...ref, kind });
+    const nextContext = f.save(context.path, { ...baseline, references });
+    for (const member of [receipt, request, result]) fs.writeFileSync(f.file(member.path), originalBytes.get(member.path));
+    retainEvidence(receipt, request, nextContext, result);
+    await rejectUnread(authorization, /differs from its original protected (rights|input) reference/);
+  }
+  for (const [file, bytes] of originalBytes) fs.writeFileSync(f.file(file), bytes);
+  retainEvidence(receipt, request, context, result);
+  for (const ref of [analysisGrant, producerTerms]) {
+    const file = f.file(ref.path), bytes = fs.readFileSync(file);
+    fs.unlinkSync(file);
+    try { await rejectUnread(authorization, /ENOENT/); }
+    finally { fs.writeFileSync(file, bytes); }
+  }
   const now = t.mock.method(Date, 'now', () => Date.parse('2097-01-01T00:00:00Z'));
   try { await rejectUnread(authorization, /Current Audio2Face producer terms/); }
   finally { now.mock.restore(); }
+  for (const ref of [analysisGrant, producerTerms]) {
+    opened.length = descriptorReads.length = directReads.length = 0;
+    const file = f.file(ref.path), bytes = fs.readFileSync(file), readSync = fs.readSync;
+    let invalidated = false;
+    const monitor = t.mock.method(fs, 'readSync', (fd, ...args) => {
+      const physical = fs.fstatSync(fd, { bigint: true });
+      const exact = physical.dev === signatures[0].dev && physical.ino === signatures[0].ino;
+      const count = readSync(fd, ...args);
+      if (exact && !invalidated && count === 65536) {
+        fs.appendFileSync(file, ' ');
+        invalidated = true;
+      }
+      return count;
+    });
+    try {
+      updateBrief(authorization);
+      await assert.rejects(f.init(), /Performance source authorization changed/);
+      assert.ok(invalidated, 'the change occurred after a physical track block');
+      assert.equal(opened.length, 1);
+      assert.equal(descriptorReads.length, 1);
+      assert.deepEqual(directReads, []);
+      assert.equal(f.calls.length, 0);
+      assert.equal(fs.existsSync(f.file(scope.host + '/init-result.json')), false);
+    } finally {
+      monitor.mock.restore();
+      fs.writeFileSync(file, bytes);
+    }
+  }
   updateBrief(authorization);
   assert.equal((await f.init()).stage, 'initialized');
   assert.equal(f.calls.length, 1);

@@ -321,10 +321,28 @@ test('the actual VOICE lifecycle retains unrecorded producer WAV ownership after
   assert.deepEqual(f.lifecycle.load({ root: f.root, stateFile: candidate.stateFile }).events.map(event => event.kind),
     ['dispatch-started', 'dispatch-failed']);
   const copy = f.save('recordings/copied-interrupted.wav', wav(.375));
+  const sameSize = f.save('recordings/same-size.wav', wav(.125));
+  const unrelated = f.save('recordings/unrelated.wav', wav(.125, 25));
+  const opened = monitorProtectedReads(t, f.root, [leftover]);
   assert.throws(() => admit(f.root, performance, purpose, f.selection('recording', leftover)), managed);
   assert.throws(() => admit(f.root, performance, purpose, f.selection('recording', copy)), managed);
-  const unrelated = f.save('recordings/unrelated.wav', wav(.125));
+  assert.throws(() => admit(f.root, performance, purpose, f.selection('recording', sameSize)), managed);
+  assert.deepEqual(admit(f.root, performance, purpose, f.selection('recording', unrelated, undefined, undefined,
+    { rate: 24000, length: '25' })).output, unrelated);
+  assert.deepEqual(opened, []);
+});
+
+test('a recorded VOICE output identity distinguishes unrelated same-size recordings without opening the producer WAV', async t => {
+  const f = fixture(t);
+  const candidate = await f.makeCandidate('preset-speech', 'identified-producer', .375);
+  const copy = f.save('recordings/copied-producer.wav', wav(.375));
+  const unrelated = f.save('recordings/same-size-independent.wav', wav(.125));
+  assert.equal(copy.sha256, candidate.output.sha256);
+  assert.equal(fs.statSync(path.join(f.root, unrelated.path)).size, fs.statSync(path.join(f.root, candidate.output.path)).size);
+  const opened = monitorProtectedReads(t, f.root, [candidate.output]);
+  assert.throws(() => admit(f.root, performance, purpose, f.selection('recording', copy)), managed);
   assert.deepEqual(admit(f.root, performance, purpose, f.selection('recording', unrelated)).output, unrelated);
+  assert.deepEqual(opened, []);
 });
 
 test('pending external VOICE staging protects unrecorded output without opening a cloning reference', async t => {
@@ -492,6 +510,40 @@ test('unindexed consent blocks reads of lifecycle events and promotion claims in
     assert.deepEqual({ opened, read, direct, boundDescriptors: descriptors.size },
       { opened: [], read: [], direct: [], boundDescriptors: 0 });
   });
+});
+
+test('anonymous, stale and linked legacy consent sources never open during receiving', async t => {
+  for (const condition of ['anonymous source', 'stale source identity', 'changed consent document', 'hard-linked source']) {
+    await t.test(condition, async sub => {
+      const f = fixture(sub);
+      const source = f.save('private/legacy-source.json', { synthetic: 'consent evidence' });
+      const candidate = await f.makeCandidate('consented-cloning', 'legacy-consent', .375,
+        { consentSource: source, legacyDeclaration: true });
+      const independent = f.save('recordings/independent.wav', wav(.125));
+      const fullPath = ref => path.join(f.root, ref.path);
+      const consent = candidate.reference.consent;
+      const monitored = [source, independent, ...Object.values(candidate.reference)];
+      if (condition === 'anonymous source' || condition === 'changed consent document') {
+        const current = JSON.parse(fs.readFileSync(fullPath(consent), 'utf8'));
+        if (condition === 'anonymous source') delete current.sourceEvidence;
+        else current.scope = 'unrelated';
+        fs.writeFileSync(fullPath(consent), JSON.stringify(current));
+      }
+      if (condition === 'stale source identity') fs.appendFileSync(fullPath(source), ' ');
+      if (condition === 'hard-linked source') {
+        const alias = { path: 'private/legacy-alias.json' };
+        fs.linkSync(fullPath(source), fullPath(alias));
+        assert.equal(fs.statSync(fullPath(source)).nlink, 2);
+        monitored.push(alias);
+      }
+      const opened = monitorProtectedReads(sub, f.root, monitored);
+      assert.throws(() => admit(f.root, performance, purpose, f.selection('recording', independent)),
+        /Cannot establish recording ownership for retained VOICE consent evidence/);
+      assert.throws(() => assertNoProtectedVoiceReference(f.root, independent),
+        /Cannot establish performance evidence ownership for retained VOICE consent evidence/);
+      assert.deepEqual(opened, []);
+    });
+  }
 });
 
 test('case-distinct historical consent roots require separately indexed exact sources', async t => {
@@ -1935,7 +1987,8 @@ for (const [failure, expected] of speechCommitFailures) test('speech receipt rej
     nativeTrack = track;
     nativeEvidence = f.save(attempt + '/receipt.json', { schemaVersion: 'bubo-performance-speech/v1', backend: SPEECH_BACKEND,
       track, original: input.wav, clock: input.clock, installation: input.installation, map: input.map,
-      playableStart: input.playableStart, playableEnd: input.playableEnd });
+      playableStart: input.playableStart, playableEnd: input.playableEnd,
+      authorization: input.authorization, terms: input.terms });
     const open = fs.openSync, sync = fs.fsyncSync;
     let pending, pendingFile;
     t.mock.method(fs, 'openSync', (file, flags, ...args) => {

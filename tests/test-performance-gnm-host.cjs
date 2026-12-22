@@ -834,7 +834,23 @@ for (const operation of ['poses', 'capture']) test(`GNM ${operation} uses the sh
   assert.throws(admit, /requires its committed native provenance/);
 });
 
-for (const operation of ['poses', 'capture']) test(`GNM ${operation} enforces source and provider authority at result commitment`, async t => {
+for (const operation of ['poses', 'capture']) test(`GNM ${operation} revalidates source and provider deadlines through the host callback`, async t => {
+  for (const role of ['authorization', 'terms']) await t.test(role, phase => {
+    const f = fixture(phase, operation), expiresAt = '2044-01-01T00:00:00Z';
+    const expiring = f.save('inputs/callback-' + role + '.json', {
+      ...(role === 'authorization' ? f.grant : f.termsValue), expiresAt
+    });
+    const admitted = f.admit({ [role]: expiring });
+    assert.doesNotThrow(admitted.revalidateRights);
+    phase.mock.method(Date, 'now', () => Date.parse(expiresAt) + 1);
+    assert.throws(admitted.revalidateRights, new RegExp('source authorization expired.*callback-' + role));
+    assert.equal(f.calls.length, 0);
+  });
+});
+
+for (const operation of ['poses', 'capture']) test(`GNM ${operation} enforces authority during adapter result commitment`, {
+  skip: process.platform !== 'win32' ? 'The GNM host adapter enables native dispatch on Windows x64 only.' : false
+}, async t => {
   for (const role of ['source', 'terms']) await t.test(role, async phase => {
     const f = fixture(phase, operation), expiresAt = '2044-01-01T00:00:00Z';
     const branch = role === 'source' ? 'authorization' : 'terms';
@@ -842,13 +858,6 @@ for (const operation of ['poses', 'capture']) test(`GNM ${operation} enforces so
       ...(role === 'source' ? f.grant : f.termsValue), expiresAt
     });
     const expected = new RegExp('source authorization expired.*expiring-' + branch);
-    if (process.platform !== 'win32') {
-      const admitted = f.admit({ [branch]: expiring });
-      assert.doesNotThrow(admitted.revalidateRights);
-      phase.mock.method(Date, 'now', () => Date.parse(expiresAt) + 1);
-      assert.throws(admitted.revalidateRights, expected);
-      return;
-    }
     const name = role === 'source' ? operation + '-result.json' : 'gnm-provenance.json';
     const open = fs.openSync, sync = fs.fsyncSync;
     let pending, expired = false;
