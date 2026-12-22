@@ -1535,17 +1535,34 @@ test('surviving pending native digests reserve the canonical and worker copies a
   f.save(pendingPath, pending);
   assert.throws(original, /requires its committed native provenance/, 'a pending receipt cannot authorize native track reuse');
 
+  const ordinaryRig = f.save('inputs/ordinary-rig.json', { schemaVersion: 'bubo-face-rig/v1', channels: [] });
+  const independentRigTrack = f.save('inputs/ordinary-rig-track.json', { ...read(f.root, canonical), channels: [] });
   const originals = new Set([data.track, job.workerTrack, job.observations].map(ref => f.file(ref.path)));
   const watched = new Set([...originals, ...[canonical, canonicalAsRig, raw].map(ref => f.file(ref.path))]);
-  const signatures = [...watched].map(file => fs.statSync(file, { bigint: true }));
+  const signatures = [...watched].map(file => ({ file, physical: fs.statSync(file, { bigint: true }) }));
   const accesses = [], descriptorReads = [], directReads = [];
+  let ordinaryRigReads = 0;
   let watching = true;
-  monitorPathReads(t, file => { if (watching && watched.has(file)) accesses.push(file); });
+  monitorPathReads(t, file => {
+    if (watching && watched.has(file)) accesses.push(file);
+    if (file === f.file(ordinaryRig.path)) ordinaryRigReads++;
+  });
   monitorDescriptorReads(t, fd => {
     if (!watching) return;
     const state = fs.fstatSync(fd, { bigint: true });
-    if (signatures.some(physical => state.dev === physical.dev && state.ino === physical.ino)) descriptorReads.push(fd);
+    const matched = signatures.find(({ physical }) => state.dev === physical.dev && state.ino === physical.ino);
+    if (matched) descriptorReads.push(matched.file);
   }, file => { if (watching && watched.has(file)) directReads.push(file); });
+  assert.doesNotThrow(artBrief(f, 'poses', independentRigTrack, undefined, ordinaryRig));
+  assert.ok(ordinaryRigReads > 0, 'the same brief admits and opens an ordinary rig while the producer still holds its files');
+  for (const rig of [canonical, canonicalAsRig, raw])
+    assert.throws(artBrief(f, 'poses', independentRigTrack, undefined, rig), rejectCopy);
+  for (const events of [accesses, descriptorReads, directReads]) {
+    assert.ok(events.every(file => file === f.file(job.observations.path)),
+      'current producer authority permits observation metadata while raw tracks and copies stay unread');
+    events.length = 0;
+  }
+
   for (const file of originals) fs.unlinkSync(file);
   assert.deepEqual(fs.readdirSync(f.file(folder)), ['receipt.pending.json']);
   const copiedCanonical = () => artBrief(f, 'poses', canonical)();
@@ -1555,8 +1572,6 @@ test('surviving pending native digests reserve the canonical and worker copies a
   for (const copy of [canonical, raw]) assert.throws(artBrief(f, 'poses', copy, 'speech-animation'), rejectCopy);
   const verifyIndependent = () => rejectPrivateProducerMetadata(f.root, independent);
   assert.doesNotThrow(verifyIndependent);
-  for (const rig of [canonical, canonicalAsRig, raw])
-    assert.throws(artBrief(f, 'poses', independent, undefined, rig), rejectCopy);
 
   const damaged = { ...pending, workerRequest: { ...pending.workerRequest, path: 'inputs/unrelated.json' } };
   f.save(pendingPath, damaged);
@@ -1577,6 +1592,49 @@ test('surviving pending native digests reserve the canonical and worker copies a
   fs.unlinkSync(f.file(pendingPath));
   assert.doesNotThrow(copiedCanonical, 'the synthetic canonical copy had no other custody source');
   assert.doesNotThrow(copiedWorker, 'the synthetic worker copy had no other custody source');
+});
+
+test('one unresolved GNM output still blocks an unrelated equal-size track until its identity is restored', async t => {
+  for (const evidence of ['pending receipt', 'worker observation']) await t.test(evidence, phase => {
+    const f = fixture(phase, 'poses'), data = f.result(f.admit()), job = read(f.root, data.evidence);
+    const folder = path.posix.dirname(data.track.path);
+    const missing = evidence === 'pending receipt' ? data.track : job.workerTrack;
+    const raw = fs.readFileSync(f.file(missing.path), 'utf8');
+    assert.match(raw, /0\.7/);
+    const independent = f.save('inputs/unrelated-equal-size-track.json', raw.replace('0.7', '0.2'));
+    assert.notEqual(independent.sha256, missing.sha256);
+    assert.equal(fs.statSync(f.file(independent.path)).size, fs.statSync(f.file(missing.path)).size);
+    const ordinaryBrief = artBrief(f, 'poses', independent);
+    const fullObservation = read(f.root, job.observations);
+    let restore;
+    if (evidence === 'pending receipt') {
+      const workerRequest = f.save(folder + '/worker-request.json', { fixture: 'protected worker request' });
+      const pending = { ...job, runtimeBuildSha256: 'c'.repeat(64), qualification: 'needs-native-and-runtime-qualification', workerRequest };
+      fs.unlinkSync(f.file(data.evidence.path));
+      const name = folder + '/receipt.pending.json';
+      assert.equal(fullObservation.workerTrackSha256, pending.workerTrack.sha256);
+      f.save(name, { ...pending, track: { path: pending.track.path } });
+      restore = () => f.save(name, pending);
+    } else {
+      const observation = f.save(job.observations.path, { ...fullObservation, workerTrackSha256: undefined });
+      const receipt = { ...job, workerTrack: undefined, observations: observation };
+      assert.deepEqual(receipt.track, data.track);
+      f.save(data.evidence.path, receipt);
+      restore = () => f.save(data.evidence.path, { ...receipt, observations: f.save(job.observations.path, fullObservation) });
+    }
+    const privateFiles = new Set([data.track, job.workerTrack, f.source, ...f.installValue.files].map(ref => f.file(ref.path)));
+    const privateReads = monitorCaptureResultReads(phase, privateFiles, f.file(missing.path), () => true, () => true);
+    const ordinaryReads = [];
+    monitorPathReads(phase, file => { if (file === f.file(independent.path)) ordinaryReads.push(file); });
+    assert.throws(ordinaryBrief, /Private GNM producer data cannot supply performance metadata/);
+    assert.deepEqual(ordinaryReads, [], 'an unresolved equal-size native output blocks the proposed track before its first read');
+    assertProtectedFixtureUntouched(privateReads);
+    restore();
+    assert.doesNotThrow(ordinaryBrief, 'restoring only the missing identity allows the same unrelated track');
+    assert.ok(ordinaryReads.length > 0, 'the ordinary track reaches the real brief reader');
+    assertProtectedFixtureUntouched(privateReads);
+    assert.deepEqual(f.calls, []);
+  });
 });
 
 test('a surviving native custody record with no usable digest cannot clear a missing track body', async t => {
