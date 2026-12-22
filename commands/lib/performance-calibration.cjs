@@ -1,7 +1,6 @@
 'use strict';
 
-const { BINARY_LIMIT, JSON_LIMIT, TRACK_LIMIT, SHA, equal, fail, fields, persistedIdentity, persistedRead, write } = require('./performance-pipeline.cjs');
-const { assertNoProtectedVoiceReference } = require('./performance-voice-handoff.cjs');
+const { BINARY_LIMIT, JSON_LIMIT, TRACK_LIMIT, SHA, equal, fail, fields, persistedIdentity, persistedRead, readEvidence, write } = require('./performance-pipeline.cjs');
 
 const PLAN = 'bubo-performance-calibration-plan/v1';
 const STAGE = 'rig-calibration-verified';
@@ -23,7 +22,7 @@ function admit(root, selected, admitted, manifest, rig, tool, planPath, add, cat
   const rigReceipt = add(rig.receipt), inspection = add(rig.inspection);
   const prepared = persistedRead(root, rigReceipt);
   const { source, authorization } = admitted.authoring;
-  const rigMap = persistedRead(root, persistedRead(root, admitted.recipe).rig);
+  const rigMap = readEvidence(root, readEvidence(root, admitted.recipe).rig);
   const build = persistedRead(root, manifest).runtimeBuildSha256;
   const rigPrefix = selected.staging + '/';
   const rigAttempt = typeof prepared.attempt === 'string' && prepared.attempt.startsWith(rigPrefix)
@@ -34,9 +33,8 @@ function admit(root, selected, admitted, manifest, rig, tool, planPath, add, cat
       || prepared.blender !== tool.path || prepared.blenderSha256 !== tool.sha256 || prepared.resourceCatalogSha256 !== catalog
       || prepared.rigFingerprint !== rigMap.rigFingerprint || !SHA.test(build || '') || !SHA.test(rigMap.rigFingerprint || '')
       || !Array.isArray(rigMap.channels)) fail('Calibration requires the retained rig, current authoring grant and verified Blender.');
-  assertNoProtectedVoiceReference(root, planPath);
   const calibration = add(planPath, 'input', 65536, true);
-  const plan = fields(persistedRead(root, calibration, 65536), ['schemaVersion', 'rigReceipt', 'inspection', 'peaks', 'pairs'], [], 'calibration plan');
+  const plan = fields(readEvidence(root, calibration, 65536), ['schemaVersion', 'rigReceipt', 'inspection', 'peaks', 'pairs'], [], 'calibration plan');
   if (plan.schemaVersion !== PLAN || !equal(plan.rigReceipt, rigReceipt) || !equal(plan.inspection, inspection)
       || !Array.isArray(plan.peaks) || plan.peaks.length < 1 || plan.peaks.length > 16
       || !Array.isArray(plan.pairs) || plan.pairs.length > 16) fail('Calibration plan must bind the exact retained rig and inspection and declare bounded poses.');

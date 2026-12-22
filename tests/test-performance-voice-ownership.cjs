@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { test } = require('node:test');
 const { admit, assertNoProtectedVoiceReference } = require('../commands/lib/performance-voice-handoff.cjs');
-const { admitBrief } = require('../commands/lib/performance-pipeline.cjs');
+const { admitBrief, importedSpeechSubject, locations } = require('../commands/lib/performance-pipeline.cjs');
 const { canonical } = require('../commands/lib/bubo-runtime.cjs');
 const { mediaEvidence, modelReceipt } = require('./lib/model-review-fixture.cjs');
 
@@ -451,7 +451,7 @@ test('preset handoff rejects output and nested VOICE provenance shared with a cl
   assert.deepEqual(opened, []);
 });
 
-test('the protected VOICE hook refuses a private direction reference before the brief opens it', async t => {
+test('protected source decisions, upstream evidence and direction stop before opening a VOICE cloning input', async t => {
   const f = fixture(t);
   const cloned = await f.makeCandidate('consented-cloning', 'direction-source', .375);
   const direction = cloned.reference.transcript;
@@ -466,15 +466,88 @@ test('the protected VOICE hook refuses a private direction reference before the 
   const rights = f.save('model/rights.json', { schemaVersion: 'hephaera-performance-model-use/v1', task: performance,
     asset, purpose, model, allowed: true, evidence: f.evidence });
   const reviewer = 'fixture-reviewer';
-  const acceptance = f.save('model/acceptance.json', { schemaVersion: 'hephaera-performance-source-acceptance/v1',
+  const decision = { schemaVersion: 'hephaera-performance-source-acceptance/v1',
     kind: 'source-model', source: model, decision: 'approved', human: false, reviewer, reason: 'Synthetic',
-    modelReview: modelReceipt('source-model/' + model.sha256, reviewer, true) });
-  const brief = f.save('model/brief.json', { schemaVersion: 'hephaera-performance-brief/v1', mode: 'directed',
-    purpose, model, rights, recipe, direction, acceptance: { model: acceptance }, budgets: { timeoutSeconds: 30, maxLogBytes: 16384 } });
+    modelReview: modelReceipt('source-model/' + model.sha256, reviewer, true) };
+  const acceptance = f.save('model/acceptance.json', decision);
+  const poisoned = f.save('model/upstream-acceptance.json', { ...decision, upstream: direction });
+  const brief = { schemaVersion: 'hephaera-performance-brief/v1', mode: 'directed', purpose, model, rights, recipe,
+    acceptance: { model: acceptance }, budgets: { timeoutSeconds: 30, maxLogBytes: 16384 } };
+  const variants = [direction,
+    f.save('model/direction-brief.json', { ...brief, direction }),
+    f.save('model/review-brief.json', { ...brief, acceptance: { model: direction } }),
+    f.save('model/upstream-brief.json', { ...brief, acceptance: { model: poisoned } })];
   const opened = monitorProtectedReads(t, f.root, [direction]);
   assert.throws(() => assertNoProtectedVoiceReference(f.root, direction.path), protectedVoice);
   assert.throws(() => assertNoProtectedVoiceReference(f.root, direction), protectedVoice);
-  assert.throws(() => admitBrief(f.root, brief, { task: performance, asset, version: 'v1' }, 'init'), protectedVoice);
+  for (const value of variants)
+    assert.throws(() => admitBrief(f.root, value, { task: performance, asset, version: 'v1' }, 'init'), protectedVoice);
+  assert.deepEqual(opened, []);
+});
+
+test('imported speech cannot open protected VOICE cloning metadata as either ancestry or reviewed evidence', async t => {
+  const f = fixture(t);
+  const cloned = await f.makeCandidate('consented-cloning', 'speech-evidence-source', .375);
+  const evidence = cloned.reference.transcript;
+  const original = f.save('test-performance/independent-dialogue.wav', wav(.125));
+  const audio = f.selection('recording', original);
+  const track = f.save('test-performance/speech.json', { schemaVersion: 'bubo-face-track/v1', kind: 'speech', clock,
+    channels: [{ id: 'jaw.open', neutral: 0, keys: [{ tick: '0', value: 0 }, { tick: '24', value: 1 }] }] });
+  const trackGrant = f.save('test-performance/speech-grant.json', { schemaVersion: 'bubo-performance-input-authorization/v1',
+    task: performance, purpose: 'model-to-performance', scope: 'speech-animation', source: track, authorized: true,
+    expiresAt: new Date(Date.now() + 60000).toISOString() });
+  const model = f.save('test-performance/actor.glb', 'synthetic model');
+  const rig = f.save('test-performance/rig.json', { schemaVersion: 'bubo-face-rig/v1', channels: [] });
+  const recipe = f.save('test-performance/recipe.json', { schemaVersion: 'bubo-performance-recipe/v1', mode: 'generated',
+    rig, clock, frameRate: { numerator: 60, denominator: 1 }, sources: [{ track, authorization: trackGrant }] });
+  const asset = 'actor', reviewer = 'fixture-reviewer';
+  const rights = f.save('test-performance/rights.json', { schemaVersion: 'hephaera-performance-model-use/v1', task: performance,
+    asset, purpose, model, allowed: true, evidence: f.evidence });
+  const acceptance = f.save('test-performance/acceptance.json', { schemaVersion: 'hephaera-performance-source-acceptance/v1',
+    kind: 'source-model', source: model, decision: 'approved', human: false, reviewer, reason: 'Synthetic decision.',
+    modelReview: modelReceipt('source-model/' + model.sha256, reviewer, true) });
+  const receipt = { schemaVersion: 'hephaera-performance-speech-ancestry/v1', track, original, clock, playableStart: '0',
+    playableEnd: clock.length, evidence, reviewer };
+  const ancestry = f.save('test-performance/ancestry.json', { ...receipt, modelReview: modelReceipt(importedSpeechSubject(receipt), reviewer, true) });
+  const brief = { schemaVersion: 'hephaera-performance-brief/v1', mode: 'generated', purpose, model, recipe, rights, audio,
+    acceptance: { model: acceptance }, budgets: { timeoutSeconds: 30, maxLogBytes: 16384 } };
+  const candidates = [evidence, ancestry].map((ref, index) => f.save('test-performance/brief-' + index + '.json',
+    { ...brief, speechAncestry: [ref] }));
+  const opened = monitorProtectedReads(t, f.root, [evidence]);
+  for (const candidate of candidates)
+    assert.throws(() => admitBrief(f.root, candidate, { task: performance, asset, version: 'v1' }, 'init'), protectedVoice);
+  assert.deepEqual(opened, []);
+});
+
+test('admit-voice, diagnostic and retained brief metadata never open a protected selection or its hard-link alias', async t => {
+  const f = fixture(t);
+  const output = f.save('recordings/independent.wav', wav(.125));
+  const selected = f.selection('recording', output);
+  const original = f.save('sealed/voice-selection.json', selected);
+  const safe = f.save('recordings/independent-selection.json', { ...selected,
+    authorization: f.selection('recording', output).authorization });
+  await f.makeCandidate('consented-cloning', 'private-selection-source', .375, { transcript: original });
+  f.save('.hephaera/.cache/tasks/' + performance + '/TASK.md', '# Synthetic performance fixture');
+  const asset = 'actor', version = 'v1', retained = locations(performance, asset, version);
+  const manifest = f.save(retained.manifest, { synthetic: true });
+  f.save(retained.host + '/state.json', { schemaVersion: 'hephaera-performance-host/v1', task: performance, asset, version,
+    mode: 'directed', brief: original });
+  f.save(retained.host + '/init-result.json', { manifest });
+  const alias = 'recordings/private-alias.json';
+  fs.linkSync(path.join(f.root, original.path), path.join(f.root, alias));
+  const opened = monitorProtectedReads(t, f.root, [original, { path: alias }]);
+  const command = require(path.join(f.root, '.hephaera/commands/lib/model-to-performance-command.cjs'));
+  const argumentsFor = (operation, name) => operation === 'admit-voice'
+    ? [operation, '--root', f.root, '--task', performance, '--purpose', purpose, '--selection', name]
+    : [operation, '--root', f.root, '--brief', name];
+  for (const operation of ['admit-voice', 'doctor']) {
+    await assert.rejects(() => command.run(argumentsFor(operation, original.path)), protectedVoice);
+    await assert.rejects(() => command.run(argumentsFor(operation, alias)), /requires a single-link file/);
+  }
+  const status = await command.run(['status', '--root', f.root, '--manifest', retained.manifest]);
+  assert.equal(status.stage, 'stale');
+  assert.match(status.reason, protectedVoice);
+  assert.deepEqual((await command.run(argumentsFor('admit-voice', safe.path))).output, output);
   assert.deepEqual(opened, []);
 });
 

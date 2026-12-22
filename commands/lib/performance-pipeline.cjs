@@ -72,17 +72,13 @@ function persistedIdentity(root, value, limit = JSON_LIMIT, options) {
   return identity(root, value, limit, options);
 }
 
-function read(root, ref, limit = JSON_LIMIT, options) {
-  const admitted = identity(root, ref, limit, options);
-  return document(projectFile(root, admitted.path), limit, admitted.sha256, options);
-}
-
 function persistedRead(root, ref, limit = JSON_LIMIT) {
   const admitted = persistedIdentity(root, ref, limit);
   return document(projectFile(root, admitted.path), limit, admitted.sha256);
 }
 
 function guardEvidence(root, ref) {
+  projectFile(root, typeof ref === 'string' ? ref : ref?.path);
   require('./performance-voice-handoff.cjs').assertNoProtectedVoiceReference(root, ref);
 }
 
@@ -95,11 +91,15 @@ function evidenceIdentity(root, value, limit, discovered = false) {
 }
 
 function readEvidence(root, value, limit = JSON_LIMIT) {
-  const ref = fields(value, ['path', 'sha256'], [], 'persisted file identity');
+  const discovered = typeof value === 'string';
+  const ref = discovered ? evidenceIdentity(root, value, limit, true)
+    : fields(value, ['path', 'sha256'], [], 'persisted file identity');
   if (typeof ref.sha256 !== 'string' || !SHA.test(ref.sha256)) fail('A SHA-256 file identity is required.');
-  guardEvidence(root, ref);
+  if (!discovered) guardEvidence(root, ref);
   return document(projectFile(root, ref.path), limit, ref.sha256, { singleLink: true });
 }
+
+const read = readEvidence;
 
 function locations(task, asset, version) {
   const root = CACHE + '/tasks/' + ident(task, 'task');
@@ -133,16 +133,13 @@ function write(root, name, value) {
 }
 
 function collect(root, closure) {
-  return (value, kind = 'input', limit = JSON_LIMIT, discovered = false, { protectedEvidence = false } = {}) => {
-    const name = typeof value === 'string' ? value : value?.path;
-    const key = process.platform === 'win32' && typeof name === 'string' ? name.toLowerCase() : name;
+  return (value, kind = 'input', limit = JSON_LIMIT, discovered = false) => {
+    const ref = evidenceIdentity(root, value, limit, discovered);
+    const key = process.platform === 'win32' ? ref.path.toLowerCase() : ref.path;
     const prior = closure.get(key);
-    const guarded = protectedEvidence || prior?.protectedEvidence;
-    const ref = guarded ? evidenceIdentity(root, value, limit, discovered)
-      : discovered ? identity(root, value, limit) : persistedIdentity(root, value, limit);
     if (prior && (prior.path !== ref.path || prior.sha256 !== ref.sha256 || prior.kind !== kind))
       fail('Conflicting performance input identity: ' + ref.path);
-    closure.set(key, { ...ref, kind, limit, ...(guarded && { protectedEvidence: true }) });
+    closure.set(key, { ...ref, kind, limit, protectedEvidence: true });
     return ref;
   };
 }
@@ -200,7 +197,7 @@ function registerTrack(root, selected, source, add) {
   fields(source, ['track'], ['timeMap', 'authorization'], 'track source');
   let expectedKind = 'authored';
   if (source.authorization) {
-    const grant = fields(persistedRead(root, source.authorization),
+    const grant = fields(readEvidence(root, source.authorization),
       ['schemaVersion', 'task', 'purpose', 'scope', 'source', 'expiresAt', 'authorized'], [], 'track-use grant');
     expectedKind = { 'capture-retarget': 'capture', 'speech-animation': 'speech' }[grant.scope];
     if (grant.schemaVersion !== 'bubo-performance-input-authorization/v1' || grant.task !== selected.task
@@ -274,7 +271,7 @@ function admitBrief(root, name, selected, operation) {
   }
   checkMode(brief, operation);
   const provider = localOperation(brief, operation);
-  const rightsRef = add(brief.rights, 'rights', JSON_LIMIT, false, { protectedEvidence: true });
+  const rightsRef = add(brief.rights, 'rights');
   const grant = fields(readEvidence(root, rightsRef),
     ['schemaVersion', 'task', 'asset', 'purpose', 'model', 'allowed', 'evidence'], ['body', 'expiresAt'], 'model-use grant');
   if (grant.schemaVersion !== 'hephaera-performance-model-use/v1' || grant.task !== selected.task || grant.asset !== selected.asset
@@ -283,7 +280,7 @@ function admitBrief(root, name, selected, operation) {
   if (grant.expiresAt !== undefined && !currentExpiry(grant.expiresAt))
     fail('Model-use grant has expired or names an invalid expiry.');
   if (grant.evidence?.path === rightsRef.path) fail('A model-use grant cannot cite itself.');
-  add(grant.evidence, 'rights', JSON_LIMIT, false, { protectedEvidence: true });
+  add(grant.evidence, 'rights');
   fields(brief.acceptance, ['model'], ['body'], 'upstream acceptance selection');
   const model = add(brief.model, 'input', BINARY_LIMIT);
   const body = brief.body ? add(brief.body, 'input', BINARY_LIMIT) : undefined;
@@ -300,10 +297,7 @@ function admitBrief(root, name, selected, operation) {
   const required = { directed: ['authored'], generated: ['speech'], captured: ['capture'], hybrid: ['speech', 'capture'] }[brief.mode];
   if (required.some(kind => !kinds.includes(kind)) || kinds.some(kind => kind !== 'authored' && !required.includes(kind)))
     fail('The recipe source tracks must match the selected performance mode.');
-  if (brief.direction) {
-    require('./performance-voice-handoff.cjs').assertNoProtectedVoiceReference(root, brief.direction);
-    add(brief.direction);
-  }
+  if (brief.direction) add(brief.direction);
   if (brief.mode === 'directed' && (brief.audio || brief.capture)) fail('Directed mode takes authored controls without voice or performer video.');
   if (['generated', 'hybrid'].includes(brief.mode) && !brief.audio) fail('Generated and hybrid performance require an exact approved dialogue take.');
   let audio;

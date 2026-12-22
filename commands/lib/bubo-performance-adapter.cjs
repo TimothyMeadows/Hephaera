@@ -60,10 +60,10 @@ function stateDetail(root, selected) {
   const status = { stage: 'initialization-incomplete', manifest: selected.manifest, mode: record.mode, pinned: record.pinned };
   if (!fs.existsSync(projectFile(root, initPath))) return status;
   try {
-    const native = persistedIdentity(root, read(root, initPath).manifest);
-    if (native.path !== selected.manifest) fail('Performance host state points at another native manifest.');
-    status.manifest = native;
-    const admitted = admitBrief(root, persistedIdentity(root, record.brief), selected, 'status');
+    const retained = read(root, initPath).manifest;
+    if (retained?.path !== selected.manifest) fail('Performance host state points at another native manifest.');
+    status.manifest = evidenceIdentity(root, retained, JSON_LIMIT);
+    const admitted = admitBrief(root, record.brief, selected, 'status');
     if (!equal(record.policy, admitted.policy)) fail('Performance style or engine policy changed. Initialize a new version.');
     status.stage = 'initialized';
     const compositionPath = selected.host + '/composition-result.json';
@@ -106,11 +106,11 @@ function nextState(root, selected, info, operation) {
   if (record.schemaVersion !== HOST || record.task !== selected.task || record.asset !== selected.asset || record.version !== selected.version)
     fail('Performance manifest and host version ownership differ.');
   if (!equal(record.pinned, diagnosticIdentity(info))) fail('This performance version was admitted against another Bubo revision. Retain historical ancestry.');
-  const admitted = admitBrief(root, persistedIdentity(root, record.brief), selected, operation);
+  const admitted = admitBrief(root, record.brief, selected, operation);
   if (!equal(record.policy, admitted.policy)) fail('Performance style or engine policy changed. Initialize a new version.');
   const pin = read(root, selected.host + '/init-result.json');
-  const manifest = persistedIdentity(root, pin.manifest);
-  if (manifest.path !== selected.manifest) fail('Native performance manifest ownership changed.');
+  if (pin.manifest?.path !== selected.manifest) fail('Native performance manifest ownership changed.');
+  const manifest = evidenceIdentity(root, pin.manifest, JSON_LIMIT);
   return { admitted, manifest };
 }
 
@@ -339,7 +339,7 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
       pipeline.collect(root, scope)(requestRef);
       const context = { schemaVersion: 'bubo-host-context/v1', projectRoot: root, task: selected.task,
         roots: { state: selected.output, staging: selected.staging, tools: [toolRoot], inputs, outputs: [], mediaState: localInference.MEDIA_STATE },
-        policy: admitted.policy, references: [...scope.values()].map(({ limit, ...ref }) => ref), tools: [tool],
+        policy: admitted.policy, references: [...scope.values()].map(({ path, sha256, kind }) => ({ path, sha256, kind })), tools: [tool],
         budgets: admitted.bounds, permissions: { provisioning: false, promotion: false } };
       const nativeOptions = new Map([['root', root], ['request', requestRef.path]]);
       const prepared = { root, task: selected.task, stateRoot, context, options: nativeOptions, scope, requestRef, requestId, tool,
@@ -374,7 +374,7 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
       pipeline.collect(root, scope)(requestRef);
       const context = { schemaVersion: 'bubo-host-context/v1', projectRoot: root, task: selected.task,
         roots: { state: selected.output, staging: selected.staging, tools: [], inputs, outputs: [] },
-        policy: admitted.policy, references: [...scope.values()].map(({ limit, ...ref }) => ref), tools: [],
+        policy: admitted.policy, references: [...scope.values()].map(({ path, sha256, kind }) => ({ path, sha256, kind })), tools: [],
         budgets: admitted.bounds, permissions: { provisioning: false, promotion: false } };
       const nativeOptions = new Map([['root', root], ['request', requestRef.path]]);
       const prepared = { root, task: selected.task, stateRoot, context, options: nativeOptions, scope,
@@ -405,7 +405,7 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
       pipeline.collect(root, scope)(requestRef);
       const context = { schemaVersion: 'bubo-host-context/v1', projectRoot: root, task: selected.task,
         roots: { state: selected.output, staging: selected.staging, tools: [toolRoot], inputs, outputs: [], mediaState: localInference.MEDIA_STATE },
-        policy: admitted.policy, references: [...scope.values()].map(({ limit, ...ref }) => ref), tools: [tool],
+        policy: admitted.policy, references: [...scope.values()].map(({ path, sha256, kind }) => ({ path, sha256, kind })), tools: [tool],
         budgets: admitted.bounds, permissions: { provisioning: executeRegistration, promotion: false } };
       const flags = new Map([['root', root], ['request', requestRef.path]]);
       if (executeRegistration) flags.set('execute', 'true');
@@ -471,7 +471,7 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
     const options = new Map([['root', root], ['request', requestRef.path]]);
     const context = { schemaVersion: 'bubo-host-context/v1', projectRoot: root, task: selected.task,
       roots: { state: stateRoot, staging: selected.staging, tools: [], inputs: [], outputs: ['assets/models'] },
-      policy: current, references: [...scope.values()].map(({ limit, ...ref }) => ref), tools: [],
+      policy: current, references: [...scope.values()].map(({ path, sha256, kind }) => ({ path, sha256, kind })), tools: [],
       budgets: { timeoutSeconds: 30, maxLogBytes: 8192 }, permissions: { provisioning: false, promotion: true } };
     const prepared = { root, task: selected.task, stateRoot, context, options, scope, requestRef, requestId };
     const { data } = await dispatch(root, selected, operation, prepared, info);

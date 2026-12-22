@@ -82,8 +82,8 @@ async function run(values, native = adapter) {
   if (native === adapter) assertCommandRoot(options.root);
   if (operation === 'admit-voice') {
     const root = pipeline.rootDirectory(options.root), task = pipeline.ident(options.task, 'task');
-    pipeline.identity(root, pipeline.CACHE + '/tasks/' + task + '/TASK.md');
-    const selected = pipeline.read(root, options.selection);
+    pipeline.evidenceIdentity(root, pipeline.CACHE + '/tasks/' + task + '/TASK.md', pipeline.JSON_LIMIT, true);
+    const selected = pipeline.readEvidence(root, options.selection);
     const { references, ...handoff } = voice.admit(root, task, options.purpose, selected);
     return handoff;
   }
