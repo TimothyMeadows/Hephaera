@@ -168,6 +168,8 @@ bash "$performance" promote --manifest "$manifest" --destination assets/models/s
 
 The final decision binds the exact portable package fingerprint and the task-local `reviewedRuntimePath` printed by `review`. Its `modelReview.subject` binds the SHA-256 of that runtime packet. Fixture evidence can be recorded for development. Promotion requires current production evidence, a passing independent final model decision and an explicit `hephaera-performance-promotion-authorization/v1` grant tying the task, exact manifest, package, decision event, destination, expiry and separate rights evidence to the release. Voiced clips require the separately distributed audio file matching the approved and reviewed WAV bytes. Promotion copies only `package.json`, `performance.glb` and `bindings.json` into the fresh destination.
 
+After an interrupted promotion, rerun it with the same manifest and destination. The destination's private recovery records bind the exact stage directory and native move. Current verification can finish a valid interrupted receipt. Expired or revoked authority can still withdraw a physically verified unreceipted directory. The command preserves any replacement entries it detects and reports the private recovery location if a replacement appears during withdrawal.
+
 ## Engine qualification
 
 The verified Bubo `model-to-performance/engines` resources include the shared package reader, engine playback ports and the offline curve converter. The game owns its actual audio driver, playback clock, character lifetime and camera. Each test below used synthetic content.

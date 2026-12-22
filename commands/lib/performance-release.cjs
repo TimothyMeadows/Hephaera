@@ -470,6 +470,23 @@ function verifyMoveEvidence(root, selected, intent, owner, launch) {
     fail('Native publication evidence differs from the exact owned move.');
 }
 
+function publicationOwner(root, ref) {
+  const value = fields(read(root, ref),
+    ['schemaVersion', 'intent', 'directory', 'stagePath', 'stageOwner', 'files'], [], 'performance publication ownership');
+  if (!['hephaera-performance-publication-ownership/v1', 'hephaera-performance-publication-ownership/v2'].includes(value.schemaVersion))
+    fail('Unsupported publication ownership record.');
+  return { ...value, ref };
+}
+
+function verifyPublicationOwner(owner, intentRef, intent) {
+  if (!equal(owner.intent, intentRef) || path.posix.dirname(owner.stagePath) !== path.posix.dirname(intent.destination)
+      || !/^\.performance-[a-f0-9-]{36}$/.test(path.posix.basename(owner.stagePath)))
+    fail('Retained performance publication ownership changed.');
+  fields(owner.files, portableNames, [], 'performance publication file ownership');
+  if (owner.schemaVersion === 'hephaera-performance-publication-ownership/v2' && !equal(owner.directory, owner.stageOwner))
+    fail('The retained publication directory differs from its staged physical owner.');
+}
+
 function retainedPublicationOwner(root, ownershipFolder, intentRef, intent, target) {
   const folder = projectFile(root, ownershipFolder);
   let requiresPhysicalOwner = intent.ownershipVersion === 2;
@@ -481,20 +498,10 @@ function retainedPublicationOwner(root, ownershipFolder, intentRef, intent, targ
     if (moveEntryName.test(name)) continue;
     if (!ownerEntryName.test(name)) fail('Unexpected performance publication ownership entry.');
     const ref = identity(root, ownershipFolder + '/' + name, undefined, singleLink);
-    const value = fields(read(root, ref, undefined, singleLink),
-      ['schemaVersion', 'intent', 'directory', 'stagePath', 'stageOwner', 'files'], [], 'performance publication ownership');
-    if (!['hephaera-performance-publication-ownership/v1', 'hephaera-performance-publication-ownership/v2'].includes(value.schemaVersion)
-        || !equal(value.intent, intentRef)
-        || path.posix.dirname(value.stagePath) !== path.posix.dirname(intent.destination)
-        || !/^\.performance-[a-f0-9-]{36}$/.test(path.posix.basename(value.stagePath)))
-      fail('Retained performance publication ownership changed.');
-    fields(value.files, portableNames, [], 'performance publication file ownership');
-    const modern = value.schemaVersion === 'hephaera-performance-publication-ownership/v2';
-    if (modern) {
-      requiresPhysicalOwner = true;
-      if (!equal(value.directory, value.stageOwner)) fail('The retained publication directory differs from its staged physical owner.');
-    }
-    if (owns(target, value.directory)) matches.push({ ...value, ref });
+    const owner = publicationOwner(root, ref);
+    verifyPublicationOwner(owner, intentRef, intent);
+    if (owner.schemaVersion === 'hephaera-performance-publication-ownership/v2') requiresPhysicalOwner = true;
+    if (owns(target, owner.directory)) matches.push(owner);
   }
   const eligible = requiresPhysicalOwner
     ? matches.filter(value => value.schemaVersion === 'hephaera-performance-publication-ownership/v2') : matches;
@@ -638,31 +645,56 @@ function retainRecoveryIndex(root, selected, intent, owner) {
 
 async function reconcilePublication(root, selected, destination, native) {
   const target = fileStat(projectFile(root, destination));
+  if (!target?.isDirectory()) return;
   const index = destinationHistory(selected, destination);
   const directory = projectFile(root, index);
-  if (!target?.isDirectory() || !fileStat(directory)) return;
-  const entries = fs.readdirSync(directory);
+  const entries = fileStat(directory) ? fs.readdirSync(directory) : [];
   if (entries.length > 1024 || entries.some(name => !ownerEntryName.test(name)))
     fail('Unexpected or excessive performance destination recovery evidence.');
-  const matches = [];
   const history = selected.host + '/promotion/';
+  const ownerPattern = new RegExp('^[a-f0-9]{64}-ownership/' + uuid + '\\.json$');
+  const matches = [];
+  const matchesLive = owner => owns(target, owner.directory) && owner.schemaVersion === 'hephaera-performance-publication-ownership/v2';
   for (const name of entries) {
     const record = fields(read(root, index + '/' + name), ['intent', 'ownership'], [], 'publication destination index');
-    const ref = retainedTaskFile(root, selected, record.intent);
+    const candidate = record.ownership?.path;
+    if (typeof candidate !== 'string' || !candidate.startsWith(history) || !ownerPattern.test(candidate.slice(history.length))
+        || path.posix.basename(candidate) !== name) fail('The publication destination index has an invalid ownership path.');
+    const owner = publicationOwner(root, retainedTaskFile(root, selected, record.ownership));
+    if (matchesLive(owner)) {
+      if (!equal(record.intent, owner.intent)) fail('The publication destination index names a different intent.');
+      matches.push(owner);
+    }
+  }
+  const legacyDirectory = projectFile(root, history.slice(0, -1));
+  if (!matches.length && fileStat(legacyDirectory)) {
+    // An interrupted version can predate the destination index.
+    const folders = fs.readdirSync(legacyDirectory);
+    if (folders.length > 4096) fail('Performance publication history exceeds its legacy recovery bound.');
+    for (const folder of folders.filter(name => /^[a-f0-9]{64}-ownership$/.test(name))) {
+      const parent = history + folder;
+      const names = fs.readdirSync(projectFile(root, parent));
+      if (names.length > 1024) fail('Performance directory ownership history exceeds its recovery bound.');
+      for (const name of names.filter(entry => ownerEntryName.test(entry))) {
+        const owner = publicationOwner(root, taskFile(root, selected, parent + '/' + name));
+        if (matchesLive(owner)) matches.push(owner);
+      }
+    }
+  }
+  if (matches.length > 1) fail('Multiple publication transactions claim the destination.');
+  if (matches.length === 1) {
+    const [owner] = matches;
+    const ref = retainedTaskFile(root, selected, owner.intent);
     const intent = read(root, ref);
     const {transaction, ...intentFields} = intent;
     if (intent.ownershipVersion !== 2 || intent.destination !== destination || ref.path !== history + transaction + '-intent.json'
-        || transaction !== publicationTransaction(intentFields).transaction || record.ownership?.path !== history + transaction + '-ownership/' + name
+        || transaction !== publicationTransaction(intentFields).transaction
+        || path.posix.dirname(owner.ref.path) !== history + transaction + '-ownership'
         || intent.manifest?.path !== selected.manifest || !Array.isArray(intent.output)
         || !equal(intent.output.map(item => item.path).sort(), portableNames.map(item => destination + '/' + item))
         || intent.output.some(item => !SHA.test(item.sha256 || '')))
       fail('Retained publication history is inconsistent with the owned destination.');
-    const retained = retainedPublicationOwner(root, history + transaction + '-ownership', ref, intent, target);
-    if (retained.owner && equal(retained.owner.ref, record.ownership)) matches.push({ intent, owner: retained.owner });
-  }
-  if (matches.length > 1) fail('Multiple publication transactions claim the destination.');
-  if (matches.length === 1) {
-    const { intent, owner } = matches[0];
+    verifyPublicationOwner(owner, ref, intent);
     await withdrawIncomplete(root, selected, intent, owner, native);
   }
 }
@@ -802,6 +834,7 @@ async function publish(root, selected, options, nativeAdapter, retainRecovery) {
     const reverified = await runtimeSubject(root, selected, nativeAdapter, packet.evidence);
     if (!equal(packet, reverified.packet) || !equal(current.candidate.items, reverified.candidate.items)
         || !equal(state.policy, reverified.state.policy)) fail('Candidate or policy changed while publishing performance.');
+    const exactInit = nativeAdapter.revalidatePublication(root, selected, reverified.state, reverified.packet.manifest);
     function checkCommit() {
       const latestDecision = latest(root, selected, 'final-model');
       if (!equal(last.ref, latestDecision?.ref)) fail('Model review changed while publishing performance.');
@@ -812,7 +845,7 @@ async function publish(root, selected, options, nativeAdapter, retainRecovery) {
       if (!equal(stateAtCommit, reverified.state)) fail('Host performance state changed while publishing performance.');
       const observed = observedRuntime(root, selected, packet.evidence, reverified.candidate, reverified.native,
         reverified.state, brief);
-      nativeAdapter.revalidatePublication(root, selected, stateAtCommit, reverified.packet.manifest);
+      nativeAdapter.revalidatePublication(root, selected, stateAtCommit, reverified.packet.manifest, exactInit);
       promotionGrant(root, selected, grant, destination, { ...reverified, observed }, last);
     }
     const receipt = publishedReceipt(root, selected, intent, owner, { isCompleted: () => isCompleted(owner), checkCommit });

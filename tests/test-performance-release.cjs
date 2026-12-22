@@ -1033,6 +1033,50 @@ test('revoked publication authority still withdraws an indexed interrupted move 
   assert.equal(fs.existsSync(target), false);
 });
 
+test('revoked authority withdraws an interrupted pre-index publication', async t => {
+  const { f, grant, destination, directory, receiptRef } = await interruptCompletion(t);
+  fs.unlinkSync(path.join(f.root, receiptRef.path));
+  const index = path.join(f.root, f.scope.host, 'promotion-destinations', path.posix.basename(destination));
+  for (const entry of fs.readdirSync(index)) fs.unlinkSync(path.join(index, entry));
+  fs.rmdirSync(index);
+  const authority = path.join(f.root, grant.path);
+  fs.writeFileSync(authority, JSON.stringify({ ...JSON.parse(fs.readFileSync(authority, 'utf8')), authorized:false }));
+  await assert.rejects(f.promote(destination, grant), /Promotion authorization is stale/);
+  assert.equal(fs.existsSync(directory), false);
+});
+
+test('restart ignores an earlier malformed intent for the same destination with a different owner', async t => {
+  const f = releaseFixture(t);
+  const review = await f.review('reviewer-one');
+  const destination = 'assets/models/smith';
+  const initial = f.grantFor(destination, (await review.record()).decision);
+  const target = path.join(f.root, destination);
+  const directory = path.join(f.root, f.scope.host, 'promotion');
+  const move = f.adapter.moveDirectory;
+  let holdRecovery = false;
+  const interrupted = t.mock.method(f.adapter, 'moveDirectory', async (...args) => {
+    if (args[2].action === 'withdraw' && holdRecovery) throw new Error('Fixture cleanup interrupted.');
+    const result = await move(...args);
+    if (args[2].action === 'publish' && result === 'moved') throw new Error('Fixture process interrupted after native exposure.');
+    return result;
+  });
+  await assert.rejects(f.promote(destination, initial), /process interrupted/);
+  assert.equal(fs.existsSync(target), false);
+  const [earlier] = fs.readdirSync(directory).filter(name => name.endsWith('-intent.json'));
+  const prior = path.join(directory, earlier);
+  fs.writeFileSync(prior, 'unrelated malformed intent for an older physical stage');
+  const initialGrant = JSON.parse(fs.readFileSync(path.join(f.root, initial.path), 'utf8'));
+  const renewed = f.save(f.scope.host + '/renewed-authority.json', initialGrant);
+  holdRecovery = true;
+  await assert.rejects(f.promote(destination, renewed), /cleanup interrupted/);
+  assert.ok(fs.existsSync(target));
+  interrupted.mock.restore();
+  fs.writeFileSync(path.join(f.root, renewed.path), JSON.stringify({ ...initialGrant, authorized:false }));
+  await assert.rejects(f.promote(destination, renewed), /Promotion authorization is stale/);
+  assert.equal(fs.existsSync(target), false);
+  assert.equal(fs.readFileSync(prior, 'utf8'), 'unrelated malformed intent for an older physical stage');
+});
+
 test('a retry that detects drift never withdraws a completed publication or replaces its receipt', async t => {
   const f = releaseFixture(t);
   const accepted = await f.review('reviewer-one');
