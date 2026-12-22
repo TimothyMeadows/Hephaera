@@ -993,12 +993,13 @@ test('calibration admits exact prepared rig evidence without changing the workfl
   await assert.rejects(cli(planRef.path), /exact Blender source, build and result/);
 });
 
-test('publication verifies current source deadlines and policy files at both receipt boundaries', async t => {
+test('publication verifies the staged candidate, source deadlines and policy files at receipt commitment', async t => {
   const early = '2044-01-01T00:00:00Z', late = '2099-01-01T00:00:00Z';
   const cases = [
     { name: 'default engine before link', change: 'engine', afterLink: false },
     { name: 'default engine after link', change: 'engine', afterLink: true },
     { name: 'task policy removal after link', change: 'task', afterLink: true },
+    { name: 'staged candidate changed after link', change: 'candidate', afterLink: true },
     ...['model', 'track', 'authoring'].map(change => ({ name: change + ' expiry after link', change, afterLink: true }))
   ];
   for (const { name, change, afterLink } of cases) await t.test(name, async phase => {
@@ -1051,6 +1052,7 @@ test('publication verifies current source deadlines and policy files at both rec
     const grant = f.save(scope.taskRoot + '/release-grant.json', { schemaVersion: 'hephaera-performance-promotion-authorization/v1',
       task, manifest, package: baked.package, decision: accepted.decision, destination, authorized: true, expiresAt: late, evidence });
     const start = f.calls.length, link = fs.linkSync, hash = runtimeFiles.hash;
+    const stageGlb = path.posix.dirname(baked.package.path) + '/performance.glb';
     let linked = false, changed = false;
     phase.mock.method(fs, 'linkSync', (from, to) => {
       link(from, to);
@@ -1062,15 +1064,18 @@ test('publication verifies current source deadlines and policy files at both rec
         changed = true;
         if (change === 'engine') generate(f.root, 'BABYLONJS', { inline: true });
         else if (change === 'task') fs.unlinkSync(f.file(scope.taskRoot + '/TASK.md'));
+        else if (change === 'candidate') fs.appendFileSync(f.file(stageGlb), 'changed staged candidate');
         else phase.mock.method(Date, 'now', () => Date.parse(early) + 1);
       }
       return digest;
     });
-    const offender = { engine: 'ENGINE.md', task: 'TASK.md', model: modelUse.path,
+    const offender = { engine: 'ENGINE.md', task: 'TASK.md', candidate: stageGlb, model: modelUse.path,
       track: trackGrant.path, authoring: authorization.path }[change];
-    const expectedMessage = ['engine', 'task'].includes(change)
-      ? 'Source or rig evidence changed during final publication checks.'
-      : 'The performance source authorization expired:';
+    const expectedMessage = {
+      engine: 'Source or rig evidence changed during final publication checks.',
+      task: 'Source or rig evidence changed during final publication checks.',
+      candidate: 'The verified portable candidate changed during publication checks.'
+    }[change] ?? 'The performance source authorization expired:';
     await assert.rejects(cli('promote', '--destination', destination, '--authorization', grant.path), error => {
       assert.ok(error.message.includes(expectedMessage));
       assert.ok(error.message.includes(offender));

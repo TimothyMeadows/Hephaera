@@ -43,9 +43,13 @@ function stagingFile(root, selected, value, limit) {
 }
 
 function portable(root, selected, approved) {
-  if (typeof approved.package?.path !== 'string' || path.posix.basename(approved.package.path) !== 'package.json')
+  if (typeof approved.package?.path !== 'string' || !approved.package.path.startsWith(selected.staging + '/')
+      || path.posix.basename(approved.package.path) !== 'package.json')
     fail('A verified portable package must belong to this candidate version.');
-  const ref = stagingFile(root, selected, approved.package), folder = path.posix.dirname(ref.path);
+  const folder = path.posix.dirname(approved.package.path);
+  const recheck = rememberEvidence(root, [folder, ...portableNames.map(name => folder + '/' + name)],
+    'The verified portable candidate changed during publication checks.');
+  const ref = stagingFile(root, selected, approved.package);
   const packet = fields(read(root, ref), ['schemaVersion', 'rigFingerprint', 'clip', 'clock', 'channels', 'glb', 'bindings'], ['audio'], 'portable package');
   if (packet.schemaVersion !== 'hephaera-performance-package/v1' || !SHA.test(packet.rigFingerprint || '')
       || packet.clip !== 'PerformanceFace' || !Number.isSafeInteger(packet.clock?.rate) || packet.clock.rate < 1
@@ -60,7 +64,8 @@ function portable(root, selected, approved) {
   const inventory = fs.readdirSync(projectFile(root, folder)).sort();
   if (!equal(inventory, portableNames)) fail('The candidate contains an unexpected or missing portable file.');
   const items = [ref, artifact(packet.glb, 'performance.glb'), artifact(packet.bindings, 'bindings.json')];
-  return { ref, packet, items };
+  recheck();
+  return { ref, packet, items, recheck };
 }
 
 function observedRuntime(root, selected, evidence, candidate, native, state, brief) {
@@ -1042,6 +1047,7 @@ async function publish(root, selected, options, nativeAdapter, retainRecovery) {
         current.initialization, current.native.rigApproval);
       return () => {
         source?.recheck();
+        reverified.candidate.recheck();
         recheck();
       };
     }
