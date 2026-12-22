@@ -394,6 +394,14 @@ test('native cloning consent evidence, reference audio and their exact copies st
 
 test('legacy consent recordings remain unopened until VOICE indexes its exact consent source', async t => {
   const f = fixture(t);
+  const preset = await f.makeCandidate('preset-speech', 'index-recovery-preset', .625);
+  const presetState = f.lifecycle.load({ root: f.root, stateFile: preset.stateFile });
+  const event = f.lifecycle.identity(f.root, presetState.directory + '/events/000001.json');
+  const target = 'assets/recordings/claimed-after-index';
+  const claim = f.save('.hephaera/.cache/media-promotions/claims/' + 'b'.repeat(64) + '.json', {
+    schemaVersion: 'hephaera-media-target-claim/v1', state: preset.state, target: { directory: target }
+  });
+  const claimed = f.selection('recording', f.save(target + '/recording.wav', wav(.875)));
   const source = f.save('sealed/legacy-consent.wav', wav(.25));
   const old = await f.makeCandidate('consented-cloning', 'legacy-consent-source', .375, { consentSource: source, legacyDeclaration: true });
   const original = f.lifecycle.load({ root: f.root, stateFile: old.stateFile });
@@ -413,7 +421,7 @@ test('legacy consent recordings remain unopened until VOICE indexes its exact co
   const receive = () => admitBrief(f.root, brief, {task: performance, asset: 'actor', version: 'v1'}, 'init');
   const requests = [source, copied, independent].map(ref => f.selection('recording', ref));
   const monitored = [...Object.values(old.reference), source, copied, independent];
-  const earlier = monitorProtectedReads(t, f.root, monitored);
+  const earlier = monitorProtectedReads(t, f.root, [...monitored, event, claim]);
   for (const request of requests)
     assert.throws(() => admit(f.root, performance, purpose, request), /Cannot establish recording ownership for retained VOICE consent evidence/);
   assert.throws(receive, /Cannot establish performance evidence ownership for retained VOICE consent evidence/);
@@ -432,7 +440,57 @@ test('legacy consent recordings remain unopened until VOICE indexes its exact co
   assert.throws(receive, protectedVoice);
   assert.doesNotThrow(() => assertNoProtectedVoiceReference(f.root, independent));
   assert.deepEqual(admit(f.root, performance, purpose, requests.at(-1)).output, independent);
+  assert.throws(() => admit(f.root, performance, purpose, f.selection('recording', preset.output)), managed);
+  assert.throws(() => admit(f.root, performance, purpose, claimed), managed);
   assert.deepEqual(later, []);
+});
+
+test('unindexed consent blocks reads of lifecycle events and promotion claims in both intake modes', async t => {
+  for (const role of ['event', 'claim']) await t.test(role, async phase => {
+    const f = fixture(phase);
+    const preset = await f.makeCandidate('preset-speech', 'retained-lifecycle', .25);
+    const state = f.lifecycle.load({ root: f.root, stateFile: preset.stateFile });
+    const event = f.lifecycle.identity(f.root, state.directory + '/events/000001.json');
+    const claim = f.save('.hephaera/.cache/media-promotions/claims/' + 'a'.repeat(64) + '.json', {
+      schemaVersion: 'hephaera-media-target-claim/v1', state: preset.state,
+      target: { directory: 'assets/recordings/retained-lifecycle' }
+    });
+    const consentSource = role === 'event' ? event : claim;
+    const previous = await f.makeCandidate('consented-cloning', 'legacy-consent-overlap', .375,
+      { consentSource, legacyDeclaration: true });
+    const historical = f.lifecycle.load({ root: f.root, stateFile: previous.stateFile });
+    assert.equal(historical.asset.cloningConsentSources, undefined);
+    assert.equal(fs.statSync(path.join(f.root, consentSource.path)).nlink, 1);
+    const independent = f.save('recordings/unrelated-to-consent.wav', wav(.125));
+    const request = f.selection('recording', independent);
+
+    const monitored = new Set([event, claim].map(ref => path.join(f.root, ref.path)));
+    const opened = [], read = [], direct = [], descriptors = new Set();
+    const open = fs.openSync, close = fs.closeSync;
+    phase.mock.method(fs, 'openSync', (filename, ...args) => {
+      const fd = open(filename, ...args);
+      if (typeof filename === 'string' && monitored.has(path.resolve(filename))) {
+        descriptors.add(fd);
+        opened.push(filename);
+      }
+      return fd;
+    });
+    phase.mock.method(fs, 'closeSync', fd => {
+      close(fd);
+      descriptors.delete(fd);
+    });
+    monitorDescriptorReads(phase, fd => {
+      if (descriptors.has(fd)) read.push(fd);
+    }, file => {
+      if (monitored.has(file)) direct.push(file);
+    });
+    assert.throws(() => admit(f.root, performance, purpose, request),
+      /Cannot establish recording ownership for retained VOICE consent evidence/);
+    assert.throws(() => assertNoProtectedVoiceReference(f.root, independent),
+      /Cannot establish performance evidence ownership for retained VOICE consent evidence/);
+    assert.deepEqual({ opened, read, direct, boundDescriptors: descriptors.size },
+      { opened: [], read: [], direct: [], boundDescriptors: 0 });
+  });
 });
 
 test('case-distinct historical consent roots require separately indexed exact sources', async t => {
@@ -864,7 +922,8 @@ test('VOICE reserves lifecycle events at admission and leaves a retained legacy 
   assert.deepEqual(clone.reference.transcript, event);
   const request = f.selection('recording', f.save('recordings/standalone.wav', wav(.125)));
   const opened = monitorProtectedReads(t, f.root, [event]);
-  assert.throws(() => admit(f.root, performance, purpose, request), /malformed or incomplete managed state/);
+  assert.throws(() => admit(f.root, performance, purpose, request),
+    /Cannot establish recording ownership for retained VOICE consent evidence/);
   assert.deepEqual(opened, []);
 });
 
