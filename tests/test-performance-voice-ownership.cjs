@@ -1387,7 +1387,7 @@ test('buffered playback revalidates the reviewed VOICE take at launch and before
   for (const timing of ['before launch', 'before accepting the result']) {
     await t.test(timing, async t => {
       const f = fixture(t), stream = require('../commands/lib/performance-stream.cjs').locations(performance);
-      const candidate = await f.makeCandidate('preset-speech', 'stream-dialogue', .25, { reviewable: true });
+      const candidate = await f.makeCandidate('preset-speech', 'stream-dialogue', .25, { native: true, reviewable: true });
       await f.acceptPreset(candidate);
       const purpose = 'model-to-performance-buffered-live';
       const { output: wav, state } = candidate;
