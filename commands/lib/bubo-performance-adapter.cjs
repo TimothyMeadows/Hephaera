@@ -54,7 +54,7 @@ function diagnosticIdentity(info) {
 }
 
 function admittedInitialization(root, selected, recipe, expectedManifest, expectedResult, observe) {
-  const resultPath = selected.host + '/init-result.json';
+  const resultPath = nativeOwnership.requireSettledInitialization(root, selected);
   observe?.(resultPath);
   if (expectedResult !== undefined && expectedResult?.path !== resultPath)
     fail('The exact performance initialization result did not bind this version.');
@@ -82,8 +82,7 @@ function stateDetail(root, selected) {
   const init = fs.lstatSync(projectFile(root, initPath), { throwIfNoEntry: false });
   if (!init) return status;
   try {
-    if (init.isFile() && nativeOperation?.operation === 'init' && nativeOperation.state === 'recoverable'
-        && (init.nlink === 2 || init.nlink === 1 && nativeOwnership.canReconcileInitResult(root, selected))) {
+    if (nativeOwnership.unsettledInitialization(root, selected, init)) {
       status.reason = 'Retry init with the exact retained inputs to recover the interrupted receipt.';
       return status;
     }
@@ -670,7 +669,7 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
           const parent = locationFromManifest(options['parent-manifest']);
           if (parent.task !== selected.task || parent.asset !== selected.asset || parent.version === selected.version)
             fail('A performance revision requires a different version of the same task and asset.');
-          const parentResult = parent.host + '/init-result.json';
+          const parentResult = nativeOwnership.requireSettledInitialization(root, parent);
           initInputs.observe(parentResult);
           const previous = read(root, parentResult).manifest;
           if (previous?.path !== parent.manifest) fail('Retained parent manifest identity changed.');

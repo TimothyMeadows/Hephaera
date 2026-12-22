@@ -171,6 +171,22 @@ function canReconcileInitResult(root, selected) {
   return Boolean(unfinishedInitRecovery(root, selected, latest(root, selected)));
 }
 
+function unsettledInitialization(root, selected, file, history) {
+  const name = selected.host + '/init-result.json';
+  const entry = file ?? fs.lstatSync(projectFile(root, name), { throwIfNoEntry: false });
+  if (!entry?.isFile()) return false;
+  if (entry.nlink !== 1) return true;
+  const current = history ?? latest(root, selected);
+  return current.prior?.value.operation === 'init'
+    && (!outcome(root, current.prior).observation || Boolean(unfinishedInitRecovery(root, selected, current)));
+}
+
+function requireSettledInitialization(root, selected, history) {
+  if (unsettledInitialization(root, selected, undefined, history))
+    fail('Performance initialization is incomplete. Retry init with the exact retained inputs to settle its single-link receipt.');
+  return selected.host + '/init-result.json';
+}
+
 function describe(root, selected) {
   try {
     const { prior } = latest(root, selected);
@@ -188,6 +204,7 @@ function acquire(root, selected, operation, initializationSha256, recoverInitRes
   if (observed && !observed.observation) fail('Performance operation ownership is ' + observed.state + '; inspect status before retrying.');
   if (operation === 'init' && prior?.value.initializationSha256 && prior.value.initializationSha256 !== initializationSha256)
     fail('Retry initialization with the exact retained brief, actor, parent and protected initialization inputs, scope and native build.');
+  if (operation !== 'init') requireSettledInitialization(root, selected, history);
   let interruptedRecovery;
   if (recoverInitResult) {
     const file = fs.lstatSync(projectFile(root, selected.host + '/init-result.json'), { throwIfNoEntry: false });
@@ -320,4 +337,4 @@ async function run(root, selected, operation, work, initializationSha256, { reco
   } finally { owner.finish(result); }
 }
 
-module.exports = { describe, canReconcileInitResult, run };
+module.exports = { describe, canReconcileInitResult, unsettledInitialization, requireSettledInitialization, run };

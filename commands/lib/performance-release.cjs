@@ -8,6 +8,7 @@ const runtime = require('./bubo-runtime.cjs');
 const maintenance = require('./installation-maintenance.cjs');
 const modelReview = require('./model-review.cjs');
 const voiceHandoff = require('./performance-voice-handoff.cjs');
+const { requireSettledInitialization } = require('./performance-ownership.cjs');
 const { BINARY_LIMIT, JSON_LIMIT, SHA, currentExpiry, equal, evidenceIdentity, fail, fields, identity, locationFromManifest, persistedIdentity,
   projectFile, read, rootDirectory, write, observeFiles } = require('./performance-pipeline.cjs');
 
@@ -149,9 +150,10 @@ function retainedBrief(root, state) {
 }
 
 async function runtimeSubject(root, selected, nativeAdapter, evidence) {
-  const initialization = taskFile(root, selected, selected.host + '/init-result.json');
+  const initialization = taskFile(root, selected, requireSettledInitialization(root, selected));
   const native = await nativeAdapter.run('verify-package', { root, manifest: selected.manifest, forPublication: true });
   if (native.valid !== true) fail('Native verification must pass before runtime review.');
+  requireSettledInitialization(root, selected);
   retainedTaskFile(root, selected, initialization);
   const verification = stagingFile(root, selected, native.verification);
   const candidate = portable(root, selected, native);
@@ -281,7 +283,7 @@ function decisions(root, selected, kind, recovery) {
 }
 
 function initializedManifest(root, selected) {
-  const manifest = read(root, selected.host + '/init-result.json').manifest;
+  const manifest = read(root, requireSettledInitialization(root, selected)).manifest;
   if (manifest?.path !== selected.manifest) fail('Retained performance initialization refers to another version.');
   return retainedTaskFile(root, selected, manifest);
 }
@@ -326,7 +328,7 @@ function requireRevisedContent(root, selected, subject, history) {
     const scope = locationFromManifest(path.posix.dirname(selected.output) + '/' + entry.name + '/manifest.json');
     const decisionsPath = projectFile(root, scope.host + '/decisions/' + subject.kind);
     if (fs.existsSync(decisionsPath)) {
-      const init = taskFile(root, scope, scope.host + '/init-result.json');
+      const init = taskFile(root, scope, requireSettledInitialization(root, scope));
       const initialized = retainedTaskFile(root, scope, read(root, init, undefined, singleLink).manifest);
       if (initialized.path !== scope.manifest) fail('A reviewed performance version lost its exact initialization.');
       requireChange(scope, decisions(root, scope, subject.kind));

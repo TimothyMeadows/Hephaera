@@ -16,7 +16,8 @@ const contactQa = require('../commands/lib/performance-contact-qa.cjs');
 const { generate } = require('../commands/lib/engine-contract.cjs');
 const { parse, run } = require('../commands/lib/model-to-performance-command.cjs');
 const { admitBrief, authoringSubject, collect, importedSpeechSubject, identity, locations, read } = require('../commands/lib/performance-pipeline.cjs');
-const { runReviewLoop } = require('../commands/lib/performance-release.cjs');
+const { run: runRelease, runReviewLoop } = require('../commands/lib/performance-release.cjs');
+const nativeOwnership = require('../commands/lib/performance-ownership.cjs');
 const voiceHandoff = require('../commands/lib/performance-voice-handoff.cjs');
 const { admit } = voiceHandoff;
 
@@ -692,6 +693,19 @@ createAdapter({ metadata, execute() { throw Error('Recovery must not launch Bubo
           return open(file, ...args);
         });
         await assert.rejects(retry(), /does not match its retained publication/);
+        const foreign = await f.later('status');
+        assert.equal(foreign.stage, 'initialization-incomplete');
+        assert.equal(foreign.nativeOperation.state, 'failed');
+        assert.match(foreign.reason, /recover the interrupted receipt/);
+        const unreconciled = /Retry init with the exact retained inputs/;
+        for (const operation of ['compose', 'validate'])
+          await assert.rejects(f.later(operation), unreconciled);
+        await assert.rejects(f.init({ version: 'take-02', 'parent-manifest': scope.manifest }), unreconciled);
+        await assert.rejects(runRelease('review', { root: f.root, manifest: scope.manifest }, f.native), unreconciled);
+        await assert.rejects(nativeOwnership.run(f.root, scope, 'compose', () => assert.fail('An ordinary operation claimed recovery')),
+          unreconciled);
+        assert.equal(f.calls.length, 0);
+        assert.equal(claims(), beforeConcurrent + 3);
         monitorCopy.mock.restore();
         fs.unlinkSync(receipt);
         fs.renameSync(originalReceipt, receipt);
