@@ -625,19 +625,25 @@ async function promote(root, selected, options, nativeAdapter) {
     }, state.policy, authority);
   }
 
-  async function finish(owner, state, recoveringReceipt = false) {
-    function isCompleted() {
-      try {
-        const live = publicationCompletion(root, completionPath, intentRef);
-        if (live && equal(live.ownership, owner.ref) && equal(live.receipt, expectedReceipt)) {
-          persistedIdentity(root, expectedReceipt, undefined, singleLink);
-          return true;
-        }
-      } catch (error) {
-        if (error.code && error.code !== 'ENOENT') throw error;
+  function isCompleted(owner) {
+    try {
+      const live = publicationCompletion(root, completionPath, intentRef);
+      if (live && equal(live.ownership, owner.ref) && equal(live.receipt, expectedReceipt)) {
+        persistedIdentity(root, expectedReceipt, undefined, singleLink);
+        return true;
       }
-      return false;
+    } catch (error) {
+      if (error.code && error.code !== 'ENOENT') throw error;
     }
+    return false;
+  }
+
+  async function withdrawIncomplete(owner, state) {
+    if (!isCompleted(owner))
+      await withdrawOwned(root, intent, owner, file => checkLibraryOverlap(file, state), moveFor(state, owner.ref));
+  }
+
+  async function finish(owner, state, recoveringReceipt = false) {
     let receipt;
     try {
       if (owner) {
@@ -651,12 +657,14 @@ async function promote(root, selected, options, nativeAdapter) {
         const latestDecision = latest(root, selected, 'final-model');
         if (!equal(last.ref, latestDecision?.ref)) fail('Model review changed while publishing performance.');
         runtimeReviewPacket(root, selected, reviewed.path);
-        promotionGrant(root, selected, grant, destination, reverified, last);
+        const brief = read(root, reverified.state.brief);
+        const observed = observedRuntime(root, selected, packet.evidence, reverified.candidate, reverified.native,
+          reverified.state, brief);
+        promotionGrant(root, selected, grant, destination, { ...reverified, observed }, last);
       }
-      receipt = publishedReceipt(root, selected, intent, owner, { isCompleted, checkCommit });
+      receipt = publishedReceipt(root, selected, intent, owner, { isCompleted: () => isCompleted(owner), checkCommit });
     } catch (error) {
-      if (!recoveringReceipt && !isCompleted())
-        await withdrawOwned(root, intent, owner, file => checkLibraryOverlap(file, state), moveFor(state, owner.ref));
+      if (!recoveringReceipt) await withdrawIncomplete(owner, state);
       throw error;
     }
     // A durable publication receipt makes the owned output recoverable even if writing its completion marker fails.
@@ -715,8 +723,14 @@ async function promote(root, selected, options, nativeAdapter) {
     owner.ref = write(root, ownershipFolder + '/' + crypto.randomUUID() + '.json', owner);
     checkInventory(root, stagePath, stagedOutput, 'Staged performance inventory changed before publication.', owner, true);
     setRuntimeDirectoryMode(root, stagePath, stageOwner);
-    if (await moveFor(renewed.state)('publish', stagePath, destination, stageOwner) === 'destination-exists')
-      fail('The runtime destination appeared during promotion.');
+    try {
+      if (await moveFor(renewed.state)('publish', stagePath, destination, stageOwner) === 'destination-exists')
+        fail('The runtime destination appeared during promotion.');
+    } catch (error) {
+      // Native ownership can commit the rename before the host verifies its response.
+      await withdrawIncomplete(owner, renewed.state);
+      throw error;
+    }
     return finish(owner, renewed.state);
   } finally {
     cleanOwned(root, stagePath, stageOwner, files, output);

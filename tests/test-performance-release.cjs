@@ -625,6 +625,31 @@ test('changing separately published dialogue during the move leaves no performan
   assert.ok(!fs.readdirSync(path.join(f.root, f.scope.host, 'promotion')).some(file => file.endsWith('-published.json')));
 });
 
+test('a successful native rename followed by adapter rejection withdraws the owned directory', async t => {
+  const f = releaseFixture(t);
+  const approved = await f.review('reviewer-one');
+  const destination = 'assets/models/smith';
+  const grant = f.grantFor(destination, (await approved.record()).decision);
+  const authorization = path.join(f.root, grant.path);
+  const move = f.adapter.moveDirectory, actions = [];
+  t.mock.method(f.adapter, 'moveDirectory', async (root, selected, request, ...args) => {
+    const outcome = await move(root, selected, request, ...args);
+    actions.push(request.action);
+    if (request.action === 'publish' && outcome === 'moved') {
+      fs.writeFileSync(authorization, 'withdrawn by the fixture owner');
+      throw new Error('The host rejected the changed authorization after the rename.');
+    }
+    return outcome;
+  });
+  await assert.rejects(f.promote(destination, grant), /host rejected the changed authorization/);
+  assert.deepEqual(actions, ['publish', 'withdraw']);
+  assert.equal(fs.existsSync(path.join(f.root, destination)), false);
+  const retained = fs.readdirSync(path.join(f.root, f.scope.host, 'promotion'));
+  assert.ok(retained.some(name => name.endsWith('-ownership')));
+  assert.ok(!retained.some(name => /-(?:published|complete)\.json$/.test(name)));
+  assert.equal(fs.readFileSync(authorization, 'utf8'), 'withdrawn by the fixture owner');
+});
+
 test('post-publication verification preserves a destination directory replaced by another writer', async t => {
   const f = releaseFixture(t);
   const approved = await f.review('reviewer-one');
@@ -663,6 +688,33 @@ test('mutation during publication receipt creation withdraws the owned receipt a
   assert.equal(fs.existsSync(target), false);
   assert.equal(fs.readFileSync(path.join(recoveryOutput(target), 'performance.glb'), 'utf8'), 'changed while receipt was committed');
   assert.ok(!fs.readdirSync(path.join(f.root, f.scope.host, 'promotion')).some(name => name.endsWith('-published.json')));
+});
+
+test('publication receipt commit rehashes the actual engine build and all observation artifacts', async t => {
+  for (const name of ['build', 'closeUp', 'gameplay', 'playbackLog', 'profile']) {
+    await t.test(name, async t => {
+      const f = releaseFixture(t);
+      const approved = await f.review('reviewer-one');
+      const destination = 'assets/models/smith';
+      const grant = f.grantFor(destination, (await approved.record()).decision);
+      const file = path.join(f.root, (name === 'build' ? f.observations.build : f.observations.artifacts[name]).path);
+      const link = fs.linkSync;
+      let linked = false;
+      t.mock.method(fs, 'linkSync', (from, to) => {
+        link(from, to);
+        if (to.endsWith('-published.json')) {
+          linked = true;
+          fs.writeFileSync(file, 'new external observation evidence');
+        }
+      });
+      await assert.rejects(f.promote(destination, grant), /Performance input changed/);
+      assert.ok(linked);
+      assert.equal(fs.existsSync(path.join(f.root, destination)), false);
+      assert.equal(fs.readFileSync(file, 'utf8'), 'new external observation evidence');
+      assert.ok(!fs.readdirSync(path.join(f.root, f.scope.host, 'promotion'))
+        .some(entry => /-(?:published|complete)\.json$/.test(entry)));
+    });
+  }
 });
 
 test('the exclusive reservation preserves a foreign empty directory appearing immediately before publication', async t => {
@@ -715,7 +767,7 @@ test('real native directory move binds the Node source identity and preserves co
   assert.equal(fs.readFileSync(path.join(f.root, destination, 'bundle'), 'utf8'), 'fixture content');
 });
 
-test('retry binds retained physical ownership and withdraws an interrupted publication on a new failure', async t => {
+test('retry binds retained physical ownership after an interrupted withdrawal', async t => {
   const f = releaseFixture(t);
   const accepted = await f.review('reviewer-one');
   const destination = 'assets/models/smith';
@@ -725,6 +777,7 @@ test('retry binds retained physical ownership and withdraws an interrupted publi
   const link = fs.linkSync;
   const moveDirectory = f.adapter.moveDirectory;
   const initial = t.mock.method(f.adapter, 'moveDirectory', async (root, selected, move, ...args) => {
+    if (move.action === 'withdraw') throw new Error('Fixture interruption before the withdrawal could execute.');
     if (move.action === 'publish') {
       assert.ok(!fs.existsSync(target));
       const folder = fs.readdirSync(publication).find(name => name.endsWith('-ownership'));
@@ -738,7 +791,7 @@ test('retry binds retained physical ownership and withdraws an interrupted publi
     }
     return moveDirectory(root, selected, move, ...args);
   });
-  await assert.rejects(f.promote(destination, grant), /interruption immediately after atomic exposure/);
+  await assert.rejects(f.promote(destination, grant), /interruption before the withdrawal could execute/);
   initial.mock.restore();
   assert.deepEqual(fs.readdirSync(target).sort(), ['bindings.json', 'package.json', 'performance.glb']);
   assert.ok(!fs.readdirSync(publication).some(name => name.endsWith('-published.json') || name.endsWith('-complete.json')));
