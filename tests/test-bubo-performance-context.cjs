@@ -533,7 +533,7 @@ test('pre-init speech registers exact takes and tools under shared state without
   const config = changes => save('inputs/speech.json', { schemaVersion: 'hephaera-performance-speech-selection/v1', backend: regression,
     audio: { kind: 'recording', ...take, authorization: dialogueUse }, authorization, installation, terms, map, localSelection,
     budgets: { timeoutSeconds: 30, maxLogBytes: 32768 }, ...changes });
-  let receiptOverrides, trackOverrides, runtimeFolder;
+  let receiptOverrides, trackOverrides, runtimeFolder, optionalCallbackFixture;
   const calls = [];
   let advertised = ['audio2face-3d-regression'];
   let atLaunch, afterLaunch, afterResult, resultSubstitution, launches = 0;
@@ -564,14 +564,20 @@ test('pre-init speech registers exact takes and tools under shared state without
     if (optional) {
       const providerRate = profile.samplingRate, frameRate = profile.cadence ?? { numerator: 60, denominator: 1 };
       const end = Math.ceil(Number(sampleClock.length) * providerRate / sampleClock.rate);
-      const step = Math.floor(providerRate * frameRate.denominator / frameRate.numerator);
+      const { first = 0, phase = 0, trailing = 0 } = optionalCallbackFixture ?? {};
+      const stride = providerRate * frameRate.denominator;
+      const sample = index => first + Math.floor((index * stride + phase) / frameRate.numerator);
+      const toMaster = position => Math.sign(position) * Math.round(Math.abs(position) * sampleClock.rate / providerRate);
+      let frameCount = 0;
+      while (sample(frameCount) < end) frameCount++;
+      frameCount += trailing;
       const keys = [];
-      for (let position = 0; position < end; position += step)
-        keys.push({ tick: String(Math.round(position * sampleClock.rate / providerRate)), value: 0.25 });
-      const frameCount = keys.length;
-      if (keys.at(-1).tick !== sampleClock.length) keys.push({ tick: sampleClock.length, value: keys.at(-1).value });
+      for (let index = 0; index < frameCount && toMaster(sample(index)) <= Number(sampleClock.length); index++)
+        keys.push({ tick: String(toMaster(sample(index))), value: index % 2 === 0 ? 0.25 : 0.5 });
+      const covered = Math.min(Number(sampleClock.length), toMaster(sample(keys.length)));
+      if (Number(keys.at(-1).tick) < covered) keys.push({ tick: String(covered), value: keys.at(-1).value });
       channels.push({ id: 'jaw', neutral: 0, keys });
-      timing = { providerRate, frameRate, frameCount, firstCallback: '0', finalCallbackEnd: String(end), unmappedNames: [],
+      timing = { providerRate, frameRate, frameCount, firstCallback: String(first), finalCallbackEnd: String(sample(frameCount)), unmappedNames: [],
         resampler: 'centered-hann-sinc-v1', filterDelay: '0', timingQualification: 'needs-reviewed-visible-event-measurement',
         sdkRevision: profile.sdkRevision, runtimeBuildSha256: 'b'.repeat(64), claim: {
           path: MEDIA_STATE + '/model-to-performance/audio2face/' + request.speech.wav.sha256 + '/claim-' + path.posix.basename(attempt) + '.json',
@@ -1206,8 +1212,15 @@ test('pre-init speech registers exact takes and tools under shared state without
       ['receipt scores', { emotionScores: [0.75] }, undefined, /optional Audio2Face speech receipt fields/],
       ['nested receipt scores', { frameRate: { ...conditionedReceipt.frameRate, emotionScores: [0.75] } }, undefined, /optional Audio2Face cadence fields/],
       ['receipt clock', { finalCallbackEnd: '0' }, undefined, /invalid signed callback timing/],
+      ['inflated receipt count and twice-cadence output', { frameCount: 2 * conditionedReceipt.frameCount }, track => ({
+        ...track, channels: track.channels.map(channel => ({ ...channel, keys: channel.keys.flatMap((key, index, all) => {
+          const next = all[index + 1];
+          return next ? [key, { ...key, tick: String(Math.floor((Number(key.tick) + Number(next.tick)) / 2)) }] : [key];
+        }) }))
+      }), /frame count differs from the signed callback span and cadence/],
       ['track scores', undefined, track => ({ ...track, emotionScores: [0.75] }), /optional Audio2Face track fields/],
       ['track clock', undefined, track => ({ ...track, clock: { ...track.clock, length: '1' } }), /complete selection/],
+      ['track kind', undefined, track => ({ ...track, kind: 'capture' }), /complete selection/],
       ['empty channels', undefined, track => ({ ...track, channels: [] }), /nonempty mapped channels/],
       ['unmapped channel', undefined, track => ({ ...track, channels: [{ ...track.channels[0], id: 'unregistered' }] }), /unique bounded named channels/],
       ['duplicate keys', undefined, track => ({
@@ -1216,6 +1229,10 @@ test('pre-init speech registers exact takes and tools under shared state without
       }), /clock and cadence/],
       ['missing cadence frame', undefined, track => ({
         ...track, channels: [{ ...track.channels[0], keys: track.channels[0].keys.filter((_, index) => index !== 1) }]
+      }), /clock and cadence/],
+      ['shifted interior key with unchanged callback span', undefined, track => ({
+        ...track, channels: [{ ...track.channels[0], keys: track.channels[0].keys.map((key, index) =>
+          index === 1 ? { ...key, tick: String(Number(key.tick) - 4) } : key) }]
       }), /clock and cadence/]
     ];
     for (const [name, receipt, transform, diagnostic] of cases) await sub.test(name, async trial => {
@@ -1236,6 +1253,24 @@ test('pre-init speech registers exact takes and tools under shared state without
     const accepted = await speech(options);
     assert.equal(verifiedReceipt(accepted).backend, diffusion);
   });
+  await t.test('optional timing accepts signed fractional cadence and both native endpoint forms', async sub => {
+    sub.after(() => { optionalCallbackFixture = undefined; });
+    const options = { backend: diffusion, conditioning };
+    optionalCallbackFixture = { first: -267, phase: 11309, trailing: 1 };
+    const held = await speech(options);
+    const heldTrack = read(root, held.track).channels[0].keys;
+    assert.ok(Number(heldTrack[0].tick) < 0);
+    assert.equal(heldTrack.at(-1).tick, clock.length);
+    assert.equal(heldTrack.at(-1).value, heldTrack.at(-2).value);
+    assert.ok(verifiedReceipt(held).frameCount > heldTrack.length - 1);
+
+    optionalCallbackFixture = { first: -80, trailing: 1 };
+    const sampled = await speech(options);
+    const sampledTrack = read(root, sampled.track).channels[0].keys;
+    assert.equal(sampledTrack.at(-1).tick, clock.length);
+    assert.notEqual(sampledTrack.at(-1).value, sampledTrack.at(-2).value);
+    assert.equal(verifiedReceipt(sampled).frameCount, sampledTrack.length);
+  });
   await t.test('retained optional speech revalidates an otherwise linked channel document', async sub => {
     const accepted = await speech({ backend: diffusion, conditioning });
     const dispatch = calls.at(-1).dispatch;
@@ -1249,11 +1284,16 @@ test('pre-init speech registers exact takes and tools under shared state without
       save(proof.result.path, originalOutcome);
       save(provenance, proof);
     });
-    const track = save(accepted.track.path, { ...originalTrack, channels: [] });
-    const evidence = save(accepted.evidence.path, { ...originalReceipt, track });
-    const result = save(proof.result.path, { ...originalOutcome, track, evidence });
-    save(provenance, { ...proof, track, evidence, result });
-    assert.throws(() => verifiedReceipt({ evidence, track }), /nonempty mapped channels/);
+    for (const [change, diagnostic] of [[{ channels: [] }, /nonempty mapped channels/],
+      [{ kind: 'capture' }, /retained Audio2Face track schema, kind or clock/i],
+      [{ schemaVersion: 'bubo-face-track/v2' }, /retained Audio2Face track schema, kind or clock/i],
+      [{ clock: { ...clock, rate: 48000 } }, /retained Audio2Face track schema, kind or clock/i]]) {
+      const track = save(accepted.track.path, { ...originalTrack, ...change });
+      const evidence = save(accepted.evidence.path, { ...originalReceipt, track });
+      const result = save(proof.result.path, { ...originalOutcome, track, evidence });
+      save(provenance, { ...proof, track, evidence, result });
+      assert.throws(() => verifiedReceipt({ evidence, track }), diagnostic);
+    }
   });
   const expiry = Date.parse('2044-01-01T00:00:00Z');
   const expiringTerms = save('inputs/expiring-conditioner-terms.json', { ...conditioningGrant, expiresAt: new Date(expiry).toISOString() });

@@ -328,6 +328,10 @@ function matchesSpeechReceipt(receipt, input, track) {
     && receipt.playableStart === input?.playableStart && receipt.playableEnd === input?.playableEnd;
 }
 
+function matchesSpeechTrack(track, input) {
+  return track?.schemaVersion === 'bubo-face-track/v1' && track.kind === 'speech' && equal(track.clock, input.clock);
+}
+
 function checkSpeechResult(root, selected, data, input, { observe, assertReadAuthority, install, conditioning, mapping } = {}) {
   fields(data, ['operation', 'stage', 'track', 'evidence', 'qualified'], [], 'Audio2Face result');
   const prefix = selected.output + '/audio2face/attempts/';
@@ -342,8 +346,7 @@ function checkSpeechResult(root, selected, data, input, { observe, assertReadAut
   const evidence = evidenceIdentity(root, data.evidence, JSON_LIMIT, false, readOptions);
   const track = read(root, trackRef, TRACK_LIMIT, readOptions), receipt = read(root, evidence, JSON_LIMIT, readOptions);
   const backend = input.backend ?? SPEECH_BACKEND;
-  if (track.schemaVersion !== 'bubo-face-track/v1' || track.kind !== 'speech' || !equal(track.clock, input.clock)
-      || !matchesSpeechReceipt(receipt, input, trackRef))
+  if (!matchesSpeechTrack(track, input) || !matchesSpeechReceipt(receipt, input, trackRef))
     fail('The inferred track and receipt do not bind the approved take and complete selection.');
   if (backend === DIFFUSION_BACKEND) checkDiffusionReceipt(receipt, install);
   checkConditioningReceipt(receipt, conditioning, install);
@@ -369,6 +372,40 @@ function checkConditioningReceipt(receipt, conditioning, install) {
 function speechTick(value) {
   return typeof value === 'string' && /^(0|-?[1-9][0-9]{0,18})$/.test(value) && Number.isSafeInteger(Number(value))
     ? Number(value) : NaN;
+}
+
+function verifyCallbackKeys(keys, mayHold, clock, timing) {
+  const { first, last, count, provider, numerator, denominator } = timing;
+  const end = speechTick(clock.length), stride = provider * denominator;
+  // NVIDIA indexes the provider frames on a rational sample grid and truncates
+  // each absolute position. The first callback retains its unknown grid phase.
+  const phaseAtEnd = (last - first) * numerator - count * stride;
+  const firstPhase = Math.max(0, phaseAtEnd);
+  const lastPhase = Math.min(numerator - 1, phaseAtEnd + numerator - 1);
+  if (firstPhase > lastPhase) fail('Optional Audio2Face frame count differs from the signed callback span and cadence.');
+  const toMaster = sample => Math.sign(sample) * Math.round(Math.abs(sample) * clock.rate / provider);
+  function matches(emitted) {
+    if (emitted < 1 || emitted > count) return false;
+    let low = firstPhase, high = lastPhase;
+    function constrain(index, accepts) {
+      const offset = index * stride;
+      const sample = first + Math.floor(offset / numerator);
+      const boundary = numerator - offset % numerator;
+      if (!accepts(toMaster(sample))) low = Math.max(low, boundary);
+      if (!accepts(toMaster(sample + 1))) high = Math.min(high, boundary - 1);
+      return low <= high;
+    }
+    for (let index = 0; index < emitted; index++) {
+      const tick = speechTick(keys[index].tick);
+      if (!constrain(index, time => time === tick)) return false;
+    }
+    // Bubo keeps starts through the endpoint. It can add one held sample at
+    // the covered end and omit provider callbacks starting after playback.
+    const final = speechTick(keys.at(-1).tick);
+    return constrain(emitted, next => (emitted === count || next > end) && Math.min(end, next) === final);
+  }
+  if (!matches(keys.length) && !(mayHold && matches(keys.length - 1)))
+    fail('Optional Audio2Face track keys differ from the admitted clock and cadence.');
 }
 
 function checkOptionalSpeechOutput(receipt, track, install, mapping) {
@@ -408,18 +445,13 @@ function checkOptionalSpeechOutput(receipt, track, install, mapping) {
       || track.channels.length !== bindings.length)
     fail('Optional Audio2Face track requires its nonempty mapped channels.');
   const mapped = new Map(bindings.map(binding => [binding?.channel, binding?.neutral]));
-  // Rounding both sides of an interval that crosses zero can add a master tick.
-  const maximumStep = Math.ceil((interval + 1) * clock.rate / provider) + 1;
-  const maximumKeyCount = Math.min(receipt.frameCount + 1,
-    Math.ceil(end * numerator / (clock.rate * denominator)) + Math.ceil(30 * numerator / denominator) + 2);
-  const first = Math.sign(callbackFirst) * Math.round(Math.abs(callbackFirst) * clock.rate / provider);
   const normalized = value => Number.isFinite(value) && Math.abs(value) <= 1;
-  let masterKeys, totalKeys = 0;
+  let masterKeys, mayHold = true, totalKeys = 0;
   for (const channel of track.channels) {
     fields(channel, ['id', 'neutral', 'keys'], [], 'optional Audio2Face track channel');
     if (typeof channel.id !== 'string' || !/^(?=.{1,64}$)[a-z][a-z0-9]*(?:[-._][a-z0-9]+)*(?![\s\S])/.test(channel.id)
         || !mapped.has(channel.id) || !normalized(channel.neutral) || channel.neutral !== mapped.get(channel.id)
-        || !Array.isArray(channel.keys) || channel.keys.length < 1 || channel.keys.length > maximumKeyCount
+        || !Array.isArray(channel.keys) || channel.keys.length < 1 || channel.keys.length > receipt.frameCount + 1
         || (masterKeys && channel.keys.length !== masterKeys.length))
       fail('Optional Audio2Face track requires unique bounded named channels and keys.');
     totalKeys += channel.keys.length;
@@ -430,14 +462,17 @@ function checkOptionalSpeechOutput(receipt, track, install, mapping) {
       fields(key, ['tick', 'value'], [], 'optional Audio2Face track key');
       const tick = speechTick(key.tick);
       if (!Number.isSafeInteger(tick) || tick > end || !normalized(key.value)
-          || (index === 0 ? tick !== first : tick <= previous || tick - previous > maximumStep)
+          || index > 0 && tick <= previous
           || masterKeys && key.tick !== masterKeys[index].tick)
         fail('Optional Audio2Face track keys differ from the admitted clock and cadence.');
       previous = tick;
     }
-    if (previous < end - 2 * maximumStep) fail('Optional Audio2Face track does not cover the admitted playable interval.');
+    mayHold &&= channel.keys.length > 1 && channel.keys.at(-1).value === channel.keys.at(-2).value;
     masterKeys ??= channel.keys;
   }
+  verifyCallbackKeys(masterKeys, mayHold, clock, {
+    first: callbackFirst, last: callbackEnd, count: receipt.frameCount, provider, numerator, denominator
+  });
 }
 
 const nativeReceiptPath = /^\.hephaera\/\.cache\/tasks\/([a-z0-9][a-z0-9_-]{0,63})\/performance-inference\/audio2face\/attempts\/([a-f0-9]{32})\/receipt\.json$/;
@@ -567,6 +602,8 @@ function readVerifiedSpeechReceipt(root, add, receiptRef, track, rights) {
   if (speech.backend === DIFFUSION_BACKEND || conditioning) {
     const mapping = read(root, add(speech.map, 'input', JSON_LIMIT, false, readOptions), JSON_LIMIT, readOptions);
     const samples = read(root, add(track, 'input', TRACK_LIMIT, false, readOptions), TRACK_LIMIT, readOptions);
+    if (!matchesSpeechTrack(samples, speech))
+      fail('Retained Audio2Face track schema, kind or clock differs from the exact approved take.');
     checkOptionalSpeechOutput(receipt, samples, install, mapping);
   }
   rights.verify();
