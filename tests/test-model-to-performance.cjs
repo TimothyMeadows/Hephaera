@@ -190,22 +190,29 @@ function fixture(t, response = {}, capability = true, beforeNativeLaunch = () =>
         }
         if (['bake', 'export', 'verify-package'].includes(operation) || operation === 'validate' && request.bakeReceipt) {
           data.stage = 'baked';
-          const stage = prepared.context.roots.staging, attempt = stage + '/bake-' + 'a'.repeat(32), portable = attempt + '/portable';
-          const glb = save(portable + '/performance.glb', 'synthetic receiving fixture');
-          const bindings = save(portable + '/bindings.json', { channels: ['lid-left'] });
-          const portableRef = ref => ({ path: path.posix.basename(ref.path), sha256: ref.sha256, bytes: fs.statSync(file(ref.path)).size });
-          data.blend = save(stage + '/editable.blend', 'synthetic fixture only');
-          data.package = save(portable + '/package.json', { schemaVersion: 'hephaera-performance-package/v1',
-            rigFingerprint: '3'.repeat(64), clip: 'PerformanceFace', clock, channels: [], glb: portableRef(glb), bindings: portableRef(bindings) });
-          data.verification = save(prepared.context.roots.staging + '/verification.json', { valid: true });
-          data.bakeReceipt = request.bakeReceipt || save(output + '/bake-receipt.json', {
-            schemaVersion: 'bubo-performance-bake-receipt/v1', manifest: request.manifest, attempt,
-            blend: data.blend, package: data.package, verification: data.verification,
-            rigReceipt: identity(root, output + '/rig-receipt.json'), rigReview: request.rigReview,
-            curves: save(output + '/composition/curves.json', { schemaVersion: 'bubo-face-curves/v1' }),
-            authoredGlb: save(stage + '/authored.glb', 'synthetic authored input'),
-            authoredBindings: save(stage + '/authored-bindings.json', { fixture: true })
-          });
+          const bakePath = output + '/bake-receipt.json';
+          const existing = request.bakeReceipt || (fs.existsSync(file(bakePath)) ? identity(root, bakePath) : null);
+          if (existing) {
+            const baked = read(root, existing);
+            Object.assign(data, { blend: baked.blend, package: baked.package, verification: baked.verification, bakeReceipt: existing });
+          } else {
+            const stage = prepared.context.roots.staging, attempt = stage + '/bake-' + 'a'.repeat(32), portable = attempt + '/portable';
+            const glb = save(portable + '/performance.glb', 'synthetic receiving fixture');
+            const bindings = save(portable + '/bindings.json', { channels: ['lid-left'] });
+            const portableRef = ref => ({ path: path.posix.basename(ref.path), sha256: ref.sha256, bytes: fs.statSync(file(ref.path)).size });
+            data.blend = save(stage + '/editable.blend', 'synthetic fixture only');
+            data.package = save(portable + '/package.json', { schemaVersion: 'hephaera-performance-package/v1',
+              rigFingerprint: '3'.repeat(64), clip: 'PerformanceFace', clock, channels: [], glb: portableRef(glb), bindings: portableRef(bindings) });
+            data.verification = save(prepared.context.roots.staging + '/verification.json', { valid: true });
+            data.bakeReceipt = save(bakePath, {
+              schemaVersion: 'bubo-performance-bake-receipt/v1', manifest: request.manifest, attempt,
+              blend: data.blend, package: data.package, verification: data.verification,
+              rigReceipt: identity(root, output + '/rig-receipt.json'), rigReview: request.rigReview,
+              curves: save(output + '/composition/curves.json', { schemaVersion: 'bubo-face-curves/v1' }),
+              authoredGlb: save(stage + '/authored.glb', 'synthetic authored input'),
+              authoredBindings: save(stage + '/authored-bindings.json', { fixture: true })
+            });
+          }
           data.valid = true;
         }
         if (operation === 'contact-qa') {
@@ -1550,24 +1557,7 @@ test('publication verifies the staged candidate, source deadlines and policy fil
   });
 });
 
-test('publication rechecks recording ownership after final guarded policy reads', async t => {
-  const f = fixture(t);
-  const voice = require('../commands/lib/voice-pipeline.cjs');
-  const mediaCommand = require('../commands/lib/media-pipeline-command.cjs');
-  const { generate: generateVoice } = require('../commands/lib/media-pipeline-contract.cjs');
-  generateVoice({ root: f.root, domain: 'VOICE', inline: true });
-  const staging = '.art-staging/custom-dialogue/held-voice';
-  const voiceRights = f.save('inputs/pending-voice-rights.json', { schemaVersion: 'bubo-media-rights/v1', task,
-    owner: 'Synthetic fixture', promptRightsConfirmed: true, generationAllowed: false });
-  const pendingBrief = f.save('inputs/pending-voice.json', { schemaVersion: 'hephaera-voice-brief/v1',
-    kind: 'preset-speech', purpose, provider: 'CLOUD', spatialization: '2d', loopIntent: false,
-    technical: { maxPeak: 1, maxClippedFraction: 0, maxSilentFraction: 1 }, request: { rights: voiceRights,
-      budget: { maximumOutputs: 1, maximumBytesPerOutput: 262144, maximumTotalBytes: 262144, maximumAudioSeconds: 10 },
-      items: [{ id: 'line', prompt: 'Synthetic fixture.', voice: { language: 'english', preset: 'fixture', expression: '' } }] } });
-  const pending = await mediaCommand.run(voice, ['init', '--root', f.root, '--task', task, '--asset', 'held-voice',
-    '--version', 'v1', '--brief', pendingBrief.path, '--staging-root', staging]);
-  assert.equal(pending.generation, false);
-
+function approvedRecordingFixture(f) {
   const output = f.save('inputs/approved-recording.wav', fixtureWav());
   const take = { output, language: 'english', playable: clock };
   const use = f.save('inputs/approved-recording-use.json', { schemaVersion: 'hephaera-performance-dialogue-use/v1',
@@ -1585,6 +1575,27 @@ test('publication rechecks recording ownership after final guarded policy reads'
   } });
   f.save(f.brief.path, { ...f.briefValue, mode: 'generated', recipe, audio: { kind: 'recording', ...take, authorization: use },
     speechAncestry: [reviewed] });
+  return output;
+}
+
+test('publication rechecks recording ownership after final guarded policy reads', async t => {
+  const f = fixture(t);
+  const voice = require('../commands/lib/voice-pipeline.cjs');
+  const mediaCommand = require('../commands/lib/media-pipeline-command.cjs');
+  const { generate: generateVoice } = require('../commands/lib/media-pipeline-contract.cjs');
+  generateVoice({ root: f.root, domain: 'VOICE', inline: true });
+  const staging = '.art-staging/custom-dialogue/held-voice';
+  const voiceRights = f.save('inputs/pending-voice-rights.json', { schemaVersion: 'bubo-media-rights/v1', task,
+    owner: 'Synthetic fixture', promptRightsConfirmed: true, generationAllowed: false });
+  const pendingBrief = f.save('inputs/pending-voice.json', { schemaVersion: 'hephaera-voice-brief/v1',
+    kind: 'preset-speech', purpose, provider: 'CLOUD', spatialization: '2d', loopIntent: false,
+    technical: { maxPeak: 1, maxClippedFraction: 0, maxSilentFraction: 1 }, request: { rights: voiceRights,
+      budget: { maximumOutputs: 1, maximumBytesPerOutput: 262144, maximumTotalBytes: 262144, maximumAudioSeconds: 10 },
+      items: [{ id: 'line', prompt: 'Synthetic fixture.', voice: { language: 'english', preset: 'fixture', expression: '' } }] } });
+  const pending = await mediaCommand.run(voice, ['init', '--root', f.root, '--task', task, '--asset', 'held-voice',
+    '--version', 'v1', '--brief', pendingBrief.path, '--staging-root', staging]);
+  assert.equal(pending.generation, false);
+  const output = approvedRecordingFixture(f);
   const { manifest } = await f.init();
   const state = read(f.root, scope.host + '/state.json');
   const initResult = identity(f.root, scope.host + '/init-result.json');
@@ -1607,6 +1618,89 @@ test('publication rechecks recording ownership after final guarded policy reads'
   spy.mock.restore();
   fs.unlinkSync(copy);
   publication.recheck();
+});
+
+test('retained stage writes withdraw their new receipt when exact native evidence changes at unlink', async t => {
+  const cases = [
+    { operation: 'compose', stage: 'composition', artifact: (_root, data) => data.curves.path },
+    { operation: 'prepare-rig', stage: 'rig', artifact: (_root, data) => data.inspection.path },
+    { operation: 'bake', stage: 'bake', artifact: (root, data) => read(root, data.bakeReceipt).authoredBindings.path },
+    { operation: 'bake', stage: 'bake', artifact: (_root, data) => path.posix.dirname(data.package.path) + '/performance.glb' }
+  ];
+  for (const [index, { operation, stage, artifact }] of cases.entries()) await t.test(operation + ' ' + index, async sub => {
+    let artifactFile, previousBytes;
+    const f = fixture(sub, envelope => {
+      if (envelope.operation === operation) artifactFile = f.file(artifact(f.root, envelope.data));
+      return envelope;
+    });
+    if (operation !== 'compose') {
+      const source = f.save('models/stage-rig.blend', 'synthetic Blender source');
+      const authorization = f.save('models/stage-rig-use.json', { schemaVersion: 'bubo-performance-input-authorization/v1', task,
+        purpose: 'model-to-performance', scope: 'rig-authoring', source, expiresAt: '2099-01-01T00:00:00Z', authorized: true });
+      const executable = f.save('tools/stage-blender', 'synthetic executable');
+      f.save(f.brief.path, { ...f.briefValue, authoring: { source, authorization, correspondence: fixtureCorrespondence(f, source),
+        blender: { path: f.file(executable.path), sha256: executable.sha256 } } });
+    }
+    const { manifest } = await f.init();
+    const options = { root: f.root, manifest: manifest.path };
+    if (operation === 'bake') {
+      const prepared = await f.later('prepare-rig');
+      const reviewer = { id: 'stage-rig-reviewer', model: 'fixture', effort: 'high', mode: 'higher-effort' };
+      options['rig-review'] = f.save(scope.taskRoot + '/reviews/stage-rig.json', {
+        kind: 'rig', human: false, reviewer: reviewer.id, decision: 'approved', fingerprint: prepared.inspection.sha256,
+        modelReview: { schemaVersion: 'hephaera-model-review/v1', subject: prepared.review.subject, reviewer,
+          workers: [{ id: 'stage-rig-author', model: 'fixture', effort: 'medium' }], verdict: 'pass', summary: 'Synthetic fixture.', findings: [] }
+      }).path;
+    }
+    const retained = f.file(scope.host + '/' + stage + '-result.json');
+    const unlink = fs.unlinkSync;
+    let changed = false;
+    const mutation = sub.mock.method(fs, 'unlinkSync', file => {
+      unlink(file);
+      if (!changed && typeof file === 'string' && file.startsWith(retained + '.') && file.endsWith('.pending') && fs.existsSync(retained)) {
+        previousBytes = fs.readFileSync(artifactFile);
+        const altered = Buffer.from(previousBytes);
+        altered[0] ^= 1;
+        fs.writeFileSync(artifactFile, altered);
+        changed = true;
+      }
+    });
+    await assert.rejects(f.native.run(operation, options), /stage evidence changed|verified portable candidate changed/);
+    assert.ok(changed);
+    assert.equal(fs.existsSync(retained), false);
+    assert.equal((await f.later('status')).mode, 'directed');
+    assert.ok(fs.existsSync(artifactFile));
+    mutation.mock.restore();
+    fs.writeFileSync(artifactFile, previousBytes);
+    const accepted = await f.native.run(operation, options);
+    const originalReceipt = fs.readFileSync(retained);
+    assert.deepEqual(await f.native.run(operation, options), accepted);
+    assert.deepEqual(fs.readFileSync(retained), originalReceipt);
+  });
+});
+
+test('composition rechecks engine discovery after the final approved recording read', async t => {
+  const f = fixture(t);
+  const wav = approvedRecordingFixture(f);
+  const { manifest } = await f.init();
+  const retained = f.file(scope.host + '/composition-result.json');
+  const open = fs.openSync;
+  let changed = false;
+  const mutation = t.mock.method(fs, 'openSync', (file, ...args) => {
+    const descriptor = open(file, ...args);
+    if (!changed && file === f.file(wav.path) && fs.existsSync(retained) && fs.statSync(retained).nlink === 1) {
+      f.save('project.godot', '[application]\nconfig/name = "New engine marker"\n');
+      changed = true;
+    }
+    return descriptor;
+  });
+  await assert.rejects(f.later('compose', manifest.path), /Engine discovery changed during receipt commitment/);
+  assert.ok(changed);
+  assert.equal(fs.existsSync(retained), false);
+  mutation.mock.restore();
+  fs.unlinkSync(f.file('project.godot'));
+  assert.equal((await f.later('status')).mode, 'generated');
+  assert.equal((await f.later('compose', manifest.path)).stage, 'composed');
 });
 
 test('bake requires the exact independently reviewed rig and keeps the Blender selection immutable', async t => {
