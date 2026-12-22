@@ -558,8 +558,12 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
         budgets: admitted.bounds, permissions: { provisioning: executeRegistration, promotion: false } };
       const flags = new Map([['root', root], ['request', requestRef.path]]);
       if (executeRegistration) flags.set('execute', 'true');
-      const resultEvidence = pipeline.observeFiles(root, 'Provider registration dispatch or receipt changed during host commitment:');
+      const resultEvidence = pipeline.observeFiles(root, 'Provider registration dispatch, installation or receipt changed during host commitment:');
       resultEvidence.observe(requestRef);
+      if (executeRegistration) {
+        resultEvidence.observe(admitted.request.installation);
+        for (const file of admitted.inventoryFiles) resultEvidence.observe(file);
+      }
       const prepared = { root, task: selected.task, stateRoot, context, options: flags, scope, requestRef, requestId,
         tool, registration: admitted, build: info.capability.build, observeRegistrationReceipt: resultEvidence.observe,
         auditLaunch({ context: dispatched }) { resultEvidence.observe(dispatched); },

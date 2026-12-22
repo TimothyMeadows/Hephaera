@@ -281,11 +281,12 @@ test('provision refuses a deadline reached during final provider inventory verif
   });
 });
 
-test('provision binds current authority and verified native receipt across host result commitment', async t => {
+test('provision binds current authority, dispatch and verified installation across host result commitment', async t => {
   for (const [boundary, source] of [['fsync', 'authorization expiry'], ['fsync', 'edited evidence'],
     ['fsync', 'terms expiry'], ['link', 'terms expiry'], ['link', 'removed evidence'],
     ['link', 'native receipt'], ['fsync', 'native context'], ['link', 'native context'],
-    ['fsync', 'native request'], ['link', 'native request']]) await t.test(`${source} at ${boundary}`, async checkpoint => {
+    ['fsync', 'native request'], ['link', 'native request'], ['link', 'installation descriptor'],
+    ['link', 'registered worker'], ['link', 'inventory member'], ['unlink', 'registered worker']]) await t.test(`${source} at ${boundary}`, async checkpoint => {
     const f = registrationFixture(checkpoint);
     const now = Date.now, deadline = now() + 300_000, expiresAt = new Date(deadline).toISOString();
     const terms = source === 'terms expiry' ? f.save('inputs/commit-terms.json', {...f.termsValue, expiresAt}) : f.terms;
@@ -301,8 +302,11 @@ test('provision binds current authority and verified native receipt across host 
         + f.calls[0].requestRef.sha256 + '/receipt.json'), ' ');
       if (source === 'native context') fs.appendFileSync(projectFile(f.root, f.calls[0].protectedContext.path), ' ');
       if (source === 'native request') fs.appendFileSync(projectFile(f.root, f.calls[0].requestRef.path), ' ');
+      if (source === 'installation descriptor') fs.appendFileSync(projectFile(f.root, f.installation.path), ' ');
+      if (source === 'registered worker') fs.appendFileSync(projectFile(f.root, f.worker.path), ' ');
+      if (source === 'inventory member') fs.appendFileSync(projectFile(f.root, 'tools/gnm-head/metadata.json'), ' ');
     }
-    const open = fs.openSync, sync = fs.fsyncSync, link = fs.linkSync;
+    const open = fs.openSync, sync = fs.fsyncSync, link = fs.linkSync, unlink = fs.unlinkSync;
     checkpoint.mock.method(Date, 'now', () => changed && source.endsWith('expiry') ? deadline + 1 : now());
     checkpoint.mock.method(fs, 'openSync', (file, flags, ...args) => {
       const fd = open(file, flags, ...args);
@@ -316,6 +320,10 @@ test('provision binds current authority and verified native receipt across host 
     checkpoint.mock.method(fs, 'linkSync', (privateFile, file) => {
       link(privateFile, file);
       if (boundary === 'link' && path.basename(file) === 'registration-result.json') change();
+    });
+    checkpoint.mock.method(fs, 'unlinkSync', file => {
+      unlink(file);
+      if (boundary === 'unlink' && path.basename(file).startsWith('registration-result.json.') && !changed) change();
     });
     await assert.rejects(f.invoke('provision', f.selection({terms, authorization:grant}), '--execute'),
       /source authorization (?:changed|expired)|receipt changed during host commitment/);
