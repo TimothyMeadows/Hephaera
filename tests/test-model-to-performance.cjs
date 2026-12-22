@@ -724,12 +724,17 @@ createAdapter({ metadata, execute }).run('init', ${JSON.stringify(options)}).cat
           const unlink = fs.unlinkSync, guard = voiceHandoff.assertNoProtectedVoiceIdentity;
           let removed = false;
           const readBytes = fs.readSync;
-          let revoked = false;
+          let settledBytes = 0n;
           const lastRead = retireMutation === 'settled-rights' && sub.mock.method(fs, 'readSync', (fd, ...args) => {
             const count = readBytes(fd, ...args);
-            if (removed && !revoked && fs.fstatSync(fd, { bigint: true }).ino === receiptStat.ino) {
+            if (!count || !removed) return count;
+            const entry = fs.fstatSync(fd, { bigint: true });
+            if (entry.dev !== receiptStat.dev || entry.ino !== receiptStat.ino) return count;
+            assert.equal(entry.nlink, 1n);
+            settledBytes += BigInt(count);
+            assert.ok(settledBytes <= receiptStat.size, 'The settled receipt body must only be read once.');
+            if (settledBytes === receiptStat.size) {
               fs.writeFileSync(changedFile, JSON.stringify({ ...JSON.parse(original), allowed: false }));
-              revoked = true;
             }
             return count;
           });
@@ -767,7 +772,7 @@ createAdapter({ metadata, execute }).run('init', ${JSON.stringify(options)}).cat
           assert.equal(fs.existsSync(pending), false);
           assert.equal(fs.statSync(receipt).nlink, 1);
           if (lastRead) {
-            assert.equal(revoked, true);
+            assert.equal(settledBytes, receiptStat.size);
             lastRead.mock.restore();
           }
           retire.mock.restore();
@@ -1136,18 +1141,22 @@ adapter.run('prepare-rig', ${JSON.stringify(options)}).catch(error => { console.
 
   const rights = f.file(f.briefValue.rights.path), originalRights = fs.readFileSync(rights);
   const readBytes = fs.readSync;
-  let revoked = false;
+  let settledBytes = 0n;
   const watchLastRead = t.mock.method(fs, 'readSync', (fd, ...args) => {
     const count = readBytes(fd, ...args);
+    if (!count) return count;
     const entry = fs.fstatSync(fd, { bigint: true });
-    if (!revoked && entry.ino === initial.ino && entry.nlink === 1n) {
-      fs.writeFileSync(rights, JSON.stringify({ ...JSON.parse(originalRights), allowed: false }));
-      revoked = true;
+    if (entry.dev === initial.dev && entry.ino === initial.ino && entry.nlink === 1n) {
+      settledBytes += BigInt(count);
+      assert.ok(settledBytes <= initial.size, 'The settled receipt body must only be read once.');
+      if (settledBytes === initial.size) {
+        fs.writeFileSync(rights, JSON.stringify({ ...JSON.parse(originalRights), allowed: false }));
+      }
     }
     return count;
   });
   await assert.rejects(adapter.run('prepare-rig', options), /source authorization changed|stage evidence changed/i);
-  assert.equal(revoked, true);
+  assert.equal(settledBytes, initial.size);
   assert.equal(fs.statSync(receipt, { bigint: true }).ino, initial.ino);
   assert.equal(fs.readFileSync(nativeLog, 'utf8').trim(), 'prepare-rig');
   watchLastRead.mock.restore();
@@ -1404,9 +1413,10 @@ adapter.run('bake', ${JSON.stringify(stageOptions)}).catch(error => { console.er
   assert.equal(fs.statSync(f.file(nativeReceipt), { bigint: true }).ino, originalStat.ino);
   fs.renameSync(savedLaunch, launch);
   fs.unlinkSync(f.file('hold-native-verification'));
-  // The fallback composition still has a verified identity even when only the
-  // native composition receipt remains in this version.
-  fs.renameSync(hostComposition, f.file('prior-host-composition.json'));
+  const savedHostComposition = f.file('prior-host-composition.json');
+  fs.renameSync(hostComposition, savedHostComposition);
+  await assert.rejects(adapter.run('bake', options), /does not match its retained publication.*composition-result\.json/);
+  fs.renameSync(savedHostComposition, hostComposition);
   const unsettled = await interruptedBake('stage-result', options, 'bake-result');
   assert.deepEqual(unsettled.receipt, original);
   const canonical = f.file(hostReceipt), saved = f.file('original-stage-receipt.json');
