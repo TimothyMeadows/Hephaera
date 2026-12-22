@@ -9,8 +9,9 @@ const contracts = require('./media-pipeline-contract.cjs');
 const engines = require('./engine-contract.cjs');
 const CACHE = '.hephaera/.cache', ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/, SHA = /^[a-f0-9]{64}$/;
 const MAX_EVENTS = 4096;
-const ASSET_HEADER_PATH = /(?:^|\/)\.hephaera\/\.cache\/tasks\/[a-z0-9][a-z0-9._-]{0,79}\/media\/(?:audio|music|voice)\/[a-f0-9]{64}\/[a-z0-9][a-z0-9._-]{0,79}\/asset\.json$/i;
-const isLifecycleHeaderPath = name => typeof name === 'string' && ASSET_HEADER_PATH.test(name);
+const LIFECYCLE_RECORD_PATH = /(?:^|\/)\.hephaera\/\.cache\/tasks\/[a-z0-9][a-z0-9._-]{0,79}\/media\/(?:audio|music|voice)\/[a-f0-9]{64}\/[a-z0-9][a-z0-9._-]{0,79}\/(asset\.json|events\/[0-9]{6}\.json)$/i;
+const isLifecycleRecordPath = name => typeof name === 'string' && LIFECYCLE_RECORD_PATH.test(name);
+const isLifecycleHeaderPath = name => isLifecycleRecordPath(name) && /\/asset\.json$/i.test(name);
 const GENERATION_FIELDS = ['provider','request','workspace','mediaState','controls','policyReferences'];
 const fail = message => { throw new Error(message); };
 const canonical = value => JSON.stringify(runtime.canonical(value));
@@ -515,5 +516,5 @@ function promotionTransaction(options,action) {
       }});
   });
 }
-module.exports={init,loadHeader,load,status,statusFromState,isLifecycleHeaderPath,nativeId,statePath,nativeRequest,dispatch,recordCandidate,recordTechnical,recordReview,
+module.exports={init,loadHeader,load,status,statusFromState,isLifecycleHeaderPath,isLifecycleRecordPath,nativeId,statePath,nativeRequest,dispatch,recordCandidate,recordTechnical,recordReview,
   admitHandoff,admitPromotion,engineIdentity,identity,promotionTransaction,mediaReviewSubject};

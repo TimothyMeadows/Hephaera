@@ -16,6 +16,7 @@ const VOICE_STATE = /^\.hephaera\/\.cache\/tasks\/[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79
 const SCAN_BYTE_LIMIT = 2 * 1024 * 1024 * 1024;
 const singleLink = { singleLink: true };
 const voiceMetadataError = () => fail('Cannot establish VOICE ownership from malformed or incomplete managed state.');
+const managedRecording = () => fail('VOICE-managed input requires the exact VOICE asset and current VOICE decisions. Select the VOICE route for reviewed speech output.');
 const physicalKey = name => process.platform === 'win32' ? name.toLowerCase() : name;
 
 function storedPath(name) {
@@ -87,7 +88,7 @@ function denyLinkedReference(root, ref) {
     fail('Performance evidence requires a single-link file to exclude private VOICE aliases.');
 }
 
-function voiceOwnership(root, currentBytes = false) {
+function voiceOwnership(root, recording) {
   const managed = identityIndex(), protectedInputs = identityIndex(), declaredCloneInputs = identityIndex();
   const directories = new Set(), states = new Map(), stateRefs = [], cloneStates = [], currentOutputs = new Map();
   const pendingRoots = new Set();
@@ -164,6 +165,9 @@ function voiceOwnership(root, currentBytes = false) {
     }
     keepProtected(brief.localUse);
   }
+  // An exact declared protected digest can reject an offered recording before
+  // the managed-output inventory needs to read any staging WAV bytes.
+  if (recording && protectedInputs.has(recording)) managedRecording();
 
   // Clone declarations can refer to an existing lifecycle event. Establish
   // the full protected set before opening any event in any state.
@@ -172,7 +176,7 @@ function voiceOwnership(root, currentBytes = false) {
     states.set(state.stateFile, state.identity.sha256);
     const staging = storedPath(state.asset.stagingRoot);
     directories.add(staging);
-    if (currentBytes && !state.events.some(event => event.kind === 'candidate')) {
+    if (recording && !state.events.some(event => event.kind === 'candidate')) {
       const started = state.events.find(event => event.kind === 'dispatch-started');
       let output = state.asset.stagingRoot;
       if (started) {
@@ -197,7 +201,7 @@ function voiceOwnership(root, currentBytes = false) {
 
   let uncertainOutput = false;
   let unrecordedProtected = false;
-  if (currentBytes) {
+  if (recording) {
     let hashedBytes = 0;
     function keepCurrent(name, stat) {
       if (stat.nlink !== 1n) fail('VOICE WAV requires a regular single-link file to exclude private aliases.');
@@ -269,7 +273,7 @@ function voiceOwnership(root, currentBytes = false) {
       || /(?:^|\/)\.hephaera\/\.cache\/.+\/staging\/voice\//.test(name);
     if (defaultStaging || managed.has(ref) || protectedInputs.has(ref)
         || [...directories].some(directory => name.startsWith(directory + '/'))) {
-      fail('VOICE-managed input requires the exact VOICE asset and current VOICE decisions. Select the VOICE route for reviewed speech output.');
+      managedRecording();
     }
     if (uncertainOutput) fail('Cannot establish recording ownership while a managed VOICE output has changed and is a protected cloning reference.');
     if (unrecordedProtected) fail('Cannot establish recording ownership while an unrecorded VOICE output is a protected cloning reference.');
@@ -418,13 +422,13 @@ function verifyWavClock(root, output, clock, maximumBytes) {
 
 function recorded(root, task, purpose, audio, maximumBytes) {
   fields(audio, ['kind', 'output', 'language', 'playable', 'authorization'], [], 'recorded dialogue');
-  const { assertUnmanaged: unmanaged } = voiceOwnership(root, true);
+  const { assertUnmanaged: unmanaged } = voiceOwnership(root, audio.output);
   unmanaged(audio.output);
   const references = grantFor(root, task, purpose, audio, unmanaged);
   if (!audio.output.path.endsWith('.wav')) fail('Recorded dialogue must point to an exact approved WAV.');
   const clock = playable(audio.playable);
   const output = verifyWavClock(root, audio.output, clock, maximumBytes);
-  const { assertUnmanaged: stillUnmanaged } = voiceOwnership(root, true);
+  const { assertUnmanaged: stillUnmanaged } = voiceOwnership(root, output);
   stillUnmanaged(output);
   for (const { file } of references) stillUnmanaged(file);
   return { schemaVersion: 'hephaera-performance-voice-handoff/v1', kind: 'recording', output,
@@ -490,16 +494,22 @@ function preset(root, task, purpose, audio, maximumBytes) {
   const current = media.load(lifecycle);
   if (current.eventHeadSha256 !== state.eventHeadSha256 || current.events.length !== state.events.length)
     fail('The VOICE lifecycle changed during handoff. Verify the current technical and content decisions.');
-  return { schemaVersion: 'hephaera-performance-voice-handoff/v1', kind: 'VOICE', state: stateRef,
+  const handoff = { schemaVersion: 'hephaera-performance-voice-handoff/v1', kind: 'VOICE', state: stateRef,
     asset: state.asset.asset, version: state.asset.version, output, language: ident(measurement.voice?.language, 'language'),
     playable: clock, references: [...references, ...mediaRefs.map(file => ({ file, kind: 'review', limit: JSON_LIMIT })),
       { file: output, kind: 'input', limit: maximumBytes }] };
+  return { handoff, eventHeadSha256: current.eventHeadSha256 };
 }
 
-function admit(root, task, purpose, audio, maximumBytes = BINARY_LIMIT) {
-  if (audio?.kind === 'recording') return recorded(root, task, purpose, audio, maximumBytes);
+function admitSnapshot(root, task, purpose, audio, maximumBytes = BINARY_LIMIT) {
+  if (audio?.kind === 'recording')
+    return { handoff: recorded(root, task, purpose, audio, maximumBytes), eventHeadSha256: null };
   if (audio?.kind === 'VOICE') return preset(root, task, purpose, audio, maximumBytes);
   fail('Select an explicitly approved recording or an exact reviewed VOICE output.');
 }
 
-module.exports = { admit, assertNoProtectedVoiceIdentity, assertNoProtectedVoiceReference, assertNoProtectedVoiceDigest };
+function admit(root, task, purpose, audio, maximumBytes) {
+  return admitSnapshot(root, task, purpose, audio, maximumBytes).handoff;
+}
+
+module.exports = { admit, admitSnapshot, assertNoProtectedVoiceIdentity, assertNoProtectedVoiceReference, assertNoProtectedVoiceDigest };

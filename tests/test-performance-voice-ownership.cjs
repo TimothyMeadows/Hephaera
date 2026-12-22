@@ -5,7 +5,7 @@ const { createHash } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { test } = require('node:test');
-const { admit, assertNoProtectedVoiceIdentity, assertNoProtectedVoiceReference } = require('../commands/lib/performance-voice-handoff.cjs');
+const { admit, admitSnapshot, assertNoProtectedVoiceIdentity, assertNoProtectedVoiceReference } = require('../commands/lib/performance-voice-handoff.cjs');
 const { admitBrief, collect, importedSpeechSubject, locations } = require('../commands/lib/performance-pipeline.cjs');
 const { canonical } = require('../commands/lib/bubo-runtime.cjs');
 const { createAdapter } = require('../commands/lib/bubo-performance-adapter.cjs');
@@ -181,13 +181,13 @@ function fixture(t) {
       task, owner: 'Synthetic fixture', promptRightsConfirmed: true, generationAllowed: true }) : rights;
     const selected = { schemaVersion: 'hephaera-voice-brief/v1',
       kind, purpose, provider, spatialization: '2d', loopIntent: false, ...(cloned ? { localUse } : {}),
-      request: { rights: selectedRights, budget, items: [item], ...extra },
+      request: { rights: shared.promptRights ?? selectedRights, budget, items: [item], ...extra },
       technical: { maxPeak: 1, maxClippedFraction: 0, maxSilentFraction: 1 }
     };
     const brief = save('voice-admin/' + name + '-brief.json', selected);
     const staging = shared.staging ?? '.art-staging/custom-takes/' + name;
     if (shared.legacyDeclaration) {
-      // Reproduce a retained state from before VOICE reserved lifecycle headers.
+      // Reproduce retained state from before VOICE reserved lifecycle records.
       const { stateFile } = lifecycle.init({ root, task, domain: 'VOICE', modality: kind, asset: name, version: 'v1',
         brief: brief.path, stagingRoot: staging });
       return { reference, stateFile };
@@ -331,6 +331,22 @@ test('pending VOICE ownership rejects a hard-linked cloning WAV without opening 
   assert.deepEqual(opened, []);
 });
 
+test('an offered copy of protected cloning audio is denied before pending VOICE WAVs are opened', async t => {
+  const f = fixture(t);
+  const clone = await f.makeCandidate('consented-cloning', 'private-copied-wav', .375);
+  const pending = await f.makeCandidate('preset-speech', 'pending-protected-copy', .25, { pending: true });
+  const original = path.resolve(f.root, clone.reference.audio.path);
+  const pendingCopy = f.save(pending.staging + '/copy.wav', fs.readFileSync(original));
+  const offeredCopy = f.save('recordings/offered.wav', fs.readFileSync(original));
+  assert.equal(pendingCopy.sha256, clone.reference.audio.sha256);
+  assert.equal(offeredCopy.sha256, clone.reference.audio.sha256);
+  for (const ref of [pendingCopy, offeredCopy]) assert.equal(fs.statSync(path.resolve(f.root, ref.path)).nlink, 1);
+  const selection = f.selection('recording', offeredCopy);
+  const opened = monitorProtectedReads(t, f.root, [...Object.values(clone.reference), pendingCopy, offeredCopy]);
+  assert.throws(() => admit(f.root, performance, purpose, selection), managed);
+  assert.deepEqual(opened, []);
+});
+
 for (const lane of ['pending ownership', 'direct recording']) {
   test(lane + ' rejects a private hard link substituted at descriptor open without reading it', async t => {
     const f = fixture(t);
@@ -431,6 +447,23 @@ test('preset handoff rejects a real independent rejection appended while validat
   assert.throws(() => admit(f.root, performance, purpose, request), /VOICE lifecycle changed during handoff/);
   assert.equal(appended, true);
   assert.equal(f.lifecycle.status({ root: f.root, stateFile: candidate.stateFile }).contentReview, 'rejected');
+});
+
+test('a preset snapshot binds the exact reviewed event head across rejection and later acceptance', async t => {
+  const f = fixture(t);
+  const candidate = await f.makeCandidate('preset-speech', 'voice-snapshot', .25, { native: true, reviewable: true });
+  const { content } = await f.acceptPreset(candidate);
+  const request = f.selection('VOICE', candidate.output, candidate.state);
+  const initial = admitSnapshot(f.root, performance, purpose, request);
+  assert.deepEqual(initial.handoff, admit(f.root, performance, purpose, request));
+  const state = f.lifecycle.load({ root: f.root, stateFile: candidate.state, bindEventHead: true });
+  assert.equal(initial.eventHeadSha256, state.eventHeadSha256);
+  f.review(candidate, 'content', 'rejected');
+  assert.throws(() => admitSnapshot(f.root, performance, purpose, request), /Current VOICE technical and independent content decisions/);
+  f.lifecycle.recordReview({ root: f.root, stateFile: candidate.stateFile, review: content.path });
+  const latest = admitSnapshot(f.root, performance, purpose, request);
+  assert.deepEqual(latest.handoff, initial.handoff);
+  assert.notEqual(latest.eventHeadSha256, initial.eventHeadSha256);
 });
 
 test('lifecycle header and event snapshots keep the hash and record from one guarded descriptor', async t => {
@@ -613,7 +646,7 @@ test('VOICE reserves genuine lifecycle headers at admission and rejects retained
   }
 });
 
-test('ownership discovery leaves a genuine single-link lifecycle event declared as a clone transcript unopened', async t => {
+test('VOICE reserves lifecycle events at admission and leaves a retained legacy event transcript unopened', async t => {
   const f = fixture(t);
   const preset = await f.makeCandidate('preset-speech', 'earlier-lifecycle-event', .25);
   const state = f.lifecycle.load({ root: f.root, stateFile: preset.stateFile });
@@ -621,9 +654,17 @@ test('ownership discovery leaves a genuine single-link lifecycle event declared 
   assert.equal(state.events[0].schemaVersion, 'hephaera-media-event/v1');
   assert.equal(state.events[0].kind, 'candidate');
   const event = f.lifecycle.identity(f.root, eventPath);
-  const clone = await f.makeCandidate('consented-cloning', 'event-transcript', .375, { transcript: event });
-  assert.deepEqual(clone.reference.transcript, event);
   assert.equal(fs.statSync(path.join(f.root, eventPath)).nlink, 1);
+  const denied = monitorProtectedReads(t, f.root, [event]);
+  await assert.rejects(f.makeCandidate('consented-cloning', 'denied-event-transcript', .375, { transcript: event }),
+    /cannot use a managed lifecycle event/);
+  await assert.rejects(f.makeCandidate('consented-cloning', 'denied-event-at-two-roles', .375,
+    { transcript: event, promptRights: event }), /cannot use a managed lifecycle event/);
+  assert.deepEqual(denied, []);
+  t.mock.restoreAll();
+  const clone = await f.makeCandidate('consented-cloning', 'legacy-event-transcript', .375,
+    { transcript: event, legacyDeclaration: true });
+  assert.deepEqual(clone.reference.transcript, event);
   const request = f.selection('recording', f.save('recordings/standalone.wav', wav(.125)));
   const opened = monitorProtectedReads(t, f.root, [event]);
   assert.throws(() => admit(f.root, performance, purpose, request), /malformed or incomplete managed state/);

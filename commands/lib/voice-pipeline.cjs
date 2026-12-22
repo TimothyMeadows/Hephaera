@@ -3,7 +3,7 @@
 // VOICE policy only. Bubo owns model identities, decoding and synthesis.
 const fs=require('fs'),path=require('path'),{TextDecoder}=require('util');
 const runtime=require('./bubo-runtime.cjs'),evidence=require('./media-audio-evidence.cjs');
-const {isLifecycleHeaderPath}=require('./media-pipeline-state.cjs');
+const {isLifecycleHeaderPath,isLifecycleRecordPath}=require('./media-pipeline-state.cjs');
 const {SHA,ID,fail,same,object,fields,text,number,typed,read,readIdentity,nested,originalIdentity,candidateData}=evidence;
 const domain='VOICE',modalities=['preset-speech','consented-cloning'],backends=['qwen3-tts-customvoice','qwen3-tts-base'];
 const languages=new Set('chinese english french german italian japanese korean portuguese russian spanish'.split(' '));
@@ -49,14 +49,23 @@ function acceptance(brief,{root}={}){
 }
 function referenceSet(brief){return brief.request.items.map(item=>({itemId:item.id,...item.voice.reference}));}
 function requireCloneSource(ref,historicalRoot){
-  if(isLifecycleHeaderPath(ref.path)||(historicalRoot&&isLifecycleHeaderPath(historicalRoot+'/'+ref.path)))
+  const name=historicalRoot?historicalRoot+'/'+ref.path:ref.path;
+  if(isLifecycleHeaderPath(name)||isLifecycleHeaderPath(ref.path))
     fail('VOICE cloning sources cannot use a managed lifecycle asset header.');
+  if(isLifecycleRecordPath(name)||isLifecycleRecordPath(ref.path))
+    fail('VOICE cloning sources cannot use a managed lifecycle event.');
+}
+function reserveCloningSources(brief,{root}){
+  if(brief.kind!=='consented-cloning')return;
+  localIdentity(brief.localUse,'purpose-bound local-use evidence');
+  // Rootless shape checks support discovery of retained declarations without reading source bytes.
+  if(!root)return;
+  requireCloneSource(brief.localUse);
+  for(const item of brief.request.items)
+    for(const ref of Object.values(item.voice.reference))requireCloneSource(ref,brief.historicalRoot);
 }
 function cloningAuthority(brief,{root,task,requireGeneration=false}={}){
   if(brief.kind!=='consented-cloning'){if(brief.localUse!==undefined)fail('Preset speech does not accept cloning local-use evidence.');return;}
-  localIdentity(brief.localUse,'purpose-bound local-use evidence');requireCloneSource(brief.localUse);
-  for(const item of brief.request.items)
-    for(const ref of Object.values(item.voice.reference))requireCloneSource(ref,brief.historicalRoot);
   if(!root)return;
   const original=ref=>originalIdentity(root,ref,brief.historicalRoot),referenceTask=requireGeneration?task:undefined;
   let observedTask=null,scope=null;
@@ -108,7 +117,7 @@ function validateBrief(brief,context={}){
     voiceOptions(item.voice,brief.kind,local);if(local){number(item.seed,0,2147483647,'voice int32 seed',true);if(item.negativePrompt!==''||item.loopCandidate!==false)fail('Voice negative prompts and loop generation are unsupported.');}
   }
   fields(brief.technical,['maxPeak','maxClippedFraction','maxSilentFraction'],['maxPeak','maxClippedFraction','maxSilentFraction'],'voice technical policy');for(const [key,max] of [['maxPeak',Number.MAX_VALUE],['maxClippedFraction',1],['maxSilentFraction',1]])if(brief.technical[key]!==null)number(brief.technical[key],0,max,key);
-  acceptance(brief,context);evidence.requireRights(backendFor(brief.kind),brief,context);cloningAuthority(brief,context);return JSON.parse(JSON.stringify(brief));
+  reserveCloningSources(brief,context);acceptance(brief,context);evidence.requireRights(backendFor(brief.kind),brief,context);cloningAuthority(brief,context);return JSON.parse(JSON.stringify(brief));
 }
 function request(brief,{root,asset}={}){
   if(!root)fail('Current project root is required to rehash voice dispatch authority.');if(brief?.historicalRoot!==undefined)fail('Historical-root briefs are import-only.');const record=asset?.task?asset:asset?.asset;if(!record?.task)fail('Task-owned asset identity is required.');
