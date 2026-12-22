@@ -5182,14 +5182,20 @@ isolatedTest('bake', 'bake requires the exact independently reviewed rig and kee
     const { stateFile } = cloneDeclarationFixture(f, transcript, original)();
     const declaration = path.dirname(f.file(stateFile));
     const watched = [original, copiedMeasurement, copiedAnnotations].map(ref => f.file(ref.path));
-    const reads = [];
+    const identities = watched.map(file => fs.statSync(file, { bigint: true }));
+    const reads = [], descriptors = [];
     monitorPathReads(sub, file => { if (watched.includes(file)) reads.push(file); });
+    monitorDescriptorReads(sub, fd => {
+      const stat = fs.fstatSync(fd, { bigint: true });
+      if (identities.some(expected => stat.dev === expected.dev && stat.ino === expected.ino)) descriptors.push(fd);
+    });
     const calls = f.calls.length;
     try {
       await assert.rejects(time(copiedMeasurement), /protected VOICE cloning reference/);
       await assert.rejects(time(measured.receipt, copiedAnnotations), /protected VOICE cloning reference/);
       assert.equal(f.calls.length, calls);
       assert.deepEqual(reads, []);
+      assert.deepEqual(descriptors, []);
     } finally {
       fs.renameSync(declaration, f.file('private/retained-timing-control-custody'));
       fs.rmdirSync(path.dirname(declaration));
