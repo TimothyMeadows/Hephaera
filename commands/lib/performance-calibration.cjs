@@ -1,5 +1,6 @@
 'use strict';
 
+const { requireSettledStage } = require('./performance-ownership.cjs');
 const { BINARY_LIMIT, JSON_LIMIT, TRACK_LIMIT, SHA, equal, fail, fields, evidenceIdentity, readEvidence, write,
   admitAtCommit } = require('./performance-pipeline.cjs');
 
@@ -17,7 +18,7 @@ const ARTIFACTS = {
 
 function admit(root, selected, admitted, manifest, rig, tool, planPath, add, catalog) {
   if (!rig) fail('Run prepare-rig before calibrating the exact retained inspection.');
-  const retained = add(selected.host + '/rig-result.json', 'input', JSON_LIMIT, true);
+  const retained = add(requireSettledStage(root, selected, 'rig'), 'input', JSON_LIMIT, true);
   if (!equal(readEvidence(root, retained), rig) || rig.receipt?.path !== selected.output + '/rig-receipt.json'
       || !rig.inspection?.path?.startsWith(selected.staging + '/')) fail('Calibration requires the exact retained rig and inspection.');
   const rigReceipt = add(rig.receipt), inspection = add(rig.inspection);

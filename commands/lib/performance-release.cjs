@@ -8,7 +8,7 @@ const runtime = require('./bubo-runtime.cjs');
 const maintenance = require('./installation-maintenance.cjs');
 const modelReview = require('./model-review.cjs');
 const voiceHandoff = require('./performance-voice-handoff.cjs');
-const { requireSettledInitialization } = require('./performance-ownership.cjs');
+const { requireSettledInitialization, requireSettledStage } = require('./performance-ownership.cjs');
 const { BINARY_LIMIT, JSON_LIMIT, SHA, currentExpiry, equal, evidenceIdentity, fail, fields, identity, locationFromManifest, persistedIdentity,
   projectFile, read, rootDirectory, write, observeFiles } = require('./performance-pipeline.cjs');
 
@@ -126,7 +126,7 @@ function priorObservationFingerprint(root, selected, packet) {
 }
 
 function rigObservationFingerprint(root, selected, sha256) {
-  const rig = read(root, selected.host + '/rig-result.json');
+  const rig = read(root, requireSettledStage(root, selected, 'rig'));
   if (rig.inspection?.sha256 !== sha256 || !rig.inspection?.path?.startsWith(selected.staging + '/'))
     fail('The retained rig review differs from its version inspection.');
   const inspection = read(root, stagingFile(root, selected, rig.inspection));
@@ -137,7 +137,7 @@ function rigObservationFingerprint(root, selected, sha256) {
 }
 
 async function rigSubject(root, selected, native) {
-  const rig = read(root, selected.host + '/rig-result.json'), inspection = stagingFile(root, selected, rig.inspection);
+  const rig = read(root, requireSettledStage(root, selected, 'rig')), inspection = stagingFile(root, selected, rig.inspection);
   const verified = await native.run('prepare-rig', { root, manifest: selected.manifest });
   if (!equal(verified.inspection, inspection) || !equal(verified.rigReceipt, rig.receipt))
     fail('The prepared rig evidence changed before review.');
@@ -151,9 +151,11 @@ function retainedBrief(root, state) {
 
 async function runtimeSubject(root, selected, nativeAdapter, evidence) {
   const initialization = taskFile(root, selected, requireSettledInitialization(root, selected));
+  requireSettledStage(root, selected, 'bake');
   const native = await nativeAdapter.run('verify-package', { root, manifest: selected.manifest, forPublication: true });
   if (native.valid !== true) fail('Native verification must pass before runtime review.');
   requireSettledInitialization(root, selected);
+  requireSettledStage(root, selected, 'bake');
   retainedTaskFile(root, selected, initialization);
   const verification = stagingFile(root, selected, native.verification);
   const candidate = portable(root, selected, native);
@@ -496,6 +498,7 @@ async function record(root, selected, options, native) {
   let subject;
   if (options.kind === 'rig') subject = await rigSubject(root, selected, native);
   else {
+    requireSettledStage(root, selected, 'bake');
     const supplied = read(root, taskFile(root, selected, options.evidence), undefined, singleLink);
     const { ref: packetRef, packet } = runtimeReviewPacket(root, selected, supplied.reviewedRuntimePath);
     subject = await review(root, selected, { 'runtime-evidence': packet.evidence }, native);

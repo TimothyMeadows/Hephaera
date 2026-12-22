@@ -1149,7 +1149,7 @@ test('interrupted bake retries verify the exact completed native bake without au
   const hostReceipt = scope.host + '/bake-result.json';
   const metadata = { executable: process.execPath, pinned: { revision, apiVersion: 2, resourceCatalogSha256 },
     capability: { apiVersions: [2], build: fixtureBuild, performance: { schemaVersions: { request: 'bubo-performance-request/v1' },
-      operations: ['bake'], backends: [] } } };
+      operations: ['bake', 'verify-package', 'validate'], backends: [] } } };
   f.save('model-to-performance', `
 const assert = require('node:assert/strict'), fs = require('node:fs'), path = require('node:path'), crypto = require('node:crypto');
 const bake = ${fixtureBake.toString()};
@@ -1173,7 +1173,7 @@ process.stdout.write(JSON.stringify({ schemaVersion: 'bubo-execution-result/v1',
   data: { manifest: request.manifest, stage: 'baked', valid: true, ...result } }));
 `);
   const options = { root: f.root, manifest: manifest.path };
-  async function interruptedBake(suffix, stageOptions) {
+  async function interruptedBake(suffix, stageOptions, stagePublication = false) {
     const checkpoint = 'bake-checkpoint-' + suffix + '.json';
     const script = f.save('bake-host-' + suffix + '.cjs', `
 const fs = require('node:fs'), path = require('node:path');
@@ -1182,9 +1182,11 @@ const adapter = createAdapter({ metadata: { verified: () => (${JSON.stringify(me
 const unlink = fs.unlinkSync;
 fs.unlinkSync = file => {
   unlink(file);
-  if (path.basename(file).startsWith('closed.json.') && file.endsWith('.pending')) {
-    const name = path.join(path.dirname(file), 'closed.json');
-    if (!fs.existsSync(name) || !JSON.parse(fs.readFileSync(name)).bakeEnvelope) return;
+  const stagePublication = ${stagePublication};
+  const canonical = stagePublication ? 'bake-result.json' : 'closed.json';
+  if (path.basename(file).startsWith(canonical + '.') && file.endsWith('.pending')) {
+    const name = path.join(path.dirname(file), canonical);
+    if (!fs.existsSync(name) || !stagePublication && !JSON.parse(fs.readFileSync(name)).bakeEnvelope) return;
     fs.writeFileSync(${JSON.stringify(checkpoint + '.pending')}, JSON.stringify({ path: path.relative(process.cwd(), name).split(path.sep).join('/') }));
     fs.renameSync(${JSON.stringify(checkpoint + '.pending')}, ${JSON.stringify(checkpoint)});
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30000);
@@ -1200,8 +1202,8 @@ adapter.run('bake', ${JSON.stringify(stageOptions)}).catch(error => { console.er
     const closed = await waitUntil(() => {
       if (host.child.exitCode !== null) assert.fail(host.errors);
       return fs.existsSync(f.file(checkpoint)) && read(f.root, checkpoint);
-    }, 'the owned native bake close witness');
-    assert.equal(fs.existsSync(f.file(hostReceipt)), false);
+    }, 'the interrupted bake publication');
+    assert.equal(fs.existsSync(f.file(hostReceipt)), stagePublication);
     assert.ok(host.child.kill('SIGKILL'));
     await host.closed;
     return read(f.root, closed.path);
@@ -1220,8 +1222,34 @@ adapter.run('bake', ${JSON.stringify(stageOptions)}).catch(error => { console.er
   fs.writeFileSync(f.file(bindings.path), bytes);
   const second = await interruptedBake('second', options);
   assert.deepEqual(second.bakeEnvelope.data.bakeReceipt, original);
+  const unsettled = await interruptedBake('stage-result', options, true);
+  assert.deepEqual(unsettled.receipt, original);
+  const canonical = f.file(hostReceipt), saved = f.file('original-stage-receipt.json');
+  const stat = fs.statSync(canonical, { bigint: true });
+  assert.equal(stat.nlink, 1n);
+  fs.renameSync(canonical, saved);
+  fs.copyFileSync(saved, canonical);
+  assert.notEqual(fs.statSync(canonical, { bigint: true }).ino, stat.ino);
+  const openSync = fs.openSync;
+  let opens = 0;
+  const spy = t.mock.method(fs, 'openSync', (file, ...args) => {
+    if (file === canonical || file === f.file(nativeReceipt)) opens++;
+    return openSync(file, ...args);
+  });
+  const status = await adapter.run('status', options);
+  assert.equal(status.stage, 'stale');
+  assert.match(status.reason, /bake receipt is incomplete/);
+  for (const operation of ['verify-package', 'validate'])
+    await assert.rejects(adapter.run(operation, options), /bake receipt is incomplete/);
+  await assert.rejects(adapter.run('bake', options), /does not match its retained publication/);
+  assert.equal(opens, 0);
+  assert.equal(fs.readFileSync(f.file('bake-native-log'), 'utf8').trim().split('\n').length, 3);
+  spy.mock.restore();
+  fs.unlinkSync(canonical);
+  fs.renameSync(saved, canonical);
   const recovered = await adapter.run('bake', options);
   assert.deepEqual(recovered.bakeReceipt, original);
+  assert.equal(fs.statSync(canonical, { bigint: true }).ino, stat.ino);
   assert.equal(fs.statSync(f.file(nativeReceipt), { bigint: true }).ino, originalStat.ino);
   assert.equal(fs.statSync(f.file(nativeReceipt), { bigint: true }).mtimeNs, originalStat.mtimeNs);
   assert.deepEqual(read(f.root, hostReceipt).receipt, original);

@@ -96,9 +96,9 @@ function stateDetail(root, selected) {
     if (!equal(record.policy, admitted.policy)) fail('Performance style or engine policy changed. Initialize a new version.');
     initialization.boundRecipe(root, selected, admitted.recipe, pin.reservation, status.manifest);
     status.stage = 'initialized';
-    const compositionPath = selected.host + '/composition-result.json';
-    if (fs.existsSync(projectFile(root, compositionPath))) {
-      Object.assign(status, compositionEvidence(root, selected, read(root, compositionPath)));
+    const composition = stageReceipt(root, selected, 'composition');
+    if (composition) {
+      Object.assign(status, compositionEvidence(root, selected, composition));
       status.stage = 'composed';
     }
     const rig = stageReceipt(root, selected, 'rig');
@@ -138,7 +138,7 @@ function nextState(root, selected, info, operation, observe) {
 }
 
 function stageReceipt(root, selected, name, observe) {
-  const file = selected.host + '/' + name + '-result.json';
+  const file = nativeOwnership.requireSettledStage(root, selected, name);
   observe?.(file);
   return fs.existsSync(projectFile(root, file)) ? read(root, file) : null;
 }

@@ -1,6 +1,7 @@
 'use strict';
 
 const path = require('node:path');
+const { requireSettledStage } = require('./performance-ownership.cjs');
 const { BINARY_LIMIT, JSON_LIMIT, TRACK_LIMIT, equal, fail, fields, readEvidence, write, admitAtCommit } = require('./performance-pipeline.cjs');
 
 const PROBES = 'bubo-performance-contact-probes/v1';
@@ -14,8 +15,8 @@ function admit(root, selected, mode, { baked, rig, inspection, review, manifest,
   if (typeof packagePath !== 'string' || !packagePath.startsWith(staging)
       || !/^bake-[a-f0-9]{32}\/portable\/package\.json$/.test(packagePath.slice(staging.length)))
     fail('Contact package escaped its allocated bake staging path.');
-  const hostBake = add(selected.host + '/bake-result.json', 'input', JSON_LIMIT, true);
-  const hostRig = add(selected.host + '/rig-result.json', 'input', JSON_LIMIT, true);
+  const hostBake = add(requireSettledStage(root, selected, 'bake'), 'input', JSON_LIMIT, true);
+  const hostRig = add(requireSettledStage(root, selected, 'rig'), 'input', JSON_LIMIT, true);
   if (!equal(readEvidence(root, hostBake), baked) || !equal(readEvidence(root, hostRig), rig))
     fail('The retained performance bake or rig changed during contact admission.');
   const rigReceipt = add(rig.receipt);

@@ -215,6 +215,25 @@ function requireSettledInitialization(root, selected, history) {
   return selected.host + '/init-result.json';
 }
 
+function requireSettledStage(root, selected, stage) {
+  const name = selected.host + '/' + stage + '-result.json';
+  const entry = fs.lstatSync(projectFile(root, name), { throwIfNoEntry: false });
+  if (!entry) return name;
+  const operation = [...stageNames].find(([, result]) => result === stage)?.[0];
+  if (!operation) invalid();
+  const incomplete = () => fail('Performance ' + stage + ' receipt is incomplete. Retry ' + operation + ' to settle its exact result.');
+  if (!entry.isFile() || entry.nlink !== 1) incomplete();
+  for (const owner of operationHistory(root, latest(root, selected))) {
+    if (owner.value.manifest !== selected.manifest) invalid();
+    if (owner.value.operation !== operation) continue;
+    if (outcome(root, owner).state === 'completed') break;
+    // An interrupted diagnostic or failed recheck can follow an already
+    // settled result. A publication witness marks the attempt that wrote it.
+    if (event(root, owner, 'stage-result-publication')) incomplete();
+  }
+  return name;
+}
+
 function describe(root, selected) {
   try {
     const { prior } = latest(root, selected);
@@ -279,9 +298,9 @@ function acquire(root, selected, operation, initializationSha256, recoverInitRes
       const stage = stageName(operation);
       if (!stage || launch) invalid();
       const destination = selected.host + '/' + stage + '-result.json';
-      const file = fs.lstatSync(projectFile(root, destination), { throwIfNoEntry: false });
+      const file = fs.lstatSync(projectFile(root, destination), { bigint: true, throwIfNoEntry: false });
       if (!file) return;
-      if (!file.isFile() || ![1, 2].includes(file.nlink)) fail('The performance stage receipt link ownership is unverified.');
+      if (!file.isFile() || ![1n, 2n].includes(file.nlink)) fail('The performance stage receipt link ownership is unverified.');
       function inspect() {
         if (!equal(latest(root, selected).prior?.ref, owner.ref)) invalid();
         for (const previous of operationHistory(root, history)) {
@@ -301,14 +320,17 @@ function acquire(root, selected, operation, initializationSha256, recoverInitRes
       }
       const retained = inspect();
       if (!retained) {
-        if (file.nlink !== 1) fail('The linked performance stage result has no exact retired publication witness.');
+        if (file.nlink !== 1n) fail('The linked performance stage result has no exact retired publication witness.');
         return;
       }
       const { publication, result, envelope, build } = retained.published;
+      const physical = { device: String(file.dev), inode: String(file.ino), birthtimeNs: String(file.birthtimeNs) };
+      if (!file.ino || !equal(publication.physical, physical))
+        fail('The linked performance result does not match its retained publication: ' + destination);
       let recovery;
       return {
         publication, result, envelope, build, launch: retained.launch,
-        reconcilesSingleLink: file.nlink === 1,
+        reconcilesSingleLink: file.nlink === 1n,
         arm() {
           recovery = recordEvent('stage-result-recovery', { origin: retained.owner, resultSha256: publication.sha256 });
         },
@@ -440,4 +462,4 @@ async function run(root, selected, operation, work, initializationSha256, { reco
   } finally { owner.finish(result); }
 }
 
-module.exports = { describe, canReconcileInitResult, unsettledInitialization, requireSettledInitialization, stageName, run };
+module.exports = { describe, canReconcileInitResult, unsettledInitialization, requireSettledInitialization, requireSettledStage, stageName, run };
