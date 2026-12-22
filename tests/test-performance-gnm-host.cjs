@@ -12,7 +12,7 @@ const { MEDIA_STATE, locations } = require('../commands/lib/performance-inferenc
 const { admitGnm, checkGnmResult } = require('../commands/lib/performance-gnm-inference.cjs');
 const { admitBrief, identity, read, locations: performanceLocations } = require('../commands/lib/performance-pipeline.cjs');
 const { modelReceipt } = require('./lib/model-review-fixture.cjs');
-const { monitorDescriptorReads, monitorPathReads } = require('./lib/path-read-monitor.cjs');
+const { monitorDescriptorReads, monitorPathReads, observeMethod } = require('./lib/path-read-monitor.cjs');
 
 const windowsX64Dispatch = process.platform === 'win32' && process.arch === 'x64';
 const dispatchSkip = windowsX64Dispatch ? false : 'GNM adapter dispatch requires Windows x64. The callback fixtures remain available.';
@@ -411,18 +411,18 @@ function monitorCaptureResultReads(t, protectedFiles, original, accepting, inval
     else observed.openedWhileCurrent.add(file);
   });
   const { openSync, closeSync, readSync, readFileSync } = fs;
-  t.mock.method(fs, 'openSync', (file, ...args) => {
+  observeMethod(t, fs, 'openSync', (file, ...args) => {
     const fd = openSync(file, ...args);
     if (protectedFiles.has(file)) descriptors.set(fd, file);
     return fd;
   });
-  t.mock.method(fs, 'readSync', (fd, ...args) => {
+  observeMethod(t, fs, 'readSync', (fd, ...args) => {
     attempt(descriptors.get(fd), 'readSync');
     const bytes = readSync(fd, ...args);
     successfulRead(descriptors.get(fd), bytes, 'readSync');
     return bytes;
   });
-  t.mock.method(fs, 'readFileSync', (file, ...args) => {
+  observeMethod(t, fs, 'readFileSync', (file, ...args) => {
     const descriptor = typeof file === 'number';
     const path = descriptor ? descriptors.get(file) : file;
     const method = descriptor ? 'readFileSync(fd)' : 'readFileSync(path)';
@@ -431,7 +431,7 @@ function monitorCaptureResultReads(t, protectedFiles, original, accepting, inval
     successfulRead(path, Buffer.byteLength(contents), method);
     return contents;
   });
-  t.mock.method(fs, 'closeSync', fd => {
+  observeMethod(t, fs, 'closeSync', fd => {
     closeSync(fd);
     descriptors.delete(fd);
   });
@@ -685,21 +685,21 @@ process.stdout.write(JSON.stringify({ schemaVersion: 'bubo-execution-result/v1',
     let activePhase, invalidated = false, inject = true;
     const isBoundary = () => inject && activePhase === phase;
     const observed = monitorCaptureResultReads(sub, protectedFiles, targetFile, () => isBoundary() || invalidated, () => invalidated);
-    if (change === 'expiry') sub.mock.method(Date, 'now', () => invalidated ? expiry : expiry - 1);
+    if (change === 'expiry') observeMethod(sub, Date, 'now', () => invalidated ? expiry : expiry - 1);
     const invalidate = () => {
       invalidated = true;
       if (change === 'revocation') fs.writeFileSync(f.file(authority.path), JSON.stringify({ ...grant, authorized: false }));
     };
     if (timing === 'open') {
       const open = fs.openSync;
-      sub.mock.method(fs, 'openSync', (file, ...args) => {
+      observeMethod(sub, fs, 'openSync', (file, ...args) => {
         const descriptor = open(file, ...args);
         if (isBoundary() && file === targetFile && !invalidated) invalidate();
         return descriptor;
       });
     } else {
       const readSync = fs.readSync;
-      sub.mock.method(fs, 'readSync', (fd, ...args) => {
+      observeMethod(sub, fs, 'readSync', (fd, ...args) => {
         const count = readSync(fd, ...args);
         if (isBoundary() && observed.originalBytes > 0 && !invalidated) invalidate();
         return count;

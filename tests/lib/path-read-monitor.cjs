@@ -4,6 +4,16 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { fileURLToPath } = require('node:url');
 
+function observeMethod(t, object, key, implementation) {
+  const instrumented = t.mock.method(object, key, function (...args) {
+    // Observers retain their own selected events. Keeping the test runner's
+    // stack and arguments for unrelated reads can exhaust its heap.
+    instrumented.mock.resetCalls();
+    return Reflect.apply(implementation, this, args);
+  });
+  return instrumented;
+}
+
 function observePath(observe, file, flags) {
   if (typeof flags === 'number' && (flags & fs.constants.O_WRONLY)) return;
   if (typeof flags === 'string' && /^[aw]/.test(flags) && !flags.includes('+')) return;
@@ -14,7 +24,7 @@ function observePath(observe, file, flags) {
 
 function monitorReadFileCalls(t, observePathRead, observeDescriptor) {
   const read = fs.readFileSync;
-  const method = t.mock.method(fs, 'readFileSync', (file, options) => {
+  const method = observeMethod(t, fs, 'readFileSync', (file, options) => {
     if (typeof file === 'number') observeDescriptor?.(file);
     else if (observePathRead) observePath(observePathRead, file, options?.flag);
     return read(file, options);
@@ -28,7 +38,7 @@ function monitorDirectPathReads(t, observe) {
 
 function monitorPathReads(t, observe) {
   const open = fs.openSync;
-  const method = t.mock.method(fs, 'openSync', (file, flags, ...args) => {
+  const method = observeMethod(t, fs, 'openSync', (file, flags, ...args) => {
     observePath(observe, file, flags);
     return open(file, flags, ...args);
   });
@@ -41,11 +51,11 @@ function monitorPathReads(t, observe) {
 
 function monitorDescriptorReads(t, observe, observePathRead) {
   const read = fs.readSync;
-  t.mock.method(fs, 'readSync', (fd, ...args) => {
+  observeMethod(t, fs, 'readSync', (fd, ...args) => {
     observe(fd);
     return read(fd, ...args);
   });
   monitorReadFileCalls(t, observePathRead, observe);
 }
 
-module.exports = { monitorPathReads, monitorDirectPathReads, monitorDescriptorReads };
+module.exports = { monitorPathReads, monitorDirectPathReads, monitorDescriptorReads, observeMethod };
