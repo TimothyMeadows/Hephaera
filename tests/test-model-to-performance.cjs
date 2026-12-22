@@ -2616,15 +2616,30 @@ test('initialization withdraws its receipt when an unchanged authored track beco
 });
 
 test('a sibling rig rejection stops first bake launch, result acceptance and receipt commitment', async t => {
+  const childScript = `
+const assert = require('node:assert/strict'), fs = require('node:fs'), path = require('node:path'), crypto = require('node:crypto');
+const bake = ${fixtureBake.toString()};
+const [operation, ...args] = process.argv.slice(2);
+assert.equal(operation, 'bake');
+const flags = Object.fromEntries(Array.from({ length: args.length / 2 }, (_, index) => args.slice(index * 2, index * 2 + 2)));
+const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
+const requestBytes = fs.readFileSync(flags['--request']), contextBytes = fs.readFileSync(flags['--host-context']);
+const request = JSON.parse(requestBytes), context = JSON.parse(contextBytes);
+assert.equal(request.bakeReceipt, undefined);
+function bind(name) { return { path: name, sha256: hash(fs.readFileSync(name)) }; }
+function save(name, value) {
+  fs.mkdirSync(path.posix.dirname(name), { recursive: true });
+  fs.writeFileSync(name, typeof value === 'string' ? value : JSON.stringify(value), { flag: 'wx' });
+  return bind(name);
+}
+const data = { manifest: request.manifest, stage: 'baked', valid: true, ...bake(process.cwd(), request, context.roots.staging, save, bind) };
+fs.writeFileSync('first-bake-child.json', JSON.stringify({ pid: process.pid, requestId: request.requestId }), { flag: 'wx' });
+process.stdout.write(JSON.stringify({ schemaVersion: 'bubo-execution-result/v1', apiVersion: 2, workflow: 'model-to-performance',
+  operation, status: 'succeeded', requestId: request.requestId, requestSha256: hash(requestBytes), hostContextSha256: hash(contextBytes), data }));
+`;
   for (const approval of ['inline', 'recorded']) {
-    for (const boundary of ['launch', 'result', 'commit']) await t.test(`${approval} at ${boundary}`, async phase => {
-      let insertRejection = () => {};
-      const f = fixture(phase, envelope => {
-        if (boundary === 'result' && envelope.operation === 'bake') insertRejection();
-        return envelope;
-      }, true, operation => {
-        if (boundary === 'launch' && operation === 'bake') insertRejection();
-      });
+    for (const boundary of ['launch', 'before result read', 'during result read', 'commit']) await t.test(`${approval} at ${boundary}`, async phase => {
+      const f = fixture(phase);
       const source = f.save('models/first-bake-rig.blend', 'synthetic reviewed Blender source');
       const authorization = f.save('models/first-bake-rig-use.json', { schemaVersion: 'bubo-performance-input-authorization/v1', task,
         purpose: 'model-to-performance', scope: 'rig-authoring', source, expiresAt: '2099-01-01T00:00:00Z', authorized: true });
@@ -2664,39 +2679,124 @@ test('a sibling rig rejection stops first bake launch, result acceptance and rec
       fs.renameSync(history, held);
       const receipt = f.file(scope.host + '/bake-result.json');
       const nativeReceipt = f.file(scope.output + '/bake-receipt.json');
+      const childEvidence = f.file('first-bake-child.json');
+      f.save('model-to-performance', childScript);
       assert.equal(fs.existsSync(receipt), false);
       assert.equal(fs.existsSync(nativeReceipt), false);
       let inserted = false;
-      insertRejection = () => {
+      let inject = true;
+      function insertRejection() {
         assert.equal(inserted, false);
         fs.renameSync(held, history);
         inserted = true;
-      };
-      const unlink = fs.unlinkSync;
-      const mutation = boundary === 'commit' ? phase.mock.method(fs, 'unlinkSync', file => {
-        unlink(file);
-        if (!inserted && typeof file === 'string' && file.startsWith(receipt + '.') && file.endsWith('.pending')) {
+      }
+      const spawned = [];
+      phase.mock.method(require('node:child_process'), 'spawn', (file, args, options) => {
+        const launch = { file, args, cwd: options.cwd };
+        spawned.push(launch);
+        const child = spawn(file, args, options);
+        launch.pid = child.pid;
+        return child;
+      });
+      const resultTargets = new Set([
+        nativeReceipt,
+        ...['editable.blend', 'authored.glb', 'authored-bindings.json', 'verification.json',
+          ...['package.json', 'bindings.json', 'performance.glb'].map(name => 'bake-' + 'a'.repeat(32) + '/portable/' + name)]
+          .map(name => f.file(scope.staging + '/' + name))
+      ]);
+      const editable = f.file(scope.staging + '/editable.blend');
+      const descriptorPaths = new Map(), opens = [], descriptorReads = [], directReads = [], receiptWrites = [];
+      let resultReady = false, editableBytes = 0;
+      const { openSync, closeSync, unlinkSync } = fs;
+      phase.mock.method(fs, 'openSync', (file, ...args) => {
+        if (typeof file === 'string' && file.startsWith(receipt + '.') && file.endsWith('.pending'))
+          receiptWrites.push(file);
+        const fd = openSync(file, ...args);
+        if (resultReady && resultTargets.has(file)) {
+          opens.push(file);
+          descriptorPaths.set(fd, file);
+        }
+        return fd;
+      });
+      phase.mock.method(fs, 'closeSync', fd => {
+        descriptorPaths.delete(fd);
+        return closeSync(fd);
+      });
+      monitorDescriptorReads(phase, fd => {
+        if (descriptorPaths.has(fd)) descriptorReads.push(descriptorPaths.get(fd));
+      }, file => { if (resultReady && resultTargets.has(file)) directReads.push(file); });
+      const readSync = fs.readSync;
+      if (boundary === 'during result read') phase.mock.method(fs, 'readSync', (fd, ...args) => {
+        const bytes = readSync(fd, ...args);
+        if (inject && !inserted && descriptorPaths.get(fd) === editable && bytes > 0) {
+          editableBytes = bytes;
+          insertRejection();
+        }
+        return bytes;
+      });
+      if (boundary === 'commit') phase.mock.method(fs, 'unlinkSync', file => {
+        unlinkSync(file);
+        if (inject && !inserted && typeof file === 'string' && file.startsWith(receipt + '.') && file.endsWith('.pending')) {
           assert.equal(fs.statSync(receipt).nlink, 1);
           insertRejection();
         }
-      }) : undefined;
-      const first = f.calls.length;
-      const bake = () => cli('bake', ...(approval === 'inline' ? ['--rig-review', review.path] : []));
+      });
+      const metadata = { verified: () => ({ ...f.info, executable: process.execPath }) };
+      const native = createAdapter({ metadata, async execute(workflow, operation, options, prepared, info, emit, hooks) {
+        const envelope = await executePerformanceNative(workflow, operation, options, prepared, info, emit, {
+          ...hooks,
+          beforeLaunch(ownership) {
+            assert.ok(fs.existsSync(f.file(ownership.contextFile)));
+            if (inject && boundary === 'launch') insertRejection();
+            hooks.beforeLaunch(ownership);
+          }
+        });
+        resultReady = true;
+        assert.equal(envelope.data.blend.path, scope.staging + '/editable.blend');
+        if (inject && boundary === 'before result read') insertRejection();
+        return envelope;
+      } });
+      const bake = () => native.run('bake', { root: f.root, manifest: manifest.path, ...(approval === 'inline' && { 'rig-review': review.path }) });
+      function assertActualChild() {
+        assert.equal(spawned.length, 1);
+        const { pid, file, args, cwd } = spawned[0];
+        assert.ok(Number.isSafeInteger(pid) && pid > 0 && pid !== process.pid);
+        assert.equal(file, process.execPath);
+        assert.equal(cwd, f.root);
+        assert.deepEqual(args.slice(0, 2), ['model-to-performance', 'bake']);
+        const request = JSON.parse(fs.readFileSync(path.resolve(f.root, args[args.indexOf('--request') + 1]), 'utf8'));
+        assert.equal(request.bakeReceipt, undefined);
+        assert.deepEqual(JSON.parse(fs.readFileSync(childEvidence, 'utf8')), { pid, requestId: request.requestId });
+      }
       try {
         await assert.rejects(bake(), /requires review of a changed exact subject/);
         assert.equal(inserted, true);
-        assert.equal(f.calls.length, first + Number(boundary !== 'launch'));
         assert.equal(fs.existsSync(receipt), false, 'a rejected first bake cannot retain a host result');
         assert.equal(fs.existsSync(nativeReceipt), boundary !== 'launch');
-        if (boundary !== 'launch') assert.equal(f.calls.at(-1).request.bakeReceipt, undefined);
+        if (boundary === 'launch') {
+          assert.deepEqual(spawned, [], 'the real transport never reached process creation');
+          assert.equal(fs.existsSync(childEvidence), false);
+        } else assertActualChild();
+        if (boundary === 'before result read') {
+          assert.deepEqual(opens, []);
+          assert.deepEqual(descriptorReads, []);
+          assert.deepEqual(directReads, []);
+        }
+        if (boundary === 'during result read') {
+          assert.ok(editableBytes > 0 && opens.includes(editable) && descriptorReads.includes(editable));
+        }
+        assert.equal(receiptWrites.length, Number(boundary === 'commit'), 'earlier rejection must precede any receipt writer');
       } finally {
-        mutation?.mock.restore();
         if (inserted) fs.renameSync(history, held);
-        insertRejection = () => {};
+        inject = false;
       }
       if (boundary === 'launch') {
         assert.equal((await bake()).valid, true, 'the otherwise identical first authoring stays usable');
-        assert.equal(f.calls.at(-1).request.bakeReceipt, undefined);
+        assertActualChild();
+        assert.ok(opens.includes(nativeReceipt) && descriptorReads.includes(nativeReceipt),
+          'receive the exact native receipt through the real protected result path');
+        assert.ok(fs.readFileSync(nativeReceipt).length > 0);
+        assert.ok(directReads.includes(nativeReceipt), 'the direct read monitor observes a positive native receipt control');
         assert.ok(fs.existsSync(receipt));
       }
     });
