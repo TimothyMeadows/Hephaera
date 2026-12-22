@@ -239,12 +239,18 @@ function releaseFixture(t, options = {}) {
     fs.writeFileSync(path.join(f.root, audioFile.path), pcm);
     audioFile = identity(f.root, audioFile.path);
   }
+  let sourceAudio = audioFile;
+  if (audioFile && options.privateRecording) {
+    const sourcePath = f.scope.host + '/source-recording.wav';
+    fs.copyFileSync(path.join(f.root, audioFile.path), path.join(f.root, sourcePath));
+    sourceAudio = identity(f.root, sourcePath);
+  }
   const packageRef = f.save(folder + '/package.json', {
     schemaVersion:'hephaera-performance-package/v1', clip:'PerformanceFace', rigFingerprint:'f'.repeat(64),
     clock, channels:[], glb:ref('performance.glb'), bindings:ref('bindings.json'), audio
   });
   const rights = f.save(f.scope.host + '/model-rights.json', {fixtureOnly:true, allowed:true});
-  const brief = f.save(f.scope.host + '/brief.json', {rights, ...(audio && {audio:{output:audioFile}, authoring:{audio}})});
+  const brief = f.save(f.scope.host + '/brief.json', {rights, ...(audio && {audio:{output:sourceAudio}, authoring:{audio}})});
   const policy = {engine:{...engine, effectiveEngine:'THREEJS'}, libraries:[{id:'private', root:library}]};
   f.save(f.scope.host + '/state.json', {brief,
     policy});
@@ -252,7 +258,7 @@ function releaseFixture(t, options = {}) {
   const adapter = {
     async run(operation) {
       assert.equal(operation, 'verify-package');
-      const dialogueRead = audioFile && { output:audioFile, assertReadAuthority() {} };
+      const dialogueRead = sourceAudio && { output:sourceAudio, assertReadAuthority() {} };
       return {valid:true, manifest:f.manifest, package:packageRef, verification:verified, dialogueRead};
     },
     revalidatePublication(root) { identity(root, rights); },
@@ -311,7 +317,7 @@ function releaseFixture(t, options = {}) {
     return f.call('promote', {destination, authorization:grant.path}, native === adapter ? adapter
       : { ...adapter, ...native });
   }
-  return {...f, adapter, library, observations, review, grantFor, promote, rights, verified};
+  return {...f, adapter, library, observations, review, grantFor, promote, rights, verified, sourceAudio};
 }
 
 test('approved portable fixtures publish only the runtime inventory and preserve configured libraries', async t => {
@@ -554,9 +560,10 @@ test('runtime audio checks approved bytes and protected VOICE ownership before o
 });
 
 test('runtime review and promotion check dialogue authority through physical WAV reads', async t => {
-  for (const operation of ['review', 'promote']) {
+  for (const [operation, authority] of [['review', 'dialogue'], ['promote', 'distribution'], ['promote', 'dialogue']]) {
     for (const boundary of ['before opening', 'descriptor open', 'first chunk', 'authorized']) {
-      await t.test(operation + ' ' + (boundary === 'authorized' ? 'keeps current authority' : 'loses authority ' + boundary), async t => {
+      if (operation === 'promote' && authority === 'dialogue' && boundary !== 'first chunk') continue;
+      await t.test(operation + ' ' + (boundary === 'authorized' ? 'keeps current authority' : 'loses ' + authority + ' authority ' + boundary), async t => {
         const f = releaseFixture(t, { voiced:true, publishedAudio:true, recording:true });
         const { audioFile: output, clock: playable } = f.observations;
         const purpose = 'Synthetic runtime audio custody', take = { output, language:'en', playable };
@@ -575,11 +582,13 @@ test('runtime review and promotion check dialogue authority through physical WAV
         const approved = operation === 'promote' && await f.review('reviewer-one');
         const grant = approved && f.grantFor(destination, (await approved.record()).decision);
         const distribution = grant && JSON.parse(fs.readFileSync(path.join(f.root, grant.path), 'utf8')).audioDistribution;
-        const revocable = path.join(f.root, (distribution?.rights ?? evidence).path);
+        const revocable = path.join(f.root, (authority === 'distribution' ? distribution.rights : evidence).path);
+        const independentRights = distribution && fs.statSync(path.join(f.root, distribution.rights.path), { bigint:true });
         const wav = path.join(f.root, output.path), size = fs.statSync(wav).size;
         const { dev, ino } = fs.statSync(wav, { bigint:true });
-        const { openSync, closeSync, readSync } = fs;
+        const { openSync, closeSync, readFileSync, readSync } = fs;
         const originalHash = runtimeFiles.hash, descriptors = new Set(), reads = [], attemptsAfterRevocation = [];
+        const observedOptimized = [];
         let hashes = 0, active = false, opened = 0, closed = 0, revoked = false, launches = 0;
         function revoke() {
           fs.unlinkSync(revocable);
@@ -622,9 +631,23 @@ test('runtime review and promotion check dialogue authority through physical WAV
           if (boundary === 'first chunk' && reads.length === 1) revoke();
           return count;
         });
-        monitorDirectPathReads(t, file => {
-          if (file === wav && revoked) attemptsAfterRevocation.push('readFileSync');
+        t.mock.method(fs, 'readFileSync', (file, ...args) => {
+          const stat = typeof file === 'number' ? fs.fstatSync(file, { bigint:true }) : undefined;
+          const kind = stat?.dev === dev && stat?.ino === ino ? 'descriptor readFileSync'
+            : file === wav ? 'path readFileSync' : undefined;
+          if (kind) {
+            observedOptimized.push(kind);
+            if (revoked) attemptsAfterRevocation.push(kind);
+          }
+          return readFileSync(file, ...args);
         });
+        const control = fs.openSync(wav, 'r');
+        try {
+          const descriptorBytes = fs.readFileSync(control);
+          assert.deepEqual(descriptorBytes, fs.readFileSync(wav));
+          assert.equal(createHash('sha256').update(descriptorBytes).digest('hex'), output.sha256);
+        } finally { fs.closeSync(control); }
+        assert.deepEqual(observedOptimized, ['descriptor readFileSync', 'path readFileSync']);
         const command = operation === 'review' ? f.review('reviewer-one') : f.promote(destination, grant);
         if (boundary === 'authorized') {
           const result = await command;
@@ -632,10 +655,18 @@ test('runtime review and promotion check dialogue authority through physical WAV
           assert.deepEqual(reads, [65536, size - 65536, 0]);
           assert.equal(launches, operation === 'promote' ? 1 : 0);
         } else {
-          await assert.rejects(command, operation === 'review'
-            ? /Dialogue-use authorization or supporting evidence changed/ : /Runtime review evidence changed/);
+          const error = await command.then(() => undefined, reason => reason);
           assert.ok(revoked);
+          assert.deepEqual(attemptsAfterRevocation, [], 'no WAV read may be attempted after authority is lost');
           assert.deepEqual(reads, boundary === 'first chunk' ? [65536] : []);
+          assert.match(error?.message ?? '', authority === 'dialogue'
+            ? /Dialogue-use authorization or supporting evidence changed/ : /Runtime review evidence changed/);
+          if (operation === 'promote' && authority === 'dialogue') {
+            const distributionRights = path.join(f.root, distribution.rights.path);
+            const current = fs.statSync(distributionRights, { bigint:true });
+            assert.deepEqual([current.dev, current.ino, current.mtimeNs], [independentRights.dev, independentRights.ino, independentRights.mtimeNs]);
+            assert.deepEqual(identity(f.root, distribution.rights), distribution.rights);
+          }
           assert.equal(launches, 0);
           assert.equal(fs.existsSync(path.join(f.root, destination)), false);
         }
@@ -656,6 +687,28 @@ test('the dialogue WAV cannot masquerade as runtime evidence or a build artifact
   await assert.rejects(f.review('raw-audio', 'pass', audio.path), /Dialogue bytes cannot serve/);
   await assert.rejects(f.review('audio-build', 'pass', evidence.path), /Dialogue bytes cannot serve/);
   assert.deepEqual(opens, []);
+});
+
+test('the source WAV cannot serve as promotion authorization or supporting metadata', async t => {
+  const f = releaseFixture(t, { voiced:true, publishedAudio:true, recording:true, privateRecording:true });
+  const accepted = await f.review('reviewer-one'), destination = 'assets/models/smith';
+  const current = f.grantFor(destination, (await accepted.record()).decision);
+  const grant = JSON.parse(fs.readFileSync(path.join(f.root, current.path), 'utf8'));
+  const supplied = [
+    f.sourceAudio,
+    f.save(f.scope.host + '/wav-as-promotion-evidence.json', { ...grant, evidence:f.sourceAudio }),
+    f.save(f.scope.host + '/wav-as-distribution-rights.json',
+      { ...grant, audioDistribution:{ ...grant.audioDistribution, rights:f.sourceAudio } })
+  ];
+  const requests = [], destinationPath = path.join(f.root, destination), wav = path.join(f.root, f.sourceAudio.path);
+  monitorPathReads(t, file => { if (file === wav) requests.push(file); });
+  for (const approval of supplied) {
+    await assert.rejects(f.promote(destination, approval), /Dialogue bytes cannot serve as review or promotion metadata/);
+    assert.deepEqual(requests, [], 'the exact private source WAV must stay unopened');
+    assert.equal(fs.existsSync(destinationPath), false);
+  }
+  assert.equal((await f.promote(destination, current)).promoted, true);
+  assert.deepEqual(requests, [], 'valid distribution hashes the independently declared public copy');
 });
 
 test('every supplied runtime observation is checked for clone protection before hashing', async t => {
