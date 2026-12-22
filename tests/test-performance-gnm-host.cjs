@@ -638,22 +638,27 @@ process.stdout.write(JSON.stringify({ schemaVersion: 'bubo-execution-result/v1',
   operation, requestId: request.requestId, requestSha256: hash(requestBytes), hostContextSha256: hash(contextBytes), status: 'succeeded',
   data: { stage: 'initialized', mode, manifest: { path: manifest, sha256: hash(bytes) } } }));
 `;
-  for (const [target, operation, timing, role, change] of [
+  for (const record of ['legacy', 'current']) for (const [target, operation, timing, role, change] of [
     ['track', 'poses', 'open', 'authorization', 'expiry'],
     ['track', 'capture', 'read', 'terms', 'revocation'],
     ['receipt', 'capture', 'open', 'authorization', 'revocation'],
     ['receipt', 'poses', 'read', 'terms', 'expiry'],
     ['observations', 'poses', 'open', 'terms', 'revocation'],
     ['observations', 'capture', 'read', 'authorization', 'expiry']
-  ]) await t.test(`${operation} ${target} ${role} ${change} at ${timing}`, async sub => {
+  ]) await t.test(`${record} ${operation} ${target} ${role} ${change} at ${timing}`, async sub => {
     const f = fixture(sub, operation), expiresAt = '2044-01-01T00:00:00Z', expiry = Date.parse(expiresAt);
     const grant = { ...(role === 'terms' ? f.termsValue : f.grant), expiresAt };
     const authority = f.save(`inputs/receiving-${role}.json`, grant);
     const originalGrant = fs.readFileSync(f.file(authority.path));
-    const { data } = retainOlderDispatch(f, operation, { [role]: authority });
+    const { data, output, proof, proofPath } = retainOlderDispatch(f, operation, { [role]: authority });
     const { observations, workerTrack } = read(f.root, data.evidence);
     assert.ok(fs.statSync(f.file(workerTrack.path)).isFile());
     assert.notEqual(workerTrack.sha256, data.track.sha256, 'raw worker output represents a distinct retained artifact');
+    if (record === 'current') {
+      const result = f.save(proof.result.path, { ...output, workerTrack });
+      assert.notEqual(result.sha256, proof.result.sha256, 'current provenance binds the changed host outcome bytes');
+      f.save(proofPath, { ...proof, result, workerTrack });
+    }
     const refs = { track: data.track, receipt: data.evidence, observations };
     const targetFile = f.file(refs[target].path);
     const privateCapture = operation === 'capture' ? [f.original, f.prep.rgb, f.prep.timeline, f.prep.evidence] : [];
