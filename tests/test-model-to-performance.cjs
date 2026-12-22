@@ -107,7 +107,8 @@ function fixture(t, response = {}, capability = true, beforeNativeLaunch = () =>
   const pinned = { revision, resourceCatalogSha256, apiVersion: 2 };
   const info = { pinned, capability: { apiVersions: [2], build: fixtureBuild, ...(capability ? { performance: {
     schemaVersions: { request: 'bubo-performance-request/v1', calibration: calibrationSchema },
-    operations: ['doctor', 'setup', 'init', 'inspect', 'compose', 'prepare-rig', 'calibrate', 'bake', 'export', 'validate', 'verify-package', 'contact-qa', 'stream'],
+    operations: ['doctor', 'setup', 'init', 'inspect', 'compose', 'prepare-rig', 'calibrate', 'bake', 'export', 'validate', 'verify-package', 'contact-qa', 'stream', 'move-directory'],
+    directoryMove: { operation: 'move-directory', mode: 'atomic-no-replace', scope: 'performance-publication', platformSupported: true },
     backends: [], bufferedPlayback: { transport: 'local-named-pipe', endpointPrefix: 'bubo-face-' }
   } } : {}) } };
   const calls = [];
@@ -129,6 +130,12 @@ function fixture(t, response = {}, capability = true, beforeNativeLaunch = () =>
           request: prepared.requestRef, open: request.stream.open, ticket: opened.ticket, hostContextSha256: context.sha256 });
         data = { stage: 'buffered-session-ended', profile: 'prepared-mono-pcm', ...result,
           evidence: save(directory + '/outcome.json', { schemaVersion: 'bubo-buffered-live-outcome/v1', started, terminal, outcome: result }) };
+      } else if (operation === 'move-directory') {
+        const move = request.directoryMove, source = file(move.source), destination = file(move.destination);
+        const stat = fs.lstatSync(source, { bigint: true });
+        assert.deepEqual(move.identity, { device: String(stat.dev), inode: String(stat.ino), birthtimeUnixNanoseconds: String(stat.birthtimeNs) });
+        if (fs.existsSync(destination)) data = { ...move, status: 'destination-exists' };
+        else { fs.renameSync(source, destination); data = { ...move, status: 'moved' }; }
       } else if (operation === 'init') {
         data = { stage: 'initialized', manifest: save(request.output + '/manifest.json', {
           schemaVersion: 'bubo-performance-manifest/v1', recipe: request.recipe, parentManifest: request.parentManifest, runtimeBuildSha256
@@ -317,6 +324,19 @@ test('later admission rejects a rehashed manifest that switched to the public re
   await assert.rejects(f.later('compose'), /native performance manifest does not bind the exact admitted recipe/);
   assert.equal((await f.later('status')).stage, 'stale');
   assert.equal(f.calls.length, 1);
+});
+
+test('final publication admission pins the verified manifest and protected initialization result', async t => {
+  const f = fixture(t), initialized = await f.init();
+  const selected = { ...scope, task, asset, version };
+  const state = read(f.root, selected.host + '/state.json');
+  const result = f.native.revalidatePublication(f.root, selected, state, initialized.manifest);
+  const retained = read(f.root, result);
+  const manifest = f.save(initialized.manifest.path, { ...read(f.root, initialized.manifest), mode: 'generated' });
+  f.save(result.path, { ...retained, manifest });
+  assert.throws(() => f.native.revalidatePublication(f.root, selected, state, initialized.manifest), /exact verified performance manifest changed/);
+  f.save(result.path, { ...retained, requestId: 'replaced-init-result' });
+  assert.throws(() => f.native.revalidatePublication(f.root, selected, state, initialized.manifest, result), /input changed.*init-result/);
 });
 
 test('an intact legacy version still admits its exact original recipe', async t => {
@@ -1011,6 +1031,46 @@ test('bake requires the exact independently reviewed rig and keeps the Blender s
   assert.equal(final.verdict, 'pass');
   await assert.rejects(cli('promote', '--destination', 'assets/models/smith', '--authorization', 'unused.json'), /production engine evidence/);
   assert.equal(fs.existsSync(f.file('assets/models/smith')), false);
+  await t.test('a change to the reserved private recipe during the publication receipt link blocks commitment', async sub => {
+    const productionObservation = f.save(evidenceRoot + 'production-protocol.json', {
+      ...read(f.root, runtimeEvidence), qualification: 'production'
+    });
+    const reviewed = await cli('review', '--runtime-evidence', productionObservation.path);
+    const priorDecision = read(f.root, finalDecision), publicationReviewer = 'publication-fixture-reviewer';
+    const productionReview = f.save(evidenceRoot + 'production-review.json', { ...priorDecision,
+      reviewer: publicationReviewer, fingerprint: reviewed.fingerprint, reviewedRuntimePath: reviewed.reviewedRuntimePath,
+      modelReview: { ...priorDecision.modelReview, subject: reviewed.subject, reviewer: { ...priorDecision.modelReview.reviewer, id: publicationReviewer } }
+    });
+    const approved = await cli('record', '--kind', 'final-model', '--reviewer', publicationReviewer, '--evidence', productionReview.path);
+    const destination = 'assets/models/smith';
+    const grant = f.save(evidenceRoot + 'promotion-grant.json', {
+      schemaVersion: 'hephaera-performance-promotion-authorization/v1', task, manifest: initialized.manifest,
+      package: baked.package, decision: approved.decision, destination, authorized: true,
+      expiresAt: new Date(Date.now() + 60_000).toISOString(), evidence: productionObservation
+    });
+    const accepted = read(f.root, scope.host + '/init-result.json');
+    const reservation = read(f.root, accepted.reservation);
+    const privateRecipe = f.file(reservation.nativeRecipe.path);
+    const original = fs.readFileSync(privateRecipe);
+    const link = fs.linkSync;
+    let changed = false;
+    sub.mock.method(fs, 'linkSync', (from, to) => {
+      link(from, to);
+      if (to.endsWith('-published.json')) {
+        fs.appendFileSync(privateRecipe, '\nchanged while linking');
+        changed = true;
+      }
+    });
+    try {
+      await assert.rejects(cli('promote', '--destination', destination, '--authorization', grant.path), /input changed.*recipe\.json/);
+      assert.ok(changed, 'the actual publication receipt was linked before the injected change');
+      assert.equal(fs.existsSync(f.file(destination)), false);
+      const files = fs.readdirSync(f.file(scope.host + '/promotion'));
+      assert.ok(!files.some(name => /-(published|complete)\.json$/.test(name)));
+      assert.deepEqual(f.calls.filter(item => item.operation === 'move-directory').map(item => item.request.directoryMove.action),
+        ['publish', 'withdraw']);
+    } finally { fs.writeFileSync(privateRecipe, original); }
+  });
   f.save(artifacts.closeUp.path, 'changed capture');
   const historical = (await f.later('status')).reviews['final-model'];
   assert.equal(historical.status, 'historical');

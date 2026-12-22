@@ -53,6 +53,20 @@ function diagnosticIdentity(info) {
     resourceCatalogSha256: info.pinned.resourceCatalogSha256 };
 }
 
+function admittedInitialization(root, selected, recipe, expectedManifest, expectedResult) {
+  const resultPath = selected.host + '/init-result.json';
+  if (expectedResult !== undefined && expectedResult?.path !== resultPath)
+    fail('The exact performance initialization result did not bind this version.');
+  const result = evidenceIdentity(root, expectedResult ?? resultPath, JSON_LIMIT, expectedResult === undefined);
+  const pin = readEvidence(root, result);
+  if (pin.manifest?.path !== selected.manifest) fail('Native performance manifest ownership changed.');
+  if (expectedManifest !== undefined && !equal(pin.manifest, expectedManifest))
+    fail('The exact verified performance manifest changed before receipt commitment.');
+  const manifest = evidenceIdentity(root, pin.manifest, JSON_LIMIT);
+  const nativeRecipe = initialization.boundRecipe(root, selected, recipe, pin.reservation, manifest);
+  return { result, manifest, nativeRecipe };
+}
+
 function stateDetail(root, selected) {
   const statePath = selected.host + '/state.json';
   if (!fs.existsSync(projectFile(root, statePath))) return { stage: 'uninitialized', manifest: selected.manifest };
@@ -106,10 +120,8 @@ function nextState(root, selected, info, operation) {
   const resultPath = selected.host + '/init-result.json';
   if (!fs.existsSync(projectFile(root, resultPath)))
     fail('Performance initialization is incomplete. Retry init with the exact retained brief, actor and parent.');
-  const pin = read(root, resultPath);
-  if (pin.manifest?.path !== selected.manifest) fail('Native performance manifest ownership changed.');
-  const manifest = evidenceIdentity(root, pin.manifest, JSON_LIMIT);
-  admitted.nativeRecipe = initialization.boundRecipe(root, selected, admitted.recipe, pin.reservation, manifest);
+  const { manifest, nativeRecipe } = admittedInitialization(root, selected, admitted.recipe);
+  admitted.nativeRecipe = nativeRecipe;
   return { admitted, manifest };
 }
 
@@ -527,9 +539,12 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
       fail('Native directory move returned a different request or ownership identity.');
     return status;
   }
-  function revalidatePublication(root, selected, state) {
+  function revalidatePublication(root, selected, state, expectedManifest, expectedResult) {
     const admitted = admitBrief(root, state.brief, selected, 'verify-package');
     if (!equal(admitted.policy, state.policy)) fail('The exact performance source policy changed before receipt commitment.');
+    if (expectedManifest?.path !== selected.manifest)
+      fail('Publication requires the exact verified performance manifest.');
+    return admittedInitialization(root, selected, admitted.recipe, expectedManifest, expectedResult).result;
   }
   function publicationPolicy(root, selected) {
     return pipeline.collectPolicy(root, selected.task, {}, null, pipeline.collect(root, new Map()));
