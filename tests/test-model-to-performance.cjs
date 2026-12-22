@@ -9,9 +9,10 @@ const path = require('node:path');
 const { test } = require('node:test');
 const { setTimeout: delay } = require('node:timers/promises');
 const { createAdapter } = require('../commands/lib/bubo-performance-adapter.cjs');
+const contactQa = require('../commands/lib/performance-contact-qa.cjs');
 const { generate } = require('../commands/lib/engine-contract.cjs');
 const { parse, run } = require('../commands/lib/model-to-performance-command.cjs');
-const { admitBrief, authoringSubject, importedSpeechSubject, identity, locations, read } = require('../commands/lib/performance-pipeline.cjs');
+const { admitBrief, authoringSubject, collect, importedSpeechSubject, identity, locations, read } = require('../commands/lib/performance-pipeline.cjs');
 const { runReviewLoop } = require('../commands/lib/performance-release.cjs');
 const voiceHandoff = require('../commands/lib/performance-voice-handoff.cjs');
 const { admit } = voiceHandoff;
@@ -185,7 +186,7 @@ function fixture(t, response = {}, capability = true, beforeNativeLaunch = () =>
         }
         if (['bake', 'export', 'verify-package'].includes(operation) || operation === 'validate' && request.bakeReceipt) {
           data.stage = 'baked';
-          const stage = prepared.context.roots.staging, portable = stage + '/portable';
+          const stage = prepared.context.roots.staging, attempt = stage + '/bake-' + 'a'.repeat(32), portable = attempt + '/portable';
           const glb = save(portable + '/performance.glb', 'synthetic receiving fixture');
           const bindings = save(portable + '/bindings.json', { channels: ['lid-left'] });
           const portableRef = ref => ({ path: path.posix.basename(ref.path), sha256: ref.sha256, bytes: fs.statSync(file(ref.path)).size });
@@ -194,7 +195,7 @@ function fixture(t, response = {}, capability = true, beforeNativeLaunch = () =>
             rigFingerprint: '3'.repeat(64), clip: 'PerformanceFace', clock, channels: [], glb: portableRef(glb), bindings: portableRef(bindings) });
           data.verification = save(prepared.context.roots.staging + '/verification.json', { valid: true });
           data.bakeReceipt = request.bakeReceipt || save(output + '/bake-receipt.json', {
-            schemaVersion: 'bubo-performance-bake-receipt/v1', manifest: request.manifest,
+            schemaVersion: 'bubo-performance-bake-receipt/v1', manifest: request.manifest, attempt,
             blend: data.blend, package: data.package, verification: data.verification,
             rigReceipt: identity(root, output + '/rig-receipt.json'), rigReview: request.rigReview,
             curves: save(output + '/composition/curves.json', { schemaVersion: 'bubo-face-curves/v1' }),
@@ -822,6 +823,47 @@ test('voice receiving checks the exact take and leaves the original WAV untouche
   const mislabeled = { ...take, playable: { ...clock, length: '1' } };
   const wrongGrant = f.save('inputs/dialogue-rights.json', { ...grant, take: mislabeled });
   assert.throws(() => admit(f.root, task, purpose, { kind: 'recording', ...mislabeled, authorization: wrongGrant }), /actual WAV/);
+});
+
+test('contact measurement rejects unallocated package, curves and report paths before opening them', t => {
+  const f = fixture(t);
+  const manifest = f.save(scope.manifest, { fixture: true });
+  const inspection = f.save(scope.staging + '/fixture-inspection.json', { fixture: true });
+  const review = f.save(scope.host + '/fixture-review.json', { fixture: true });
+  const rigReceipt = f.save(scope.output + '/rig-receipt.json', { fixture: true });
+  const rig = { receipt: rigReceipt };
+  f.save(scope.host + '/rig-result.json', rig);
+  const attempt = scope.staging + '/bake-' + 'a'.repeat(32);
+  const candidate = f.save(attempt + '/portable/package.json', { fixture: true });
+  const foreign = f.save(scope.taskRoot + '/unallocated/portable/package.json', { fixture: true });
+  const differentAttempt = f.save(scope.staging + '/bake-' + 'b'.repeat(32) + '/portable/package.json', { fixture: true });
+  const curves = f.save(scope.output + '/composition/curves.json', { fixture: true });
+  const alternateCurves = f.save(scope.output + '/composition/alternate-curves.json', { fixture: true });
+  const unallocatedReport = f.save(scope.taskRoot + '/unallocated-report.json', { fixture: true });
+  const protectedPaths = new Set([foreign, differentAttempt, alternateCurves, unallocatedReport].map(ref => path.resolve(f.file(ref.path))));
+  const opened = [];
+  const original = fs.openSync;
+  t.mock.method(fs, 'openSync', (name, ...args) => {
+    if (protectedPaths.has(path.resolve(name))) opened.push(name);
+    return original(name, ...args);
+  });
+
+  function admit(packageRef, curveRef) {
+    const baked = { package: packageRef };
+    f.save(scope.host + '/bake-result.json', baked);
+    const bakeReceipt = f.save(scope.output + '/bake-receipt.json', { schemaVersion: 'bubo-performance-bake-receipt/v1',
+      manifest, rigReceipt, rigReview: review, package: packageRef, curves: curveRef, attempt });
+    return contactQa.admit(f.root, scope, 'directed', { baked, rig, inspection, review, manifest, bakeReceipt },
+      'irrelevant-probes.json', collect(f.root, new Map()));
+  }
+  assert.throws(() => admit(foreign, curves), /allocated bake staging path/);
+  assert.throws(() => admit(differentAttempt, curves), /retained bake attempt/);
+  assert.throws(() => admit(candidate, alternateCurves), /canonical composition path/);
+  const admitted = { mode: 'directed', manifest, package: candidate };
+  assert.throws(() => contactQa.checkedResult(f.root, scope, admitted, {
+    ...admitted, stage: 'contact-measured', evidence: unallocatedReport
+  }), /allocated private attempt path/);
+  assert.deepEqual(opened, []);
 });
 
 test('calibration admits exact prepared rig evidence without changing the workflow stage or decisions', async t => {

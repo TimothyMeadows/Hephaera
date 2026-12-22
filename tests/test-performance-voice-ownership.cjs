@@ -569,6 +569,64 @@ test('the protected VOICE hook rejects an actual hard link under a task-local ob
   assert.deepEqual(opened, []);
 });
 
+test('calibration and contact results leave exact-path hard links to protected VOICE data unopened', async t => {
+  const f = fixture(t);
+  const transcript = (await f.makeCandidate('consented-cloning', 'diagnostic-privacy', .375)).reference.transcript;
+  const selected = locations(performance, 'actor', 'v1');
+  const calibration = require('../commands/lib/performance-calibration.cjs');
+  const contact = require('../commands/lib/performance-contact-qa.cjs');
+  const attempt = 'calibrate-' + 'a'.repeat(32), directory = selected.staging + '/' + attempt;
+  const privateReceipt = selected.output + '/calibration/' + attempt + '/receipt.json';
+  const contactReport = selected.output + '/contact-qa/' + 'b'.repeat(32) + '/contact-qa/contact-qa.json';
+  function alias(name) {
+    const target = path.join(f.root, name);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.linkSync(path.join(f.root, transcript.path), target);
+    return { path: name, sha256: transcript.sha256 };
+  }
+
+  const rigFingerprint = 'c'.repeat(64), clip = 'PerformanceFace';
+  const peak = { channel: 'wink', value: .7 };
+  const poses = [{ id: 'neutral', kind: 'neutral', controls: [] },
+    { id: 'peak/wink', kind: 'isolated-peak', controls: [peak] }];
+  const delivered = poses.map((pose, index) => ({ ...pose, startTick: String(index * 12),
+    holdStartTick: String(index * 12 + 4), holdEndTick: String(index * 12 + 8), endTick: String((index + 1) * 12) }));
+  const admitted = { mode: 'directed', stage: 'rig-calibration-verified', rigFingerprint, clip,
+    manifest: f.save(selected.manifest, { fixture: true }),
+    calibration: f.save('diagnostic-fixture/plan.json', { fixture: true }),
+    rigReceipt: f.save(selected.output + '/rig-receipt.json', { fixture: true }),
+    inspection: f.save(selected.staging + '/inspection.json', { fixture: true }),
+    controlCoverage: [], poses, peaks: new Map([[peak.channel, peak]]) };
+  const { peaks, ...result } = admitted;
+  const curves = f.save(directory + '/calibration-curves.json', { schemaVersion: 'bubo-performance-curves/v1',
+    clock, rigFingerprint, channels: [{ id: peak.channel }] });
+  const diagnosticGlb = f.save(directory + '/bake/performance.glb', 'synthetic diagnostic GLB');
+  const bindings = f.save(directory + '/bake/bindings.json', { schemaVersion: 'bubo-performance-blender-bindings/v1',
+    clip, clock, rigFingerprint });
+  const verification = f.save(directory + '/verify/verification.json', { schemaVersion: 'bubo-performance-blender-verification/v1',
+    blenderVersion: '4.5.18', freshImport: true, glb: diagnosticGlb, bindings, curves,
+    metrics: { reimport: { sampledTargets: 1, maxWeightError: 0, maxRotationTravelErrorDegrees: 0 } } });
+  const aliasBlend = alias(directory + '/bake/performance.blend');
+  const aliasReceipt = alias(privateReceipt), aliasReport = alias(contactReport);
+  const outcomes = { ...result, clock, poses: delivered, curves, bindings, diagnosticGlb, verification, evidence: aliasReceipt };
+  const contactAdmission = { mode: 'directed', manifest: admitted.manifest,
+    bakeReceipt: f.save(selected.output + '/bake-receipt.json', { fixture: true }),
+    package: f.save(selected.staging + '/bake-' + 'd'.repeat(32) + '/portable/package.json', { fixture: true }),
+    glb: diagnosticGlb, probes: f.save('diagnostic-fixture/probes.json', { fixture: true }) };
+  const blendReads = monitorProtectedReads(t, f.root, [transcript, aliasBlend]);
+  assert.throws(() => calibration.checkedResult(f.root, selected, admitted, { ...outcomes, blend: aliasBlend }), protectedVoice);
+  assert.deepEqual(blendReads, []);
+  t.mock.restoreAll();
+  fs.unlinkSync(path.join(f.root, aliasBlend.path));
+  const blend = f.save(aliasBlend.path, 'synthetic diagnostic Blender source');
+  const opened = monitorProtectedReads(t, f.root, [transcript, aliasReceipt, aliasReport]);
+  assert.throws(() => calibration.checkedResult(f.root, selected, admitted, { ...outcomes, blend }), protectedVoice);
+  assert.throws(() => contact.checkedResult(f.root, selected, contactAdmission, {
+    ...contactAdmission, stage: 'contact-measured', evidence: aliasReport
+  }), protectedVoice);
+  assert.deepEqual(opened, []);
+});
+
 test('retained review and native speech discovery leave linked VOICE transcript bytes unopened', async t => {
   const f = fixture(t);
   const source = (await f.makeCandidate('consented-cloning', 'discovery-source', .375)).reference.transcript;

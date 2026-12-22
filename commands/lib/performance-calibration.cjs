@@ -1,6 +1,6 @@
 'use strict';
 
-const { BINARY_LIMIT, JSON_LIMIT, TRACK_LIMIT, SHA, equal, fail, fields, persistedIdentity, persistedRead, readEvidence, write } = require('./performance-pipeline.cjs');
+const { BINARY_LIMIT, JSON_LIMIT, TRACK_LIMIT, SHA, equal, fail, fields, evidenceIdentity, readEvidence, write } = require('./performance-pipeline.cjs');
 
 const PLAN = 'bubo-performance-calibration-plan/v1';
 const STAGE = 'rig-calibration-verified';
@@ -17,13 +17,13 @@ const ARTIFACTS = {
 function admit(root, selected, admitted, manifest, rig, tool, planPath, add, catalog) {
   if (!rig) fail('Run prepare-rig before calibrating the exact retained inspection.');
   const retained = add(selected.host + '/rig-result.json', 'input', JSON_LIMIT, true);
-  if (!equal(persistedRead(root, retained), rig) || rig.receipt?.path !== selected.output + '/rig-receipt.json'
+  if (!equal(readEvidence(root, retained), rig) || rig.receipt?.path !== selected.output + '/rig-receipt.json'
       || !rig.inspection?.path?.startsWith(selected.staging + '/')) fail('Calibration requires the exact retained rig and inspection.');
   const rigReceipt = add(rig.receipt), inspection = add(rig.inspection);
-  const prepared = persistedRead(root, rigReceipt);
+  const prepared = readEvidence(root, rigReceipt);
   const { source, authorization } = admitted.authoring;
   const rigMap = readEvidence(root, readEvidence(root, admitted.recipe).rig);
-  const build = persistedRead(root, manifest).runtimeBuildSha256;
+  const build = readEvidence(root, manifest).runtimeBuildSha256;
   const rigPrefix = selected.staging + '/';
   const rigAttempt = typeof prepared.attempt === 'string' && prepared.attempt.startsWith(rigPrefix)
     ? prepared.attempt.slice(rigPrefix.length) : '';
@@ -91,18 +91,18 @@ function checkedResult(root, selected, admitted, data) {
   if (!ATTEMPT.test(attempt) || leaf !== 'receipt.json' || trailing !== undefined) fail('Native calibration receipt escaped its private attempt.');
   for (const [key, [leafPath, limit]] of Object.entries(ARTIFACTS)) {
     if (data[key]?.path !== `${selected.staging}/${attempt}/${leafPath}`) fail('Native calibration artifact escaped its allocated attempt: ' + key);
-    persistedIdentity(root, data[key], limit);
+    evidenceIdentity(root, data[key], limit);
   }
-  const curveData = persistedRead(root, data.curves, TRACK_LIMIT);
+  const curveData = readEvidence(root, data.curves, TRACK_LIMIT);
   if (curveData.schemaVersion !== 'bubo-performance-curves/v1' || !equal(curveData.clock, clock)
       || curveData.rigFingerprint !== data.rigFingerprint || !Array.isArray(curveData.channels)
       || !equal(curveData.channels.map(channel => channel.id), [...admitted.peaks.keys()]))
     fail('Delivered diagnostic curves do not bind the selected controls and clock.');
-  const bindings = persistedRead(root, data.bindings);
+  const bindings = readEvidence(root, data.bindings);
   if (bindings.schemaVersion !== 'bubo-performance-blender-bindings/v1' || bindings.clip !== CLIP
       || bindings.rigFingerprint !== data.rigFingerprint || !equal(bindings.clock, clock) || bindings.bodyClip != null)
     fail('Native calibration bindings do not identify the verified diagnostic clip.');
-  const verification = persistedRead(root, data.verification);
+  const verification = readEvidence(root, data.verification);
   const reimport = verification.metrics?.reimport;
   if (verification.schemaVersion !== 'bubo-performance-blender-verification/v1' || verification.freshImport !== true
       || !/^4\.5\./.test(verification.blenderVersion || '') || !equal(verification.glb, data.diagnosticGlb)
@@ -112,7 +112,7 @@ function checkedResult(root, selected, admitted, data) {
       || reimport.maxRotationTravelErrorDegrees < 0 || reimport.maxRotationTravelErrorDegrees > .25)
     fail('Calibration requires fresh Blender 4.5 verification of the exact diagnostic artifacts.');
   const { evidence, ...result } = data;
-  const receipt = persistedRead(root, evidence);
+  const receipt = readEvidence(root, evidence);
   if (receipt.schemaVersion !== 'bubo-performance-calibration-receipt/v1' || !equal(receipt.source, admitted.source)
       || receipt.runtimeBuildSha256 !== admitted.build || !equal(receipt.result, result))
     fail('Private calibration receipt does not bind the exact Blender source, build and result.');
