@@ -844,10 +844,12 @@ test('buffered metadata rejects selected WAV paths and byte-identical renamed co
   assert.ok(events.every(event => event.file !== projectFile(root, copy.path)));
 });
 
-test('buffered face descriptors enforce session authority at intake, launch, and result acceptance', async t => {
-  for (const phase of ['intake', 'launch', 'result']) {
+test('buffered face descriptors enforce both grants at intake, launch, and result acceptance', async t => {
+  const phases = ['intake', 'launch', 'result'];
+  const grants = ['session grant', 'dialogue-use grant'];
+  for (const [phase, authority] of phases.flatMap(step => grants.map(grant => [step, grant]))) {
     for (const change of ['expires', 'withdrawn']) {
-      for (const boundary of ['open', 'first chunk']) await t.test(`${phase} grant ${change} at ${boundary}`, async sub => {
+      for (const boundary of ['open', 'first chunk']) await t.test(`${phase} ${authority} ${change} at ${boundary}`, async sub => {
         const { root, save } = fixture(sub);
         const selected = bufferedPlayback.locations(task), purpose = 'model-to-performance-buffered-live';
         save(selected.taskRoot + '/TASK.md', '# Synthetic prepared face authority fixture');
@@ -857,12 +859,18 @@ test('buffered face descriptors enforce session authority at intake, launch, and
           clock: faceClock, channels: ['jaw-open'], neutral: [.1], frames: [.1, .4, .8, .7, .5, .3, .1]
             .map((value, index) => ({ at: String(index * 2), values: [value] })) });
         const take = { output: wav, language: 'english', playable: audioClock };
-        const authorization = save('inputs/approved-take-use.json', { schemaVersion: 'hephaera-performance-dialogue-use/v1',
-          task, purpose, take, allowed: true, evidence: save('inputs/approved-take-evidence.txt', 'Original synthetic PCM fixture.') });
         const playableStart = '2', playableEnd = '14', now = Date.now(), expiry = now + 300000;
+        const expiresAt = name => new Date(expiry + (name === authority ? 0 : 60000)).toISOString();
+        const dialogueGrant = { schemaVersion: 'hephaera-performance-dialogue-use/v1', task, purpose, take, allowed: true,
+          expiresAt: expiresAt('dialogue-use grant'), evidence: save('inputs/approved-take-evidence.txt', 'Original synthetic PCM fixture.') };
+        const authorization = save('inputs/approved-take-use.json', dialogueGrant);
         const grant = { schemaVersion: 'bubo-buffered-live-admission/v1', task, purpose, wav, face,
-          playableStart, playableEnd, authorized: true, expiresAt: new Date(expiry).toISOString() };
+          playableStart, playableEnd, authorized: true, expiresAt: expiresAt('session grant') };
         const admission = save('inputs/session-grant.json', grant);
+        const dialogueAuthority = authority === 'dialogue-use grant';
+        const revoked = dialogueAuthority ? authorization : admission;
+        const independent = dialogueAuthority ? admission : authorization;
+        const withdrawal = dialogueAuthority ? { ...dialogueGrant, allowed: false } : { ...grant, authorized: false };
         const limits = { rate: 24000, audioChannels: 1, capacity: 8, maximumBlock: 4, facialCapacity: 4, minimumFaceInterval: 2,
           lookAhead: 2, hold: 1, release: 2, maximumFrames: 20, lifetime: '00:00:10', underrun: 'holdThenRelease' };
         const progress = { queued: faceClock.length, handedToPlayback: faceClock.length, presented: faceClock.length };
@@ -876,7 +884,7 @@ test('buffered face descriptors enforce session authority at intake, launch, and
           const boundaryReached = boundary === 'open' ? event.kind === 'open' : event.kind === 'readSync' && event.count > 0;
           if (interrupt && !lostAuthority && event.file === faceFile && step === phase && boundaryReached) {
             lostAuthority = event;
-            if (change === 'withdrawn') fs.writeFileSync(projectFile(root, admission.path), JSON.stringify({ ...grant, authorized: false }));
+            if (change === 'withdrawn') fs.writeFileSync(projectFile(root, revoked.path), JSON.stringify(withdrawal));
           }
         }, file => file === faceFile ? 32 : undefined);
         const adapter = createAdapter({ lease: (_root, work) => work(), metadata: { verified: () => ({
@@ -925,7 +933,7 @@ test('buffered face descriptors enforce session authority at intake, launch, and
 
         assert.equal((await stream()).terminal, 'closed');
         assert.deepEqual([entries, launches, nativeReplies, hostResults], [1, 1, 1, 1]);
-        for (const activePhase of ['intake', 'launch', 'result'])
+        for (const activePhase of phases)
           assert.ok(events.some(event => event.file === faceFile && event.phase === activePhase && event.count === 32),
             `current session authority reaches a real ${activePhase} face chunk`);
         assert.ok(events.some(event => event.file === outcome && event.count > 0), 'the current result reaches closure admission');
@@ -933,8 +941,14 @@ test('buffered face descriptors enforce session authority at intake, launch, and
         interrupt = true;
         outcome = undefined;
         events.length = entries = launches = nativeReplies = hostResults = 0;
-        await assert.rejects(stream(), change === 'expires' ? /needs a current grant for the exact face/
-          : /session-open or admission evidence changed.*session-grant\.json/);
+        const denied = dialogueAuthority ? {
+          expires: /Dialogue-use grant expired during handoff/,
+          withdrawn: /Dialogue-use authorization or supporting evidence changed.*approved-take-use\.json/,
+        } : {
+          expires: /needs a current grant for the exact face/,
+          withdrawn: /session-open or admission evidence changed.*session-grant\.json/,
+        };
+        await assert.rejects(stream(), denied[change]);
         assert.ok(lostAuthority, 'the authorization change followed the selected physical boundary');
         const affectedReads = events.filter(event => event.file === faceFile && event.phase === phase);
         assert.deepEqual(affectedReads.map(event => event.kind), boundary === 'open' ? ['open'] : ['open', 'readSync']);
@@ -943,6 +957,8 @@ test('buffered face descriptors enforce session authority at intake, launch, and
         assert.deepEqual([entries, launches, nativeReplies, hostResults], phase === 'intake' ? [0, 0, 0, 0]
           : phase === 'launch' ? [1, 0, 0, 0] : [1, 1, 1, 0]);
         assert.equal(Boolean(outcome && fs.existsSync(outcome)), phase === 'result', 'only a previously launched native fixture can leave a reply');
+        assert.deepEqual(identity(root, independent.path), independent, 'the other grant retains its approved bytes');
+        assert.ok(Date.parse(read(root, independent).expiresAt) > Date.now(), 'the other grant remains current');
       });
     }
   }
