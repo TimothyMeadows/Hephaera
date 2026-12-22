@@ -420,8 +420,13 @@ function nativeAuthoring(root, selected, operation, admitted, options, add, requ
     (permission ?? admitted.revalidateRights)();
     verify();
   } : undefined;
+  const recheckFirstBakeRig = operation === 'bake' && !retained ? () => {
+    const current = require('./performance-release.cjs').latest(root, selected, 'rig');
+    if (!equal(current?.ref ?? null, rigApproval.decision)) fail('The latest rig review changed during execution.');
+    requireRigDecision(root, selected, review, inspection.sha256);
+  } : undefined;
   return { tool, rigApproval, contact, retainedBake, retainedComposition,
-    recheckRetainedBake, revalidateRetainedBake };
+    recheckRetainedBake, recheckFirstBakeRig, revalidateRetainedBake };
 }
 
 function protectedScope(root, selected, admitted, manifest, parentManifest, observe) {
@@ -499,7 +504,7 @@ function prepare(root, selected, operation, admitted, manifest, parentManifest, 
   if (verifiedReplay && (!expectedComposition?.receipt || !equal(recovery.bakeEvidence.origin, origin)))
     fail('The interrupted verify-only bake differs from its retained original owner, launch or composition witness.');
   const authoring = { ...stageOptions, expectedComposition, ...(verifiedReplay && { recoveredBake: verifiedReplay }) };
-  const { tool, rigApproval, contact, retainedBake, retainedComposition, diagnostic, revalidateRetainedBake, recheckRetainedBake } =
+  const { tool, rigApproval, contact, retainedBake, retainedComposition, diagnostic, revalidateRetainedBake, recheckRetainedBake, recheckFirstBakeRig } =
     nativeAuthoring(root, selected, operation, admitted, command, add, request, info, observe, authoring);
   if (recovery && !equal(original, request)) fail('The interrupted stage differs from the exact current request.');
   const requestRef = recovery?.launch.request ?? write(root, dispatch + '/request.json', request);
@@ -518,7 +523,7 @@ function prepare(root, selected, operation, admitted, manifest, parentManifest, 
     bakeEvidence: operation === 'bake' && retainedComposition ? { origin, composition: retainedComposition } : undefined,
     retiredBakeEvidence: retiredBake && [retiredBake.launchRef, retiredBake.closed, retiredBake.launch.request, retiredBake.launch.context],
     revalidateRetiredBake: retiredBake?.verify, revalidateAdmission: verifyAdmission(admitted),
-    revalidateRetainedBake, recheckRetainedBake };
+    revalidateRetainedBake, recheckRetainedBake, recheckFirstBakeRig };
 }
 
 function checkedResult(prepared, selected, operation, result, launched) {
@@ -541,6 +546,7 @@ function checkedResult(prepared, selected, operation, result, launched) {
     fail('Native performance result does not bind the exact workflow, operation, request and context.');
   }
   prepared.recheckRetainedBake?.();
+  prepared.recheckFirstBakeRig?.();
   verifyGnmRights?.();
   bind({ path: launched.contextFile, sha256: launched.hostContextSha256 });
   for (const ref of prepared.scope.values()) {
@@ -573,8 +579,6 @@ function checkedResult(prepared, selected, operation, result, launched) {
     prepared.gnmWorkerTrack = workerTrack;
     return result.data;
   }
-  if (prepared.rigApproval && !prepared.recheckRetainedBake && !equal(prepared.rigApproval.decision,
-    require('./performance-release.cjs').latest(root, selected, 'rig')?.ref ?? null)) fail('The latest rig review changed during execution.');
   if (prepared.diagnostic) return calibration.checkedResult(root, selected, prepared.diagnostic, result.data, observe);
   if (prepared.contact) return contactQa.checkedResult(root, selected, prepared.contact, result.data, observe);
   if (['init', 'compose'].includes(operation) || result.data.manifest) {
@@ -613,6 +617,7 @@ function checkedResult(prepared, selected, operation, result, launched) {
       prepared.recheckStagePackage = inventory.recheck;
     }
   }
+  prepared.recheckFirstBakeRig?.();
   return result.data;
 }
 
@@ -621,6 +626,7 @@ function stageCommitCheck(prepared, admitted) {
   return pipeline.admitAtCommit(prepared.revalidateAdmission, () => {
     prepared.revalidateRetiredBake?.();
     prepared.recheckRetainedBake?.();
+    prepared.recheckFirstBakeRig?.();
     observed.verify();
     const verifyCustody = prepared.receiptEvidence.verify();
     const verifyDiscovery = admitted.revalidatePolicy();
@@ -631,6 +637,7 @@ function stageCommitCheck(prepared, admitted) {
       prepared.revalidateRetiredBake?.();
       observed.verify();
       prepared.recheckRetainedBake?.();
+      prepared.recheckFirstBakeRig?.();
     };
   });
 }
@@ -707,6 +714,10 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
           };
           if (prepared.recheckRetainedBake) prepared.recheckRetainedBake(verifyLaunchEvidence);
           else verifyLaunchEvidence();
+          if (prepared.recheckFirstBakeRig) {
+            prepared.recheckFirstBakeRig();
+            permission?.();
+          }
         } catch (error) {
           // The transport has not reached spawn. Close the retained launch
           // intent through the same no-child path as a synchronous spawn failure.

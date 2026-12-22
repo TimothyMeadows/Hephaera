@@ -2615,6 +2615,94 @@ test('initialization withdraws its receipt when an unchanged authored track beco
   assert.deepEqual(fs.readFileSync(track), original);
 });
 
+test('a sibling rig rejection stops first bake launch, result acceptance and receipt commitment', async t => {
+  for (const approval of ['inline', 'recorded']) {
+    for (const boundary of ['launch', 'result', 'commit']) await t.test(`${approval} at ${boundary}`, async phase => {
+      let insertRejection = () => {};
+      const f = fixture(phase, envelope => {
+        if (boundary === 'result' && envelope.operation === 'bake') insertRejection();
+        return envelope;
+      }, true, operation => {
+        if (boundary === 'launch' && operation === 'bake') insertRejection();
+      });
+      const source = f.save('models/first-bake-rig.blend', 'synthetic reviewed Blender source');
+      const authorization = f.save('models/first-bake-rig-use.json', { schemaVersion: 'bubo-performance-input-authorization/v1', task,
+        purpose: 'model-to-performance', scope: 'rig-authoring', source, expiresAt: '2099-01-01T00:00:00Z', authorized: true });
+      const executable = f.save('tools/first-bake-blender', 'synthetic executable identity');
+      f.save(f.brief.path, { ...f.briefValue, authoring: { source, authorization, correspondence: fixtureCorrespondence(f, source),
+        blender: { path: f.file(executable.path), sha256: executable.sha256 } } });
+      const { manifest } = await f.init();
+      const inspected = await f.later('prepare-rig');
+      await f.later('compose');
+      const reviewer = { id: 'first-bake-rig-pass', model: 'fixture', effort: 'high', mode: 'higher-effort' };
+      const accepted = {
+        kind: 'rig', human: false, reviewer: reviewer.id, decision: 'approved', fingerprint: inspected.inspection.sha256,
+        reason: 'Accept synthetic fixture clearance.',
+        modelReview: { schemaVersion: 'hephaera-model-review/v1', subject: inspected.review.subject, reviewer,
+          workers: [{ id: 'first-bake-rig-author', model: 'fixture', effort: 'medium' }], verdict: 'pass', summary: 'Fixture.', findings: [] }
+      };
+      const review = f.save(scope.taskRoot + '/reviews/first-bake-rig-pass.json', accepted);
+      const cli = (operation, ...args) => run([operation, '--root', f.root, '--manifest', manifest.path, ...args], f.native);
+      if (approval === 'recorded') {
+        const recorded = await cli('record', '--kind', 'rig', '--reviewer', reviewer.id, '--evidence', review.path);
+        assert.equal(recorded.verdict, 'pass');
+      }
+      const sibling = await f.init({ version: 'first-bake-sibling' });
+      const siblingRig = await f.later('prepare-rig', sibling.manifest.path);
+      assert.equal(siblingRig.inspection.sha256, inspected.inspection.sha256);
+      const rejectingReviewer = { ...reviewer, id: 'first-bake-sibling-rejection' };
+      const rejection = f.save(scope.taskRoot + '/reviews/first-bake-sibling-rejection.json', {
+        ...accepted, decision: 'rejected', reviewer: rejectingReviewer.id,
+        modelReview: { ...accepted.modelReview, reviewer: rejectingReviewer, verdict: 'revise', findings: ['Repair the shared clearance.'] }
+      });
+      const rejected = await run(['record', '--root', f.root, '--manifest', sibling.manifest.path,
+        '--kind', 'rig', '--reviewer', rejectingReviewer.id, '--evidence', rejection.path], f.native);
+      assert.equal(rejected.verdict, 'revise');
+      const history = path.dirname(path.dirname(f.file(rejected.decision.path)));
+      const held = f.file('private/first-bake-sibling-history');
+      fs.mkdirSync(path.dirname(held), { recursive: true });
+      fs.renameSync(history, held);
+      const receipt = f.file(scope.host + '/bake-result.json');
+      const nativeReceipt = f.file(scope.output + '/bake-receipt.json');
+      assert.equal(fs.existsSync(receipt), false);
+      assert.equal(fs.existsSync(nativeReceipt), false);
+      let inserted = false;
+      insertRejection = () => {
+        assert.equal(inserted, false);
+        fs.renameSync(held, history);
+        inserted = true;
+      };
+      const unlink = fs.unlinkSync;
+      const mutation = boundary === 'commit' ? phase.mock.method(fs, 'unlinkSync', file => {
+        unlink(file);
+        if (!inserted && typeof file === 'string' && file.startsWith(receipt + '.') && file.endsWith('.pending')) {
+          assert.equal(fs.statSync(receipt).nlink, 1);
+          insertRejection();
+        }
+      }) : undefined;
+      const first = f.calls.length;
+      const bake = () => cli('bake', ...(approval === 'inline' ? ['--rig-review', review.path] : []));
+      try {
+        await assert.rejects(bake(), /requires review of a changed exact subject/);
+        assert.equal(inserted, true);
+        assert.equal(f.calls.length, first + Number(boundary !== 'launch'));
+        assert.equal(fs.existsSync(receipt), false, 'a rejected first bake cannot retain a host result');
+        assert.equal(fs.existsSync(nativeReceipt), boundary !== 'launch');
+        if (boundary !== 'launch') assert.equal(f.calls.at(-1).request.bakeReceipt, undefined);
+      } finally {
+        mutation?.mock.restore();
+        if (inserted) fs.renameSync(history, held);
+        insertRejection = () => {};
+      }
+      if (boundary === 'launch') {
+        assert.equal((await bake()).valid, true, 'the otherwise identical first authoring stays usable');
+        assert.equal(f.calls.at(-1).request.bakeReceipt, undefined);
+        assert.ok(fs.existsSync(receipt));
+      }
+    });
+  }
+});
+
 test('retained stage writes withdraw their new receipt when native evidence or custody changes at unlink', async t => {
   const cases = [
     { name: 'curves', operation: 'compose', stage: 'composition', artifact: (_root, data) => data.curves.path },
