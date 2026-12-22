@@ -85,7 +85,7 @@ function fixtureBake(root, request, stage, save, bind) {
   }
   if (fs.existsSync(path.join(root, bakePath))) throw new Error('Existing native bake requires a protected receipt.');
   const attempt = stage + '/bake-' + 'a'.repeat(32), portable = attempt + '/portable';
-  const glb = save(portable + '/performance.glb', 'synthetic receiving fixture');
+  const glb = save(portable + '/performance.glb', 'synthetic baked performance GLB');
   const bindings = save(portable + '/bindings.json', { channels: ['lid-left'] });
   const portableRef = ref => ({ path: path.posix.basename(ref.path), sha256: ref.sha256, bytes: fs.statSync(path.join(root, ref.path)).size });
   const blend = save(stage + '/editable.blend', 'synthetic fixture only');
@@ -2072,6 +2072,7 @@ test('composition rechecks engine discovery after the final approved recording r
 
 test('bake requires the exact independently reviewed rig and keeps the Blender selection immutable', async t => {
   let mutateContactResult = data => data;
+  let beforeBakeConsumer = () => {};
   let substituted, missingVerification;
   const f = fixture(t, (envelope, save) => {
     if (envelope.operation === 'contact-qa') envelope.data = mutateContactResult(envelope.data);
@@ -2079,7 +2080,7 @@ test('bake requires the exact independently reviewed rig and keeps the Blender s
       envelope.data.blend = save(scope.staging + '/substitute.blend', 'substitute whose hash is valid');
     if (envelope.operation === 'bake' && missingVerification) delete envelope.data.verification;
     return envelope;
-  });
+  }, true, operation => beforeBakeConsumer(operation));
   const source = f.save('models/smith.blend', 'synthetic Blender source');
   const authorization = f.save('models/authoring-grant.json', { schemaVersion: 'bubo-performance-input-authorization/v1',
     task, purpose: 'model-to-performance', scope: 'rig-authoring', source, expiresAt: '2099-01-01T00:00:00Z', authorized: true });
@@ -2171,9 +2172,45 @@ test('bake requires the exact independently reviewed rig and keeps the Blender s
     const original = fs.readFileSync(retained);
     fs.writeFileSync(retained, JSON.stringify({ ...JSON.parse(original), rigReview: alternate }));
     try {
+      const before = f.calls.length;
       for (const operation of ['verify-package', 'export'])
         await assert.rejects(cli(operation), /baked inventory differs from the exact rig approval/);
+      assert.equal(f.calls.length, before);
     } finally { fs.writeFileSync(retained, original); }
+  });
+  await t.test('bake consumers leave protected authored and portable files unread before native execution', async sub => {
+    require('../commands/lib/media-pipeline-contract.cjs').generate({ root: f.root, domain: 'VOICE', inline: true });
+    const portableGlb = path.posix.dirname(baked.package.path) + '/performance.glb';
+    const cases = [['verify-package', baked.blend.path], ['export', portableGlb]];
+    for (const [operation, input] of cases) {
+      for (const boundary of ['preflight', 'launch']) await sub.test(`${operation} at ${boundary}`, async checkpoint => {
+        const original = f.file(input), copy = f.save('private/bake-consumer-copy.txt', fs.readFileSync(original));
+        const declare = cloneDeclarationFixture(f, copy);
+        let stateFile, protectedOpens = 0;
+        const activate = () => { ({ stateFile } = declare()); };
+        if (boundary === 'preflight') activate();
+        else beforeBakeConsumer = actual => { if (actual === operation) activate(); };
+        const start = f.calls.length, open = fs.openSync;
+        const spy = checkpoint.mock.method(fs, 'openSync', (file, ...args) => {
+          if (stateFile && (file === original || file === f.file(copy.path))) protectedOpens++;
+          return open(file, ...args);
+        });
+        try {
+          await assert.rejects(cli(operation), /protected VOICE cloning reference/);
+          assert.ok(stateFile);
+          assert.equal(f.calls.length, start);
+          assert.equal(protectedOpens, 0);
+        } finally {
+          beforeBakeConsumer = () => {};
+          spy.mock.restore();
+          if (stateFile) {
+            const declaration = path.dirname(f.file(stateFile));
+            fs.renameSync(declaration, f.file(`private/retained-${operation}-${boundary}-custody`));
+            fs.rmdirSync(path.dirname(declaration));
+          }
+        }
+      });
+    }
   });
   const candidateGlb = identity(f.root, path.posix.dirname(baked.package.path) + '/performance.glb');
   const probeValue = { schemaVersion: 'bubo-performance-contact-probes/v1', glb: candidateGlb, clip: 'PerformanceFace', clock, units: 'meters',

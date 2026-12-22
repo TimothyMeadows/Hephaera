@@ -175,8 +175,6 @@ function bakedInventory(root, selected, baked, observe, expectedRig) {
     [value.authoredBindings, JSON_LIMIT], [value.verification, JSON_LIMIT]];
   if (artifacts.some(([artifact]) => typeof artifact?.path !== 'string' || !artifact.path.startsWith(selected.staging + '/')))
     fail('The baked artifact escaped its staging version.');
-  bind(value.manifest);
-  for (const [artifact, limit] of artifacts) bind(artifact, limit);
   if (expectedRig) {
     if (!equal(value.rigReceipt, expectedRig.receipt) || !equal(value.rigReview, expectedRig.review)
         || value.curves?.path !== selected.output + '/composition/curves.json')
@@ -185,9 +183,34 @@ function bakedInventory(root, selected, baked, observe, expectedRig) {
     bind(value.rigReview);
     bind(value.curves, TRACK_LIMIT);
   }
+  bind(value.manifest);
+  for (const [artifact, limit] of artifacts) bind(artifact, limit);
   const candidate = require('./performance-release.cjs').portable(root, selected, baked);
   return { receipt, package: candidate.ref, blend: value.blend, verification: value.verification,
     items: candidate.items, recheck: candidate.recheck };
+}
+
+function verifyRetainedBake(root, selected, baked, approval, retained) {
+  const custody = pipeline.observeReceiptEvidence(root, 'Retained bake evidence changed before native verification:');
+  if (retained && !equal(stageReceipt(root, selected, 'bake', custody.observe), baked))
+    fail('The retained bake changed before native verification.');
+  const rig = stageReceipt(root, selected, 'rig', custody.observe);
+  if (!equal(rig?.inspection, approval.inspection) || !equal(rig?.receipt, approval.receipt))
+    fail('The retained rig changed before native verification.');
+  const latest = require('./performance-release.cjs').latest(root, selected, 'rig')?.ref ?? null;
+  if (!equal(latest, approval.decision)) fail('The latest rig review changed before native verification.');
+  if (latest) custody.observe(latest);
+  rigEvidence(root, selected, approval, ref => {
+    custody.observe(ref);
+    return evidenceIdentity(root, ref);
+  });
+  custody.observe(approval.review);
+  requireRigDecision(root, selected, approval.review, approval.inspection.sha256);
+  const inventory = bakedInventory(root, selected, baked, custody.observe, approval);
+  for (const item of inventory.items) custody.observe(item);
+  const settled = custody.verify();
+  inventory.recheck();
+  settled();
 }
 
 function verifyBlender(root, selection) {
@@ -275,10 +298,16 @@ function nativeAuthoring(root, selected, operation, admitted, options, add, requ
   if (rigApproval.decision) observe?.(rigApproval.decision);
   const { inspection, review } = rigApproval;
   if (operation === 'bake') Object.assign(request, { rigReview: review, bodyClip, audio });
+  const retainedBake = request.bakeReceipt && baked;
+  const revalidateRetainedBake = retainedBake ? () => {
+    admitted.revalidateRights();
+    verifyRetainedBake(root, selected, retainedBake, rigApproval, !recoveredBake);
+  } : undefined;
+  revalidateRetainedBake?.();
   const contact = operation === 'contact-qa' ? contactQa.admit(root, selected, admitted.brief.mode,
     { baked, rig, inspection, review, manifest: request.manifest, bakeReceipt: request.bakeReceipt }, options.probes, add) : undefined;
   if (contact) request.contactProbes = contact.probes;
-  return { tool, rigApproval, contact, retainedBake: request.bakeReceipt && baked };
+  return { tool, rigApproval, contact, retainedBake, revalidateRetainedBake };
 }
 
 function protectedScope(root, selected, admitted, manifest, parentManifest, observe) {
@@ -352,7 +381,8 @@ function prepare(root, selected, operation, admitted, manifest, parentManifest, 
     blend: recovery.envelope.data?.blend, verification: recovery.envelope.data?.verification
   } : undefined;
   const authoring = verifiedReplay ? { ...stageOptions, recoveredBake: verifiedReplay } : stageOptions;
-  const { tool, rigApproval, contact, retainedBake, diagnostic } = nativeAuthoring(root, selected, operation, admitted, command, add, request, info, observe, authoring);
+  const { tool, rigApproval, contact, retainedBake, diagnostic, revalidateRetainedBake } =
+    nativeAuthoring(root, selected, operation, admitted, command, add, request, info, observe, authoring);
   if (recovery && !equal(original, request)) fail('The interrupted stage differs from the exact current request.');
   const requestRef = recovery?.launch.request ?? write(root, dispatch + '/request.json', request);
   add(requestRef);
@@ -366,7 +396,7 @@ function prepare(root, selected, operation, admitted, manifest, parentManifest, 
   }
   return { root, task: selected.task, stateRoot: dispatch, context, options, scope, requestRef, requestId, tool, rigApproval,
     bakeReceipt: request.bakeReceipt, contact, retainedBake, diagnostic, stageEvidence, stageBuild,
-    retiredBakeEvidence: stageOptions.retiredBakeEvidence, revalidateAdmission: verifyAdmission(admitted) };
+    retiredBakeEvidence: stageOptions.retiredBakeEvidence, revalidateAdmission: verifyAdmission(admitted), revalidateRetainedBake };
 }
 
 function checkedResult(prepared, selected, operation, result, launched) {
@@ -518,7 +548,11 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
           context: { path: ownership.contextFile, sha256: ownership.hostContextSha256 } });
         owner?.beforeLaunch(ownership, prepared.requestRef, prepared.stateRoot, prepared.stageBuild);
         try {
-          prepared.revalidateAdmission?.();
+          const permission = prepared.revalidateAdmission?.();
+          if (prepared.revalidateRetainedBake) {
+            prepared.revalidateRetainedBake();
+            permission?.();
+          }
         } catch (error) {
           // The transport has not reached spawn. Close the retained launch
           // intent through the same no-child path as a synchronous spawn failure.
