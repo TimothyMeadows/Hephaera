@@ -621,7 +621,7 @@ function checkedResult(prepared, selected, operation, result, launched) {
       requestRef, launched.hostContextSha256, prepared.build, prepared.observeRegistrationReceipt);
   if (prepared.stream?.request.profile === inferredLive.PROFILE)
     return inferredLive.checkedResult(root, selected, result.data, prepared.stream, requestRef, launched.hostContextSha256,
-      prepared.runtimeBuildSha256, observe);
+      prepared.runtimeBuildSha256, observe, requestId);
   if (prepared.stream)
     return bufferedPlayback.checkedResult(root, selected, result.data, prepared.stream, requestRef, launched.hostContextSha256);
   if (prepared.capturePreparation) {

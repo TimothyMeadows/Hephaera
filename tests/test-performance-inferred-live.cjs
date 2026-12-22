@@ -12,7 +12,7 @@ const { parse, run } = require('../commands/lib/model-to-performance-command.cjs
 const { MEDIA_STATE } = require('../commands/lib/performance-inference.cjs');
 const { identity, read } = require('../commands/lib/performance-pipeline.cjs');
 const { locations } = require('../commands/lib/performance-stream.cjs');
-const { monitorPathReads } = require('./lib/path-read-monitor.cjs');
+const { monitorDescriptorReads, monitorPathReads } = require('./lib/path-read-monitor.cjs');
 const { reviewedLocalPreset, wav } = require('./lib/performance-inferred-live-voice-fixture.cjs');
 
 const task = 'inferred-live-fixture', scope = locations(task);
@@ -96,15 +96,15 @@ function fixture(t) {
       open, speechSelection });
     return { select, open, admission, speech, speechSelection, audio, output, clock };
   }
-  function adapter({ oldPin, nativeSupported = realArch === 'x64' && !fixtureUnavailable, beforeLaunch, afterReply, editResult,
-    editStarted, editOutcome } = {}) {
+  function adapter({ oldPin, terminalClaim = true, nativeSupported = realArch === 'x64' && !fixtureUnavailable,
+    beforeLaunch, afterReply, editResult, editStarted, editOutcome, editClaim } = {}) {
     const capability = { apiVersions: [2], build, performance: {
       schemaVersions: { request: 'bubo-performance-request/v1', audio2FaceLiveOpen: 'bubo-audio2face-live-open/v1',
         audio2FaceLiveAdmission: 'bubo-audio2face-live-admission/v1' },
       operations: ['stream'], backends: [], bufferedPlayback: { transport: 'local-named-pipe', endpointPrefix },
       ...(!oldPin && { audio2FaceLive: { operation: 'stream', profile, transport: 'local-named-pipe', endpointPrefix,
         input: 'authorized-completed-mono-wav', platformSupported: nativeSupported, supportedTargets: ['win-x64', 'linux-x64'],
-        requiresStreamingWorkerBuild: true, liveSynthesis: false, qualified: false } })
+        ...(terminalClaim && { terminalClaim: true }), requiresStreamingWorkerBuild: true, liveSynthesis: false, qualified: false } })
     } };
     return createAdapter({ metadata: { verified: () => ({ pinned, capability }) }, lease: (_root, work) => work(),
       execute: async (workflow, operation, options, prepared, _info, emit, hooks) => {
@@ -121,13 +121,19 @@ function fixture(t) {
         const startedData = { schemaVersion: 'bubo-audio2face-live-attempt/v1', request: prepared.requestRef, open: request.stream.open,
           ticket: open.ticket, hostContextSha256: context.sha256, runtimeBuildSha256: build.cliSha256, startedAt: '2040-01-01T00:00:00Z' };
         const started = save(folder + '/started.json', editStarted?.(startedData) ?? startedData);
+        const attemptId = '2'.repeat(32), workerAttempt = scope.output + '/audio2face/attempts/' + attemptId;
+        const claimData = { task, attempt: workerAttempt, requestId: request.requestId, wav: open.speech.wav,
+          installation: open.speech.installation, terms: open.speech.terms, runtimeBuildSha256: build.cliSha256,
+          reservedAt: '2040-01-01T00:00:00Z' };
+        const claim = terminalClaim ? save(MEDIA_STATE + '/model-to-performance/audio2face/' + open.speech.wav.sha256
+          + '/claim-' + attemptId + '.json', editClaim?.(claimData) ?? claimData) : undefined;
         const outcomeData = { schemaVersion: 'bubo-audio2face-live-outcome/v1', started, ticket: open.ticket, terminal: 'closed', progress,
-          workerAttempt: scope.output + '/audio2face/attempts/' + '2'.repeat(32), finishedAt: '2040-01-01T00:00:01Z' };
+          workerAttempt, claim, finishedAt: '2040-01-01T00:00:01Z' };
         const evidence = save(folder + '/outcome.json', editOutcome?.(outcomeData) ?? outcomeData);
         const envelope = { schemaVersion: 'bubo-execution-result/v1', apiVersion: 2, workflow, operation, status: 'succeeded',
           requestId: request.requestId, requestSha256: prepared.requestRef.sha256, hostContextSha256: context.sha256,
           data: { stage: 'inferred-session-ended', profile, terminal: 'closed', ticket: open.ticket, progress, evidence, qualified: false } };
-        afterReply?.({ started, evidence });
+        afterReply?.({ started, evidence, claim });
         return editResult?.(envelope) ?? envelope;
       }
     });
@@ -374,8 +380,77 @@ test('native stream closures reject substitutions without fallback or successful
   assert.ok(f.calls.every(call => call.request.stream.profile === profile));
 });
 
+test('inferred closure requires a current advertised reservation and preserves the older receipt', { skip: fixtureUnavailable }, async t => {
+  asSyntheticX64(t);
+  const f = fixture(t), selected = f.selection();
+  const invoke = options => f.invoke(selected.select, { nativeSupported: true, ...options });
+  let evidence;
+  const current = await invoke({ afterReply: refs => { evidence = refs; } });
+  assert.equal(current.terminal, 'closed');
+  assert.equal(Object.hasOwn(current, 'claim'), false);
+  assert.deepEqual(read(f.root, evidence.evidence).claim, evidence.claim);
+  assert.equal((await invoke({ terminalClaim: false })).terminal, 'closed');
+  await assert.rejects(invoke({ editOutcome: outcome => ({ ...outcome, claim: undefined }) }), /requires its original reservation/);
+  await assert.rejects(invoke({ editClaim: value => ({ ...value, requestId: 'different' }) }), /differs from the protected attempt/);
+  await assert.rejects(invoke({ editClaim: value => ({ ...value, wav: { ...value.wav, sha256: 'e'.repeat(64) } }) }),
+    /differs from the protected attempt/);
+  await assert.rejects(invoke({ afterReply: ({ claim }) => fs.appendFileSync(f.file(claim.path), '\n') }),
+    /reservation changed after native closure/);
+});
+
+test('inferred closure rejects invalid, aliased and unauthorized reservation files before reading them', { skip: fixtureUnavailable }, async t => {
+  for (const substitution of ['foreign path', 'hard link', 'opened WAV descriptor', 'oversized file', 'revoked at open']) {
+    await t.test(substitution, async sub => {
+      asSyntheticX64(sub);
+      const f = fixture(sub), selected = f.selection(), source = f.file(selected.output.path);
+      let claimFile, startedFile, protectedFiles, reads = 0, observedOpens = 0, armed = false;
+      monitorDescriptorReads(sub, fd => {
+        if (!armed) return;
+        const actual = fs.fstatSync(fd, { bigint: true });
+        if (protectedFiles.some(file => file.ino === actual.ino && file.dev === actual.dev)) reads++;
+      }, file => { if (armed && (file === source || file === claimFile)) reads++; });
+      const open = fs.openSync;
+      fs.openSync = function(name, ...args) {
+        if (!armed && startedFile && name === startedFile) {
+          if (substitution === 'hard link') {
+            fs.unlinkSync(claimFile);
+            fs.linkSync(source, claimFile);
+          }
+          if (substitution === 'oversized file') fs.truncateSync(claimFile, 65_537);
+          protectedFiles = [source, claimFile].map(file => fs.lstatSync(file, { bigint: true }));
+          armed = true;
+        }
+        if (armed && substitution === 'opened WAV descriptor' && name === claimFile) {
+          observedOpens++;
+          return open.call(this, source, ...args);
+        }
+        const descriptor = open.call(this, name, ...args);
+        if (armed && substitution === 'revoked at open' && name === claimFile) {
+          observedOpens++;
+          fs.unlinkSync(f.file(selected.admission.path));
+        }
+        return descriptor;
+      };
+      const alias = {
+        nativeSupported: true,
+        ...(substitution === 'foreign path' && { editOutcome: value => ({ ...value, claim: selected.output }) }),
+        afterReply({ claim, started }) {
+          claimFile = f.file(claim.path);
+          startedFile = f.file(started.path);
+        }
+      };
+      try {
+        await assert.rejects(f.invoke(selected.select, alias), /exact reserved attempt|bounded|single-link|aliases|changed before|source authorization changed/i);
+      } finally { fs.openSync = open; }
+      assert.ok(armed, 'the authorized receiver reached the exact native attempt start');
+      assert.equal(reads, 0, 'the substituted ledger file and protected WAV stay unopened for body reads');
+      if (substitution === 'opened WAV descriptor' || substitution === 'revoked at open') assert.equal(observedOpens, 1);
+    });
+  }
+});
+
 test('inferred result custody covers the authorization reads after native receipt validation', { skip: fixtureUnavailable }, async t => {
-  for (const artifact of ['started', 'evidence']) {
+  for (const artifact of ['started', 'evidence', 'claim']) {
     await t.test(artifact, async sub => {
       asSyntheticX64(sub);
       const f = fixture(sub), selected = f.selection();
