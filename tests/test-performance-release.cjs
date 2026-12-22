@@ -71,6 +71,43 @@ test('a revised verdict requires a changed subject even for a new reviewer', asy
   assert.equal(latest(f.root, f.scope, 'rig').value.verdict, 'revise');
 });
 
+test('a rig pass retains exact inspection, native receipt and review evidence through commitment', async t => {
+  for (const member of ['inspection', 'native receipt', 'review evidence']) await t.test(member, async t => {
+    const f = fixture(t);
+    const evidence = f.evidence('pass', 'rig-reviewer');
+    const options = { kind:'rig', reviewer:'rig-reviewer', evidence:evidence.path };
+    const decisionPath = path.join(f.root, f.scope.host, 'decisions', 'rig', '000001.json');
+    const changed = path.join(f.root, {
+      inspection: f.inspection.path,
+      'native receipt': f.native.inspect().rigReceipt.path,
+      'review evidence': evidence.path
+    }[member]);
+    const original = fs.readFileSync(changed);
+    const link = fs.linkSync;
+    let interrupted = false;
+    const hook = t.mock.method(fs, 'linkSync', (from, to) => {
+      link(from, to);
+      if (to === decisionPath) {
+        interrupted = true;
+        fs.appendFileSync(changed, ' ');
+      }
+    });
+    await assert.rejects(f.call('record', options), error => {
+      assert.match(error.message, /Rig review evidence changed during commitment/);
+      assert.ok(error.message.endsWith(path.relative(f.root, changed).split(path.sep).join('/')));
+      return true;
+    });
+    hook.mock.restore();
+    assert.ok(interrupted);
+    assert.ok(!fs.existsSync(decisionPath));
+    assert.equal(latest(f.root, f.scope, 'rig'), undefined);
+    fs.writeFileSync(changed, original);
+    const accepted = await f.call('record', options);
+    assert.equal(accepted.verdict, 'pass');
+    assert.deepEqual(latest(f.root, f.scope, 'rig').ref, accepted.decision);
+  });
+});
+
 test('historical rig review refuses a protected inspection alias before opening', async t => {
   const f = fixture(t);
   const pass = f.evidence('pass', 'reviewer-one');
@@ -1513,6 +1550,73 @@ test('a receipt substituted after retry admits the genuine settled receipt canno
   assert.deepEqual([fs.readFileSync(receipt), fs.readFileSync(held)], [bytes, bytes]);
   assert.equal(fs.statSync(target, { bigint:true }).ino, output.ino);
   assert.ok(!fs.readdirSync(publication).some(name => name.endsWith('-complete.json')));
+});
+
+test('an interrupted receipt must survive runtime revalidation before recovery can complete', async t => {
+  for (const change of ['disappears', 'is replaced by different-sized bytes']) await t.test(change, async t => {
+    const f = releaseFixture(t), destination = 'assets/models/smith', target = path.join(f.root, destination);
+    const approved = await f.review('reviewer-one');
+    const grant = f.grantFor(destination, (await approved.record()).decision);
+    await killPublicationWriter(f, destination, grant, 'settled-receipt');
+    const publication = path.join(f.root, f.scope.host, 'promotion');
+    const previous = fs.readdirSync(publication).sort();
+    const receipt = path.join(publication, previous.find(name => name.endsWith('-published.json')));
+    const held = path.join(f.root, f.scope.host, 'receipt-during-reverification.json');
+    const original = fs.statSync(receipt, { bigint:true }), output = fs.statSync(target, { bigint:true });
+    const bytes = fs.readFileSync(receipt);
+    const replacement = Buffer.from('another physical receipt');
+    assert.notEqual(bytes.length, replacement.length);
+    const run = f.adapter.run, { linkSync, unlinkSync } = fs;
+    let verifications = 0, foreign, changed = false;
+    const links = [], reads = [], unlinks = [];
+    const instrument = t.mock.method(f.adapter, 'run', async (...args) => {
+      const result = await run(...args);
+      if (args[0] === 'verify-package' && ++verifications === 2) {
+        fs.renameSync(receipt, held);
+        if (change.startsWith('is replaced')) {
+          fs.writeFileSync(receipt, replacement, { flag:'wx' });
+          foreign = fs.statSync(receipt, { bigint:true });
+          assert.notEqual(foreign.ino, original.ino);
+        }
+        changed = true;
+      }
+      return result;
+    });
+    const monitor = monitorPathReads(t, file => { if (changed && (file === receipt || file === held)) reads.push(file); });
+    const link = t.mock.method(fs, 'linkSync', (from, to) => {
+      if (changed && /-(published|complete)\.json$/.test(to)) links.push(to);
+      return linkSync(from, to);
+    });
+    const unlink = t.mock.method(fs, 'unlinkSync', file => {
+      if (changed && (file === receipt || file === held)) unlinks.push(file);
+      return unlinkSync(file);
+    });
+    const move = t.mock.method(f.adapter, 'moveDirectory', () => { throw new Error('The observed receipt forbids another directory move.'); });
+    await assert.rejects(f.promote(destination, grant), /retained publication receipt changed during recovery/);
+    instrument.mock.restore();
+    monitor();
+    link.mock.restore();
+    unlink.mock.restore();
+    assert.ok(changed);
+    assert.equal(verifications, 2);
+    assert.deepEqual([reads, links, unlinks], [[], [], []]);
+    assert.equal(move.mock.callCount(), 0);
+    assert.equal(fs.statSync(held, { bigint:true }).ino, original.ino);
+    assert.equal(fs.statSync(target, { bigint:true }).ino, output.ino);
+    if (foreign) {
+      assert.equal(fs.statSync(receipt, { bigint:true }).ino, foreign.ino);
+      assert.deepEqual(fs.readFileSync(receipt), replacement);
+      fs.renameSync(receipt, held + '.foreign');
+    } else assert.ok(!fs.existsSync(receipt));
+    assert.deepEqual(fs.readdirSync(publication).sort(), previous.filter(name => name !== path.basename(receipt)));
+    fs.renameSync(held, receipt);
+    assert.deepEqual(fs.readFileSync(receipt), bytes);
+    const recovered = await f.promote(destination, grant);
+    assert.equal(recovered.promoted, true);
+    assert.equal(fs.statSync(receipt, { bigint:true }).ino, original.ino);
+    assert.equal(fs.statSync(target, { bigint:true }).ino, output.ino);
+    assert.equal(move.mock.callCount(), 0);
+  });
 });
 
 test('post-publication verification preserves a destination directory replaced by another writer', async t => {

@@ -642,6 +642,57 @@ test('an intact legacy version still admits its exact original recipe', async t 
     { ...f.briefValue.recipe, kind: 'input' });
 });
 
+isolatedTest('ownership', 'settled modern initialization requires its original result and publication witness', async t => {
+  for (const change of ['same-length replacement', 'same-inode changed bytes', 'missing publication witness']) {
+    await t.test(change, async sub => {
+      const f = fixture(sub);
+      await f.init();
+      const status = await f.later('status');
+      const witness = f.file(status.nativeOperation.attempt + '/init-result-publication.json');
+      const receipt = f.file(scope.host + '/init-result.json');
+      const original = fs.statSync(receipt, { bigint:true }), bytes = fs.readFileSync(receipt);
+      const altered = JSON.parse(bytes);
+      altered.requestId = altered.requestId.replace(/.$/, value => value === '0' ? '1' : '0');
+      const replacement = Buffer.from(JSON.stringify(altered, null, 2) + '\n');
+      assert.equal(bytes.length, replacement.length);
+      assert.ok(!bytes.equals(replacement));
+      assert.equal((await f.later('compose')).stage, 'composed');
+      const held = receipt + '.original', heldWitness = witness + '.original';
+      if (change === 'same-length replacement') {
+        fs.renameSync(receipt, held);
+        fs.writeFileSync(receipt, replacement, { flag:'wx' });
+        assert.notEqual(fs.statSync(receipt, { bigint:true }).ino, original.ino);
+      } else if (change === 'same-inode changed bytes') {
+        fs.writeFileSync(receipt, replacement);
+        assert.equal(fs.statSync(receipt, { bigint:true }).ino, original.ino);
+      } else fs.renameSync(witness, heldWitness);
+
+      const reads = [];
+      const stopMonitoring = monitorPathReads(sub, file => { if (file === receipt) reads.push(file); });
+      const diagnostic = change === 'missing publication witness' ? /initialization is incomplete/
+        : /settled performance stage result does not match its retained publication:.*init-result\.json/;
+      const before = f.calls.length;
+      const rejected = await f.later('status');
+      assert.equal(rejected.stage, 'stale');
+      assert.match(rejected.reason, diagnostic);
+      await assert.rejects(f.later('compose'), diagnostic);
+      await assert.rejects(f.init({ version:'take-02', 'parent-manifest':scope.manifest }), diagnostic);
+      assert.equal(f.calls.length, before);
+      if (change === 'same-inode changed bytes') assert.ok(reads.length > 0);
+      else assert.deepEqual(reads, []);
+      stopMonitoring();
+      if (change === 'same-length replacement') {
+        fs.renameSync(receipt, receipt + '.foreign');
+        fs.renameSync(held, receipt);
+      } else if (change === 'same-inode changed bytes') fs.writeFileSync(receipt, bytes);
+      else fs.renameSync(heldWitness, witness);
+      assert.equal((await f.later('status')).stage, 'composed');
+      assert.equal(fs.statSync(receipt, { bigint:true }).ino, original.ino);
+      assert.deepEqual(fs.readFileSync(receipt), bytes);
+    });
+  }
+});
+
 test('a killed init resumes from its owned reservation before native creation or recovers the verified manifest', async t => {
   for (const phase of ['reservation', 'manifest', 'result link', 'original result unlink', 'returned receipt failure',
     'missing publication witness', 'missing close', 'failed close', 'signaled close',
@@ -2993,6 +3044,69 @@ isolatedTest('publication', 'publication verifies the staged candidate, source d
       assert.equal(result.promoted, true);
     }
   });
+});
+
+isolatedTest('publication', 'a rig decision rechecks current model and rig authoring authority at commitment', async t => {
+  for (const role of ['model', 'rig']) for (const edge of ['before link', 'after link']) {
+    await t.test(role + ' ' + edge, async sub => {
+      const f = fixture(sub);
+      const deadline = '2044-01-01T00:00:00Z', permanent = '2099-01-01T00:00:00Z';
+      const source = f.save('models/rig-review.blend', 'Original fixture authoring source');
+      const tool = f.save('tools/rig-review-blender', 'Fixture executable identity');
+      const modelUse = f.save('models/rig-review-model-use.json', { ...read(f.root, f.briefValue.rights),
+        expiresAt:role === 'model' ? deadline : permanent });
+      const rigUse = f.save('models/rig-review-authoring-use.json', { schemaVersion:'bubo-performance-input-authorization/v1',
+        task, purpose:'model-to-performance', scope:'rig-authoring', source,
+        expiresAt:role === 'rig' ? deadline : permanent, authorized:true });
+      f.save(f.brief.path, { ...f.briefValue, rights:modelUse,
+        authoring:{ source, authorization:rigUse, blender:{ path:f.file(tool.path), sha256:tool.sha256 },
+          correspondence:fixtureCorrespondence(f, source) } });
+      const { manifest } = await f.init();
+      const cli = (operation, ...args) => run([operation, '--root', f.root, '--manifest', manifest.path, ...args], f.native);
+      const rig = await cli('prepare-rig');
+      const reviewer = { id:'rig-reviewer', model:'fixture', effort:'high', mode:'higher-effort' };
+      const worker = { id:'rig-worker', model:'fixture', effort:'medium' };
+      const evidence = f.save(scope.taskRoot + '/rig-pass.json', { kind:'rig', human:false,
+        reviewer:reviewer.id, decision:'approved', fingerprint:rig.inspection.sha256, reason:'Synthetic rig review.',
+        modelReview:{ schemaVersion:'hephaera-model-review/v1', subject:rig.review.subject, verdict:'pass',
+          summary:'Exact fixture.', findings:[], reviewer, workers:[worker] } });
+      const record = () => cli('record', '--kind', 'rig', '--reviewer', reviewer.id, '--evidence', evidence.path);
+      const decisionPath = f.file(scope.host + '/decisions/rig/000001.json');
+      const { openSync, fsyncSync, linkSync } = fs, now = Date.now;
+      let pending, linked = false, expired = false;
+      const time = sub.mock.method(Date, 'now', () => expired ? Date.parse(deadline) : now());
+      const open = sub.mock.method(fs, 'openSync', (file, flags, ...rest) => {
+        const fd = openSync(file, flags, ...rest);
+        if (typeof file === 'string' && file.startsWith(decisionPath + '.') && file.endsWith('.pending')) pending = fd;
+        return fd;
+      });
+      const sync = sub.mock.method(fs, 'fsyncSync', fd => {
+        fsyncSync(fd);
+        if (fd === pending && edge === 'before link') expired = true;
+      });
+      const link = sub.mock.method(fs, 'linkSync', (from, to) => {
+        linkSync(from, to);
+        if (to === decisionPath) {
+          linked = true;
+          if (edge === 'after link') expired = true;
+        }
+      });
+      const before = f.calls.length;
+      await assert.rejects(record(), error => {
+        assert.match(error.message, /performance source authorization expired/);
+        assert.ok(error.message.endsWith((role === 'model' ? modelUse : rigUse).path));
+        return true;
+      });
+      assert.ok(expired);
+      assert.equal(linked, edge === 'after link');
+      assert.ok(!fs.existsSync(decisionPath));
+      assert.deepEqual(f.calls.slice(before).map(call => call.operation), ['prepare-rig']);
+      for (const instrument of [time, open, sync, link]) instrument.mock.restore();
+      const accepted = await record();
+      assert.equal(accepted.verdict, 'pass');
+      assert.equal((await f.later('status')).reviews.rig.recordedVerdict, 'pass');
+    });
+  }
 });
 
 isolatedTest('publication', 'silent review commitments retain the exact model and rig authority', async t => {

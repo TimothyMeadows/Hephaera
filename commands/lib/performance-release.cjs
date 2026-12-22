@@ -8,7 +8,7 @@ const runtime = require('./bubo-runtime.cjs');
 const maintenance = require('./installation-maintenance.cjs');
 const modelReview = require('./model-review.cjs');
 const voiceHandoff = require('./performance-voice-handoff.cjs');
-const { requireSettledInitialization, requireSettledStage, readSettledStage } = require('./performance-ownership.cjs');
+const { readSettledInitialization, requireSettledStage, readSettledStage } = require('./performance-ownership.cjs');
 const { BINARY_LIMIT, JSON_LIMIT, SHA, currentExpiry, equal, evidenceIdentity, fail, fields, identity, locationFromManifest, persistedIdentity,
   projectFile, read, rootDirectory, write, observeFiles } = require('./performance-pipeline.cjs');
 
@@ -165,13 +165,28 @@ function rigObservationFingerprint(root, selected, sha256) {
   return crypto.createHash('sha256').update(inspection.rigFingerprint + '/' + inspection.input.sha256).digest('hex');
 }
 
-async function rigSubject(root, selected, native) {
-  const rig = readSettledStage(root, selected, 'rig'), inspection = stagingFile(root, selected, rig.inspection);
-  const verified = await native.run('prepare-rig', { root, manifest: selected.manifest });
+async function rigReview(root, selected, native, decisionEvidence) {
+  const files = observeFiles(root, 'Rig review evidence changed during commitment:');
+  if (decisionEvidence) files.observe(decisionEvidence);
+  files.observe(selected.host + '/rig-result.json');
+  const rig = readSettledStage(root, selected, 'rig');
+  const inspection = stagingFile(root, selected, rig.inspection);
+  const verified = await native.run('prepare-rig', { root, manifest: selected.manifest, forReview: true });
   if (!equal(verified.inspection, inspection) || !equal(verified.rigReceipt, rig.receipt))
     fail('The prepared rig evidence changed before review.');
-  return { kind: 'rig', fingerprint: inspection.sha256, subject: 'rig/' + inspection.sha256, inspection,
+  function recheck() {
+    files.verify();
+    verified.revalidateSource?.();
+    files.verify();
+  }
+  recheck();
+  files.observe(inspection);
+  files.observe(rig.receipt);
+  evidenceIdentity(root, rig.receipt);
+  const subject = { kind: 'rig', fingerprint: inspection.sha256, subject: 'rig/' + inspection.sha256, inspection,
     observationsFingerprint: rigObservationFingerprint(root, selected, inspection.sha256) };
+  recheck();
+  return { subject, recheck };
 }
 
 function retainedBrief(root, state) {
@@ -180,10 +195,8 @@ function retainedBrief(root, state) {
 
 async function runtimeSubject(root, selected, nativeAdapter, evidence) {
   const files = observeFiles(root, 'Retained runtime review evidence changed during commitment:');
-  const initialized = requireSettledInitialization(root, selected);
-  files.observe(initialized);
-  const initialization = taskFile(root, selected, initialized);
-  const initializedManifest = read(root, initialization).manifest;
+  files.observe(selected.host + '/init-result.json');
+  const { reference: initialization, value: { manifest: initializedManifest } } = readSettledInitialization(root, selected);
   if (initializedManifest?.path !== selected.manifest)
     fail('Retained performance initialization refers to another version.');
   files.observe(initializedManifest);
@@ -192,9 +205,10 @@ async function runtimeSubject(root, selected, nativeAdapter, evidence) {
   const native = await nativeAdapter.run('verify-package', { root, manifest: selected.manifest, forPublication: true });
   if (native.valid !== true) fail('Native verification must pass before runtime review.');
   if (!equal(native.manifest, manifest)) fail('Native verification differs from the exact initialized performance manifest.');
-  requireSettledInitialization(root, selected);
+  if (!equal(readSettledInitialization(root, selected).reference, initialization))
+    fail('The exact performance initialization changed during native verification.');
   requireSettledStage(root, selected, 'bake');
-  retainedTaskFile(root, selected, initialization);
+  files.verify();
   files.observe(native.verification);
   const verification = stagingFile(root, selected, native.verification);
   const candidate = portable(root, selected, native);
@@ -400,7 +414,7 @@ function decisions(root, selected, kind, recovery) {
 }
 
 function initializedManifest(root, selected) {
-  const manifest = read(root, requireSettledInitialization(root, selected)).manifest;
+  const { value: { manifest } } = readSettledInitialization(root, selected);
   if (manifest?.path !== selected.manifest) fail('Retained performance initialization refers to another version.');
   return retainedTaskFile(root, selected, manifest);
 }
@@ -445,8 +459,8 @@ function requireRevisedContent(root, selected, subject, history) {
     const scope = locationFromManifest(path.posix.dirname(selected.output) + '/' + entry.name + '/manifest.json');
     const decisionsPath = projectFile(root, scope.host + '/decisions/' + subject.kind);
     if (fs.existsSync(decisionsPath) || fs.existsSync(projectFile(root, scope.host + '/decisions/' + subject.kind + '-bindings'))) {
-      const init = taskFile(root, scope, requireSettledInitialization(root, scope));
-      const initialized = retainedTaskFile(root, scope, read(root, init, undefined, singleLink).manifest);
+      const { value: { manifest } } = readSettledInitialization(root, scope);
+      const initialized = retainedTaskFile(root, scope, manifest);
       if (initialized.path !== scope.manifest) fail('A reviewed performance version lost its exact initialization.');
       requireChange(scope, decisions(root, scope, subject.kind));
     }
@@ -615,14 +629,14 @@ async function runtimeReview(root, selected, evidence, native) {
 }
 
 async function review(root, selected, options, native) {
-  if (!options['runtime-evidence']) return rigSubject(root, selected, native);
+  if (!options['runtime-evidence']) return (await rigReview(root, selected, native)).subject;
   return (await runtimeReview(root, selected, options['runtime-evidence'], native)).subject;
 }
 
 async function record(root, selected, options, native) {
   if (!reviewKinds.includes(options.kind)) fail('Record the rig or final-model review kind.');
   let subject, recheck;
-  if (options.kind === 'rig') subject = await rigSubject(root, selected, native);
+  if (options.kind === 'rig') ({ subject, recheck } = await rigReview(root, selected, native, options.evidence));
   else {
     requireSettledStage(root, selected, 'bake');
     const state = read(root, selected.host + '/state.json');
@@ -1129,16 +1143,19 @@ function admittedMoveEvidence(root, selected, intent, owner, retained) {
   return { ref, recheck };
 }
 
-async function withdrawIncomplete(root, selected, intent, owner, native, originalMove) {
+async function withdrawIncomplete(root, selected, intent, owner, native, originalMove, retainedReceipt) {
   const target = projectFile(root, intent.destination);
   if (!owns(fileStat(target), owner.directory)) return;
   const receipt = expectedPublicationReceipt(selected, intent);
+  const receiptChanged = () => retainedReceipt && !sameChangeState(fileStat(projectFile(root, receipt.path)), retainedReceipt);
+  if (receiptChanged()) return;
   const complete = publicationCompletion(root, receipt.path.replace(/-published\.json$/, '-complete.json'), owner.intent);
   if (complete && equal(complete.ownership, owner.ref) && equal(complete.receipt, receipt)) return;
   if (hasPublicationReceipt(root, receipt, intent, owner)) return;
   const { ref: attempt } = admittedMoveEvidence(root, selected, intent, owner, originalMove);
   const policy = native.withdrawalPolicy(root, selected);
   checkLibraryOverlap(target, policy);
+  if (receiptChanged()) return;
   await withdrawOwned(root, intent, owner, file => checkLibraryOverlap(file, policy),
     (action, source, destination, physical) => native.moveDirectory(root, selected,
       moveRequest(action, source, destination, physical), policy, attempt));
@@ -1238,7 +1255,7 @@ async function reconcilePublication(root, selected, destination, native) {
 }
 
 function publishedReceipt(root, selected, intent, owner, { recoverExistingOnly = false,
-  isCompleted = () => false, checkCommit = () => {}, checkLedger = () => {}, onNewReceipt } = {}) {
+  isCompleted = () => false, checkCommit = () => {}, checkLedger = () => {}, onNewReceipt, retainedReceipt } = {}) {
   const failure = 'Published performance inventory changed.';
   const expected = expectedPublicationReceipt(selected, intent);
   const name = expected.path;
@@ -1285,6 +1302,8 @@ function publishedReceipt(root, selected, intent, owner, { recoverExistingOnly =
     return verifyReceipt(pair.settle());
   }
   const existing = fileStat(receipt);
+  if (retainedReceipt && !sameChangeState(existing, retainedReceipt))
+    fail('The retained publication receipt changed during recovery.');
   if (existing) return existing.nlink === 1n ? verifyReceipt(existing) : reconcileReceipt(existing);
   if (recoverExistingOnly) fail('The runtime destination already exists without a verified publication receipt or retained ownership.');
   checkInventory(root, intent.destination, intent.output, failure, owner, true);
@@ -1459,12 +1478,12 @@ async function promote(root, selected, options, nativeAdapter) {
     fail('Select a fresh destination in assets/models with a stable lowercase name.');
   let active;
   try {
-    return await publish(root, selected, options, nativeAdapter, (intent, owner, moveEvidence) => {
-      active = { intent, owner, moveEvidence };
+    return await publish(root, selected, options, nativeAdapter, (intent, owner, moveEvidence, retainedReceipt) => {
+      active = { intent, owner, moveEvidence, retainedReceipt };
     });
   } catch (error) {
     try {
-      if (active) await withdrawIncomplete(root, selected, active.intent, active.owner, nativeAdapter, active.moveEvidence);
+      if (active) await withdrawIncomplete(root, selected, active.intent, active.owner, nativeAdapter, active.moveEvidence, active.retainedReceipt);
       else await reconcilePublication(root, selected, destination, nativeAdapter);
     } catch (recoveryError) {
       throw new AggregateError([error, recoveryError], error.message + ' Recovery also failed. ' + recoveryError.message);
@@ -1609,6 +1628,7 @@ async function publish(root, selected, options, nativeAdapter, retainRecovery) {
     let newReceipt, rejectedAtCompletion = false;
     const receipt = publishedReceipt(root, selected, intent, owner, {
       isCompleted: () => isCompleted(owner), ...publicationChecks(reverified, owner, moveEvidence),
+      retainedReceipt: previouslyReceipted,
       onNewReceipt(issued) { newReceipt = issued; }
     });
     try {
@@ -1642,13 +1662,13 @@ async function publish(root, selected, options, nativeAdapter, retainRecovery) {
           && !equal(retained.rigApproval ?? null, current.native.rigApproval ?? null))
         fail('The retained publication belongs to a different performance rig approval.');
       const receipt = publishedReceipt(root, selected, intent, retained, {
-        recoverExistingOnly: true, ...publicationChecks(current, retained, retainedMove)
+        recoverExistingOnly: true, ...publicationChecks(current, retained, retainedMove), retainedReceipt: previouslyReceipted
       });
       if (completion && !equal(completion.receipt, receipt)) fail('The completed publication receipt changed.');
       return { promoted: true, destination, output, receipt };
     }
     const { ref: attempt } = admittedMoveEvidence(root, selected, intent, retained, retainedMove);
-    retainRecovery(intent, retained, attempt);
+    retainRecovery(intent, retained, attempt, previouslyReceipted);
     return finish(retained, current.state, attempt);
   }
   if (completion) fail('The completed runtime destination is no longer present.');

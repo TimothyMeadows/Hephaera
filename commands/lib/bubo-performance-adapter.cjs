@@ -58,12 +58,12 @@ function diagnosticIdentity(info) {
 }
 
 function admittedInitialization(root, selected, recipe, expectedManifest, expectedResult, observe) {
-  const resultPath = nativeOwnership.requireSettledInitialization(root, selected);
+  const resultPath = selected.host + '/init-result.json';
   observe?.(resultPath);
   if (expectedResult !== undefined && expectedResult?.path !== resultPath)
     fail('The exact performance initialization result did not bind this version.');
-  const result = evidenceIdentity(root, expectedResult ?? resultPath, JSON_LIMIT, expectedResult === undefined);
-  const pin = readEvidence(root, result);
+  const { reference: result, value: pin } = nativeOwnership.readSettledInitialization(root, selected);
+  if (expectedResult !== undefined && !equal(expectedResult, result)) fail('Performance input changed: ' + resultPath);
   if (pin.manifest?.path !== selected.manifest) fail('Native performance manifest ownership changed.');
   if (expectedManifest !== undefined && !equal(pin.manifest, expectedManifest))
     fail('The exact verified performance manifest changed before receipt commitment.');
@@ -90,7 +90,8 @@ function stateDetail(root, selected) {
       status.reason = 'Retry init with the exact retained inputs to recover the interrupted receipt.';
       return status;
     }
-    const pin = read(root, initPath), retained = pin.manifest;
+    const { value: pin } = nativeOwnership.readSettledInitialization(root, selected);
+    const retained = pin.manifest;
     if (retained?.path !== selected.manifest) fail('Performance host state points at another native manifest.');
     status.manifest = evidenceIdentity(root, retained, JSON_LIMIT);
     const admitted = admitBrief(root, record.brief, selected, 'status');
@@ -1053,9 +1054,8 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
           const parent = locationFromManifest(options['parent-manifest']);
           if (parent.task !== selected.task || parent.asset !== selected.asset || parent.version === selected.version)
             fail('A performance revision requires a different version of the same task and asset.');
-          const parentResult = nativeOwnership.requireSettledInitialization(root, parent);
-          initInputs.observe(parentResult);
-          const previous = read(root, parentResult).manifest;
+          initInputs.observe(parent.host + '/init-result.json');
+          const { value: { manifest: previous } } = nativeOwnership.readSettledInitialization(root, parent);
           if (previous?.path !== parent.manifest) fail('Retained parent manifest identity changed.');
           initInputs.observe(previous);
           parentManifest = evidenceIdentity(root, previous, JSON_LIMIT);
@@ -1073,12 +1073,21 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
           initBinding.initializationSha256, { recoverInitResult: true });
         }
       } else ({ admitted, manifest } = nextState(root, selected, info, operation, stageEvidence?.observe));
+      function forRigReview(data, prepared) {
+        if (operation !== 'prepare-rig' || options.forReview !== true) return data;
+        return { ...data, revalidateSource() {
+          const permission = prepared.revalidateAdmission?.();
+          const discovery = admitted.revalidatePolicy?.();
+          permission?.();
+          discovery?.();
+        } };
+      }
       return nativeOwnership.run(root, selected, operation, async owner => {
         const recovery = stage && owner.previousStagePublication();
         if (recovery) {
           const retiredBake = operation === 'bake' ? owner.previousBakeCompletion({ recoverStage: true }) : undefined;
           const prepared = prepare(root, selected, operation, admitted, manifest, parentManifest, info, options, stageEvidence, { recovery, retiredBake });
-          return recoverStage(root, selected, operation, stage, prepared, admitted, recovery);
+          return forRigReview(recoverStage(root, selected, operation, stage, prepared, admitted, recovery), prepared);
         }
         const bakeAdmission = operation === 'bake'
           ? pipeline.observeFiles(root, 'The host bake receipt changed before native launch:') : undefined;
@@ -1169,7 +1178,7 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
           return { ...data, rigApproval: { ...prepared.rigApproval, bakeReceipt: prepared.bakeReceipt }, dialogueRead,
             revalidateSource: admitted.revalidateRights };
         }
-        return data;
+        return forRigReview(data, prepared);
       }, initBinding?.initializationSha256);
     });
   }

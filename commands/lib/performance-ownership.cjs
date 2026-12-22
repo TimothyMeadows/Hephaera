@@ -335,10 +335,46 @@ function unsettledInitialization(root, selected, file, history) {
     && outcome(root, current.prior).state !== 'completed';
 }
 
+function settledInitialization(root, selected, history = latest(root, selected)) {
+  const name = selected.host + '/init-result.json';
+  const incomplete = () => fail('Performance initialization is incomplete. Retry init with the exact retained inputs to settle its single-link receipt.');
+  if (unsettledInitialization(root, selected, undefined, history)) incomplete();
+  let recovery;
+  for (const { owner, retired } of retirementHistory(root, history, 'init')) {
+    if (owner.value.manifest !== selected.manifest) invalid();
+    if (recovery) {
+      if (owner.ref.sha256 !== recovery.witness.originSha256) continue;
+      const published = event(root, owner, 'init-result-publication');
+      const launch = event(root, owner, 'launch');
+      if (!published || published.publication?.sha256 !== recovery.witness.resultSha256
+          || owner.value.initializationSha256 !== recovery.initialization
+          || !retiredNativePublication(root, owner, retired, launch, true)) incomplete();
+      return readPublishedStage(root, name, published.publication, published.result);
+    }
+    if (retired.state !== 'completed') continue;
+    const published = event(root, owner, 'init-result-publication');
+    if (published) return readPublishedStage(root, name, published.publication, published.result);
+    const witness = event(root, owner, 'init-result-recovery');
+    if (witness) {
+      recovery = { witness, initialization: owner.value.initializationSha256 };
+      continue;
+    }
+    if (owner.value.initializationSha256) incomplete();
+    return { name };
+  }
+  if (recovery) incomplete();
+  return { name };
+}
+
 function requireSettledInitialization(root, selected, history) {
-  if (unsettledInitialization(root, selected, undefined, history))
-    fail('Performance initialization is incomplete. Retry init with the exact retained inputs to settle its single-link receipt.');
-  return selected.host + '/init-result.json';
+  return settledInitialization(root, selected, history).name;
+}
+
+function readSettledInitialization(root, selected) {
+  const settlement = settledInitialization(root, selected);
+  if (settlement.reference) return settlement;
+  const reference = evidenceIdentity(root, settlement.name, JSON_LIMIT, true);
+  return { ...settlement, reference, value: read(root, reference) };
 }
 
 function readPublishedStage(root, name, publication, result) {
@@ -365,12 +401,13 @@ function readPublishedStage(root, name, publication, result) {
     if (size !== bytes.length || !unchanged()) changed();
     const current = Buffer.alloc(size);
     for (let offset = 0; offset < size;) {
+      if (!unchanged()) changed();
       const count = fs.readSync(fd, current, offset, size - offset, null);
       if (!count) changed();
       offset += count;
     }
     if (!unchanged() || !current.equals(bytes)) changed();
-  }, { maximumBytes: JSON_LIMIT, singleLink: true });
+  }, { maximumBytes: JSON_LIMIT, singleLink: true, expectedFile: initial });
   return { name, reference: ref, value: result, exists: true };
 }
 
@@ -745,5 +782,6 @@ async function run(root, selected, operation, work, initializationSha256, { reco
   } finally { owner.finish(result); }
 }
 
-module.exports = { describe, canReconcileInitResult, unsettledInitialization, requireSettledInitialization, requireSettledStage, readSettledStage,
+module.exports = { describe, canReconcileInitResult, unsettledInitialization, requireSettledInitialization, readSettledInitialization,
+  requireSettledStage, readSettledStage,
   stageName, run };
