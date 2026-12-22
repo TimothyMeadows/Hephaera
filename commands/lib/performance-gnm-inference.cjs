@@ -15,7 +15,7 @@ const SELECTION = 'hephaera-performance-gnm-selection/v1';
 const CAPTURE = 'hephaera-performance-capture-preparation/v1';
 const MB = 1024 * 1024;
 const requestIdentity = /^perf-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
-const nativeTrackPath = /^\.hephaera\/\.cache\/tasks\/([a-z0-9][a-z0-9_-]{0,63})\/performance-inference\/gnm\/attempts\/([a-f0-9]{32})\/track\.json$/i;
+const nativeTrackPath = /^\.hephaera\/\.cache\/tasks\/([a-z0-9][a-z0-9_-]{0,63})\/performance-inference\/gnm\/attempts\/([a-f0-9]{32})\/(track|worker-track)\.json$/i;
 const proofName = 'gnm-provenance.json';
 
 function installation(root, selected, supplied, capability, operation, add) {
@@ -182,6 +182,11 @@ function boundedEntries(root, name) {
   return entries;
 }
 
+function rejectWorkerTrack(ref) {
+  if (nativeTrackPath.exec(ref?.path)?.[3].toLowerCase() === 'worker-track')
+    fail('Private GNM worker output requires its canonical track and committed native provenance.');
+}
+
 function rejectCopiedNativeTrack(root, ref) {
   const size = fs.statSync(projectFile(root, ref.path)).size;
   for (const task of boundedEntries(root, CACHE + '/tasks')) {
@@ -190,22 +195,34 @@ function rejectCopiedNativeTrack(root, ref) {
     for (const attempt of boundedEntries(root, attempts)) {
       if (!attempt.isDirectory() || !/^[a-f0-9]{32}$/.test(attempt.name)) continue;
       const base = attempts + '/' + attempt.name;
-      const trackPath = base + '/track.json', file = projectFile(root, trackPath);
+      const trackPath = base + '/track.json', workerPath = base + '/worker-track.json';
       const receipt = base + '/receipt.json';
-      if (fs.existsSync(file) && fs.statSync(file).size === size
-          && evidenceIdentity(root, trackPath, TRACK_LIMIT, true).sha256 === ref.sha256)
-        fail('Use the original GNM track with its committed native provenance.');
       if (fs.existsSync(projectFile(root, receipt))) {
         const retained = read(root, receipt);
         if (retained.schemaVersion !== 'bubo-performance-gnm/v1' || retained.track?.path !== trackPath || !SHA.test(retained.track.sha256 || ''))
           fail('Retained GNM provenance is invalid.');
-        if (retained.track.sha256 === ref.sha256) fail('Use the original GNM track with its committed native provenance.');
+        if (retained.workerTrack && (retained.workerTrack.path !== workerPath || !SHA.test(retained.workerTrack.sha256 || '')))
+          fail('Retained GNM worker provenance is invalid.');
+        if (retained.track.sha256 === ref.sha256 || retained.workerTrack?.sha256 === ref.sha256)
+          fail('Use the original GNM track with its committed native provenance.');
+      } else {
+        const observation = base + '/worker-evidence.json';
+        if (fs.existsSync(projectFile(root, observation))
+            && read(root, evidenceIdentity(root, observation, 2 * MB, true), 2 * MB).workerTrackSha256 === ref.sha256)
+          fail('Use the original GNM track with its committed native provenance.');
+      }
+      for (const relative of [trackPath, workerPath]) {
+        const file = projectFile(root, relative);
+        if (fs.existsSync(file) && fs.statSync(file).size === size
+            && evidenceIdentity(root, relative, TRACK_LIMIT, true).sha256 === ref.sha256)
+          fail('Use the original GNM track with its committed native provenance.');
       }
     }
   }
 }
 
 function requireGnmProvenance(root, ref, track, add) {
+  rejectWorkerTrack(ref);
   const match = nativeTrackPath.exec(ref.path);
   if (!match) return rejectCopiedNativeTrack(root, ref);
   const producer = locations(match[1]);
@@ -254,4 +271,4 @@ function requireGnmProvenance(root, ref, track, add) {
   if (proof.capturePreparation) add(proof.capturePreparation, 'review');
 }
 
-module.exports = { backends, installedGnm, admitGnm, checkGnmResult, requireGnmProvenance };
+module.exports = { backends, installedGnm, admitGnm, checkGnmResult, rejectWorkerTrack, requireGnmProvenance };

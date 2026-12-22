@@ -235,3 +235,24 @@ test('native track receipts without verified host provenance cannot enter an aut
   const result = f.result(f.admit());
   assert.throws(artBrief(f, 'poses', result.track), /requires its committed native provenance/);
 });
+
+test('worker-only output from an interrupted native pose cannot enter an authored brief', t => {
+  const f = fixture(t, 'poses');
+  const folder = f.selected.output + '/gnm/attempts/' + 'a'.repeat(32);
+  const contents = { schemaVersion: 'bubo-face-track/v1', kind: 'authored', clock, channels: [] };
+  const worker = f.save(folder + '/worker-track.json', contents);
+  const copy = f.save('inputs/copied-worker-track.json', contents);
+  assert.equal(copy.sha256, worker.sha256);
+  const direct = artBrief(f, 'poses', worker);
+  const open = fs.openSync;
+  const monitoring = t.mock.method(fs, 'openSync', (file, ...args) => {
+    assert.notEqual(file, f.file(worker.path), 'the raw worker track must be rejected before opening');
+    return open(file, ...args);
+  });
+  assert.throws(direct, /Private GNM worker output requires its canonical track/);
+  monitoring.mock.restore();
+  assert.throws(artBrief(f, 'poses', copy), /original GNM track with its committed native provenance/);
+  fs.unlinkSync(f.file(worker.path));
+  f.save(folder + '/worker-evidence.json', { workerTrackSha256: worker.sha256 });
+  assert.throws(artBrief(f, 'poses', copy), /original GNM track with its committed native provenance/);
+});
