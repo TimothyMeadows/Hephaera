@@ -183,24 +183,50 @@ function verifySpeechProof(root, add, receiptRef, receipt) {
 }
 
 function isNativeTrack(root, file) {
+  let remainingEntries = 65536;
+  function* entries(relative) {
+    const folder = projectFile(root, relative);
+    if (!fs.existsSync(folder)) return;
+    const dir = fs.opendirSync(folder, { bufferSize: 32 });
+    try {
+      let count = 0;
+      for (let entry; (entry = dir.readSync()) !== null;) {
+        if (++count > 4096 || --remainingEntries < 0) fail('Retained native speech history exceeds its bound.');
+        yield entry;
+      }
+    } finally { dir.closeSync(); }
+  }
+
   if (nativeTrackPath.test(file.path)) return true;
-  const tasks = CACHE + '/tasks';
-  const directory = projectFile(root, tasks);
-  if (!fs.existsSync(directory)) return false;
   const bytes = fs.statSync(projectFile(root, file.path)).size;
-  // Native output may exist before the protected host has retained its dispatch
-  // receipt. Preserve ownership both for an interrupted attempt and for copies.
-  for (const task of fs.readdirSync(directory, { withFileTypes: true })) {
+  for (const task of entries(CACHE + '/tasks')) {
     if (!task.isDirectory() || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(task.name)) continue;
     const location = locations(task.name);
     const attempts = location.output + '/audio2face/attempts';
     const verified = location.host + '/verified-speech';
-    const names = relative => {
-      const folder = projectFile(root, relative);
-      return fs.existsSync(folder) ? fs.readdirSync(folder) : [];
-    };
-    const ids = new Set(names(attempts).filter(name => /^[a-f0-9]{32}$/.test(name)));
-    for (const name of names(verified)) if (/^[a-f0-9]{32}\.json$/.test(name)) ids.add(name.slice(0, -5));
+    const dispatch = location.host + '/dispatch';
+    // The host can commit an outcome before its provenance proof. Its retained
+    // track identity preserves ownership after native cleanup. Only the proof
+    // checked by verifySpeechProof can authorize reuse.
+    for (const entry of entries(dispatch)) {
+      if (!entry.isDirectory() || !requestIdentity.test(entry.name)) continue;
+      const outcomePath = dispatch + '/' + entry.name + '/speech-result.json';
+      if (!fs.existsSync(projectFile(root, outcomePath))) continue;
+      const outcome = read(root, outcomePath);
+      if (outcome?.track?.sha256 !== file.sha256 || outcome.requestId !== entry.name || outcome.operation !== 'speech'
+          || outcome.stage !== 'inferred-track' || outcome.qualified !== false || outcome.pinned?.apiVersion !== 2
+          || !/^[a-f0-9]{40}$/.test(outcome.pinned?.revision || '') || !SHA.test(outcome.pinned?.resourceCatalogSha256 || ''))
+        continue;
+      const receipt = typeof outcome.evidence?.path === 'string' && nativeReceiptPath.exec(outcome.evidence.path);
+      if (receipt?.[1] === task.name && outcome.track.path === attempts + '/' + receipt[2] + '/speech-track.json'
+          && Object.keys(outcome.track).length === 2 && Object.keys(outcome.evidence).length === 2
+          && SHA.test(outcome.evidence.sha256 || '')) return true;
+    }
+    // Detect copies even when a native worker published the original track
+    // before any dispatch evidence could be committed.
+    const ids = new Set();
+    for (const entry of entries(attempts)) if (/^[a-f0-9]{32}$/.test(entry.name)) ids.add(entry.name);
+    for (const entry of entries(verified)) if (/^[a-f0-9]{32}\.json$/.test(entry.name)) ids.add(entry.name.slice(0, -5));
     for (const id of ids) {
       const trackPath = attempts + '/' + id + '/speech-track.json';
       const track = projectFile(root, trackPath);

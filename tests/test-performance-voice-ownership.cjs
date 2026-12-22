@@ -808,9 +808,9 @@ test('protected source decisions, upstream evidence and direction stop before op
   assert.deepEqual(opened, []);
 });
 
-function generatedBrief(f, { audio, evidence, playable = clock }) {
+function generatedBrief(f, { audio, evidence, playable = clock, copiedTrack }) {
   const original = audio.output;
-  const track = f.save('test-performance/speech.json', { schemaVersion: 'bubo-face-track/v1', kind: 'speech', clock: playable,
+  const track = copiedTrack ?? f.save('test-performance/speech.json', { schemaVersion: 'bubo-face-track/v1', kind: 'speech', clock: playable,
     channels: [{ id: 'jaw.open', neutral: 0, keys: [{ tick: '0', value: 0 }, { tick: playable.length, value: 1 }] }] });
   const trackGrant = f.save('test-performance/speech-grant.json', { schemaVersion: 'bubo-performance-input-authorization/v1',
     task: performance, purpose: 'model-to-performance', scope: 'speech-animation', source: track, authorized: true,
@@ -1414,7 +1414,8 @@ const speechCommitFailures = [
   ['edited pending result', /Pending or committed performance metadata changed/],
   ['revoked VOICE content', /Current VOICE technical and independent content decisions/],
   ['expired speech analysis', /source authorization expired.*analysis\.json/],
-  ['expired model terms', /source authorization expired.*terms\.json/]
+  ['expired model terms', /source authorization expired.*terms\.json/],
+  ['expired model terms at proof commitment', /source authorization expired.*terms\.json/]
 ];
 for (const [failure, expected] of speechCommitFailures) test('speech receipt rejects ' + failure, async t => {
   const f = fixture(t);
@@ -1433,9 +1434,10 @@ for (const [failure, expected] of speechCommitFailures) test('speech receipt rej
     sdkRevision: 'b'.repeat(40), target, profile: 'regression', modelId: 'fixture', toolRoot, worker, model,
     samplingRate: 16000, files: [worker, model, solver, notice] });
   const expiresAt = '2099-01-01T00:00:00Z', early = '2044-01-01T00:00:00Z';
+  const failedProof = failure === 'expired model terms at proof commitment';
   const terms = f.save('speech-admin/terms.json', { schemaVersion: 'bubo-audio2face-terms/v1', task: performance,
     purpose: 'local-audio2face-inference', installation, modelId: 'fixture', authorized: true, maximumAttempts: 1,
-    expiresAt: failure === 'expired model terms' ? early : expiresAt });
+    expiresAt: failure.startsWith('expired model terms') ? early : expiresAt });
   const authorization = f.save('speech-admin/analysis.json', { schemaVersion: 'bubo-performance-input-authorization/v1',
     task: performance, purpose: 'model-to-performance', scope: 'speech-analysis', source: candidate.output, authorized: true,
     expiresAt: failure === 'expired speech analysis' ? early : expiresAt });
@@ -1449,7 +1451,7 @@ for (const [failure, expected] of speechCommitFailures) test('speech receipt rej
   const selection = f.save('speech-admin/input.json', { schemaVersion: 'hephaera-performance-speech-selection/v1',
     backend: SPEECH_BACKEND, audio, authorization, installation,
     terms, map, localSelection, budgets: { timeoutSeconds: 30, maxLogBytes: 16384 } });
-  let dispatchFolder, nativeEvidence, changed = false;
+  let dispatchFolder, nativeEvidence, nativeTrack, changed = false, expiry;
   const adapter = createAdapter({ lease: (_root, work) => work(), metadata: { verified: () => ({
     pinned: { revision: 'c'.repeat(40), apiVersion: 2, resourceCatalogSha256: 'd'.repeat(64) },
     capability: { apiVersions: [2], build: {}, performance: { schemaVersions: { request: 'bubo-performance-request/v1' },
@@ -1460,7 +1462,9 @@ for (const [failure, expected] of speechCommitFailures) test('speech receipt rej
     hooks.beforeLaunch({ hostContextSha256: context.sha256, contextFile: context.path });
     const attempt = scope.output + '/audio2face/attempts/' + 'c'.repeat(32);
     const input = prepared.inference.speech;
-    const track = f.save(attempt + '/speech-track.json', { schemaVersion: 'bubo-face-track/v1', kind: 'speech', clock: input.clock });
+    const track = f.save(attempt + '/speech-track.json', { schemaVersion: 'bubo-face-track/v1', kind: 'speech', clock: input.clock,
+      channels: [{ id: 'jaw.open', neutral: 0, keys: [{ tick: '0', value: 0 }, { tick: input.clock.length, value: 1 }] }] });
+    nativeTrack = track;
     nativeEvidence = f.save(attempt + '/receipt.json', { schemaVersion: 'bubo-performance-speech/v1', backend: SPEECH_BACKEND,
       track, original: input.wav, clock: input.clock, installation: input.installation, map: input.map,
       playableStart: input.playableStart, playableEnd: input.playableEnd });
@@ -1468,8 +1472,8 @@ for (const [failure, expected] of speechCommitFailures) test('speech receipt rej
     let pending, pendingFile;
     t.mock.method(fs, 'openSync', (file, flags, ...args) => {
       const fd = open(file, flags, ...args);
-      if (typeof file === 'string' && typeof flags === 'string' && flags.startsWith('wx')
-          && path.basename(file).startsWith('speech-result.json.') && file.endsWith('.pending')) {
+      if (typeof file === 'string' && typeof flags === 'string' && flags.startsWith('wx') && file.endsWith('.pending')
+          && (failedProof ? path.basename(path.dirname(file)) === 'verified-speech' : path.basename(file).startsWith('speech-result.json.'))) {
         pending = fd;
         pendingFile = file;
       }
@@ -1480,7 +1484,7 @@ for (const [failure, expected] of speechCommitFailures) test('speech receipt rej
       if (!changed && fd === pending) {
         changed = true;
         if (failure === 'revoked VOICE content') f.review(candidate, 'content', 'rejected');
-        else t.mock.method(Date, 'now', () => Date.parse(early) + 1);
+        else expiry = t.mock.method(Date, 'now', () => Date.parse(early) + 1);
       }
     });
     else {
@@ -1500,8 +1504,28 @@ for (const [failure, expected] of speechCommitFailures) test('speech receipt rej
   await assert.rejects(adapter.run('speech', { root: f.root, task: performance, purpose, selection: selection.path }), expected);
   assert.ok(changed);
   assert.ok(fs.existsSync(path.join(f.root, nativeEvidence.path)));
-  assert.ok(!fs.readdirSync(path.join(f.root, dispatchFolder)).some(name => name.startsWith('speech-result.json')));
-  assert.equal(fs.existsSync(path.join(f.root, scope.host, 'verified-speech')), false);
+  const outcomePath = dispatchFolder + '/speech-result.json', proofFolder = path.join(f.root, scope.host, 'verified-speech');
+  if (!failedProof) {
+    assert.ok(!fs.readdirSync(path.join(f.root, dispatchFolder)).some(name => name.startsWith('speech-result.json')));
+    assert.equal(fs.existsSync(proofFolder), false);
+    return;
+  }
+  expiry.mock.restore();
+  assert.deepEqual(fs.readdirSync(proofFolder), []);
+  const outcome = JSON.parse(fs.readFileSync(path.join(f.root, outcomePath), 'utf8'));
+  assert.deepEqual(outcome.track, nativeTrack);
+  const copiedTrack = f.save('test-performance/copied-native.json', fs.readFileSync(path.join(f.root, nativeTrack.path)));
+  assert.equal(copiedTrack.sha256, nativeTrack.sha256);
+  fs.unlinkSync(path.join(f.root, nativeTrack.path));
+  fs.unlinkSync(path.join(f.root, nativeEvidence.path));
+  fs.rmdirSync(path.dirname(path.join(f.root, nativeTrack.path)));
+  const evidence = f.save('test-performance/review-evidence.txt', 'Synthetic reviewed speech timing.');
+  const { asset, brief, ancestry } = generatedBrief(f, { audio, copiedTrack, evidence, playable: { rate: 24000, length: '3840' } });
+  const written = f.save('test-performance/brief.json', { ...brief, speechAncestry: [ancestry] });
+  const admit = () => admitBrief(f.root, written, { task: performance, asset, version: 'v1' }, 'init');
+  assert.throws(admit, /Audio2Face attempt track requires its retained verified speech dispatch/);
+  f.save(outcomePath, { ...outcome, requestId: 'perf-00000000-0000-0000-0000-000000000000' });
+  assert.equal(admit().brief.mode, 'generated');
 });
 
 function gnmTools(f) {
