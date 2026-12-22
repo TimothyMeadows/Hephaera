@@ -210,12 +210,22 @@ function isNativeTrack(root, file) {
     // A committed outcome can outlive the native attempt and still claim the
     // track bytes. A damaged outcome cannot clear that claim. Only the full
     // provenance checked by verifySpeechProof can authorize reuse.
+    const dispatchTracks = new Map();
     for (const entry of entries(dispatch)) {
       if (!entry.isDirectory() || !requestIdentity.test(entry.name)) continue;
       const outcomePath = dispatch + '/' + entry.name + '/speech-result.json';
       if (!fs.existsSync(projectFile(root, outcomePath))) continue;
       const outcome = read(root, outcomePath);
       if (outcome?.track?.sha256 === file.sha256) return true;
+      const ref = outcome?.track;
+      if (outcome?.operation !== 'speech' || outcome.stage !== 'inferred-track' || outcome.requestId !== entry.name
+          || typeof ref?.path !== 'string' || !ref.path.startsWith(attempts + '/') || !nativeTrackPath.test(ref.path)
+          || typeof ref.sha256 !== 'string' || !SHA.test(ref.sha256) || outcome.qualified !== false || outcome.pinned?.apiVersion !== 2
+          || !/^[a-f0-9]{40}$/.test(outcome.pinned.revision || '') || !SHA.test(outcome.pinned.resourceCatalogSha256 || '')
+          || outcome.evidence?.path !== path.posix.dirname(ref.path) + '/receipt.json' || !SHA.test(outcome.evidence.sha256 || '')) continue;
+      const candidateDigests = dispatchTracks.get(ref.path) ?? new Set();
+      candidateDigests.add(ref.sha256);
+      dispatchTracks.set(ref.path, candidateDigests);
     }
     // Detect copies even when a native worker published the original track
     // before any dispatch evidence could be committed.
@@ -224,19 +234,23 @@ function isNativeTrack(root, file) {
     for (const entry of entries(verified)) if (/^[a-f0-9]{32}\.json$/.test(entry.name)) ids.add(entry.name.slice(0, -5));
     for (const id of ids) {
       const trackPath = attempts + '/' + id + '/speech-track.json';
-      const track = projectFile(root, trackPath);
-      if (fs.existsSync(track) && fs.statSync(track).size === bytes
-          && evidenceIdentity(root, trackPath, TRACK_LIMIT, true).sha256 === file.sha256) return true;
+      const candidateDigests = dispatchTracks.get(trackPath) ?? new Set();
       const nativeReceipt = attempts + '/' + id + '/receipt.json';
       const hostReceipt = verified + '/' + id + '.json';
       for (const [name, schema] of [[nativeReceipt, 'bubo-performance-speech/v1'],
         [hostReceipt, 'hephaera-performance-verified-speech/v1']]) {
         if (!fs.existsSync(projectFile(root, name))) continue;
         const proof = read(root, name);
-        if (proof.schemaVersion !== schema || proof.track?.path !== trackPath || !SHA.test(proof.track.sha256 || ''))
+        if (proof.schemaVersion !== schema || proof.track?.path !== trackPath
+            || typeof proof.track.sha256 !== 'string' || !SHA.test(proof.track.sha256))
           fail('Retained native speech provenance is invalid.');
         if (proof.track.sha256 === file.sha256) return true;
+        candidateDigests.add(proof.track.sha256);
       }
+      // Exact retained identities rule out unrelated tracks without opening their
+      // bodies. Equal-size bytes with no unambiguous identity remain private.
+      if (candidateDigests.size !== 1
+          && fs.lstatSync(projectFile(root, trackPath), { throwIfNoEntry: false })?.size === bytes) return true;
     }
   }
   return false;

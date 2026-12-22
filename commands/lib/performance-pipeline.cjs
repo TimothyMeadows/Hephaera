@@ -452,7 +452,8 @@ function registerTrack(root, selected, source, add, rights) {
     add(source.authorization, expectedKind === 'capture' ? 'consent' : 'rights');
   }
   const sourceRef = fields(source.track, ['path', 'sha256'], [], 'source track identity');
-  const readOptions = expectedKind !== 'speech' ? gnm.requireGnmProvenance(root, sourceRef, expectedKind, add, rights) : undefined;
+  const provenanceOptions = expectedKind !== 'speech' ? gnm.requireGnmProvenance(root, sourceRef, expectedKind, add, rights) : undefined;
+  const readOptions = provenanceOptions ?? (source.authorization ? { assertReadAuthority: rights.verify } : undefined);
   const ref = add(sourceRef, 'input', TRACK_LIMIT, false, readOptions);
   const track = fields(read(root, ref, TRACK_LIMIT, readOptions), ['schemaVersion', 'kind', 'clock', 'channels'], [], 'native source track');
   if (track.schemaVersion !== 'bubo-face-track/v1' || track.kind !== expectedKind)

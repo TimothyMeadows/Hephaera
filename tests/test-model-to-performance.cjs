@@ -23,6 +23,7 @@ const { run: runRelease, runReviewLoop } = require('../commands/lib/performance-
 const nativeOwnership = require('../commands/lib/performance-ownership.cjs');
 const voiceHandoff = require('../commands/lib/performance-voice-handoff.cjs');
 const { admit } = voiceHandoff;
+const speechInference = require('../commands/lib/performance-inference.cjs');
 
 const task = 'forge-line', asset = 'smith', version = 'take-01', purpose = 'Animate the forge reaction';
 const scope = locations(task, asset, version);
@@ -2245,6 +2246,123 @@ test('native response substitution and unauthorized imported sources fail closed
   await assert.rejects(f.init(), /exact workflow, operation, request and context/);
   assert.equal(f.calls[0].context.references.find(ref => ref.path === authorization.path).kind, 'consent');
   assert.equal((await f.later('status')).stage, 'initialization-incomplete');
+});
+
+test('unrelated retained native speech tracks are identified without opening their bodies', t => {
+  const f = fixture(t);
+  const candidate = f.save('inputs/imported-speech.json', { ...f.trackValue, kind: 'speech' });
+  const producer = speechInference.locations('unrelated-production-task');
+  const attempt = 'a'.repeat(32);
+  const trackPath = producer.output + '/audio2face/attempts/' + attempt + '/speech-track.json';
+  const track = f.save(trackPath, { ...f.trackValue, kind: 'speech', channels: [{ ...f.trackValue.channels[0], neutral: 1 }] });
+  assert.equal(fs.statSync(f.file(track.path)).size, fs.statSync(f.file(candidate.path)).size);
+  assert.notEqual(track.sha256, candidate.sha256);
+  let opened = 0;
+  monitorPathReads(t, file => { if (file === f.file(trackPath)) opened++; });
+  assert.equal(speechInference.isNativeTrack(f.root, candidate), true, 'unidentified equal-size bytes must stay private');
+
+  const requestId = 'perf-12345678-1234-1234-1234-123456789abc';
+  const outcome = producer.host + '/dispatch/' + requestId + '/speech-result.json';
+  const nativeReceipt = path.posix.dirname(trackPath) + '/receipt.json';
+  const hostProof = producer.host + '/verified-speech/' + attempt + '.json';
+  const copies = f.save('inputs/native-copy.json', { ...f.trackValue, kind: 'speech', channels: [{ ...f.trackValue.channels[0], neutral: 1 }] });
+  assert.equal(copies.sha256, track.sha256);
+  for (const [name, evidence] of [[outcome, { operation: 'speech', stage: 'inferred-track', requestId, track, qualified: false,
+    evidence: { path: nativeReceipt, sha256: '3'.repeat(64) }, pinned: { apiVersion: 2, revision, resourceCatalogSha256 } }],
+    [nativeReceipt, { schemaVersion: 'bubo-performance-speech/v1', track }],
+    [hostProof, { schemaVersion: 'hephaera-performance-verified-speech/v1', track }]]) {
+    f.save(name, evidence);
+    assert.equal(speechInference.isNativeTrack(f.root, candidate), false, 'valid retained identity rules out the unrelated track');
+    assert.equal(speechInference.isNativeTrack(f.root, copies), true, 'the exact retained digest still reserves a copied track');
+    fs.unlinkSync(f.file(name));
+  }
+  f.save(nativeReceipt, { schemaVersion: 'bubo-performance-speech/v1', track });
+  f.save(hostProof, { schemaVersion: 'hephaera-performance-verified-speech/v1', track: { ...track, sha256: 'f'.repeat(64) } });
+  assert.equal(speechInference.isNativeTrack(f.root, candidate), true, 'conflicting retained identities leave an equal-size track ambiguous');
+  assert.equal(opened, 0);
+});
+
+test('imported speech and capture retain source authority during admission and protected launch', async t => {
+  for (const kind of ['speech', 'capture']) {
+    for (const scenario of ['decode withdrawal', 'decode expiry', 'partial decode withdrawal', 'partial decode expiry',
+      'launch withdrawal', 'launch expiry', 'current']) {
+      await t.test(kind + ' ' + scenario, async t => {
+        let launching = false;
+        const f = fixture(t, {}, true, () => { launching = true; });
+        const track = f.save('inputs/imported-track.json', { ...f.trackValue, kind });
+        const grant = { schemaVersion: 'bubo-performance-input-authorization/v1', task, purpose: 'model-to-performance',
+          scope: kind === 'speech' ? 'speech-animation' : 'capture-retarget', source: track,
+          expiresAt: new Date(Date.now() + 3_600_000).toISOString(), authorized: true };
+        const authorization = f.save('inputs/imported-track-grant.json', grant);
+        const mode = kind === 'speech' ? 'generated' : 'captured';
+        const recipe = f.save('inputs/imported-recipe.json', { ...f.recipeValue, mode, sources: [{ track, authorization }] });
+        const brief = { ...f.briefValue, mode, recipe };
+        if (kind === 'speech') {
+          const output = f.save('inputs/imported-speech.wav', fixtureWav());
+          const take = { output, language: 'english', playable: clock };
+          brief.audio = { kind: 'recording', ...take, authorization: f.save('inputs/imported-dialogue-rights.json', {
+            schemaVersion: 'hephaera-performance-dialogue-use/v1', task, purpose, take, allowed: true, evidence: f.evidence }) };
+          const ancestry = { schemaVersion: 'hephaera-performance-speech-ancestry/v1', track, original: output, clock,
+            playableStart: '0', playableEnd: clock.length,
+            evidence: f.save('inputs/imported-articulation-proof.txt', 'Synthetic articulation evidence.') };
+          const reviewer = { id: 'fixture-articulation-critic', model: 'fixture', mode: 'higher-effort', effort: 'high' };
+          brief.speechAncestry = [f.save('inputs/imported-ancestry.json', { ...ancestry, reviewer: reviewer.id, modelReview: {
+            schemaVersion: 'hephaera-model-review/v1', subject: importedSpeechSubject(ancestry), verdict: 'pass', findings: [],
+            summary: 'Reviewed synthetic articulation.', reviewer, workers: [{ id: 'fixture-articulation-author', model: 'fixture', effort: 'medium' }]
+          } })];
+        }
+        f.save(f.brief.path, brief);
+
+        const file = f.file(track.path), stat = fs.statSync(file, { bigint: true }), now = Date.now, open = fs.openSync;
+        let invalidated = false, opens = 0, launchOpens = 0, reads = 0, postWithdrawalReads = 0, partialReadBytes = 0;
+        function invalidate() {
+          invalidated = true;
+          if (scenario.endsWith('withdrawal')) fs.writeFileSync(f.file(authorization.path), JSON.stringify({ ...grant, authorized: false }));
+        }
+        function trackDescriptor(fd) {
+          const observed = fs.fstatSync(fd, { bigint: true });
+          return observed.dev === stat.dev && observed.ino === stat.ino;
+        }
+        t.mock.method(Date, 'now', () => invalidated && scenario.endsWith('expiry') ? Date.parse(grant.expiresAt) + 1 : now());
+        t.mock.method(fs, 'openSync', (target, flags, ...args) => {
+          const fd = open(target, flags, ...args);
+          if (typeof target !== 'string' || path.resolve(target) !== file) return fd;
+          opens++;
+          if (launching) launchOpens++;
+          if (!invalidated && (scenario.startsWith('decode') && opens === 2 || scenario.startsWith('launch') && launchOpens === 1)) invalidate();
+          return fd;
+        });
+        const nativeRead = fs.readSync;
+        t.mock.method(fs, 'readSync', (fd, buffer, offset, length, position) => {
+          if (invalidated || !scenario.startsWith('partial') || opens !== 2 || !trackDescriptor(fd))
+            return nativeRead(fd, buffer, offset, length, position);
+          partialReadBytes = nativeRead(fd, buffer, offset, Math.min(length, 24), position);
+          if (partialReadBytes > 0) invalidate();
+          return partialReadBytes;
+        });
+        monitorDescriptorReads(t, fd => {
+          if (!trackDescriptor(fd)) return;
+          if (invalidated) postWithdrawalReads++;
+          else reads++;
+        });
+        if (scenario === 'current') {
+          assert.equal((await f.init()).stage, 'initialized');
+          assert.equal(f.calls.length, 1);
+          assert.equal(f.calls[0].context.references.find(ref => ref.path === track.path).kind, 'input');
+          assert.ok(launchOpens > 0 && reads > 0);
+        } else {
+          await assert.rejects(f.init(), /Performance source authorization changed|performance source authorization expired/);
+          assert.ok(invalidated && reads > 0, 'the initial admitted descriptor must have supplied actual bytes');
+          if (scenario.includes('decode')) assert.equal(opens, 2);
+          assert.equal(partialReadBytes, scenario.startsWith('partial') ? 24 : 0);
+          assert.equal(launchOpens, scenario.startsWith('launch') ? 1 : 0);
+          assert.equal(postWithdrawalReads, 0);
+          assert.equal(f.calls.length, 0);
+          assert.equal(fs.existsSync(f.file(scope.host + '/init-result.json')), false);
+        }
+      });
+    }
+  }
 });
 
 test('voice receiving checks the exact take and leaves the original WAV untouched', t => {
