@@ -34,4 +34,16 @@ function monitorPathReads(t, observe) {
   };
 }
 
-module.exports = { monitorPathReads, monitorDirectPathReads };
+function monitorDescriptorReads(t, observe) {
+  const read = fs.readSync, readFile = fs.readFileSync;
+  t.mock.method(fs, 'readSync', (fd, ...args) => {
+    observe(fd);
+    return read(fd, ...args);
+  });
+  t.mock.method(fs, 'readFileSync', (file, ...args) => {
+    if (typeof file === 'number') observe(file);
+    return readFile(file, ...args);
+  });
+}
+
+module.exports = { monitorPathReads, monitorDirectPathReads, monitorDescriptorReads };

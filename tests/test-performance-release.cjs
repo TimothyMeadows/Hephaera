@@ -8,7 +8,7 @@ const { createHash, randomUUID } = require('node:crypto');
 const os = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
-const { monitorPathReads, monitorDirectPathReads } = require('./lib/path-read-monitor.cjs');
+const { monitorPathReads, monitorDirectPathReads, monitorDescriptorReads } = require('./lib/path-read-monitor.cjs');
 const runtimeFiles = require('../commands/lib/bubo-runtime.cjs');
 const voiceHandoff = require('../commands/lib/performance-voice-handoff.cjs');
 const mediaState = require('../commands/lib/media-pipeline-state.cjs');
@@ -552,12 +552,30 @@ test('different case spellings cannot reuse one physical runtime observation for
   await assert.rejects(f.review('runtime-reviewer', 'pass', evidence.path), /requires distinct build, playback and profiling artifacts/);
 });
 
+test('the descriptor monitor also catches a UTF-8 read on an already-open file', t => {
+  const fd = fs.openSync(__filename, 'r');
+  try {
+    monitorDirectPathReads(t, file => assert.notEqual(file, __filename, 'Unexpected direct read'));
+    const observed = [];
+    monitorDescriptorReads(t, descriptor => {
+      if (descriptor !== fd) return;
+      observed.push(descriptor);
+      throw new Error('Synthetic protected descriptor read');
+    });
+    assert.throws(() => fs.readSync(fd, Buffer.alloc(1)), /Synthetic protected descriptor read/);
+    assert.throws(() => fs.readFileSync(fd, 'utf8'), /Synthetic protected descriptor read/);
+    assert.throws(() => fs.readFileSync(__filename, 'utf8'), /Unexpected direct read/);
+    assert.deepEqual(observed, [fd, fd]);
+  } finally { fs.closeSync(fd); }
+});
+
 test('an observation replaced with a private hard link during open is rejected before reading its descriptor', async t => {
   const f = releaseFixture(t);
   const file = path.join(f.root, f.observations.build.path);
   const privateFile = path.join(f.root, f.save(f.scope.host + '/private-build.txt', 'Synthetic private input.').path);
-  const open = fs.openSync, read = fs.readSync, close = fs.closeSync;
-  let substituted, privateDescriptor;
+  const open = fs.openSync, close = fs.closeSync;
+  const protectedDescriptors = new Set();
+  let substituted;
   monitorDirectPathReads(t, name => {
     assert.ok(name !== file && name !== privateFile, 'The private alias probe requires a guarded descriptor.');
   });
@@ -566,18 +584,17 @@ test('an observation replaced with a private hard link during open is rejected b
       substituted = true;
       fs.unlinkSync(file);
       fs.linkSync(privateFile, file);
-      privateDescriptor = open(name, ...args);
-      return privateDescriptor;
     }
-    return open(name, ...args);
+    const fd = open(name, ...args);
+    if (name === privateFile || name === file && substituted) protectedDescriptors.add(fd);
+    return fd;
   });
-  t.mock.method(fs, 'readSync', (fd, ...args) => {
-    assert.notEqual(fd, privateDescriptor, 'the newly linked private descriptor must be rejected before reading');
-    return read(fd, ...args);
+  monitorDescriptorReads(t, fd => {
+    assert.ok(!protectedDescriptors.has(fd), 'the newly linked private descriptor must be rejected before reading');
   });
   t.mock.method(fs, 'closeSync', fd => {
-    if (fd === privateDescriptor) privateDescriptor = undefined;
-    return close(fd);
+    close(fd);
+    protectedDescriptors.delete(fd);
   });
   await assert.rejects(f.review('fixture-reviewer'), /changed before it could be read|single-link/);
   assert.equal(substituted, true);
@@ -2245,8 +2262,9 @@ test('staging never reads a protected alias substituted for the source or newly 
       const source = path.join(f.root, f.scope.staging, 'portable', 'performance.glb');
       const privateInput = f.save('private/standalone-transcript.txt', 'Owned private fixture.');
       const protectedFile = declareReleaseTranscript(f, privateInput.path);
-      const open = fs.openSync, close = fs.closeSync, readBytes = fs.readSync;
-      let changed, stagedFd, stagedFile, protectedFd, reads = 0;
+      const open = fs.openSync, close = fs.closeSync;
+      const protectedDescriptors = new Set();
+      let changed, stagedFd, stagedFile, reads = 0;
       monitorDirectPathReads(t, file => {
         if (file === protectedFile || file === changed) reads++;
       });
@@ -2259,7 +2277,7 @@ test('staging never reads a protected alias substituted for the source or newly 
           changed = source;
         }
         const fd = open(file, flags, ...args);
-        if (file === changed) protectedFd = fd;
+        if (file === protectedFile || file === changed) protectedDescriptors.add(fd);
         if (site === 'staged copy' && flags === 'wx' && file.includes('.performance-') && path.basename(file) === 'performance.glb') {
           stagedFile = file;
           stagedFd = fd;
@@ -2268,7 +2286,7 @@ test('staging never reads a protected alias substituted for the source or newly 
       });
       t.mock.method(fs, 'closeSync', fd => {
         close(fd);
-        if (fd === protectedFd) protectedFd = undefined;
+        protectedDescriptors.delete(fd);
         if (fd === stagedFd) {
           stagedFd = undefined;
           fs.unlinkSync(stagedFile);
@@ -2276,9 +2294,8 @@ test('staging never reads a protected alias substituted for the source or newly 
           changed = stagedFile;
         }
       });
-      t.mock.method(fs, 'readSync', (fd, ...args) => {
-        if (fd === protectedFd) reads++;
-        return readBytes(fd, ...args);
+      monitorDescriptorReads(t, fd => {
+        if (protectedDescriptors.has(fd)) reads++;
       });
       await assert.rejects(f.promote(destination, grant), /File changed before it could be read|Staged performance inventory changed/);
       assert.ok(changed);
