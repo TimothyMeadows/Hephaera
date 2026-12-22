@@ -315,18 +315,20 @@ function stagePhysical(entry) {
   return { device: String(entry.dev), inode: String(entry.ino), birthtimeNs: String(entry.birthtimeNs) };
 }
 
-function readAdmittedStage(root, name, admission) {
+function readAdmittedStage(root, name, admission, expectedFile) {
   const { reference, physical } = admission;
-  const file = projectFile(root, name), stat = fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
+  const file = projectFile(root, name);
+  const inspect = () => fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
+  const stat = expectedFile ?? inspect();
   const changed = () => fail('The legacy performance stage result does not match its retained admission: ' + name);
   if (reference?.path !== name || !SHA.test(reference.sha256 || '') || !stat?.isFile() || !stat.ino
       || stat.nlink !== 1n || !equal(stagePhysical(stat), physical)) changed();
   assertNoProtectedVoiceIdentity(root, reference);
   const matches = current => current?.isFile() && equal(stagePhysical(current), physical)
     && ['mtimeNs', 'ctimeNs', 'size', 'mode', 'nlink'].every(key => current[key] === stat[key]);
+  if (!matches(inspect())) changed();
   const bytes = runtime.regularFile(file, (fd, size) => {
-    const unchanged = () => matches(fs.fstatSync(fd, { bigint: true }))
-      && matches(fs.lstatSync(file, { bigint: true, throwIfNoEntry: false }));
+    const unchanged = () => matches(fs.fstatSync(fd, { bigint: true })) && matches(inspect());
     assertNoProtectedVoiceIdentity(root, reference);
     if (!unchanged()) changed();
     const bytes = Buffer.alloc(size);
@@ -452,10 +454,10 @@ function acquire(root, selected, operation, initializationSha256, recoverInitRes
       const stage = stageName(operation);
       if (!stage || launch) invalid();
       const destination = selected.host + '/' + stage + '-result.json';
-      revalidate();
       const stat = fs.lstatSync(projectFile(root, destination), { bigint: true });
+      revalidate();
       const admission = { reference, physical: stagePhysical(stat) };
-      readAdmittedStage(root, destination, admission);
+      readAdmittedStage(root, destination, admission, stat);
       revalidate();
       recordEvent('stage-result-admission', admission);
     },

@@ -2516,6 +2516,41 @@ test('bake requires the exact independently reviewed rig and keeps the Blender s
       fs.renameSync(modernHistory, f.file(operationFolder));
     }
   }
+  await t.test('a legacy receipt replacement during admission is never opened', async sub => {
+    await withLegacyBake(legacyBake, async () => {
+      const pipeline = require('../commands/lib/performance-pipeline.cjs');
+      const { observeFiles } = pipeline, canonical = f.file(hostBake);
+      const original = f.file('original-legacy-receipt.json');
+      let replaced = false;
+      const checkpoint = sub.mock.method(pipeline, 'observeFiles', (root, message) => {
+        const observation = observeFiles(root, message);
+        if (message !== 'Performance stage evidence changed during receipt commitment:') return observation;
+        return { ...observation, verify() {
+          observation.verify();
+          if (replaced) return;
+          fs.renameSync(canonical, original);
+          fs.copyFileSync(original, canonical);
+          replaced = true;
+        } };
+      });
+      const unopened = monitorPathReads(sub, file => {
+        assert.ok(!replaced || file !== canonical, 'The unverified legacy receipt must stay unopened.');
+      });
+      const start = f.calls.length;
+      try {
+        await assert.rejects(bake(), /legacy performance stage result does not match its retained admission/);
+        assert.equal(replaced, true);
+        assert.equal(f.calls.length, start);
+      } finally {
+        unopened();
+        checkpoint.mock.restore();
+        if (replaced) {
+          fs.unlinkSync(canonical);
+          fs.renameSync(original, canonical);
+        }
+      }
+    });
+  });
   await withLegacyBake(legacyBake, async () => {
     assert.equal((await f.later('status')).stage, 'baked');
     const beforeRetry = f.calls.length, canonical = f.file(hostBake);
