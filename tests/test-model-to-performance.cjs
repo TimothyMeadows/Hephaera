@@ -1354,13 +1354,15 @@ adapter.run('bake', ${JSON.stringify(stageOptions)}).catch(error => { console.er
     assert.equal(witnessBefore.nlink, 1n);
 
     const journalNames = new Set([journal, first.pending].map(file => path.resolve(file)));
+    const closeName = path.resolve(close);
+    const monitoredNames = new Set([...journalNames, closeName]);
     const opened = [], directReads = [], descriptorReads = [], descriptors = new Map();
     const openSync = fs.openSync, closeSync = fs.closeSync;
     t.mock.method(fs, 'openSync', (file, ...args) => {
       const target = typeof file === 'string' ? path.resolve(file) : undefined;
-      if (journalNames.has(target)) opened.push(target);
+      if (monitoredNames.has(target)) opened.push(target);
       const fd = openSync(file, ...args);
-      if (journalNames.has(target)) descriptors.set(fd, target);
+      if (monitoredNames.has(target)) descriptors.set(fd, target);
       return fd;
     });
     t.mock.method(fs, 'closeSync', fd => {
@@ -1370,26 +1372,27 @@ adapter.run('bake', ${JSON.stringify(stageOptions)}).catch(error => { console.er
     monitorDescriptorReads(t, fd => {
       if (descriptors.has(fd)) descriptorReads.push(descriptors.get(fd));
     }, file => {
-      if (journalNames.has(file)) directReads.push(file);
+      if (monitoredNames.has(file)) directReads.push(file);
     });
-    for (const file of journalNames) {
+    for (const file of monitoredNames) {
       fs.readFileSync(file);
       const fd = fs.openSync(file, 'r');
       try { assert.equal(fs.readSync(fd, Buffer.alloc(1)), 1); }
       finally { fs.closeSync(fd); }
     }
     for (const accesses of [opened, directReads, descriptorReads])
-      assert.deepEqual(new Set(accesses), journalNames, 'Detect body access by either journal name before testing the guards.');
+      assert.deepEqual(new Set(accesses), monitoredNames, 'Detect body access by either journal name and the close name before testing the guards.');
 
     let nativeLaunches = 0;
     const blockedAdapter = createAdapter({ metadata: { verified: () => metadata }, execute: (...args) => {
       nativeLaunches++;
       return executePerformanceNative(...args);
     } });
-    async function blocked(reason, label) {
+    async function blocked(reason, label, { protectClose = false } = {}) {
       opened.length = directReads.length = descriptorReads.length = 0;
       await assert.rejects(blockedAdapter.run('bake', options), reason);
-      assert.deepEqual({ opened, directReads, descriptorReads }, { opened: [], directReads: [], descriptorReads: [] }, label);
+      for (const accesses of [opened, directReads, descriptorReads])
+        assert.deepEqual(protectClose ? accesses : accesses.filter(file => file !== closeName), [], label);
       assert.equal(nativeLaunches, 0, label);
       stillOwned(journal, original);
       stillOwned(first.pending, original);
@@ -1407,7 +1410,7 @@ adapter.run('bake', ${JSON.stringify(stageOptions)}).catch(error => { console.er
     fs.renameSync(closeWitness, missingCloseWitness);
     try {
       await blocked(/exact native close publication witness is missing.*closed-publication\.json/,
-        'A linked journal stays unopened while its native close witness is missing.');
+        'A linked journal and its close stay unopened while the native close witness is missing.', { protectClose: true });
       stillOwned(missingCloseWitness, closeWitnessBefore);
     } finally { fs.renameSync(missingCloseWitness, closeWitness); }
 
@@ -1421,7 +1424,7 @@ adapter.run('bake', ${JSON.stringify(stageOptions)}).catch(error => { console.er
       fs.copyFileSync(saved, file);
       try {
         assert.notEqual(fs.statSync(file, { bigint: true }).ino, before.ino);
-        await blocked(reason, label);
+        await blocked(reason, label, { protectClose: file === close });
         stillOwned(saved, before);
         stillOwned(witness, witnessBefore);
         stillOwned(closeWitness, closeWitnessBefore);
@@ -1598,6 +1601,15 @@ adapter.run('bake', ${JSON.stringify(stageOptions)}).catch(error => { console.er
     f.save(legacyClosePath, { ...legacyClose, context: { ...legacyClose.context, sha256: '8'.repeat(64) } });
     assert.equal(nativeOwnership.describe(f.root, historical).state, 'unverified');
     f.save(legacyClosePath, legacyClose);
+    const otherLegacyContext = f.save(oldAttempt + '/alternate-context.json', fs.readFileSync(f.file(legacyClose.context.path)));
+    assert.equal(otherLegacyContext.sha256, legacyClose.context.sha256);
+    for (const event of ['launch', 'child']) {
+      const recordPath = oldAttempt + '/' + event + '.json';
+      const originalEvent = legacyEvent(event);
+      f.save(recordPath, { ...originalEvent, context: otherLegacyContext });
+      assert.equal(nativeOwnership.describe(f.root, historical).state, 'unverified', `The historical close requires the exact ${event} context.`);
+      f.save(recordPath, originalEvent);
+    }
     assert.ok(!fs.existsSync(f.file(oldAttempt + '/closed-publication.json')));
     assert.equal(fs.statSync(f.file(oldOwner.path)).nlink, 2);
     assert.equal(fs.statSync(f.file(legacyClosePath)).nlink, 1);

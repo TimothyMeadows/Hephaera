@@ -246,12 +246,12 @@ test('capture checks current consent and terms after verifying the installation 
   });
 });
 
-test('capture preparation is left unread on a second open after its source grant changes during the first read', async t => {
-  for (const mutation of ['expiration', 'revocation']) await t.test(mutation, sub => {
+test('capture preparation stays unopened after either grant changes during the first read', async t => {
+  for (const kind of ['authorization', 'terms']) for (const mutation of ['expiration', 'revocation']) await t.test(`${kind} ${mutation}`, sub => {
     const f = fixture(sub, 'capture');
     const expiresAt = '2044-01-01T00:00:00Z', expiry = Date.parse(expiresAt);
-    const grant = { ...f.grant, expiresAt };
-    const authorization = f.save('inputs/preparation-authorization.json', grant);
+    const grant = { ...(kind === 'terms' ? f.termsValue : f.grant), expiresAt };
+    const reference = f.save(`inputs/preparation-${kind}.json`, grant);
     const prepFile = f.file(f.capturePreparation.path);
     const otherInputs = [f.original, f.prep.rgb, f.prep.timeline, f.prep.evidence].map(ref => f.file(ref.path));
     const observed = monitorCaptureResultReads(sub, new Set([prepFile, ...otherInputs]), prepFile, () => true);
@@ -263,13 +263,13 @@ test('capture preparation is left unread on a second open after its source grant
         const bytes = readSync(fd, ...args);
         if (observed.originalBytes > 0 && !revoked) {
           revoked = true;
-          fs.writeFileSync(f.file(authorization.path), JSON.stringify({ ...grant, authorized: false }));
+          fs.writeFileSync(f.file(reference.path), JSON.stringify({ ...grant, authorized: false }));
         }
         return bytes;
       });
     }
-    assert.throws(() => f.admit({ authorization }), mutation === 'expiration'
-      ? /source authorization expired.*preparation-authorization/ : /source authorization changed.*preparation-authorization/);
+    assert.throws(() => f.admit({ [kind]: reference }),
+      new RegExp(`source authorization ${mutation === 'expiration' ? 'expired' : 'changed'}.*preparation-${kind}`, 'i'));
     assert.ok(observed.originalBytes > 0 && (mutation === 'expiration' || revoked), 'the first preparation read yielded physical bytes');
     assert.deepEqual([...observed.openedWhileCurrent], [prepFile]);
     assert.deepEqual(observed.reopenedAfterExpiry, [], 'the preparation and its capture inputs remain closed after authority loss');
