@@ -1,7 +1,9 @@
 'use strict';
 
 const assert = require('node:assert/strict');
-const { spawn } = require('node:child_process');
+const { spawn, spawnSync } = require('node:child_process');
+const { createConnection } = require('node:net');
+const { createInterface } = require('node:readline');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -275,6 +277,75 @@ test('buffered live admission binds a prepared local take, exact audio and priva
   f.save(face.path, 'changed face');
   await assert.rejects(stream(selection), /Performance input changed/);
   assert.equal(f.calls.length, 1);
+});
+
+test('buffered playback rechecks the separate session grant through outcome admission', async t => {
+  const executable = process.env.HEPHAERA_TEST_BUFFERED_BUBO;
+  const cases = ['before launch', 'during receipt admission', ...(executable ? ['during actual pipe receipt admission'] : [])];
+  for (const timing of cases) await t.test(timing, async sub => {
+    const realNow = Date.now, expires = realNow() + 300_000;
+    let expired = false, receiptOpened = false;
+    sub.mock.method(Date, 'now', () => expired ? expires + 1 : realNow());
+    const f = fixture(sub, {}, true, () => { if (timing === 'before launch') expired = true; });
+    const playbackPurpose = 'model-to-performance-buffered-live';
+    const wav = f.save('inputs/buffered-authority.wav', fixtureWav());
+    const face = f.save('inputs/buffered-authority.json', { schemaVersion: 'bubo-buffered-face-take/v1', rigFingerprint: '3'.repeat(64),
+      clock: { rate: 24000, length: '12' }, channels: ['jaw-open'], neutral: [0],
+      frames: ['0', '2', '4', '6', '8', '10', '12'].map(at => ({ at, values: [at === '4' ? .5 : 0] })) });
+    const grant = f.save('inputs/buffered-session-grant.json', { schemaVersion: 'bubo-buffered-live-admission/v1', task,
+      purpose: playbackPurpose, expiresAt: new Date(expires).toISOString(), authorized: true, wav, face,
+      playableStart: '0', playableEnd: '12' });
+    const ticket = { session: crypto.randomUUID(), generation: 1 };
+    const open = f.save('inputs/buffered-authority-open.json', { schemaVersion: 'bubo-buffered-live-open/v1', optIn: true,
+      ticket, wav, face, admission: grant, playableStart: '0', playableEnd: '12', limits: {
+        rate: 24000, audioChannels: 1, capacity: 8, maximumBlock: 4, facialCapacity: 4, minimumFaceInterval: 2,
+        lookAhead: 2, hold: 1, release: 2, maximumFrames: 20, lifetime: '00:00:20', underrun: 0
+      } });
+    const take = { output: wav, language: 'en', playable: clock };
+    const dialogue = f.save('inputs/buffered-dialogue-rights.json', { schemaVersion: 'hephaera-performance-dialogue-use/v1',
+      task, purpose: playbackPurpose, allowed: true, take, evidence: f.evidence });
+    const selection = f.save('inputs/buffered-authority-selection.json', { schemaVersion: 'hephaera-performance-buffered-selection/v1', open,
+      audio: { kind: 'recording', ...take, authorization: dialogue }, budgets: { timeoutSeconds: 30, maxLogBytes: 16384 } });
+    if (timing !== 'before launch') {
+      const openFile = fs.openSync;
+      sub.mock.method(fs, 'openSync', (file, flags, ...args) => {
+        const fd = openFile(file, flags, ...args);
+        const reading = typeof flags === 'number' ? (flags & (fs.constants.O_WRONLY | fs.constants.O_RDWR)) === 0 : flags?.startsWith('r');
+        if (reading && typeof file === 'string' && path.basename(file) === 'outcome.json' && file.includes('buffered-live')) {
+          receiptOpened = true;
+          expired = true;
+        }
+        return fd;
+      });
+    }
+    if (timing !== 'during actual pipe receipt admission') {
+      await assert.rejects(f.native.run('stream', { root: f.root, task, selection: selection.path }), /needs a current grant/);
+      assert.equal(f.calls.length, timing === 'before launch' ? 0 : 1);
+    } else {
+      const result = spawnSync(executable, ['capabilities', '--api-version', '2'], { encoding: 'utf8' });
+      assert.equal(result.status, 0, result.stderr);
+      const capability = JSON.parse(result.stdout);
+      const adapter = createAdapter({ metadata: { verified: () => ({ pinned: f.info.pinned, capability, executable }) },
+        lease: (_root, work) => work() });
+      const stream = assert.rejects(adapter.run('stream', { root: f.root, task, selection: selection.path }), /needs a current grant/);
+      const endpoint = capability.performance.bufferedPlayback.endpointPrefix + ticket.session.replaceAll('-', '');
+      const pipe = process.platform === 'win32' ? '\\\\.\\pipe\\' + endpoint : path.join(os.tmpdir(), 'CoreFxPipe_' + endpoint);
+      const client = await waitUntil(() => new Promise(resolve => {
+        const socket = createConnection(pipe);
+        socket.once('error', () => { socket.destroy(); resolve(null); });
+        socket.once('connect', () => resolve(socket));
+      }), 'the protected Bubo named pipe');
+      sub.after(() => client.destroy());
+      const lines = createInterface({ input: client })[Symbol.asyncIterator]();
+      for (const command of [{ operation: 'open', request: open }, { operation: 'cancel', ticket }]) {
+        client.write(JSON.stringify({ schemaVersion: 'bubo-buffered-live-command/v1', ...command }) + '\n');
+        const reply = await lines.next();
+        assert.equal(JSON.parse(reply.value).status, 'accepted', reply.value);
+      }
+      await stream;
+    }
+    assert.equal(receiptOpened, timing !== 'before launch');
+  });
 });
 
 test('host pins exact inputs and results to an immutable directed version', async t => {

@@ -39,17 +39,25 @@ function admit(root, selected, selection, profile) {
       || BigInt(value.playableEnd) <= BigInt(value.playableStart))
     fail('Use an opted-in buffered take with a fresh session UUID and exact playable interval.');
   const admission = add(value.admission, 'rights');
-  const grant = fields(read(root, admission), ['schemaVersion', 'task', 'purpose', 'authorized', 'expiresAt', 'wav', 'face', 'playableStart', 'playableEnd'],
-    [], 'buffered playback authorization');
-  if (grant.schemaVersion !== 'bubo-buffered-live-admission/v1' || grant.task !== selected.task || grant.purpose !== PURPOSE
-      || grant.authorized !== true || !currentExpiry(grant.expiresAt) || !equal(grant.wav, value.wav) || !equal(grant.face, value.face)
-      || grant.playableStart !== value.playableStart || grant.playableEnd !== value.playableEnd)
-    fail('Buffered playback needs a current grant for the exact face, WAV and playback interval.');
+  function verifyAdmission(opened) {
+    const grant = fields(read(root, admission), ['schemaVersion', 'task', 'purpose', 'authorized', 'expiresAt', 'wav', 'face', 'playableStart', 'playableEnd'],
+      [], 'buffered playback authorization');
+    if (grant.schemaVersion !== 'bubo-buffered-live-admission/v1' || grant.task !== selected.task || grant.purpose !== PURPOSE
+        || grant.authorized !== true || !currentExpiry(grant.expiresAt) || !equal(grant.wav, opened.wav) || !equal(grant.face, opened.face)
+        || grant.playableStart !== opened.playableStart || grant.playableEnd !== opened.playableEnd)
+      fail('Buffered playback needs a current grant for the exact face, WAV and playback interval.');
+  }
+  verifyAdmission(value);
   add(value.face, 'input', FACE_LIMIT);
-  const { handoff, revalidateVoice } = admitDialogue(root, selected.task, PURPOSE, supplied.audio, VOICE_LIMIT);
+  const dialogue = admitDialogue(root, selected.task, PURPOSE, supplied.audio, VOICE_LIMIT);
+  const { handoff } = dialogue;
   if (!equal(handoff.output, value.wav) || BigInt(value.playableEnd) > BigInt(handoff.playable.length))
     fail('The buffered interval must belong to the selected authorized dialogue take.');
   for (const ref of handoff.references) add(ref.file, ref.kind, ref.limit);
+  function revalidateVoice() {
+    dialogue.revalidateVoice();
+    verifyAdmission(read(root, open));
+  }
   return { scope, policy, bounds, ticket, revalidateVoice, intervalLength: BigInt(value.playableEnd) - BigInt(value.playableStart),
     request: { optIn: true, open, endpoint: profile.endpointPrefix + ticket.session.replaceAll('-', '') } };
 }
