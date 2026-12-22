@@ -1310,7 +1310,9 @@ adapter.run('bake', ${JSON.stringify(stageOptions)}).catch(error => { console.er
   delete unprovenClose.bakeEnvelope;
   fs.writeFileSync(firstClose, JSON.stringify(unprovenClose));
   await assert.rejects(adapter.run('bake', { ...options, 'rig-review': review.path }), /no exact retired successful result/);
-  fs.writeFileSync(firstClose, originalClose);
+  fs.unlinkSync(firstClose);
+  await assert.rejects(adapter.run('bake', { ...options, 'rig-review': review.path }), /no exact launch and close evidence/);
+  fs.writeFileSync(firstClose, originalClose, { flag: 'wx' });
   assert.ok(!fs.existsSync(f.file(nativeReceipt)) && !fs.existsSync(f.file(hostReceipt)));
   onlyAuthor();
   fs.renameSync(savedNative, f.file(nativeReceipt));
@@ -1370,6 +1372,28 @@ adapter.run('bake', ${JSON.stringify(stageOptions)}).catch(error => { console.er
   const canonical = f.file(hostReceipt), saved = f.file('original-stage-receipt.json');
   const stat = fs.statSync(canonical, { bigint: true });
   assert.equal(stat.nlink, 1n);
+  const witnessFile = fs.readdirSync(f.file(operationFolder), { withFileTypes:true })
+    .filter(entry => entry.isDirectory()).map(entry => f.file(operationFolder + '/' + entry.name + '/stage-result-publication.json'))
+    .find(file => fs.existsSync(file) && JSON.parse(fs.readFileSync(file, 'utf8')).envelope.operation === 'bake');
+  const originalWitness = fs.readFileSync(witnessFile);
+  const publisherPid = JSON.parse(fs.readFileSync(path.join(path.dirname(witnessFile), 'owner.json'), 'utf8')).pid;
+
+  const savedWitness = f.file('original-stage-publication.json');
+  fs.renameSync(witnessFile, savedWitness);
+  const originalOpen = fs.openSync;
+  const unopenedStage = t.mock.method(fs, 'openSync', (file, ...args) => {
+    assert.notEqual(file, canonical, 'An unsettled host receipt without its witness must stay unopened.');
+    return originalOpen(file, ...args);
+  });
+  await assert.rejects(adapter.run('bake', options), /no exact retired publication witness/);
+  await assert.rejects(adapter.run('verify-package', options), /bake receipt is incomplete/);
+  unopenedStage.mock.restore();
+  fs.renameSync(savedWitness, witnessFile);
+  const incomplete = JSON.parse(originalWitness);
+  delete incomplete.bakeEvidence.composition.curves;
+  fs.writeFileSync(witnessFile, JSON.stringify(incomplete));
+  await assert.rejects(adapter.run('bake', options), /retained bake composition witness/);
+  fs.writeFileSync(witnessFile, originalWitness);
 
   const originalLaunch = fs.readFileSync(launch);
   const changedLaunch = { ...JSON.parse(originalLaunch), stageBuild: 'a'.repeat(64) };
@@ -1404,7 +1428,7 @@ adapter.run('bake', ${JSON.stringify(stageOptions)}).catch(error => { console.er
   const originalOwner = f.file(path.posix.dirname(first.recordPath) + '/owner.json');
   const originalPid = JSON.parse(fs.readFileSync(originalOwner, 'utf8')).pid, kill = process.kill;
   const recycledPid = t.mock.method(process, 'kill', (pid, signal) =>
-    pid === originalPid && signal === 0 ? true : kill(pid, signal));
+    [originalPid, publisherPid].includes(pid) && signal === 0 ? true : kill(pid, signal));
   const recovered = await adapter.run('bake', options);
   recycledPid.mock.restore();
   assert.deepEqual(recovered.bakeReceipt, original);
@@ -2260,12 +2284,18 @@ test('composition rechecks engine discovery after the final approved recording r
 test('bake requires the exact independently reviewed rig and keeps the Blender selection immutable', async t => {
   let mutateContactResult = data => data;
   let beforeBakeConsumer = () => {};
-  let substituted, missingVerification;
+  let substituted, missingVerification, corruptGeneratedComposition, generatedComposition;
   const f = fixture(t, (envelope, save) => {
     if (envelope.operation === 'contact-qa') envelope.data = mutateContactResult(envelope.data);
     if (envelope.operation === 'verify-package' && substituted)
       envelope.data.blend = save(scope.staging + '/substitute.blend', 'substitute whose hash is valid');
     if (envelope.operation === 'bake' && missingVerification) delete envelope.data.verification;
+    if (envelope.operation === 'bake' && corruptGeneratedComposition) {
+      const name = scope.output + '/composition/receipt.json';
+      generatedComposition = fs.readFileSync(f.file(name));
+      const composition = JSON.parse(generatedComposition);
+      save(name, { ...composition, curves: { ...composition.curves, sha256:'e'.repeat(64) } });
+    }
     return envelope;
   }, true, operation => beforeBakeConsumer(operation));
   const source = f.save('models/smith.blend', 'synthetic Blender source');
@@ -2307,8 +2337,20 @@ test('bake requires the exact independently reviewed rig and keeps the Blender s
   fs.unlinkSync(reviewAlias);
   await assert.rejects(bake(), /strictly higher reasoning effort/);
   review = f.save(review.path, { ...decision, modelReview: { ...decision.modelReview, reviewer: { ...reviewer, effort: 'high' } } });
+  const orphan = f.save(scope.output + '/composition/curves.json', 'orphaned composition tracks');
+  const callsBeforeOrphan = f.calls.length;
+  await assert.rejects(bake(), /composition inventory is incomplete/);
+  assert.equal(f.calls.length, callsBeforeOrphan);
+  fs.unlinkSync(f.file(orphan.path));
+  corruptGeneratedComposition = true;
+  await assert.rejects(bake(), /input changed: .*composition\/curves\.json/);
+  assert.ok(!fs.existsSync(f.file(scope.host + '/bake-result.json')));
+  assert.ok(f.calls.at(-1).request.bakeReceipt === undefined);
+  fs.writeFileSync(f.file(scope.output + '/composition/receipt.json'), generatedComposition);
+  corruptGeneratedComposition = false;
   const baked = await bake();
   assert.equal(baked.valid, true);
+  assert.deepEqual(f.calls.at(-1).request.bakeReceipt, baked.bakeReceipt);
   assert.equal(f.calls.at(-1).request.bodyClip, 'Forge idle');
   assert.deepEqual(f.calls.at(-1).context.tools[0], { ...blender, kind: 'blender' });
   missingVerification = true;

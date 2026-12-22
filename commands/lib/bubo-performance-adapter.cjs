@@ -194,19 +194,33 @@ function bakedInventory(root, selected, baked, observe, expectedRig) {
 
 function admitBakeComposition(root, selected, manifest, observe, expected, required) {
   const hostPath = selected.host + '/composition-result.json';
-  const compositionPath = selected.output + '/composition/receipt.json';
+  const directory = selected.output + '/composition', compositionPath = directory + '/receipt.json';
+  if (expected) {
+    pipeline.fields(expected, ['receipt', 'curves', 'host'], [], 'retained bake composition witness');
+    if (!expected.receipt || !expected.curves) fail('The retained bake composition witness is incomplete.');
+  }
   const composed = stageReceipt(root, selected, 'composition', observe);
-  if (!composed && !expected && !required && !fs.existsSync(projectFile(root, compositionPath))) return;
+  const pathToComposition = projectFile(root, directory), inventory = [];
+  if (fs.existsSync(pathToComposition)) {
+    const entries = fs.opendirSync(pathToComposition);
+    try {
+      for (let entry; inventory.length < 3 && (entry = entries.readSync());) inventory.push(entry.name);
+    } finally { entries.closeSync(); }
+  }
+  if (!composed && !expected && !required && !inventory.length) return;
+  if (!equal(inventory.sort(), ['curves.json', 'receipt.json'])) fail('The native composition inventory is incomplete or unexpected.');
   const hosted = composed && compositionEvidence(root, selected, composed, observe);
-  const host = hosted ? evidenceIdentity(root, hostPath, JSON_LIMIT, true) : undefined;
+  const host = hosted ? evidenceIdentity(root, hostPath, JSON_LIMIT, true) : null;
   if (expected?.host && !equal(host, expected.host)) fail('The exact host composition receipt changed before baking.');
   if (host && !equal(read(root, host), composed)) fail('The host composition receipt changed while preparing the bake.');
   const reference = expected?.receipt ?? hosted?.composition;
   if (reference && reference.path !== compositionPath || hosted && !equal(reference, hosted.composition))
     fail('The bake differs from its exact host composition evidence.');
+  if (host) observe?.(host);
   observe?.(compositionPath);
   const receipt = reference ? evidenceIdentity(root, reference, COMPOSITION_LIMIT)
     : evidenceIdentity(root, compositionPath, COMPOSITION_LIMIT, true);
+  observe?.(receipt);
   const value = readEvidence(root, receipt, COMPOSITION_LIMIT);
   if (value.schemaVersion !== 'bubo-performance-composition/v1' || !equal(value.manifest, manifest)
       || value.curves?.path !== selected.output + '/composition/curves.json'
@@ -515,6 +529,11 @@ function checkedResult(prepared, selected, operation, result, launched) {
         || prepared.retainedBake.verification && !equal(prepared.retainedBake.verification, received.verification)))
       fail('Native verification substituted a retained package, editable source or verification artifact.');
     const inventory = bakedInventory(root, selected, received, observe, prepared.rigApproval);
+    if (operation === 'bake' && !prepared.retainedComposition) {
+      const composition = admitBakeComposition(root, selected, inventory.manifest, observe, undefined, true);
+      prepared.retainedComposition = composition;
+      prepared.bakeEvidence = { composition };
+    }
     if (prepared.retainedComposition && !equal(inventory.curves, prepared.retainedComposition.curves))
       fail('Native bake returned a different composition from the admitted curves.');
     if (prepared.stageEvidence) {

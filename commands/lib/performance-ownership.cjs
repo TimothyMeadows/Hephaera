@@ -155,6 +155,34 @@ function* operationHistory(root, history) {
   }
 }
 
+function* retirementHistory(root, history, successor) {
+  let predecessor = successor?.value.previous;
+  for (const owner of operationHistory(root, history)) {
+    let retired;
+    if (predecessor) {
+      if (predecessor.sha256 !== owner.ref.sha256) invalid();
+      const { observation } = predecessor, finished = event(root, owner, 'finished');
+      const settled = observation === 'completed' || observation === 'failed';
+      if (settled ? finished?.outcome !== observation
+        : finished || !['observed-close', 'interrupted-before-launch', 'native-process-exited'].includes(observation)) invalid();
+      retired = { state: settled ? observation : 'recoverable', observation };
+    } else retired = outcome(root, owner);
+    yield { owner, retired };
+    // Any older PID may belong to another process. The immutable successor
+    // claim already verified retirement of its exact predecessor.
+    predecessor = owner.value.previous;
+  }
+}
+
+function stageClose(root, owner, retired) {
+  const launch = event(root, owner, 'launch'), closed = event(root, owner, 'closed');
+  if (retired.observation === 'observed-close' && (!launch || !closed || !equal(closed.context, launch.context)))
+    fail('The retired performance stage has no exact launch and close evidence.');
+  const successful = closed?.state === 'started' && closed.spawned === true && validPid(closed.pid)
+    && closed.status === 0 && closed.signal === null;
+  return { launch, closed, successful };
+}
+
 function* initializationHistory(root, selected, history) {
   for (const owner of operationHistory(root, history)) {
     if (owner.value.operation !== 'init' || owner.value.manifest !== selected.manifest) return;
@@ -223,14 +251,17 @@ function requireSettledStage(root, selected, stage) {
   if (!operation) invalid();
   const incomplete = () => fail('Performance ' + stage + ' receipt is incomplete. Retry ' + operation + ' to settle its exact result.');
   if (!entry.isFile() || entry.nlink !== 1) incomplete();
-  for (const owner of operationHistory(root, latest(root, selected))) {
+  let unproven = false;
+  for (const { owner, retired } of retirementHistory(root, latest(root, selected))) {
     if (owner.value.manifest !== selected.manifest) invalid();
     if (owner.value.operation !== operation) continue;
-    if (outcome(root, owner).state === 'completed') break;
+    if (retired.state === 'completed') return name;
     // An interrupted diagnostic or failed recheck can follow an already
     // settled result. A publication witness marks the attempt that wrote it.
     if (event(root, owner, 'stage-result-publication')) incomplete();
+    if (stageClose(root, owner, retired).successful) unproven = true;
   }
+  if (unproven) incomplete();
   return name;
 }
 
@@ -304,19 +335,23 @@ function acquire(root, selected, operation, initializationSha256, recoverInitRes
       if (!file.isFile() || ![1n, 2n].includes(file.nlink)) fail('The performance stage receipt link ownership is unverified.');
       function inspect() {
         if (!equal(latest(root, selected).prior?.ref, owner.ref)) invalid();
-        for (const previous of operationHistory(root, history)) {
+        let unproven = false;
+        for (const { owner: previous, retired } of retirementHistory(root, history, owner)) {
           if (previous.value.manifest !== selected.manifest) invalid();
           if (previous.value.operation !== operation) continue;
-          const retired = outcome(root, previous);
-          if (retired.state === 'completed' || !retired.observation) return null;
+          if (retired.state === 'completed') return null;
+          const { launch: dispatch, successful } = stageClose(root, previous, retired);
           const published = event(root, previous, 'stage-result-publication');
-          if (!published) continue;
-          const dispatch = event(root, previous, 'launch');
+          if (!published) {
+            if (successful) unproven = true;
+            continue;
+          }
           const closed = retiredNativePublication(root, previous, retired, dispatch);
           if (!closed || !published.publication || !published.result || !published.envelope || !SHA.test(published.build || ''))
             fail('The linked performance stage result has no exact retired publication witness.');
           return { owner: previous.ref, retired, launch: dispatch, closed, published };
         }
+        if (unproven) fail('The interrupted performance stage has no exact retired publication witness.');
         return null;
       }
       const retained = inspect();
@@ -349,34 +384,23 @@ function acquire(root, selected, operation, initializationSha256, recoverInitRes
       function inspect() {
         if (!equal(latest(root, selected).prior?.ref, owner.ref)) invalid();
         let replayReceipt, completedWithoutWitness = false;
-        let predecessor = owner.value.previous;
-        for (const previous of operationHistory(root, history)) {
-          if (previous.value.manifest !== selected.manifest || predecessor?.sha256 !== previous.ref.sha256) invalid();
-          const { observation } = predecessor;
-          predecessor = previous.value.previous;
+        for (const { owner: previous, retired } of retirementHistory(root, history, owner)) {
+          if (previous.value.manifest !== selected.manifest) invalid();
           if (previous.value.operation !== operation) continue;
-          // The successor already verified this predecessor's retirement. An
-          // older PID may now belong to an unrelated process.
-          const finished = event(root, previous, 'finished');
-          const settled = observation === 'completed' || observation === 'failed';
-          if (settled ? finished?.outcome !== observation
-            : finished || !['observed-close', 'interrupted-before-launch', 'native-process-exited'].includes(observation)) invalid();
-          const retired = { state: settled ? observation : 'recoverable', observation };
-          const closed = event(root, previous, 'closed');
+          const { launch: dispatch, closed, successful } = stageClose(root, previous, retired);
           const envelope = closed?.bakeEnvelope;
           if (!envelope) {
-            if (retired.state === 'completed' || closed?.state === 'started' && closed.spawned === true
-                && closed.status === 0 && closed.signal === null) completedWithoutWitness = true;
+            if (retired.state === 'completed' || successful) completedWithoutWitness = true;
             continue;
           }
           const receipt = envelope.data?.bakeReceipt, requestId = envelope.requestId;
           const dispatchRoot = selected.host + '/dispatch/' + requestId;
-          const dispatch = event(root, previous, 'launch');
           const reference = retiredNativePublication(root, previous, retired, dispatch, true);
           const context = dispatch?.context?.path;
           const contextDirectory = dispatchRoot + '/bubo-host/';
           const contextSuffix = '/host-context.json';
-          if (!reference || !settled && observation !== 'observed-close' || !equal(event(root, previous, 'closed', reference), closed)
+          if (!reference || retired.state === 'recoverable' && retired.observation !== 'observed-close'
+              || !equal(event(root, previous, 'closed', reference), closed)
               || envelope.schemaVersion !== 'bubo-execution-result/v1' || envelope.apiVersion !== 2
               || envelope.workflow !== 'model-to-performance' || envelope.operation !== 'bake' || envelope.status !== 'succeeded'
               || typeof requestId !== 'string' || !requestId.startsWith('perf-') || !TOKEN.test(requestId.slice(5))
