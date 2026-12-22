@@ -97,6 +97,10 @@ function admit(root, selected, selection, provider, runtimeRoots = []) {
   if (value.schemaVersion !== OPEN || value.optIn !== true || !UUID.test(ticket.session ?? '')
       || ticket.session === '00000000-0000-0000-0000-000000000000' || !Number.isSafeInteger(ticket.generation) || ticket.generation < 1)
     fail('Use a fresh opted-in Audio2Face actor session.');
+  if (value.speech?.backend !== undefined && value.speech.backend !== PROFILE)
+    fail('Incremental Audio2Face requires the regression backend.');
+  if (value.speech?.conditioning !== undefined)
+    fail('Internal Audio2Emotion conditioning is only available for offline speech.');
   const openingSpeech = speech.requireLiveSpeech(value.speech);
   const admission = addMetadata(value.admission, openingSpeech.wav, 'rights');
   const grant = fields(readEvidence(root, admission, undefined, authority),

@@ -66,6 +66,8 @@ Use `model-to-performance.sh --help` for operation-specific arguments. `doctor` 
 
 Use `setup --task TASK --selection FILE` for offline inventory verification. `provision --task TASK --selection FILE --execute` records the exact verified local installation with separate setup authorization. [Provider registration](../docs/MODEL_TO_PERFORMANCE.md#register-an-existing-offline-provider)
 
+Use `speech --task TASK --purpose PURPOSE --selection FILE` to produce a private articulation track. The selection defaults to Audio2Face regression. Select `audio2face-3d-diffusion` explicitly for offline diffusion when the pinned runtime advertises it. [Local speech source](../docs/MODEL_TO_PERFORMANCE.md#local-speech-source)
+
 Before `init`, use `prepare-capture --task TASK --selection FILE` when the pinned Bubo runtime advertises it. It decodes one explicitly selected video stream to private RGB and timestamp files with an exact local FFmpeg executable, performer ROI and cut selections, and current preparation consent. `poses` and `capture` use `--task TASK --selection FILE` with a registered local GNM installation and separate source authorization. `capture` accepts the retained protected preparation or exact independently prepared RGB and timeline evidence. [Local GNM sources](../docs/MODEL_TO_PERFORMANCE.md#local-gnm-sources)
 
 Use `stream --task TASK --selection FILE` for an explicitly opted-in local session with an approved, completed PCM take and prepared face curves. The game connects over the verified local pipe while the command runs and supplies the device playback cursor. [Buffered local NPC playback](../docs/MODEL_TO_PERFORMANCE.md#buffered-local-npc-playback)

@@ -5,7 +5,7 @@ const runtime = require('./bubo-runtime.cjs');
 const { CACHE, JSON_LIMIT, BINARY_LIMIT, collect, collectPolicy, budgets, currentExpiry, fields, equal, fail,
   evidenceIdentity, read, readEvidence, projectFile, observeAuthorizations, protectProducerMetadata,
   protectProducerInventory } = require('./performance-pipeline.cjs');
-const { MEDIA_STATE, SPEECH_BACKEND, installedSpeech, overlaps } = require('./performance-inference.cjs');
+const { MEDIA_STATE, isSpeechBackend, installedSpeech, overlaps } = require('./performance-inference.cjs');
 const { backends, installedGnm } = require('./performance-gnm-inference.cjs');
 
 const MODE = 'verify-existing-local';
@@ -55,7 +55,7 @@ function admit(root, selected, input, capability, execute) {
     ['notices', 'authorization', 'localSelection', 'engine'], 'performance registration selection');
   if (supplied.schemaVersion !== 'hephaera-performance-registration-selection/v1' || Object.values(supplied).some(value => value === null))
     fail('Use a versioned offline provider registration selection with explicit values.');
-  const speech = supplied.backend === SPEECH_BACKEND;
+  const speech = isSpeechBackend(supplied.backend);
   const operation = speech ? 'speech' : Object.keys(backends).find(name => backends[name] === supplied.backend);
   const provider = capability.backends.find(item => item?.id === supplied.backend && item.operation === operation);
   if (!operation || !provider || !capability.operations.includes(operation) || !speech && provider.sharedMediaState !== MEDIA_STATE)
