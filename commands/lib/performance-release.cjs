@@ -8,7 +8,7 @@ const runtime = require('./bubo-runtime.cjs');
 const maintenance = require('./installation-maintenance.cjs');
 const modelReview = require('./model-review.cjs');
 const voiceHandoff = require('./performance-voice-handoff.cjs');
-const { BINARY_LIMIT, SHA, currentExpiry, equal, evidenceIdentity, fail, fields, identity, locationFromManifest, persistedIdentity,
+const { BINARY_LIMIT, JSON_LIMIT, SHA, currentExpiry, equal, evidenceIdentity, fail, fields, identity, locationFromManifest, persistedIdentity,
   projectFile, read, rootDirectory, write } = require('./performance-pipeline.cjs');
 
 const portableNames = ['bindings.json', 'package.json', 'performance.glb'];
@@ -842,18 +842,41 @@ function publishedReceipt(root, selected, intent, owner, { recoverExistingOnly =
   checkInventory(root, intent.destination, intent.output, failure, owner, true);
   checkCommit();
 
-  const pending = write(root, name + '-' + crypto.randomUUID() + '.pending', intent);
+  const pending = { path: name + '-' + crypto.randomUUID() + '.pending', sha256: expected.sha256 };
   const pendingFile = projectFile(root, pending.path);
-  const receiptOwner = fileStat(pendingFile);
-  function retireOwned(file, filePath) {
-    const entry = fileStat(file);
-    if (sameEntry(entry, receiptOwner) && runtime.hash(projectFile(root, filePath)) === pending.sha256
-        && sameChangeState(fileStat(file), entry)) fs.unlinkSync(file);
+  const bytes = Buffer.from(JSON.stringify(intent, null, 2) + '\n');
+  if (bytes.length > JSON_LIMIT) fail('Performance metadata exceeds its byte bound.');
+  function checkReceiptNames() {
+    voiceHandoff.assertNoProtectedVoiceIdentity(root, expected);
+    voiceHandoff.assertNoProtectedVoiceIdentity(root, pending);
   }
-  let linked = false;
+  let receiptOwner, linked = false;
+  function inspectOwned(file) {
+    const entry = fileStat(file);
+    if (!entry?.isFile() || !sameEntry(entry, receiptOwner) || (entry.nlink !== 1n && !(linked && entry.nlink === 2n))) return null;
+    const peer = entry.nlink === 1n ? file : (file === receipt ? pendingFile : receipt);
+    const current = () => sameChangeState(fileStat(file), entry) && sameChangeState(fileStat(peer), entry);
+    if (!current()) return null;
+    // The temporary two-link state is allowed only for our exact pair of receipt names.
+    checkReceiptNames();
+    if (!current()) return null;
+    const matches = matchesPendingReceipt(file, peer, entry, expected.sha256);
+    return current() ? { entry, matches } : null;
+  }
+  function retireOwned(file) {
+    const inspected = inspectOwned(file);
+    if (inspected?.matches) fs.unlinkSync(file);
+    else if (inspected?.entry.nlink === 1n) return inspected.entry;
+  }
   try {
-    if (!equal(read(root, pending), intent) || !sameEntry(fileStat(pendingFile), receiptOwner))
-      fail('The pending performance publication receipt changed.');
+    checkReceiptNames();
+    const fd = fs.openSync(projectFile(root, pending.path), 'wx', 0o600);
+    try {
+      receiptOwner = fs.fstatSync(fd, { bigint: true });
+      fs.writeFileSync(fd, bytes);
+      fs.fsyncSync(fd);
+    } finally { fs.closeSync(fd); }
+    if (!inspectOwned(pendingFile)?.matches) fail('The pending performance publication receipt changed.');
     const inventory = checkInventory(root, intent.destination, intent.output, failure, owner, true);
     const evidence = checkCommit();
     const ledger = checkLedger();
@@ -863,24 +886,23 @@ function publishedReceipt(root, selected, intent, owner, { recoverExistingOnly =
     fs.linkSync(pendingFile, receipt);
     linked = true;
     if (!sameEntry(fileStat(receipt), receiptOwner)) fail('The publication receipt was replaced while committing.');
-    retireOwned(pendingFile, pending.path);
+    retireOwned(pendingFile);
     const recorded = fileStat(receipt);
     if (!sameEntry(recorded, receiptOwner)) fail('The publication receipt was replaced while retiring its pending link.');
     return verifyReceipt(recorded);
   } catch (error) {
     if (linked && !isCompleted()) {
-      retireOwned(receipt, name);
-      const changedReceipt = fileStat(receipt);
-      if (sameEntry(changedReceipt, receiptOwner)) {
+      const changedReceipt = retireOwned(receipt);
+      if (changedReceipt && sameChangeState(fileStat(receipt), changedReceipt)) {
         const invalid = projectFile(root, name + '-' + crypto.randomUUID() + '.invalid');
         fs.linkSync(receipt, invalid);
         const saved = fileStat(invalid);
-        if (sameEntry(saved, receiptOwner) && sameChangeState(fileStat(receipt), saved)) fs.unlinkSync(receipt);
+        if (saved?.nlink === 2n && sameEntry(saved, receiptOwner) && sameChangeState(fileStat(receipt), saved)) fs.unlinkSync(receipt);
       }
     }
     throw error;
   } finally {
-    retireOwned(pendingFile, pending.path);
+    retireOwned(pendingFile);
   }
 }
 

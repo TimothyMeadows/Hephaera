@@ -2277,3 +2277,79 @@ test('rollback uses a fresh sibling when another writer occupies the old staging
   assert.equal(fs.readFileSync(path.join(stage, 'other-writer.txt'), 'utf8'), 'foreign stage');
   assert.equal(fs.readFileSync(path.join(recoveryOutput(target), 'foreign.txt'), 'utf8'), 'kept with the withdrawn output');
 });
+
+test('private publication receipt names are checked before initial and cleanup reads', async t => {
+  for (const when of ['initial pending write', 'unowned canonical link', 'canonical link']) {
+    for (const protectedName of ['pending', 'receipt']) {
+      await t.test(`${when}, protected ${protectedName}`, async t => {
+        const f = releaseFixture(t);
+        const accepted = await f.review('reviewer-one');
+        const destination = 'assets/models/smith';
+        const grant = f.grantFor(destination, (await accepted.record()).decision);
+        const originalOpen = fs.openSync, originalLink = fs.linkSync;
+        const originalGuard = voiceHandoff.assertNoProtectedVoiceIdentity;
+        const pendingMarker = /-published\.json-[a-f0-9-]{36}\.pending$/;
+        let pending, receipt, protectedPath, reads = 0, rejected = 0;
+        const relative = absolute => path.relative(f.root, absolute).split(path.sep).join('/');
+        function protect() { protectedPath = relative(protectedName === 'receipt' ? receipt : pending); }
+        t.mock.method(voiceHandoff, 'assertNoProtectedVoiceIdentity', (root, ref) => {
+          originalGuard(root, ref);
+          if ((ref?.path || ref) === protectedPath) {
+            if (ref?.sha256) assert.match(ref.sha256, /^[a-f0-9]{64}$/);
+            rejected++;
+            throw new Error('Synthetic protected VOICE cloning reference');
+          }
+        });
+        t.mock.method(fs, 'openSync', (file, flags, ...args) => {
+          if (protectedPath && (file === pending || file === receipt)) reads++;
+          const fd = originalOpen(file, flags, ...args);
+          if (typeof file === 'string' && flags === 'wx' && pendingMarker.test(file)) {
+            pending = file;
+            receipt = file.replace(/-[a-f0-9-]{36}\.pending$/, '');
+            if (when === 'unowned canonical link') originalLink(pending, receipt);
+            if (when !== 'canonical link') protect();
+          }
+          return fd;
+        });
+        t.mock.method(fs, 'linkSync', (from, to) => {
+          originalLink(from, to);
+          if (to === receipt) protect();
+        });
+        const causedBy = when === 'initial pending write' ? /protected VOICE cloning reference/
+          : /Recovery also failed\. Synthetic protected VOICE cloning reference/;
+        await assert.rejects(f.promote(destination, grant), causedBy);
+        assert.ok(rejected > 0);
+        assert.equal(reads, 0);
+        assert.equal(fs.statSync(pending).nlink, when === 'initial pending write' ? 1 : 2);
+        assert.equal(fs.existsSync(receipt), when !== 'initial pending write');
+        assert.ok(!fs.readdirSync(path.dirname(pending)).some(name => name.endsWith('.invalid')));
+      });
+    }
+  }
+});
+
+test('cleanup preserves ambiguous publication receipt links without opening them', async t => {
+  const f = releaseFixture(t);
+  const accepted = await f.review('reviewer-one');
+  const destination = 'assets/models/smith';
+  const grant = f.grantFor(destination, (await accepted.record()).decision);
+  const originalOpen = fs.openSync, originalLink = fs.linkSync;
+  const privateAlias = path.join(f.root, f.scope.host, 'retained-private-voice.txt');
+  let pending, receipt;
+  t.mock.method(fs, 'linkSync', (from, to) => {
+    originalLink(from, to);
+    if (to.endsWith('-published.json')) {
+      pending = from;
+      receipt = to;
+      originalLink(from, privateAlias);
+    }
+  });
+  t.mock.method(fs, 'openSync', (file, ...args) => {
+    assert.ok(!receipt || (file !== receipt && file !== pending && file !== privateAlias),
+      'unexplained receipt links must remain unopened');
+    return originalOpen(file, ...args);
+  });
+  await assert.rejects(f.promote(destination, grant), /publication receipt must have a single link/);
+  for (const file of [pending, receipt, privateAlias]) assert.equal(fs.statSync(file).nlink, 3);
+  assert.ok(!fs.readdirSync(path.dirname(pending)).some(name => name.endsWith('.invalid')));
+});
