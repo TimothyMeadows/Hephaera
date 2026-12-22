@@ -92,7 +92,7 @@ function installedGnm(root, selected, value, capability, operation, add) {
   return { ...admitted, tool, terms, expiresAt: covered.expiresAt };
 }
 
-function preparedCapture(root, selected, ref, capture, preparation, preset, add) {
+function preparedCapture(root, selected, ref, capture, preparation, preset, add, verifyRights) {
   fields(capture, ['original', 'rgb', 'timeline', 'performer', 'accelerator', 'preset', 'minimumLandmarks', 'captureEyes', 'maximumGapMs'], [], 'prepared GNM capture');
   if (capture.preset !== preset || !['edge_xxs', 'vit_large'].includes(preset) || !ModelId.test(capture.performer || '')
       || !['cpu', 'gpu'].includes(capture.accelerator) || !Number.isInteger(capture.minimumLandmarks)
@@ -100,6 +100,7 @@ function preparedCapture(root, selected, ref, capture, preparation, preset, add)
       || !Number.isInteger(capture.maximumGapMs) || capture.maximumGapMs < 0 || capture.maximumGapMs > 80)
     fail('Select one consented performer and the registered GNM capture preset and device.');
   const prep = add(preparation, 'review');
+  verifyRights();
   const evidence = fields(read(root, prep), ['schemaVersion', 'task', 'source', 'original', 'rgb', 'timeline', 'performer', 'decoder', 'evidence'],
     [], 'capture preparation evidence');
   if (evidence.schemaVersion !== CAPTURE || evidence.task !== selected.task || !equal(evidence.source, ref)
@@ -170,7 +171,8 @@ function admitGnm(root, selected, options, operation, capability) {
   const packet = sourcePacket(root, source, poses);
   assertCaptureGrant(grant, packet);
   if (poses && value.capturePreparation !== undefined) fail('GNM Head does not accept capture evidence.');
-  const preparation = poses ? undefined : preparedCapture(root, selected, source, packet.capture, value.capturePreparation, install.glrPreset, addAuthorized);
+  const preparation = poses ? undefined : preparedCapture(root, selected, source, packet.capture, value.capturePreparation,
+    install.glrPreset, addAuthorized, rights.verify);
   for (const item of refs.values()) {
     if ([selected.output, selected.host, selected.staging, MEDIA_STATE, toolRoot].some(scope => overlaps(root, scope, item.path)))
       fail('Inference inputs overlap mutable execution state or the immutable installation.');
@@ -275,14 +277,13 @@ function validPinned(pinned) {
     && typeof pinned.resourceCatalogSha256 === 'string' && SHA.test(pinned.resourceCatalogSha256);
 }
 
-function knownPendingTrack(receipt, folder, digest) {
+function knownPendingTrack(receipt, folder) {
   return receipt?.schemaVersion === 'bubo-performance-gnm/v1' && Object.hasOwn(backends, receipt.operation)
     && receipt.backend === backends[receipt.operation] && receipt.qualification === 'needs-native-and-runtime-qualification'
     && typeof receipt.sourceRevision === 'string' && SHA40.test(receipt.sourceRevision)
     && typeof receipt.runtimeBuildSha256 === 'string' && SHA.test(receipt.runtimeBuildSha256)
     && exactRef(receipt.track, folder + '/track.json') && exactRef(receipt.workerTrack, folder + '/worker-track.json')
-    && exactRef(receipt.workerRequest, folder + '/worker-request.json') && exactRef(receipt.observations, folder + '/worker-evidence.json')
-    && (receipt.track.sha256 === digest || receipt.workerTrack.sha256 === digest);
+    && exactRef(receipt.workerRequest, folder + '/worker-request.json') && exactRef(receipt.observations, folder + '/worker-evidence.json');
 }
 
 function rejectCopiedNativeTrack(root, ref) {
@@ -299,23 +300,30 @@ function rejectCopiedNativeTrack(root, ref) {
       const base = attempts + '/' + attempt.name;
       const trackPath = base + '/track.json', workerPath = base + '/worker-track.json';
       const retained = readIfPresent(root, base + '/receipt.json');
+      let custody = retained;
       if (retained) {
-        if (retained.schemaVersion !== 'bubo-performance-gnm/v1' || retained.track?.path !== trackPath || !SHA.test(retained.track.sha256 || ''))
+        if (retained.schemaVersion !== 'bubo-performance-gnm/v1' || !exactRef(retained.track, trackPath))
           fail('Retained GNM provenance is invalid.');
-        if (retained.workerTrack && (retained.workerTrack.path !== workerPath || !SHA.test(retained.workerTrack.sha256 || '')))
+        if (retained.workerTrack && !exactRef(retained.workerTrack, workerPath))
           fail('Retained GNM worker provenance is invalid.');
-        if (retained.track.sha256 === ref.sha256 || retained.workerTrack?.sha256 === ref.sha256)
-          reject();
-      } else if (knownPendingTrack(readIfPresent(root, base + '/receipt.pending.json'), base, ref.sha256)) reject();
+      } else {
+        const pending = readIfPresent(root, base + '/receipt.pending.json');
+        if (knownPendingTrack(pending, base)) custody = pending;
+      }
+      const trackDigest = custody?.track.sha256, workerDigest = custody?.workerTrack?.sha256;
       const observation = base + '/worker-evidence.json';
-      if (fs.existsSync(projectFile(root, observation))
-          && read(root, evidenceIdentity(root, observation, 2 * MB, true), 2 * MB).workerTrackSha256 === ref.sha256)
+      const observed = fs.existsSync(projectFile(root, observation))
+        ? read(root, evidenceIdentity(root, observation, 2 * MB, true), 2 * MB).workerTrackSha256 : undefined;
+      const observedDigest = typeof observed === 'string' && SHA.test(observed) ? observed : undefined;
+      if ([trackDigest, workerDigest, observedDigest].includes(ref.sha256))
         reject();
-      for (const relative of [trackPath, workerPath]) {
+      const confirmedWorker = workerDigest && observedDigest && workerDigest !== observedDigest ? undefined : workerDigest ?? observedDigest;
+      // Exact digests exclude unrelated native files. An equal-size body without
+      // an established identity is ambiguous and stays unread.
+      for (const [relative, digest] of [[trackPath, trackDigest], [workerPath, confirmedWorker]]) {
+        if (digest) continue;
         const file = projectFile(root, relative);
-        if (fs.existsSync(file) && fs.statSync(file).size === size
-            && evidenceIdentity(root, relative, TRACK_LIMIT, true).sha256 === ref.sha256)
-          reject();
+        if (fs.lstatSync(file, { throwIfNoEntry: false })?.size === size) reject();
       }
     }
   }

@@ -246,6 +246,37 @@ test('capture checks current consent and terms after verifying the installation 
   });
 });
 
+test('capture preparation is left unread on a second open after its source grant changes during the first read', async t => {
+  for (const mutation of ['expiration', 'revocation']) await t.test(mutation, sub => {
+    const f = fixture(sub, 'capture');
+    const expiresAt = '2044-01-01T00:00:00Z', expiry = Date.parse(expiresAt);
+    const grant = { ...f.grant, expiresAt };
+    const authorization = f.save('inputs/preparation-authorization.json', grant);
+    const prepFile = f.file(f.capturePreparation.path);
+    const otherInputs = [f.original, f.prep.rgb, f.prep.timeline, f.prep.evidence].map(ref => f.file(ref.path));
+    const observed = monitorCaptureResultReads(sub, new Set([prepFile, ...otherInputs]), prepFile, () => true);
+    let revoked = false;
+    if (mutation === 'expiration') sub.mock.method(Date, 'now', () => observed.originalBytes > 0 ? expiry + 1 : expiry - 1);
+    else {
+      const readSync = fs.readSync;
+      sub.mock.method(fs, 'readSync', (fd, ...args) => {
+        const bytes = readSync(fd, ...args);
+        if (observed.originalBytes > 0 && !revoked) {
+          revoked = true;
+          fs.writeFileSync(f.file(authorization.path), JSON.stringify({ ...grant, authorized: false }));
+        }
+        return bytes;
+      });
+    }
+    assert.throws(() => f.admit({ authorization }), mutation === 'expiration'
+      ? /source authorization expired.*preparation-authorization/ : /source authorization changed.*preparation-authorization/);
+    assert.ok(observed.originalBytes > 0 && (mutation === 'expiration' || revoked), 'the first preparation read yielded physical bytes');
+    assert.deepEqual([...observed.openedWhileCurrent], [prepFile]);
+    assert.deepEqual(observed.reopenedAfterExpiry, [], 'the preparation and its capture inputs remain closed after authority loss');
+    assert.deepEqual(observed.readsAfterExpiry, [], 'no second preparation read can reach the JSON parser');
+  });
+});
+
 test('capture checks current consent and terms before protected launch hashing', { skip: process.platform !== 'win32' }, async t => {
   for (const role of ['authorization', 'terms']) await t.test(role, async phase => {
     const expiresAt = '2044-01-01T00:00:00Z', expiry = Date.parse(expiresAt);
@@ -541,8 +572,9 @@ test('worker-only output from an interrupted native pose cannot enter an authore
   accesses.length = 0;
   assert.throws(direct, /Private GNM worker output requires its canonical track/);
   assert.deepEqual(accesses, [], 'the raw worker track must be rejected before opening or reading');
-  restore();
   assert.throws(artBrief(f, 'poses', copy), /original GNM track with its committed native provenance/);
+  assert.deepEqual(accesses, [], 'an unowned equal-size worker makes ownership uncertain without reading the private body');
+  restore();
   fs.unlinkSync(f.file(worker.path));
   f.save(folder + '/worker-evidence.json', { workerTrackSha256: worker.sha256 });
   assert.throws(artBrief(f, 'poses', copy), /original GNM track with its committed native provenance/);
@@ -560,6 +592,57 @@ test('worker observations identify a raw copy after cleanup leaves an incomplete
   assert.throws(artBrief(f, 'poses', rawCopy), /original GNM track with its committed native provenance/);
   const independent = f.save('inputs/unrelated-track.json', { ...read(f.root, rawCopy), channels: [] });
   assert.doesNotThrow(artBrief(f, 'poses', independent));
+});
+
+test('exact GNM ownership rules out unrelated equal-size private tracks without opening their bodies', t => {
+  const f = fixture(t, 'poses');
+  const producer = locations('unrelated-gnm-task');
+  const attempt = producer.output + '/gnm/attempts/' + 'e'.repeat(32);
+  const source = { schemaVersion: 'bubo-face-track/v1', kind: 'authored', clock,
+    channels: [{ id: 'blink.left', neutral: 0, keys: [{ tick: '50', value: .2 }] }] };
+  const track = f.save(attempt + '/track.json', source);
+  const worker = f.save(attempt + '/worker-track.json', { ...source,
+    channels: [{ ...source.channels[0], keys: [{ tick: '50', value: .3 }] }] });
+  const independent = f.save('inputs/independent-equal-size.json', { ...source,
+    channels: [{ ...source.channels[0], keys: [{ tick: '50', value: .7 }] }] });
+  const copies = [track, worker].map((ref, index) => f.save('inputs/copied-other-track-' + index + '.json',
+    fs.readFileSync(f.file(ref.path), 'utf8')));
+  const selected = f.result(f.admit());
+  const native = read(f.root, selected.evidence);
+  removeAttemptFiles(f, path.posix.dirname(selected.track.path));
+  const receipt = { ...native, track, workerTrack: worker };
+  f.save(attempt + '/receipt.json', receipt);
+  const paths = new Set([f.file(track.path), f.file(worker.path)]);
+  assert.equal(fs.statSync(f.file(independent.path)).size, fs.statSync(f.file(track.path)).size);
+  assert.equal(fs.statSync(f.file(independent.path)).size, fs.statSync(f.file(worker.path)).size);
+  assert.equal(new Set([independent, ...copies].map(ref => ref.sha256)).size, 3);
+  const accesses = [];
+  monitorPathReads(t, file => { if (paths.has(file)) accesses.push(file); });
+  for (const file of paths) assert.ok(fs.readFileSync(file, 'utf8').length > 0);
+  assert.deepEqual(new Set(accesses), paths, 'the monitor detects actual private track reads');
+  accesses.length = 0;
+  const admitIndependent = () => artBrief(f, 'poses', independent)();
+  assert.doesNotThrow(admitIndependent, 'retained digests distinguish the independent track from equal-size native outputs');
+  for (const copy of copies) assert.throws(artBrief(f, 'poses', copy), /original GNM track with its committed native provenance/);
+  assert.deepEqual(accesses, []);
+
+  fs.unlinkSync(f.file(attempt + '/receipt.json'));
+  const pending = { ...receipt, runtimeBuildSha256: 'c'.repeat(64), qualification: 'needs-native-and-runtime-qualification',
+    observations: { path: attempt + '/worker-evidence.json', sha256: 'd'.repeat(64) },
+    workerRequest: { path: attempt + '/worker-request.json', sha256: 'b'.repeat(64) } };
+  f.save(attempt + '/receipt.pending.json', pending);
+  assert.doesNotThrow(admitIndependent, 'a complete same-attempt pending receipt identifies both private bodies');
+  for (const copy of copies) assert.throws(artBrief(f, 'poses', copy), /original GNM track with its committed native provenance/);
+  assert.deepEqual(accesses, []);
+
+  f.save(attempt + '/receipt.pending.json', { ...pending, workerRequest: { ...pending.workerRequest, path: 'inputs/foreign-request.json' } });
+  assert.throws(admitIndependent, /original GNM track with its committed native provenance/);
+  assert.deepEqual(accesses, [], 'an unproven equal-size attempt forces rejection without opening native bodies');
+  fs.unlinkSync(f.file(attempt + '/track.json'));
+  f.save(attempt + '/worker-evidence.json', { workerTrackSha256: worker.sha256 });
+  assert.doesNotThrow(admitIndependent, 'a retained observation identifies the only remaining private worker body');
+  assert.throws(artBrief(f, 'poses', copies[1]), /original GNM track with its committed native provenance/);
+  assert.deepEqual(accesses, []);
 });
 
 function removeAttemptFiles(f, relative) {
