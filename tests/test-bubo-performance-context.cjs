@@ -506,7 +506,7 @@ test('pre-init speech registers exact takes and tools under shared state without
     budgets: { timeoutSeconds: 30, maxLogBytes: 32768 }, ...changes });
   const calls = [];
   let advertised = ['audio2face-3d-regression'];
-  let atLaunch, afterLaunch, afterResult, launches = 0;
+  let atLaunch, afterLaunch, afterResult, resultSubstitution, launches = 0;
   const adapter = createAdapter({ lease: (_root, run) => run(), metadata: { verified: () => ({
     pinned: { apiVersion: 2, revision: '1'.repeat(40), resourceCatalogSha256: '2'.repeat(64) }, capability: { apiVersions: [2], performance: {
       schemaVersions: { request: 'bubo-performance-request/v1' }, operations: ['speech'],
@@ -521,13 +521,19 @@ test('pre-init speech registers exact takes and tools under shared state without
     afterLaunch?.();
     const attempt = context.roots.state + '/audio2face/attempts/' + request.requestId.slice(5).replaceAll('-', '');
     const track = save(attempt + '/speech-track.json', { schemaVersion: 'bubo-face-track/v1', kind: 'speech', clock, channels: [] });
-    const evidence = save(attempt + '/receipt.json', { schemaVersion: 'bubo-performance-speech/v1', backend: 'audio2face-3d-regression',
+    const evidence = save(attempt + '/receipt.json', { schemaVersion: 'bubo-performance-speech/v1',
+      backend: resultSubstitution?.backend ?? 'audio2face-3d-regression',
       track, original: output, clock, installation, map, authorization: request.speech.authorization, terms: request.speech.terms,
       playableStart: '0', playableEnd: clock.length });
     afterResult?.({ track, evidence, dispatch: prepared.stateRoot });
+    const data = { operation: 'speech', stage: 'inferred-track', qualified: false, track, evidence };
+    if (resultSubstitution && Object.hasOwn(resultSubstitution, 'qualified')) {
+      if (resultSubstitution.qualified === undefined) delete data.qualified;
+      else data.qualified = resultSubstitution.qualified;
+    }
     return { schemaVersion: 'bubo-execution-result/v1', apiVersion: 2, status: 'succeeded', workflow, operation,
       requestId: request.requestId, requestSha256: prepared.requestRef.sha256, hostContextSha256: protectedContext.sha256,
-      data: { operation: 'speech', stage: 'inferred-track', qualified: false, track, evidence } };
+      data };
   } });
   const speech = changes => adapter.run('speech', { root, task, purpose, selection: config(changes).path });
   await assert.rejects(speech(), /provider is unavailable/);
@@ -558,6 +564,27 @@ test('pre-init speech registers exact takes and tools under shared state without
   assert.equal(calls[0].context.tools[0].sha256, worker.sha256);
   const original = read(root, result.evidence);
   assert.doesNotThrow(() => verifySpeechProof(root, collect(root, new Map()), result.evidence, original));
+
+  await t.test('fresh speech dispatch cannot retain a different backend or claim qualification', async sub => {
+    for (const [name, substitution, diagnostic] of [
+      ['different backend', { backend: 'audio2face-3d-diffusion' }, /complete selection/],
+      ['qualified result', { qualified: true }, /private attempt allocation/],
+      ['omitted qualification', { qualified: undefined }, /Audio2Face result fields/]
+    ]) await sub.test(name, async trial => {
+      let attempt;
+      afterResult = ({ track, dispatch }) => { attempt = { track, dispatch }; };
+      resultSubstitution = substitution;
+      trial.after(() => { resultSubstitution = afterResult = undefined; });
+      const before = launches;
+      await assert.rejects(speech(), diagnostic);
+      assert.equal(launches, before + 1);
+      assert.ok(attempt && fs.existsSync(projectFile(root, attempt.track.path)));
+      const producerHost = path.posix.dirname(path.posix.dirname(attempt.dispatch));
+      const attemptId = path.posix.basename(path.posix.dirname(attempt.track.path));
+      assert.equal(fs.existsSync(projectFile(root, attempt.dispatch + '/speech-result.json')), false);
+      assert.equal(fs.existsSync(projectFile(root, producerHost + '/verified-speech/' + attemptId + '.json')), false);
+    });
+  });
 
   await t.test('a retained speech track rechecks its complete producer proof through actual reads', async sub => {
     const track = result.track;
