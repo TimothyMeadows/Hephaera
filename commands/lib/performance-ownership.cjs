@@ -135,10 +135,18 @@ function settleOwnerEvent(root, owner, name, current) {
   const witness = evidenceIdentity(root, owner.directory + '/' + name + '-publication.json', JSON_LIMIT, true);
   const { publication, value } = fields(read(root, witness), ['publication', 'value'], [], 'performance retirement publication');
   if (value?.schemaVersion !== EVENT || value.ownerSha256 !== owner.ref.sha256 || value.event !== name) invalid();
+  let stageRetirement;
   const verify = () => {
     if (!equal(current().prior?.ref, owner.ref) || processState(owner.value.pid) !== 'exited') invalid();
     evidenceIdentity(root, witness, JSON_LIMIT);
+    if (name === 'stage-result-publication') {
+      const retained = retiredStageJournal(root, owner, value);
+      if (stageRetirement && !equal(retained, stageRetirement)) invalid();
+      stageRetirement = retained;
+    }
   };
+  // Reconciliation reads the linked event before arming its commit checks.
+  if (name === 'stage-result-publication') verify();
   reconcileInterruptedWrite(root, location, { publication, reconcilesSingleLink: true, arm: verify }, value, verify);
 }
 
@@ -257,6 +265,31 @@ function retiredNativePublication(root, owner, observed, dispatch, allowComplete
   return closed?.state === 'started' && closed.spawned === true && validPid(closed.pid)
     && closed.status === 0 && closed.signal === null && equal(closed.context, dispatch.context)
     && (!child || child.pid === closed.pid && equal(child.context, dispatch.context)) ? reference : null;
+}
+
+function retiredStageJournal(root, owner, journal) {
+  const closeName = owner.directory + '/closed.json';
+  const witnessName = owner.directory + '/closed-publication.json';
+  const evidence = observeFiles(root, 'The linked stage journal native close changed:');
+  for (const name of [closeName, witnessName, owner.directory + '/launch.json']) evidence.observe(name);
+  const witness = evidenceIdentity(root, witnessName, JSON_LIMIT, true);
+  const { publication, value } = fields(read(root, witness), ['publication', 'value'], [], 'native close publication');
+  const committed = readPublishedStage(root, closeName, publication, value).reference;
+  const observed = outcome(root, owner);
+  const { launch, closed, successful } = stageClose(root, owner, observed);
+  const reference = retiredNativePublication(root, owner, observed, launch);
+  const envelope = journal.envelope;
+  if (!successful || !equal(reference, committed) || !equal(closed, value)
+      || !stageName(owner.value.operation) || envelope?.operation !== owner.value.operation
+      || envelope.schemaVersion !== 'bubo-execution-result/v1' || envelope.apiVersion !== 2
+      || envelope.workflow !== 'model-to-performance' || envelope.status !== 'succeeded'
+      || !SHA.test(journal.build || '') || journal.build !== launch?.stageBuild
+      || !SHA.test(launch?.request?.sha256 || '') || envelope.requestSha256 !== launch.request.sha256
+      || !SHA.test(launch?.context?.sha256 || '') || envelope.hostContextSha256 !== launch.context.sha256
+      || owner.value.operation === 'bake' && !equal(value.bakeEnvelope, envelope))
+    fail('The linked performance stage journal has no exact retired native close.');
+  evidence.verify();
+  return { witness, reference, launch };
 }
 
 function canReconcileInitResult(root, selected) {

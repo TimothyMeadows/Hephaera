@@ -1336,31 +1336,81 @@ adapter.run('bake', ${JSON.stringify(stageOptions)}).catch(error => { console.er
   if (firstPublisherCase === 'linked journal') {
     const first = await interruptedBake('first-stage-event', { ...options, 'rig-review': review.path }, 'stage-result-publication-link');
     const journal = f.file(first.recordPath), witness = journal.replace(/\.json$/, '-publication.json');
+    const owner = path.join(path.dirname(journal), 'owner.json'), close = path.join(path.dirname(journal), 'closed.json');
+    const closeWitness = close.replace(/\.json$/, '-publication.json');
     const original = fs.statSync(journal, { bigint: true });
     const nativeBefore = fs.statSync(f.file(nativeReceipt), { bigint: true });
+    const ownerBefore = fs.statSync(owner, { bigint: true }), closeBefore = fs.statSync(close, { bigint: true });
+    const witnessBefore = fs.statSync(witness, { bigint: true }), closeWitnessBefore = fs.statSync(closeWitness, { bigint: true });
+    const stillOwned = (absolute, before, links = before.nlink) => {
+      const actual = fs.statSync(absolute, { bigint: true });
+      assert.deepEqual([actual.dev, actual.ino, actual.birthtimeNs, actual.nlink], [before.dev, before.ino, before.birthtimeNs, links]);
+    };
     assert.equal(original.nlink, 2n);
-    assert.equal(fs.statSync(first.pending, { bigint: true }).ino, original.ino);
+    stillOwned(first.pending, original);
     assert.equal(fs.existsSync(f.file(hostReceipt)), false);
-    assert.equal(fs.statSync(witness).nlink, 1);
+    assert.equal(witnessBefore.nlink, 1n);
+
+    async function blocked(reason, label) {
+      const accessed = [];
+      const watch = monitorPathReads(t, file => {
+        if (file === journal || file === first.pending) accessed.push(file);
+      });
+      try { await assert.rejects(adapter.run('bake', options), reason); }
+      finally { watch(); }
+      assert.deepEqual(accessed, [], label);
+      stillOwned(journal, original);
+      stillOwned(first.pending, original);
+      stillOwned(f.file(nativeReceipt), nativeBefore);
+      assert.equal(fs.existsSync(f.file(hostReceipt)), false);
+      assert.equal(fs.readFileSync(f.file('bake-native-log'), 'utf8').trim(), 'author');
+    }
+
     const unavailable = witness + '.retained';
     fs.renameSync(witness, unavailable);
-    const accessed = [];
-    const watch = monitorPathReads(t, file => {
-      if (file === journal || file === first.pending) accessed.push(file);
-    });
-    await assert.rejects(adapter.run('bake', options), /stage-result-publication-publication\.json/);
-    watch();
-    assert.deepEqual(accessed, [], 'The journal cannot be read without its exact physical publication witness.');
-    assert.equal(fs.statSync(journal).nlink, 2);
-    assert.equal(fs.existsSync(f.file(hostReceipt)), false);
-    fs.renameSync(unavailable, witness);
+    try { await blocked(/stage-result-publication-publication\.json/, 'A journal without its exact physical publication witness stays unopened.'); }
+    finally { fs.renameSync(unavailable, witness); }
+
+    // Keep the real journal and both witnesses in place for these independent mutations.
+    for (const [file, before, reason, label] of [
+      [owner, ownerBefore, /operation ownership is unverified/, 'A foreign copy cannot replace the original linked owner.'],
+      [close, closeBefore, /settled performance stage result does not match.*closed\.json/, 'Same-byte close evidence on another inode cannot settle the journal.']
+    ]) {
+      const saved = file + '.retained';
+      fs.renameSync(file, saved);
+      fs.copyFileSync(saved, file);
+      try {
+        assert.notEqual(fs.statSync(file, { bigint: true }).ino, before.ino);
+        await blocked(reason, label);
+        stillOwned(saved, before);
+        stillOwned(witness, witnessBefore);
+        stillOwned(closeWitness, closeWitnessBefore);
+      } finally {
+        fs.unlinkSync(file);
+        fs.renameSync(saved, file);
+      }
+      stillOwned(file, before);
+    }
+
+    require('../commands/lib/media-pipeline-contract.cjs').generate({ root: f.root, domain: 'VOICE', inline: true });
+    const copy = f.save('private/bake-journal-transcript.txt', fs.readFileSync(journal));
+    const { stateFile } = cloneDeclarationFixture(f, copy)();
+    const declaration = path.dirname(f.file(stateFile));
+    try {
+      await blocked(/protected VOICE cloning reference/, 'A journal with newly protected VOICE bytes stays unopened.');
+      stillOwned(owner, ownerBefore);
+      stillOwned(close, closeBefore);
+      stillOwned(witness, witnessBefore);
+      stillOwned(closeWitness, closeWitnessBefore);
+    } finally {
+      fs.renameSync(declaration, f.file('private/retained-journal-voice-custody'));
+      fs.rmdirSync(path.dirname(declaration));
+    }
 
     const recovered = await adapter.run('bake', options);
-    const settled = fs.statSync(journal, { bigint: true });
-    assert.equal(settled.ino, original.ino);
-    assert.equal(settled.nlink, 1n);
+    stillOwned(journal, original, 1n);
     assert.equal(fs.existsSync(first.pending), false);
-    assert.equal(fs.statSync(f.file(nativeReceipt), { bigint: true }).ino, nativeBefore.ino);
+    stillOwned(f.file(nativeReceipt), nativeBefore);
     assert.deepEqual(recovered.bakeReceipt, first.result.receipt);
     assert.equal(fs.readFileSync(f.file('bake-native-log'), 'utf8').trim(), 'author\nverify');
     return;
