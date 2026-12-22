@@ -138,8 +138,8 @@ function fixture(t) {
     owner: 'Synthetic fixture', promptRightsConfirmed: true, generationAllowed: false });
   const evidence = save('recordings/use-evidence.txt', 'Source-backed assertion fixture. No real rights granted.');
   let grantNumber = 0;
-  function selection(kind, output, state, selectedEvidence = evidence) {
-    const take = kind === 'VOICE' ? { state, output } : { output, language: 'english', playable: clock };
+  function selection(kind, output, state, selectedEvidence = evidence, playable = clock) {
+    const take = kind === 'VOICE' ? { state, output } : { output, language: 'english', playable };
     return { kind, ...take, authorization: save('recordings/authorization-' + (++grantNumber) + '.json', {
       schemaVersion: 'hephaera-performance-dialogue-use/v1', task: performance, purpose, take,
       allowed: true, evidence: selectedEvidence
@@ -696,51 +696,79 @@ test('dialogue handoff stops reading the selected WAV when the current grant end
     await t.test(route + ' ' + stage, async sub => {
       const f = fixture(sub);
       const preset = route === 'VOICE';
+      const frames = 48000;
       const candidate = preset ? await f.makeCandidate('preset-speech', 'scoped-preset', .25, { native: true, reviewable: true })
-        : { output: f.save('recordings/scoped.wav', wav(.125)) };
+        : { output: f.save('recordings/scoped.wav', wav(.125, frames)) };
       if (preset) await f.acceptPreset(candidate);
-      const selection = f.selection(route, candidate.output, candidate.state);
+      const selection = f.selection(route, candidate.output, candidate.state, undefined, { rate: 24000, length: String(frames) });
       const grant = path.join(f.root, selection.authorization.path);
       const approved = path.join(f.root, candidate.output.path);
       const edits = () => fs.appendFileSync(grant, ' ');
-      let armed = false, ended = false, reads = 0, laterReads = 0, descriptor;
+      let armed = false, ended = false;
+      const descriptors = new Set();
+      const opens = [], reads = [], directReads = [], descriptorReads = [], afterEnd = [];
+      const selectedPath = name => typeof name === 'string' && path.resolve(name) === approved;
       const open = fs.openSync, read = fs.readSync;
       sub.mock.method(fs, 'openSync', (name, flags, ...rest) => {
-        const selected = typeof name === 'string' && path.resolve(name) === approved;
         const fd = open(name, flags, ...rest);
-        if (selected) {
-          descriptor = fd;
+        if (selectedPath(name)) {
+          opens.push(name);
+          if (ended) afterEnd.push('open');
+          descriptors.add(fd);
           if (armed && !ended && stage === 'open') { edits(); ended = true; }
         }
         return fd;
       });
       const close = fs.closeSync;
       sub.mock.method(fs, 'closeSync', fd => {
-        if (fd === descriptor) descriptor = undefined;
+        descriptors.delete(fd);
         return close(fd);
       });
+      const readFile = fs.readFileSync;
+      sub.mock.method(fs, 'readFileSync', (file, ...args) => {
+        if (selectedPath(file)) {
+          directReads.push(file);
+          if (ended) afterEnd.push('path readFileSync');
+        } else if (descriptors.has(file)) {
+          descriptorReads.push(file);
+          if (ended) afterEnd.push('descriptor readFileSync');
+        }
+        return readFile(file, ...args);
+      });
       sub.mock.method(fs, 'readSync', (fd, bytes, offset, length, position) => {
-        if (fd !== descriptor) return read(fd, bytes, offset, length, position);
-        reads++;
-        if (ended) laterReads++;
+        if (!descriptors.has(fd)) return read(fd, bytes, offset, length, position);
+        if (ended) afterEnd.push('readSync');
         const stack = new Error().stack;
         const match = stage === 'digest' ? stack.includes('hashWavDescriptor')
           : stage === 'header' ? length === 12 && position === 0
             : stage === 'float samples' ? position === 44
               : stage === 'status digest' ? stack.includes('statusFromState') : stage === 'technical digest' && stack.includes('validateTechnicalReport');
         const count = read(fd, bytes, offset, armed && !ended && match && stage.endsWith('digest') ? Math.min(13, length) : length, position);
+        if (count > 0) reads.push({ position, count });
         if (armed && match && count > 0 && !ended) { edits(); ended = true; }
         return count;
       });
       assert.deepEqual(admit(f.root, performance, purpose, selection).output, candidate.output);
-      assert.ok(reads > 0);
+      assert.ok(opens.length > 0 && reads.length > 0);
+      if (stage === 'float samples') {
+        const offsets = [44, 65580, 131116];
+        assert.deepEqual(reads.filter(item => offsets.includes(item.position)).map(item => item.position), offsets);
+      }
+      const checkDescriptor = fs.openSync(approved, 'r');
+      try { assert.deepEqual(fs.readFileSync(approved), fs.readFileSync(checkDescriptor)); }
+      finally { fs.closeSync(checkDescriptor); }
+      assert.equal(directReads.length, 1);
+      assert.equal(descriptorReads.length, 1);
       armed = true;
-      reads = 0;
+      opens.length = reads.length = directReads.length = descriptorReads.length = 0;
       assert.throws(() => admit(f.root, performance, purpose, selection), /authorization or supporting evidence changed during handoff/);
       assert.ok(ended, 'the expected physical read boundary was reached');
-      assert.equal(laterReads, 0, 'no WAV bytes were read after the authorization changed');
-      if (stage === 'open') assert.equal(reads, 0);
-      else assert.ok(reads > 0);
+      assert.deepEqual(afterEnd, [], 'no WAV reopens or reads were attempted after authorization changed');
+      assert.deepEqual(directReads, []);
+      assert.deepEqual(descriptorReads, []);
+      assert.ok(opens.length > 0);
+      if (stage === 'open') assert.deepEqual(reads, []);
+      else assert.ok(reads.length > 0);
     });
   }
 });

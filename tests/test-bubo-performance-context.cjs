@@ -471,7 +471,7 @@ test('pre-init speech registers exact takes and tools under shared state without
     hooks.beforeLaunch({ hostContextSha256: protectedContext.sha256, contextFile: protectedContext.path });
     launches++;
     afterLaunch?.();
-    const attempt = context.roots.state + '/audio2face/attempts/' + 'a'.repeat(32);
+    const attempt = context.roots.state + '/audio2face/attempts/' + request.requestId.slice(5).replaceAll('-', '');
     const track = save(attempt + '/speech-track.json', { schemaVersion: 'bubo-face-track/v1', kind: 'speech', clock, channels: [] });
     const evidence = save(attempt + '/receipt.json', { schemaVersion: 'bubo-performance-speech/v1', backend: 'audio2face-3d-regression',
       track, original: output, clock, installation, map, playableStart: '0', playableEnd: clock.length });
@@ -517,33 +517,64 @@ test('pre-init speech registers exact takes and tools under shared state without
       const file = projectFile(root, scope.path), originalGrant = fs.readFileSync(file);
       const approvedWav = projectFile(root, output.path);
       const stat = fs.statSync(approvedWav, { bigint: true });
-      const readSync = fs.readSync;
-      let armed = phase === 'admission', ended = false, lateBytes = 0, interruptedReads = 0;
+      const selectedPath = name => typeof name === 'string' && path.resolve(name) === approvedWav;
+      const selectedDescriptor = fd => {
+        if (typeof fd !== 'number') return false;
+        const opened = fs.fstatSync(fd, { bigint: true });
+        return opened.ino === stat.ino && opened.dev === stat.dev;
+      };
+      const { openSync, readFileSync, readSync } = fs;
+      const openedPaths = [], readEvents = [], afterEnd = [];
+      let armed = phase === 'admission', interrupt = false, ended = false, interruptedReads = 0;
       const now = Date.now;
       if (expired) sub.mock.method(Date, 'now', () => ended ? Date.parse('2099-01-01T00:00:00Z') : now());
-      const priorLaunches = launches;
       atLaunch = () => { if (phase === 'launch') armed = true; };
       afterLaunch = () => { if (phase === 'result') armed = true; };
       sub.after(() => {
         fs.writeFileSync(file, originalGrant);
         atLaunch = afterLaunch = undefined;
       });
+      sub.mock.method(fs, 'openSync', (name, ...args) => {
+        if (armed && selectedPath(name)) {
+          openedPaths.push(name);
+          if (ended) afterEnd.push('open');
+        }
+        return openSync(name, ...args);
+      });
+      sub.mock.method(fs, 'readFileSync', (file, ...args) => {
+        if (armed && (selectedPath(file) || selectedDescriptor(file))) {
+          const kind = typeof file === 'number' ? 'descriptor readFileSync' : 'path readFileSync';
+          readEvents.push(kind);
+          if (ended) afterEnd.push(kind);
+        }
+        return readFileSync(file, ...args);
+      });
       sub.mock.method(fs, 'readSync', (fd, bytes, offset, length, position) => {
-        if (!armed) return readSync(fd, bytes, offset, length, position);
-        const opened = fs.fstatSync(fd, { bigint: true });
-        if (opened.ino !== stat.ino || opened.dev !== stat.dev) return readSync(fd, bytes, offset, length, position);
-        const count = readSync(fd, bytes, offset, ended ? length : Math.min(length, 13), position);
-        if (ended) lateBytes += count;
-        if (count > 0 && !ended) {
+        if (!armed || !selectedDescriptor(fd)) return readSync(fd, bytes, offset, length, position);
+        readEvents.push('readSync');
+        if (ended) afterEnd.push('readSync');
+        const count = readSync(fd, bytes, offset, interrupt && !ended ? Math.min(length, 13) : length, position);
+        if (count > 0 && interrupt && !ended) {
           interruptedReads++;
           if (!expired) fs.appendFileSync(file, ' ');
           ended = true;
         }
         return count;
       });
+      assert.equal((await speech()).stage, 'inferred-track');
+      assert.ok(openedPaths.length > 0 && readEvents.includes('readSync'), 'current authority reaches this physical read boundary');
+      const descriptor = fs.openSync(approvedWav, 'r');
+      try { assert.deepEqual(fs.readFileSync(approvedWav), fs.readFileSync(descriptor)); }
+      finally { fs.closeSync(descriptor); }
+      assert.ok(readEvents.includes('path readFileSync') && readEvents.includes('descriptor readFileSync'));
+      interrupt = true;
+      armed = phase === 'admission';
+      const priorLaunches = launches;
+      openedPaths.length = readEvents.length = 0;
       await assert.rejects(speech(), expired ? /performance source authorization expired/ : /Performance source authorization changed/);
       assert.equal(interruptedReads, 1);
-      assert.equal(lateBytes, 0);
+      assert.deepEqual(afterEnd, []);
+      assert.ok(openedPaths.length > 0 && readEvents.includes('readSync'));
       assert.equal(launches - priorLaunches, phase === 'result' ? 1 : 0);
     });
   }
