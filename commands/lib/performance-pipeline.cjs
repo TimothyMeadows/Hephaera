@@ -15,6 +15,10 @@ const CACHE = '.hephaera/.cache';
 const ID = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const SHA = /^[a-f0-9]{64}$/;
 const MODES = new Set(['directed', 'generated', 'captured', 'hybrid']);
+const RECIPE = 'bubo-performance-recipe/v1';
+const EXPRESSION_RECIPE = 'bubo-performance-recipe/v2';
+const EXPRESSION_PROFILE = 'bubo-performance-expression-residual/v1';
+const SEMANTIC_ID = /^(?=.{1,64}$)[a-z][a-z0-9]*(?:[-._][a-z0-9]+)*(?![\s\S])/;
 const JSON_LIMIT = 1024 * 1024;
 const TRACK_LIMIT = 64 * 1024 * 1024;
 const BINARY_LIMIT = 512 * 1024 * 1024;
@@ -185,11 +189,11 @@ function readEvidence(root, value, limit = JSON_LIMIT, { assertReadAuthority } =
 
 const read = readEvidence;
 
-function admitDialogue(root, task, purpose, audio, maximumBytes, verifyScope, guardMetadata) {
+function admitDialogue(root, task, purpose, audio, maximumBytes, verifyScope, guardMetadata, expectedClock, verifyReferences) {
   const { admitSnapshot } = require('./performance-voice-handoff.cjs');
-  const initial = admitSnapshot(root, task, purpose, audio, maximumBytes, verifyScope, guardMetadata);
+  const initial = admitSnapshot(root, task, purpose, audio, maximumBytes, verifyScope, guardMetadata, expectedClock, verifyReferences);
   function revalidateVoice() {
-    const snapshot = admitSnapshot(root, task, purpose, audio, maximumBytes, verifyScope, guardMetadata);
+    const snapshot = admitSnapshot(root, task, purpose, audio, maximumBytes, verifyScope, guardMetadata, expectedClock, verifyReferences);
     if (snapshot.eventHeadSha256 !== initial.eventHeadSha256 || !equal(snapshot.handoff, initial.handoff))
       fail('The selected dialogue admission changed during native execution.');
     return snapshot.verify;
@@ -403,11 +407,11 @@ function settleProducerControl(root, name) {
 }
 
 function collect(root, closure) {
-  return (value, kind = 'input', limit = JSON_LIMIT, discovered = false, options = {}) => {
+  return (value, kind = 'input', limit = JSON_LIMIT, discovered = false, options) => {
     const name = typeof value === 'string' ? value : value?.path;
     const key = process.platform === 'win32' && typeof name === 'string' ? name.toLowerCase() : name;
     const prior = closure.get(key);
-    const assertReadAuthority = options.assertReadAuthority ?? prior?.assertReadAuthority;
+    const assertReadAuthority = options?.assertReadAuthority ?? prior?.assertReadAuthority;
     const ref = evidenceIdentity(root, value, limit, discovered, { assertReadAuthority });
     if (prior && (prior.path !== ref.path || prior.sha256 !== ref.sha256 || prior.kind !== kind))
       fail('Conflicting performance input identity: ' + ref.path);
@@ -494,7 +498,7 @@ function collectPolicy(root, task, brief, provider, add, observe,
   return policy;
 }
 
-function registerTrack(root, selected, source, add, rights, ancestry, protectDialogue) {
+function registerTrack(root, selected, source, add, rights, ancestry, { protectDialogue, selectedControls }) {
   fields(source, ['track'], ['timeMap', 'authorization'], 'track source');
   const gnm = require('./performance-gnm-inference.cjs');
   const speech = require('./performance-inference.cjs');
@@ -544,7 +548,75 @@ function registerTrack(root, selected, source, add, rights, ancestry, protectDia
   const track = fields(read(root, ref, TRACK_LIMIT, readOptions), ['schemaVersion', 'kind', 'clock', 'channels'], [], 'native source track');
   if (track.schemaVersion !== 'bubo-face-track/v1' || track.kind !== expectedKind)
     fail('The canonical source track requires a matching current grant for its declared kind.');
-  return { kind: track.kind, ref };
+  if (!selectedControls) return { kind: track.kind, ref };
+  if (track.kind === 'speech' && source.timeMap !== undefined)
+    fail('Expression residuals use replacement speech on the master clock without a retime map.');
+  return { kind: track.kind, ref, clock: track.clock, controls: new Set(selectedChannels(track.channels, selectedControls).keys()) };
+}
+
+function selectedChannels(channels, selectedControls) {
+  if (!Array.isArray(channels) || channels.length < 1 || channels.length > 256)
+    fail('Expression residuals require bounded rig and source channel lists.');
+  const matches = new Map();
+  for (const channel of channels) {
+    if (!selectedControls.has(channel?.id)) continue;
+    if (matches.has(channel.id)) fail('An expression residual control has an ambiguous channel owner.');
+    matches.set(channel.id, channel);
+  }
+  return matches;
+}
+
+function expressionRules(recipe) {
+  const profile = fields(recipe.expressionResidual, ['schemaVersion', 'rules'], [], 'expression residual profile');
+  if (profile.schemaVersion !== EXPRESSION_PROFILE || !['generated', 'hybrid'].includes(recipe.mode)
+      || !Array.isArray(profile.rules) || profile.rules.length < 1 || profile.rules.length > 32)
+    fail('An expression residual needs a supported profile with one to 32 rules in generated or hybrid mode.');
+  const owned = new Set();
+  for (const rule of profile.rules) {
+    fields(rule, ['channel', 'closureChannel', 'expressionSource', 'maximumResidual', 'closureThreshold'], [], 'expression residual rule');
+    if (![rule.channel, rule.closureChannel].every(name => typeof name === 'string' && SEMANTIC_ID.test(name))
+        || rule.channel === rule.closureChannel || owned.has(rule.channel)
+        || ![rule.maximumResidual, rule.closureThreshold].every(value => Number.isFinite(value) && value > 0 && value <= 1))
+      fail('Expression residual rules require separate semantic controls, unique targets and normalized positive limits.');
+    if (rule.expressionSource !== 'authored' && !(recipe.mode === 'hybrid' && rule.expressionSource === 'capture'))
+      fail('Select an explicit authored expression or an explicit capture expression for hybrid mode.');
+    owned.add(rule.channel);
+  }
+  return profile.rules;
+}
+
+function requireExpressionOwnership(root, rig, recipe, rules, selectedControls, sources) {
+  const mapping = read(root, rig);
+  if (mapping.schemaVersion !== 'bubo-face-rig/v1') fail('Expression residuals require the calibrated face rig schema.');
+  const targets = selectedChannels(mapping.channels, selectedControls);
+  const owners = new Map(sources.map(source => [source.kind, source]));
+  const speech = owners.get('speech');
+  if (!speech || !equal(speech.clock, recipe.clock) || owners.size !== sources.length)
+    fail('Expression residuals require one exact owner per selected source and replacement speech on the master clock.');
+  const isUnsignedShape = (target, region) => target?.region === region && target.target?.kind === 'shapeKeyWeight'
+    && target.minimum === 0 && target.maximum === 1 && Number.isFinite(target.neutral) && target.neutral >= 0 && target.neutral <= 1
+    && (target.gain === undefined || Number.isFinite(target.gain) && target.gain > 0);
+  function decimalParts(value) {
+    const [significand, exponent = '0'] = value.toString().split('e');
+    const [whole, fraction = ''] = significand.split('.');
+    return { digits: BigInt(whole + fraction), places: fraction.length - Number(exponent) };
+  }
+  function sufficientClosureSpan(neutral, threshold) {
+    const lower = decimalParts(neutral), upper = decimalParts(threshold);
+    const scale = Math.max(3, lower.places, upper.places);
+    const scaled = value => value.digits * 10n ** BigInt(scale - value.places);
+    return scaled(upper) - scaled(lower) >= 10n ** BigInt(scale - 3);
+  }
+  for (const rule of rules) {
+    const closure = targets.get(rule.closureChannel);
+    if (!isUnsignedShape(targets.get(rule.channel), 'expression') || !isUnsignedShape(closure, 'articulation')
+        || rule.closureThreshold <= closure.neutral || !speech.controls.has(rule.closureChannel))
+      fail('Each residual needs a calibrated unsigned expression and a separate calibrated closure owned by replacement speech.');
+    if (!sufficientClosureSpan(closure.neutral, rule.closureThreshold))
+      fail('The speech closure threshold must be at least 0.001 above calibrated neutral.');
+    if (!owners.get(rule.expressionSource)?.controls.has(rule.channel))
+      fail('The explicitly selected expression source must contain its declared channel.');
+  }
 }
 
 function sourceAcceptance(root, add, reference, source, kind) {
@@ -636,7 +708,7 @@ function speechAncestry(root, add, sources, receipts, audio, rights, addNative =
   }
 }
 
-function admitBrief(root, name, selected, operation, observe) {
+function admitBrief(root, name, selected, operation, observe, checkRecipeCapability) {
   const references = new Map(), collectReference = collect(root, references);
   const rights = observeAuthorizations(root);
   const { assertDialogueMetadata } = require('./performance-voice-handoff.cjs');
@@ -689,10 +761,17 @@ function admitBrief(root, name, selected, operation, observe) {
   sourceAcceptance(root, addMetadata, brief.acceptance.model, model, 'source-model');
   if (body) sourceAcceptance(root, addMetadata, brief.acceptance.body, body, 'source-action');
   else if (brief.acceptance.body) fail('The source-action decision requires a selected body action.');
-  const recipe = addMetadata(brief.recipe), data = fields(read(root, recipe),
-    ['schemaVersion', 'mode', 'rig', 'clock', 'frameRate', 'sources'], [], 'native recipe');
-  if (data.schemaVersion !== 'bubo-performance-recipe/v1' || data.mode !== brief.mode) fail('Native recipe mode must bind the brief.');
-  if (!Array.isArray(data.sources) || data.sources.length > 16) fail('Performance recipe requires a bounded source-track list.');
+  const recipe = addMetadata(brief.recipe), data = read(root, recipe);
+  const residual = data?.schemaVersion === EXPRESSION_RECIPE;
+  const recipeFields = ['schemaVersion', 'mode', 'rig', 'clock', 'frameRate', 'sources'];
+  if (residual) recipeFields.push('expressionResidual');
+  fields(data, recipeFields, [], 'native recipe');
+  if ((!residual && data.schemaVersion !== RECIPE) || data.mode !== brief.mode) fail('Native recipe mode must bind the brief.');
+  checkRecipeCapability?.(data.schemaVersion);
+  const rules = residual ? expressionRules(data) : undefined;
+  const selectedControls = rules && new Set(rules.flatMap(rule => [rule.channel, rule.closureChannel]));
+  if (!Array.isArray(data.sources) || data.sources.length > (residual ? 3 : 16))
+    fail('Performance recipe requires a bounded source-track list.');
   const trackRefs = data.sources.map(source => fields(source?.track, ['path', 'sha256'], [], 'source track identity'));
   const metadata = [data.rig, brief.direction].filter(Boolean);
   const physical = value => typeof value === 'string' && process.platform === 'win32' ? value.toLowerCase() : value;
@@ -702,11 +781,13 @@ function admitBrief(root, name, selected, operation, observe) {
   }
   const rig = addMetadata(data.rig);
   if (brief.direction) addMetadata(brief.direction);
-  const sources = data.sources.map(source => registerTrack(root, selected, source, add, rights, brief.speechAncestry, protectDialogue));
+  const sources = data.sources.map(source => registerTrack(root, selected, source, add, rights, brief.speechAncestry,
+    { protectDialogue, selectedControls }));
   const kinds = sources.map(source => source.kind);
   const required = { directed: ['authored'], generated: ['speech'], captured: ['capture'], hybrid: ['speech', 'capture'] }[brief.mode];
   if (required.some(kind => !kinds.includes(kind)) || kinds.some(kind => kind !== 'authored' && !required.includes(kind)))
     fail('The recipe source tracks must match the selected performance mode.');
+  if (rules) requireExpressionOwnership(root, rig, data, rules, selectedControls, sources);
   if (brief.mode === 'directed' && (brief.audio || brief.capture)) fail('Directed mode takes authored controls without voice or performer video.');
   if (['generated', 'hybrid'].includes(brief.mode) && !brief.audio) fail('Generated and hybrid performance require an exact approved dialogue take.');
   let audio, revalidateVoice;
@@ -748,7 +829,7 @@ function admitBrief(root, name, selected, operation, observe) {
     verifyDiscovery();
     return verifyDiscovery;
   } : undefined;
-  return { briefRef, brief, recipe, provider, budgets: budgets(brief.budgets), references,
+  return { briefRef, brief, recipe, recipeSchema: data.schemaVersion, provider, budgets: budgets(brief.budgets), references,
     policy, authoring, revalidateVoice, revalidateRights: rights.verify, revalidatePolicy };
 }
 
@@ -799,7 +880,8 @@ function admitAuthoring(root, add, task, selected, { clock, audioSelection, mode
   return { source, authorization, blender, bodyClip: selected.bodyClip, audio: selected.audio };
 }
 
-module.exports = { CACHE, ID, SHA, JSON_LIMIT, TRACK_LIMIT, BINARY_LIMIT, fail, equal, fields, ident, currentExpiry, rootDirectory,
+module.exports = { CACHE, ID, SHA, JSON_LIMIT, TRACK_LIMIT, BINARY_LIMIT, EXPRESSION_RECIPE, EXPRESSION_PROFILE,
+  fail, equal, fields, ident, currentExpiry, rootDirectory,
   projectFile, identity, persistedIdentity, read, persistedRead, evidenceIdentity, readEvidence, locations, locationFromManifest, write,
   reconcileInterruptedWrite, writeProducerControl, settleProducerControl, collect, collectPolicy, budgets, admitAtCommit, observeReceiptEvidence,
   admitBrief, admitDialogue, protectProducerMetadata, protectProducerInventory, dialogueMetadataGuard, authoringSubject, importedSpeechSubject,

@@ -19,6 +19,7 @@ const nativeOwnership = require('../commands/lib/performance-ownership.cjs');
 const { checkSpeechResult, installedSpeech, isNativeTrack, retainSpeech, locations: inferenceLocations, MEDIA_STATE,
   SPEECH_BACKEND } = require('../commands/lib/performance-inference.cjs');
 const { checkGnmResult, installedGnm } = require('../commands/lib/performance-gnm-inference.cjs');
+const capturePreparation = require('../commands/lib/performance-prepare-capture.cjs');
 const { latest } = require('../commands/lib/performance-release.cjs');
 const { mediaEvidence, modelReceipt } = require('./lib/model-review-fixture.cjs');
 
@@ -2659,6 +2660,21 @@ test('Blender refuses an external single-link copy matching a managed cloning di
   brief.authoring.blender.sha256 = [transcript.sha256];
   const malformed = f.save('actor/malformed-tool-brief.json', brief);
   await assert.rejects(adapter.run('setup', { root: f.root, brief: malformed.path }), /exact absolute executable and SHA-256/);
+  assert.deepEqual(opened, []);
+});
+
+test('capture preparation rejects an external FFmpeg copy of a protected VOICE input before opening it', async t => {
+  const f = fixture(t);
+  const transcript = (await f.makeCandidate('consented-cloning', 'external-capture-ffmpeg', .375)).reference.transcript;
+  const directory = fs.mkdtempSync(path.join(path.dirname(f.root), 'capture-external-tool-'));
+  const executable = path.join(directory, process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg');
+  fs.copyFileSync(path.join(f.root, transcript.path), executable, fs.constants.COPYFILE_EXCL);
+  t.after(() => { fs.unlinkSync(executable); fs.rmdirSync(directory); });
+  assert.equal(fs.statSync(executable).nlink, 1);
+  const opened = monitorProtectedReads(t, f.root, [transcript, { path: executable }]);
+  const selected = capturePreparation.locations(performance);
+  assert.throws(() => capturePreparation.verifyTool(f.root, selected, { path: executable, sha256: transcript.sha256 }), protectedVoice);
+  assert.throws(() => capturePreparation.verifyTool(f.root, selected, { path: executable, sha256: [transcript.sha256] }), /exact SHA-256/);
   assert.deepEqual(opened, []);
 });
 

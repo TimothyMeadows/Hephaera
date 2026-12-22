@@ -2,13 +2,14 @@
 
 const assert = require('node:assert/strict');
 const { createHash } = require('node:crypto');
+const { spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
 const { generate } = require('../commands/lib/engine-contract.cjs');
 const { createAdapter } = require('../commands/lib/bubo-performance-adapter.cjs');
-const { parse } = require('../commands/lib/model-to-performance-command.cjs');
+const { parse, run } = require('../commands/lib/model-to-performance-command.cjs');
 const { MEDIA_STATE, locations } = require('../commands/lib/performance-inference.cjs');
 const { admitGnm, checkGnmResult, gnmDispatchBinding, installedGnm, rejectCopiedNativeTrack, rejectPrivateProducerMetadata,
   rejectPrivateProducerInventory } = require('../commands/lib/performance-gnm-inference.cjs');
@@ -16,6 +17,8 @@ const { admitBrief, identity, read, locations: performanceLocations } = require(
 const providerRegistration = require('../commands/lib/performance-registration.cjs');
 const { modelReceipt } = require('./lib/model-review-fixture.cjs');
 const { monitorDescriptorReads, monitorPathReads, observeMethod } = require('./lib/path-read-monitor.cjs');
+const preparation = require('../commands/lib/performance-prepare-capture.cjs');
+const runtime = require('../commands/lib/bubo-runtime.cjs');
 
 const windowsX64Dispatch = process.platform === 'win32' && process.arch === 'x64';
 const dispatchSkip = windowsX64Dispatch ? false : 'GNM adapter dispatch requires Windows x64. The callback fixtures remain available.';
@@ -33,7 +36,7 @@ function fixture(t, operation, { omitWorkerIdentity = false, beforeLaunch, befor
   const file = name => path.join(root, name);
   const save = (name, body) => {
     fs.mkdirSync(path.dirname(file(name)), { recursive: true });
-    fs.writeFileSync(file(name), typeof body === 'string' ? body : JSON.stringify(body));
+    fs.writeFileSync(file(name), typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body));
     return identity(root, name);
   };
   const isCapture = operation === 'capture', backendId = isCapture ? 'gnm-prediction' : 'gnm-head';
@@ -170,7 +173,7 @@ function retainOlderDispatch(f, operation, changes) {
 }
 
 test('public GNM routes select private pre-init requests with no protected options', () => {
-  for (const operation of ['poses', 'capture']) {
+  for (const operation of ['poses', 'prepare-capture', 'capture']) {
     assert.deepEqual(parse([operation, '--root', 'project', '--task', 'gnm', '--selection', 'selection.json']).options,
       { root: 'project', task: 'gnm', selection: 'selection.json' });
     assert.throws(() => parse([operation, '--root', 'project', '--manifest', 'bad']), /protected/);
@@ -240,6 +243,624 @@ test('path-only GNM preflight refuses an unresolved archived canonical or worker
     assert.deepEqual(f.calls, []);
   });
 });
+
+function captureNpy(frames, width, height, { dtype = '|u1', order = 'False', shape = [frames, height, width, 3], excess = 0 } = {}) {
+  const header = `{'descr': '${dtype}', 'fortran_order': ${order}, 'shape': (${shape.join(', ')}), }`;
+  const padding = (64 - (10 + header.length + 1) % 64) % 64;
+  const bytes = Buffer.from(header + ' '.repeat(padding) + '\n', 'ascii');
+  const prefix = Buffer.from([0x93, 0x4e, 0x55, 0x4d, 0x50, 0x59, 1, 0, 0, 0]);
+  prefix.writeUInt16LE(bytes.length, 8);
+  const frameBytes = width * height * 3;
+  const payload = Buffer.concat(Array.from({ length: frames }, (_, index) => Buffer.alloc(frameBytes, 1 + index)));
+  return Buffer.concat([prefix, bytes, payload], prefix.length + bytes.length + payload.length + excess);
+}
+
+function prepareFixture(t, native = {}) {
+  const f = fixture(t, 'capture');
+  const selected = preparation.locations(task);
+  const ffmpeg = native.ffmpeg ?? f.file('tools/movie/' + (process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg'));
+  if (!native.ffmpeg) f.save(path.relative(f.root, ffmpeg).split(path.sep).join('/'), 'synthetic executable, never launched');
+  let original = f.original;
+  if (native.ffmpeg) {
+    // Three source timestamps at 0, 100 and 250 ms, with a real audio stream deliberately left untouched by preparation.
+    const generate = (...args) => {
+      const result = spawnSync(ffmpeg, ['-hide_banner', '-loglevel', 'error', '-nostdin', ...args],
+        { cwd: f.root, encoding: 'utf8', timeout: 20000 });
+      assert.equal(result.status, 0, result.error?.message || result.stderr);
+    };
+    generate('-f', 'lavfi', '-i', 'testsrc2=size=8x6:rate=20:duration=0.35', '-f', 'lavfi', '-i',
+      'sine=frequency=440:sample_rate=24000:duration=0.35', '-map', '0:v:0', '-map', '1:a:0',
+      '-vf', "select='eq(n,0)+eq(n,2)+eq(n,5)'", '-fps_mode', 'passthrough', '-c:v', 'png', '-threads:v', '1',
+      '-c:a', 'pcm_s16le', '-video_track_timescale', '1000', 'private/vfr.mov');
+    original = identity(f.root, 'private/vfr.mov');
+  }
+  const decoder = { path: ffmpeg, sha256: runtime.hash(ffmpeg) };
+  const master = { rate: 24000, length: '24000' };
+  const pts = native.signed ? ['-1200', '-1100', '-950'] : ['0', '100', '250'];
+  const frames = [{ pts: pts[0], shot: 'first', roi: [1, 0, 6, 5] }, { pts: pts[1], shot: 'first', roi: null },
+    { pts: pts[2], shot: 'reaction', roi: [2, 1, 8, 6] }];
+  const layout = { schemaVersion: preparation.SELECTION, original, performer: f.prep.performer, videoStream: 0, width: 8, height: 6,
+    timebase: { numerator: 1, denominator: 1000 }, origin: native.signed ? '-1200' : '0', offset: native.signed ? '120' : '0',
+    clock: master, mirrored: false,
+    frames: [frames[2], frames[0], frames[1]] };
+  const captureSelection = f.save('inputs/roi.json', layout);
+  const consent = { schemaVersion: 'bubo-performance-capture-preparation-consent/v1', task, purpose: 'model-to-performance',
+    scope: 'prepare-gnm-capture', original, selection: captureSelection, performer: layout.performer, decoderSha256: decoder.sha256,
+    expiresAt: '2099-01-01T00:00:00Z', authorized: true };
+  const value = { schemaVersion: 'hephaera-performance-prepare-capture-selection/v1', original, captureSelection,
+    authorization: f.save('inputs/decode-consent.json', consent), ffmpeg: decoder, budgets: { timeoutSeconds: 30, maxLogBytes: 32768 } };
+  const build = { fixture: 'CPU capture dispatch' };
+  const buildHash = createHash('sha256').update(JSON.stringify(build)).digest('hex');
+  const pinned = { apiVersion: 2, revision: version, resourceCatalogSha256: 'd'.repeat(64) };
+  const calls = [];
+  const expectTimeline = { schemaVersion: 'bubo-gnm-prepared-timeline/v1', timebase: layout.timebase, origin: layout.origin,
+    offset: layout.offset, mirrored: layout.mirrored, frames };
+  const adapter = createAdapter({ lease: (_root, work) => work(), metadata: { verified: () => native.info ?? ({
+    pinned, capability: { apiVersions: [2], build, performance: {
+      schemaVersions: { request: 'bubo-performance-request/v1', captureSelection: preparation.SELECTION },
+      operations: native.oldPin ? [] : [preparation.OPERATION], backends: []
+    } }
+  }) }, ...(native.info ? {} : { execute: async (workflow, operation, flags, prepared, _info, _emit, hooks) => {
+    const request = read(f.root, flags.get('request'));
+    const context = f.save(prepared.stateRoot + '/bubo-host/73dbd1b6-868d-47b0-be75-1375ce8cf7ff/host-context.json', prepared.context);
+    native.beforeLaunch?.(decoder, { request: prepared.requestRef, context });
+    hooks.beforeLaunch({ contextFile: context.path, hostContextSha256: context.sha256 });
+    calls.push({ request, context: prepared.context, dispatch: prepared.stateRoot, requestRef: prepared.requestRef, protectedContext: context });
+    const attempt = selected.output + '/attempts/' + prepared.requestId;
+    const rgb = f.save(native.outsideAttempt ? 'private/other-attempt.npy' : attempt + '/capture.npy',
+      captureNpy(frames.length, layout.width, layout.height, native.npy));
+    const timeline = f.save(attempt + '/timeline.json', native.changeTimeline ? { ...expectTimeline, mirrored: true } : expectTimeline);
+    const rows = (native.decodedPts ?? pts).map((timestamp, index) =>
+      `${index} ${index} ${timestamp} 1/1000 ${layout.width * layout.height * 3}\n`);
+    const trace = rows.join('');
+    const nativeTimeline = f.save(attempt + '/decoded-timestamps.txt', native.changeTrace ? native.changeTrace(trace) : trace);
+    const { ffmpeg: _tool, ...input } = request.prepareCapture;
+    const claimed = f.save(attempt + '/request-receipt.json', { request: prepared.requestRef, task, ...input,
+      decoderSha256: decoder.sha256, hostContextSha256: context.sha256,
+      runtimeBuildSha256: native.changeClaim ? 'a'.repeat(64) : buildHash });
+    const evidence = f.save(attempt + '/completed.json', { schemaVersion: 'bubo-performance-prepared-capture/v1',
+      claimed, ...input, performer: layout.performer, videoStream: layout.videoStream, clock: master, width: layout.width, height: layout.height,
+      decoderSha256: decoder.sha256, decoderProfile: 'ffmpeg-rgb24-autorotate-letterbox-pts/v1', frameCount: 3, rgb, timeline,
+      nativeTimeline, audioExtracted: false });
+    if (native.replaceOriginal) f.save(original.path, 'changed during the native attempt');
+    native.afterLaunch?.(decoder);
+    return { schemaVersion: 'bubo-execution-result/v1', apiVersion: 2, status: 'succeeded', workflow, operation,
+      requestId: request.requestId, requestSha256: prepared.requestRef.sha256, hostContextSha256: context.sha256,
+      data: { operation, stage: 'prepared-capture', rgb, timeline, evidence } };
+  } }) });
+  const prepare = (overrides = {}) => run([preparation.OPERATION, '--root', f.root, '--task', task, '--selection',
+    f.save('inputs/decode-command.json', { ...value, ...overrides }).path], adapter);
+  function forward(output, changed = {}) {
+    const capture = { ...read(f.root, f.source).capture, original, rgb: output.rgb, timeline: output.timeline, ...changed };
+    const source = f.save('inputs/received-source.json', { ...read(f.root, f.source), clock: master, capture });
+    const authorization = f.save('inputs/received-consent.json', { ...f.grant, source, original: capture.original, performer: capture.performer });
+    return f.config({ source, authorization, capturePreparation: output.capturePreparation });
+  }
+  return { ...f, prepare, forward, calls, pinned, decoder, original, consent, layout, captureSelection, expectTimeline };
+}
+
+test('capture preparation requires capability, current separate consent and bounded selected ROI', async t => {
+  const old = prepareFixture(t, { oldPin: true });
+  await assert.rejects(old.prepare(), /does not advertise performance prepare-capture/);
+  assert.equal(old.calls.length, 0);
+  const f = prepareFixture(t);
+  const invalid = f.save('inputs/inference-only.json', { ...f.consent, scope: 'gnm-capture' });
+  fs.unlinkSync(f.file(f.original.path));
+  await assert.rejects(f.prepare({ authorization: invalid }), /Current capture preparation consent/);
+  await assert.rejects(f.prepare({ budgets: { timeoutSeconds: 901, maxLogBytes: 1024 } }), /timeout of at most 900/);
+  const invalidRoi = f.save('inputs/bad-roi.json', { ...f.layout, frames: [{ ...f.layout.frames[1], roi: [0, 0, 10, 8] }] });
+  const validGrant = f.save('inputs/invalid-roi-consent.json', { ...f.consent, selection: invalidRoi });
+  await assert.rejects(f.prepare({ captureSelection: invalidRoi, authorization: validGrant }), /in-raster ROI/);
+  assert.equal(f.calls.length, 0);
+});
+
+test('protected CPU preparation binds the original and its dispatch before GNM can receive its exact pair', async t => {
+  const f = prepareFixture(t);
+  const result = await f.prepare();
+  const [{ request, context }] = f.calls;
+  assert.equal(request.operation, 'prepare-capture');
+  assert.deepEqual(request.prepareCapture.original, f.original);
+  assert.equal(request.prepareCapture.ffmpeg, f.decoder.path);
+  assert.deepEqual(context.tools, [{ ...f.decoder, kind: 'ffmpeg' }]);
+  assert.equal(context.roots.state, preparation.locations(task).output);
+  assert.equal(context.roots.mediaState, undefined);
+  assert.deepEqual(context.permissions, { provisioning: false, promotion: false });
+  assert.equal(context.references.find(ref => ref.path === request.prepareCapture.authorization.path).kind, 'consent');
+  assert(context.references.every(ref => Object.keys(ref).sort().join(',') === 'kind,path,sha256'));
+  assert.deepEqual(read(f.root, result.timeline), f.expectTimeline);
+  assert.deepEqual(read(f.root, result.capturePreparation).result.evidence, result.evidence);
+  const admitted = admitGnm(f.root, f.selected, f.forward(result), 'capture', f.backend, f.pinned);
+  assert.deepEqual(admitted.original, f.original);
+  assert.deepEqual(admitted.preparation, result.capturePreparation);
+  const substituted = f.save('private/another-track.npy', 'a different RGB identity');
+  assert.throws(() => admitGnm(f.root, f.selected, f.forward(result, { rgb: substituted }), 'capture', f.backend, f.pinned),
+    /exact consented source, selected person, clock and prepared pair/);
+  fs.writeFileSync(f.file(result.timeline.path), '{}');
+  assert.throws(() => admitGnm(f.root, f.selected, f.forward(result), 'capture', f.backend, f.pinned), /Performance input changed/);
+});
+
+test('capture preparation rejects substituted inputs, outputs and claims before recording a handoff', async t => {
+  for (const [changes, error] of [[{ changeClaim: true }, /claim differs from its exact protected dispatch/],
+    [{ changeTimeline: true }, /differs from the authorized PTS/], [{ outsideAttempt: true }, /escaped its reserved attempt/],
+    [{ replaceOriginal: true }, /Performance input changed/]]) {
+    const f = prepareFixture(t, changes);
+    await assert.rejects(f.prepare(), error);
+    assert.equal(f.calls.length, 1);
+    assert.equal(fs.existsSync(f.file(f.calls[0].dispatch + '/verified-preparation.json')), false);
+  }
+});
+
+test('prepared capture rejects rehashed malformed NPY and decoder timing artifacts', async t => {
+  const cases = [
+    ['dtype', { npy: { dtype: '|i1' } }, /NPY dtype, order or shape/],
+    ['shape', { npy: { shape: [3, 8, 6, 3] } }, /NPY dtype, order or shape/],
+    ['order', { npy: { order: 'True' } }, /NPY dtype, order or shape/],
+    ['truncated', { npy: { excess: -1 } }, /NPY RGB byte count/],
+    ['excess', { npy: { excess: 1 } }, /NPY RGB byte count/],
+    ['PTS substitution', { decodedPts: ['0', '100', '249'] }, /Raw decoded capture timestamps differ/],
+    ['duplicated PTS', { decodedPts: ['0', '100', '100'] }, /Raw decoded capture timestamps differ/],
+    ['timebase', { changeTrace: trace => trace.replace('1/1000', '1/1001') }, /Raw decoded capture timestamps differ/],
+    ['raster size', { changeTrace: trace => trace.replace(' 144\n', ' 143\n') }, /Raw decoded capture timestamps differ/],
+    ['missing frame', { changeTrace: trace => trace.split('\n').slice(0, 2).join('\n') + '\n' }, /Raw decoded capture timestamps do not cover/]
+  ];
+  for (const [label, mutation, expected] of cases) await t.test(label, async sub => {
+    const f = prepareFixture(sub, mutation);
+    await assert.rejects(f.prepare(), expected);
+    assert.equal(f.calls.length, 1);
+    assert.equal(fs.existsSync(f.file(f.calls[0].dispatch + '/verified-preparation.json')), false);
+  });
+});
+
+test('prepared capture and managed receiving preserve signed PTS, a nonzero offset and distinct frames', async t => {
+  const f = prepareFixture(t, { signed: true, decodedPts: ['-950', '-1200', '-1100'] });
+  const outside = f.save('inputs/outside-clock-roi.json', { ...f.layout, offset: '-1' });
+  const outsideGrant = f.save('inputs/outside-clock-consent.json', { ...f.consent, selection: outside });
+  await assert.rejects(f.prepare({ captureSelection: outside, authorization: outsideGrant }), /leave the playable clock/);
+  assert.equal(f.calls.length, 0);
+  const result = await f.prepare();
+  const timeline = read(f.root, result.timeline);
+  assert.equal(timeline.origin, '-1200');
+  assert.equal(timeline.offset, '120');
+  assert.deepEqual(timeline.frames.map(frame => frame.pts), ['-1200', '-1100', '-950']);
+  const bytes = fs.readFileSync(f.file(result.rgb.path));
+  const payload = bytes.subarray(10 + bytes.readUInt16LE(8));
+  assert.deepEqual([payload[0], payload[144], payload[288]], [1, 2, 3]);
+  assert.deepEqual(admitGnm(f.root, f.selected, f.forward(result), 'capture', f.backend, f.pinned).preparation, result.capturePreparation);
+
+  const receipt = read(f.root, result.evidence);
+  const nativeTimeline = f.save(receipt.nativeTimeline.path, '0 0 -1200 1/1000 144\n1 1 -1000 1/1000 144\n2 2 -950 1/1000 144\n');
+  const evidence = f.save(result.evidence.path, { ...receipt, nativeTimeline });
+  const retained = read(f.root, result.capturePreparation);
+  const capturePreparation = f.save(result.capturePreparation.path, { ...retained, result: { ...retained.result, evidence } });
+  assert.throws(() => admitGnm(f.root, f.selected, f.forward({ ...result, evidence, capturePreparation }), 'capture', f.backend, f.pinned),
+    /Raw decoded capture timestamps differ/);
+});
+
+test('capture preparation rechecks bound consent at receipt commitment', async t => {
+  for (const mutation of ['expire', 'edit']) await t.test(mutation, async sub => {
+    const f = prepareFixture(sub);
+    const realNow = Date.now, deadline = realNow() + 300_000;
+    let changed = false;
+    sub.mock.method(Date, 'now', () => changed && mutation === 'expire' ? deadline + 1 : realNow());
+    const grant = f.save('inputs/receipt-consent.json', { ...f.consent, expiresAt: new Date(deadline).toISOString() });
+    const open = fs.openSync, sync = fs.fsyncSync;
+    let pending;
+    sub.mock.method(fs, 'openSync', (file, flags, ...args) => {
+      const fd = open(file, flags, ...args);
+      if (typeof file === 'string' && flags === 'wx+' && path.basename(file).startsWith('verified-preparation.json.'))
+        pending = fd;
+      return fd;
+    });
+    sub.mock.method(fs, 'fsyncSync', fd => {
+      sync(fd);
+      if (!changed && fd === pending) {
+        changed = true;
+        if (mutation === 'edit') fs.appendFileSync(f.file(grant.path), ' ');
+      }
+    });
+    await assert.rejects(f.prepare({ authorization: grant }), /source authorization (?:changed|expired)/i);
+    assert.equal(changed, true);
+    assert.equal(f.calls.length, 1);
+    assert.equal(fs.existsSync(f.file(f.calls[0].dispatch + '/verified-preparation.json')), false);
+  });
+});
+
+test('capture preparation checks exact dispatch and output bytes through handoff commitment', async t => {
+  for (const filename of ['capture.npy', 'timeline.json', 'completed.json', 'request.json', 'host-context.json']) {
+    for (const boundary of ['final original read', 'handoff fsync', 'handoff link']) await t.test(`${filename} at ${boundary}`, async checkpoint => {
+      let nativeComplete = false, originalReads = 0, pending, changed;
+      const f = prepareFixture(checkpoint, { afterLaunch() { nativeComplete = true; } });
+      const original = f.file(f.original.path);
+      function replaceOutput() {
+        const { request, requestRef, protectedContext } = f.calls[0];
+        const attempt = preparation.locations(task).output + '/attempts/' + request.requestId;
+        changed = f.file(filename === 'request.json' ? requestRef.path : filename === 'host-context.json'
+          ? protectedContext.path : attempt + '/' + filename);
+        const bytes = fs.readFileSync(changed);
+        fs.unlinkSync(changed);
+        fs.writeFileSync(changed, Buffer.concat([bytes, Buffer.from(' ')]));
+      }
+      const open = fs.openSync, sync = fs.fsyncSync, link = fs.linkSync;
+      checkpoint.mock.method(fs, 'openSync', (file, flags, ...args) => {
+        const fd = open(file, flags, ...args);
+        if (typeof file === 'string' && flags === 'wx+' && path.basename(file).startsWith('verified-preparation.json.')) pending = fd;
+        if (boundary === 'final original read' && nativeComplete && file === original && ++originalReads === 2) replaceOutput();
+        return fd;
+      });
+      checkpoint.mock.method(fs, 'fsyncSync', fd => {
+        sync(fd);
+        if (boundary === 'handoff fsync' && fd === pending) replaceOutput();
+      });
+      checkpoint.mock.method(fs, 'linkSync', (pendingFile, file) => {
+        link(pendingFile, file);
+        if (boundary === 'handoff link' && path.basename(file) === 'verified-preparation.json') replaceOutput();
+      });
+      await assert.rejects(f.prepare(), /Prepared capture outputs changed during result commitment/);
+      assert.ok(changed && fs.existsSync(changed));
+      const files = fs.readdirSync(f.file(f.calls[0].dispatch));
+      assert.ok(!files.some(name => name.startsWith('verified-preparation.json')));
+    });
+  }
+});
+
+test('capture preparation rejects video aliases in control references before opening the original', async t => {
+  const f = prepareFixture(t);
+  const original = f.file(f.original.path), alias = f.file('inputs/video-as-consent.json');
+  fs.linkSync(original, alias);
+  let opens = 0;
+  const open = fs.openSync;
+  t.mock.method(fs, 'openSync', (file, ...args) => {
+    if ([original, alias].includes(file)) opens++;
+    return open(file, ...args);
+  });
+  assert.throws(() => preparation.admit(f.root, preparation.locations(task), f.original.path), /JSON capture preparation dispatch/);
+  for (const options of [{ authorization: f.original }, { captureSelection: f.original },
+    { authorization: { path: 'inputs/video-as-consent.json', sha256: '3'.repeat(64) } }]) {
+    await assert.rejects(f.prepare(options), /controls must be distinct from the private original video/);
+  }
+  assert.equal(opens, 0);
+  assert.equal(f.calls.length, 0);
+});
+
+test('capture preparation verifies current consent at both ROI descriptor boundaries', async t => {
+  const boundaries = [
+    ['ROI hash expiry', 1, false], ['ROI JSON expiry', 2, false],
+    ['ROI hash consent change', 1, true], ['ROI JSON consent change', 2, true],
+    ['decoder expiry', null, false], ['decoder consent change', null, true]
+  ];
+  for (const [label, roiOpenBoundary, replaced] of boundaries) await t.test(label, async sub => {
+    const f = prepareFixture(sub);
+    const realNow = Date.now();
+    const expiry = realNow + 60000;
+    const authorization = f.save('inputs/expiring-consent.json', { ...f.consent, expiresAt: new Date(expiry).toISOString() });
+    const roi = f.file(f.captureSelection.path), original = f.file(f.original.path);
+    const roiIdentity = fs.statSync(roi, { bigint: true });
+    let changed = false, opens = 0, roiOpens = 0, privateReads = 0, admittedRoiReads = 0;
+    sub.mock.method(Date, 'now', () => changed && !replaced ? expiry : realNow);
+    const open = fs.openSync;
+    observeMethod(sub, fs, 'openSync', (file, ...args) => {
+      const fd = open(file, ...args);
+      if (file === roi) roiOpens++;
+      if (!changed && (roiOpenBoundary ? file === roi && roiOpens === roiOpenBoundary : file === f.decoder.path)) {
+        changed = true;
+        if (replaced) fs.appendFileSync(f.file(authorization.path), ' ');
+      }
+      if (file === original) opens++;
+      return fd;
+    });
+    monitorDescriptorReads(sub, fd => {
+      const stat = fs.fstatSync(fd, { bigint: true });
+      if (stat.dev !== roiIdentity.dev || stat.ino !== roiIdentity.ino) return;
+      if (changed) privateReads++;
+      else admittedRoiReads++;
+    });
+    await assert.rejects(f.prepare({ authorization }), replaced ? /source authorization changed/ : /source authorization expired/);
+    assert.equal(changed, true);
+    assert.equal(privateReads, 0);
+    assert.equal(admittedRoiReads > 0, roiOpenBoundary !== 1);
+    assert.equal(opens, 0);
+    assert.equal(f.calls.length, 0);
+  });
+});
+
+test('capture inference retains the native preparation consent across its own admission', async t => {
+  const f = prepareFixture(t);
+  const result = await f.prepare();
+  const admitted = admitGnm(f.root, f.selected, f.forward(result), 'capture', f.backend, f.pinned);
+  const grant = f.calls[0].request.prepareCapture.authorization;
+  assert.doesNotThrow(admitted.revalidateRights);
+  fs.appendFileSync(f.file(grant.path), ' ');
+  assert.throws(admitted.revalidateRights, /source authorization changed/i);
+  assert.throws(() => admitGnm(f.root, f.selected, f.forward(result), 'capture', f.backend, f.pinned), /Performance input changed/);
+});
+
+test('retained capture read authority is checked after reopening the original at both native boundaries', async t => {
+  for (const boundary of ['beforeLaunch', 'afterLaunch']) await t.test(boundary, async sub => {
+    let checking = false, expired = false;
+    const f = prepareFixture(sub, { [boundary]() { checking = true; } });
+    const original = f.file(f.original.path), now = Date.now(), expiry = now + 60000;
+    const authorization = f.save('inputs/native-boundary-consent.json', { ...f.consent, expiresAt: new Date(expiry).toISOString() });
+    sub.mock.method(Date, 'now', () => expired ? expiry : now);
+    const open = fs.openSync, readSync = fs.readSync;
+    let watched, reads = 0;
+    sub.mock.method(fs, 'openSync', (file, ...args) => {
+      const fd = open(file, ...args);
+      if (checking && !expired && file === original) {
+        watched = fd;
+        expired = true;
+      }
+      return fd;
+    });
+    sub.mock.method(fs, 'readSync', (fd, ...args) => {
+      if (fd === watched && expired) reads++;
+      return readSync(fd, ...args);
+    });
+    const close = fs.closeSync;
+    sub.mock.method(fs, 'closeSync', fd => {
+      if (fd === watched) watched = undefined;
+      return close(fd);
+    });
+    await assert.rejects(f.prepare({ authorization }), /source authorization expired/);
+    assert.equal(expired, true);
+    assert.equal(reads, 0);
+    assert.equal(f.calls.length, boundary === 'beforeLaunch' ? 0 : 1);
+    for (const call of f.calls) {
+      const originalRef = call.context.references.find(ref => ref.path === f.original.path);
+      assert.deepEqual(originalRef, { ...f.original, kind: 'input' });
+      assert.equal(fs.existsSync(f.file(call.dispatch + '/verified-preparation.json')), false);
+    }
+  });
+});
+
+test('capture preparation output reads honor consent during result verification and after opening descriptors', async t => {
+  for (const boundary of ['decoder read', 'RGB descriptor', 'completed receipt descriptor', 'timeline descriptor'])
+    await t.test(boundary, async sub => {
+      let accepting = false, expired = false, checkpointReached = false, checkpointOpens = 0;
+      const f = prepareFixture(sub, { afterLaunch() { accepting = true; } });
+      const now = Date.now(), expiry = now + 60000;
+      const authorization = f.save('inputs/result-consent.json', { ...f.consent, expiresAt: new Date(expiry).toISOString() });
+      sub.mock.method(Date, 'now', () => expired ? expiry : now);
+      const privateOutputs = new Set(['completed.json', 'request-receipt.json', 'decoded-timestamps.txt', 'capture.npy', 'timeline.json']);
+      const queued = new Map(), reopened = [], consumed = [], observed = new Set();
+      const descriptorTarget = {
+        'RGB descriptor': 'capture.npy', 'completed receipt descriptor': 'completed.json', 'timeline descriptor': 'timeline.json'
+      }[boundary];
+      // JSON outputs first undergo a hash check, then open again for strict parsing.
+      const desiredOpen = boundary === 'RGB descriptor' ? 1 : 2;
+      const { openSync, readSync, closeSync } = fs;
+      sub.mock.method(fs, 'openSync', (file, ...args) => {
+        const fd = openSync(file, ...args);
+        if (!accepting || typeof file !== 'string') return fd;
+        const filename = path.basename(file);
+        if (file === f.decoder.path) queued.set(fd, 'decoder');
+        if (privateOutputs.has(filename) && file.includes('performance-capture')) {
+          if (expired) reopened.push(filename);
+          queued.set(fd, filename);
+          if (filename === descriptorTarget && ++checkpointOpens === desiredOpen) checkpointReached = expired = true;
+        }
+        return fd;
+      });
+      sub.mock.method(fs, 'readSync', (fd, ...args) => {
+        const length = readSync(fd, ...args), filename = queued.get(fd);
+        if (length > 0 && filename) {
+          if (expired && privateOutputs.has(filename)) consumed.push(filename);
+          observed.add(filename);
+          if (boundary === 'decoder read' && filename === 'decoder') checkpointReached = expired = true;
+        }
+        return length;
+      });
+      sub.mock.method(fs, 'closeSync', fd => {
+        queued.delete(fd);
+        return closeSync(fd);
+      });
+      await assert.rejects(f.prepare({ authorization }), /source authorization expired/);
+      assert.equal(f.calls.length, 1);
+      assert.ok(checkpointReached && observed.has('decoder'), 'the native result reached renewed decoder verification');
+      if (desiredOpen === 2 && descriptorTarget)
+        assert.ok(observed.has(descriptorTarget), 'the output was read under current consent before reopening for JSON parsing');
+      assert.deepEqual(reopened, [], 'no subsequent private capture output may open after expiry');
+      assert.deepEqual(consumed, [], 'an open descriptor must not provide bytes after consent expiry');
+      assert.equal(fs.existsSync(f.file(f.calls[0].dispatch + '/verified-preparation.json')), false);
+    });
+});
+
+test('managed capture pairs cannot use the independent preparation route', async t => {
+  const f = prepareFixture(t);
+  const result = await f.prepare();
+  let opened = 0;
+  const open = fs.openSync;
+  t.mock.method(fs, 'openSync', (file, ...args) => {
+    if (file === f.file(result.rgb.path) || file === f.file(result.timeline.path)) opened++;
+    return open(file, ...args);
+  });
+  for (const pair of [{}, { timeline: f.prep.timeline }, { rgb: f.prep.rgb }]) {
+    const native = read(f.root, f.forward(result, pair).selection);
+    const source = read(f.root, native.source);
+    const bypass = f.save('private/claimed-independent.json', { ...f.prep, source: native.source, original: source.capture.original,
+      rgb: source.capture.rgb, timeline: source.capture.timeline });
+    for (const capturePreparation of [undefined, bypass, result.timeline, result.rgb]) {
+      const selection = f.config({ ...native, capturePreparation });
+      assert.throws(() => admitGnm(f.root, f.selected, selection, 'capture', f.backend, f.pinned),
+        /Managed capture inputs require their verified native preparation and current separate consent/);
+    }
+  }
+  assert.equal(opened, 0);
+});
+
+test('native preparation refuses retained context from another project with the same relative paths', async t => {
+  const f = prepareFixture(t);
+  const result = await f.prepare();
+  const receipt = read(f.root, result.capturePreparation);
+  const host = read(f.root, receipt.context);
+  const context = f.save(receipt.context.path, { ...host, projectRoot: path.join(f.root, 'foreign') });
+  const capturePreparation = f.save(result.capturePreparation.path, { ...receipt, context });
+  assert.throws(() => admitGnm(f.root, f.selected, f.forward({ ...result, capturePreparation }), 'capture', f.backend, f.pinned),
+    /Capture preparation context differs from its protected inputs/);
+});
+
+test('native GNM authority cannot outlast capture preparation consent while queued', async t => {
+  const f = prepareFixture(t);
+  const base = Date.now();
+  const moment = new Date(base + 300_000);
+  moment.setUTCMilliseconds(123);
+  const expiry = moment.toISOString().replace('.123Z', '.1234567Z');
+  const after = expiry.replace('4567Z', '4568Z');
+  const long = new Date(moment.getTime() + 5000).toISOString();
+  const preparationGrant = f.save('inputs/short-preparation.json', { ...f.consent, expiresAt: expiry });
+  const result = await f.prepare({ authorization: preparationGrant });
+  const original = read(f.root, f.forward(result).selection);
+  const source = read(f.root, original.authorization);
+  function admit(sourceExpiry, termsExpiry) {
+    const authorization = f.save('inputs/bounded-gnm.json', { ...source, expiresAt: sourceExpiry });
+    const terms = f.save('inputs/bounded-terms.json', { ...f.termsValue, expiresAt: termsExpiry });
+    return admitGnm(f.root, f.selected, f.config({ ...original, authorization, terms }), 'capture', f.backend, f.pinned);
+  }
+  assert.throws(() => admit(long, long), /native GNM authority deadline.*capture preparation expiry/);
+  assert.throws(() => admit(after, long), /native GNM authority deadline.*capture preparation expiry/);
+  assert.doesNotThrow(() => admit(long, expiry));
+  const admitted = admit(expiry, long);
+  const boundAuthorization = read(f.root, admitted.gnm.authorization);
+  assert.equal(boundAuthorization.expiresAt, expiry);
+  assert.ok(admitted.scope.has(preparationGrant.path));
+  assert.doesNotThrow(admitted.revalidateRights);
+  t.mock.method(Date, 'now', () => moment.getTime() + 1);
+  assert.throws(admitted.revalidateRights, /source authorization expired/i);
+  assert.throws(() => admit(long, long), /Current capture preparation consent/);
+});
+
+test('capture preparation rechecks the selected FFmpeg descriptor at both dispatch boundaries', async t => {
+  for (const hook of ['beforeLaunch', 'afterLaunch']) await t.test(hook, async checkpoint => {
+    let attemptedOpens = 0;
+    const f = prepareFixture(checkpoint, { [hook](decoder) {
+      const alias = f.file('private/unrelated-recording');
+      fs.writeFileSync(alias, 'Synthetic file that must stay unopened.');
+      fs.unlinkSync(decoder.path);
+      fs.linkSync(alias, decoder.path);
+      const open = fs.openSync;
+      checkpoint.mock.method(fs, 'openSync', (file, ...args) => {
+        if (file === decoder.path || file === alias) attemptedOpens++;
+        return open(file, ...args);
+      });
+    } });
+    await assert.rejects(f.prepare(), /single-link file/);
+    assert.equal(attemptedOpens, 0);
+    if (hook === 'afterLaunch') assert.equal(fs.existsSync(f.file(f.calls[0].dispatch + '/verified-preparation.json')), false);
+    else assert.equal(f.calls.length, 0);
+  });
+});
+
+test('capture preparation verifies the selected controls before opening its original at admission and launch', async t => {
+  for (const boundary of ['ROI during decoder admission', 'original during decoder admission', 'request at launch', 'context at launch'])
+    await t.test(boundary, async sub => {
+      let changed = false, originalOpened = false;
+      const mutate = file => {
+        fs.appendFileSync(file, ' ');
+        changed = true;
+      };
+      const f = prepareFixture(sub, { beforeLaunch(_decoder, dispatch) {
+        if (boundary === 'request at launch') mutate(f.file(dispatch.request.path));
+        if (boundary === 'context at launch') mutate(f.file(dispatch.context.path));
+      } });
+      const open = fs.openSync;
+      sub.mock.method(fs, 'openSync', (file, ...args) => {
+        const fd = open(file, ...args);
+        if (boundary.endsWith('decoder admission') && file === f.decoder.path && !changed)
+          mutate(f.file(boundary.startsWith('ROI') ? f.captureSelection.path : f.original.path));
+        if (changed && file === f.file(f.original.path)) originalOpened = true;
+        return fd;
+      });
+      await assert.rejects(f.prepare(), boundary !== 'request at launch'
+        ? /Performance input changed/ : /Prepared capture outputs changed during result commitment/);
+      assert.ok(changed);
+      assert.equal(originalOpened, false);
+      assert.equal(f.calls.length, 0);
+    });
+});
+
+test('capture output descriptors recheck the original, decoder and protected dispatch before consuming bytes', async t => {
+  for (const input of ['original', 'decoder', 'request', 'context']) await t.test(input, async sub => {
+    let accepting = false, changed = false, protectedFd, reads = 0;
+    const f = prepareFixture(sub, { afterLaunch() { accepting = true; } });
+    const { openSync, readSync, closeSync } = fs;
+    sub.mock.method(fs, 'openSync', (file, ...args) => {
+      const fd = openSync(file, ...args);
+      if (accepting && !changed && typeof file === 'string' && path.basename(file) === 'capture.npy') {
+        const call = f.calls[0], source = { original: f.file(f.original.path), decoder: f.decoder.path,
+          request: f.file(call.requestRef.path), context: f.file(call.protectedContext.path) };
+        fs.appendFileSync(source[input], ' ');
+        protectedFd = fd;
+        changed = true;
+      }
+      return fd;
+    });
+    sub.mock.method(fs, 'readSync', (fd, ...args) => {
+      const bytes = readSync(fd, ...args);
+      if (fd === protectedFd && bytes > 0) reads += bytes;
+      return bytes;
+    });
+    sub.mock.method(fs, 'closeSync', fd => {
+      if (fd === protectedFd) protectedFd = undefined;
+      return closeSync(fd);
+    });
+    await assert.rejects(f.prepare(), /Performance input changed|Selected FFmpeg executable changed|Prepared capture outputs changed during result commitment/i);
+    assert.ok(changed, 'the result reached the selected protected descriptor');
+    assert.equal(reads, 0);
+    assert.equal(fs.existsSync(f.file(f.calls[0].dispatch + '/verified-preparation.json')), false);
+  });
+});
+
+test('managed capture receive verifies the original before opening native results', async t => {
+  const f = prepareFixture(t), result = await f.prepare(), config = f.forward(result);
+  const native = read(f.root, result.evidence);
+  const paths = new Set([result.rgb, result.timeline, result.evidence, native.claimed, native.nativeTimeline].map(ref => f.file(ref.path)));
+  const opened = [];
+  monitorPathReads(t, file => { if (paths.has(file)) opened.push(file); });
+  fs.appendFileSync(f.file(f.original.path), ' ');
+  assert.throws(() => admitGnm(f.root, f.selected, config, 'capture', f.backend, f.pinned), /Performance input changed.*original/);
+  assert.deepEqual(opened, []);
+});
+
+test('capture preparation accepts an exact external FFmpeg identity and rejects its hard-link alias before hashing', async t => {
+  const f = prepareFixture(t);
+  const external = fs.mkdtempSync(path.join(os.tmpdir(), 'hephaera-external-ffmpeg-'));
+  const executable = path.join(external, path.basename(f.decoder.path));
+  t.after(() => { fs.unlinkSync(executable); fs.rmdirSync(external); });
+  fs.copyFileSync(f.decoder.path, executable);
+  const result = await f.prepare({ ffmpeg: { ...f.decoder, path: executable } });
+  assert.equal(result.stage, 'prepared-capture');
+  fs.unlinkSync(executable);
+  fs.linkSync(f.decoder.path, executable);
+  let opened = 0;
+  const open = fs.openSync;
+  t.mock.method(fs, 'openSync', (file, ...args) => {
+    if (file === executable) opened++;
+    return open(file, ...args);
+  });
+  await assert.rejects(f.prepare({ ffmpeg: { ...f.decoder, path: executable } }), /single-link file/);
+  assert.equal(opened, 0);
+  assert.equal(f.calls.length, 1);
+});
+
+const captureCli = process.env.HEPHAERA_TEST_PREPARE_CAPTURE_BUBO;
+const captureFfmpeg = process.env.HEPHAERA_TEST_PREPARE_CAPTURE_FFMPEG;
+const captureRevision = process.env.HEPHAERA_TEST_PREPARE_CAPTURE_REVISION;
+test('developer Bubo and FFmpeg produce an exact VFR capture handoff without launching GNM',
+  { skip: !(captureCli && captureFfmpeg && captureRevision) }, async t => {
+    const result = spawnSync(captureCli, ['capabilities', '--api-version', '2'], { encoding: 'utf8' });
+    assert.equal(result.status, 0, result.error?.message || result.stderr);
+    const capability = JSON.parse(result.stdout);
+    assert.match(captureRevision, /^[a-f0-9]{40}$/);
+    const pinned = { revision: captureRevision, apiVersion: 2, resourceCatalogSha256: capability.build.resourceCatalogSha256 };
+    const f = prepareFixture(t, { ffmpeg: captureFfmpeg, info: { executable: captureCli, capability, pinned } });
+    const decoded = await f.prepare();
+    assert.deepEqual(read(f.root, decoded.timeline), f.expectTimeline);
+    assert.equal(read(f.root, decoded.evidence).audioExtracted, false);
+    const npy = fs.readFileSync(f.file(decoded.rgb.path));
+    assert(npy.subarray(0, 8).equals(Buffer.from([0x93, 0x4e, 0x55, 0x4d, 0x50, 0x59, 1, 0])));
+    assert.equal(npy.length - 10 - npy.readUInt16LE(8), 3 * 8 * 6 * 3);
+    assert.deepEqual(identity(f.root, f.original.path), f.original);
+    assert.deepEqual(admitGnm(f.root, f.selected, f.forward(decoded), 'capture', f.backend, pinned).preparation, decoded.capturePreparation);
+  });
 
 test('protected capture checks the exact original, prepared provenance and consent before reading media', t => {
   const f = fixture(t, 'capture');
@@ -1566,7 +2187,7 @@ test('repeat GNM dispatch admits unchanged controls against a large inventory wi
   const native = read(f.root, data.evidence);
   fs.unlinkSync(f.file(proofPath));
   fs.unlinkSync(f.file(outcome.path));
-  const readSelection = controls => admitGnm(f.root, f.selected, firstOptions, 'poses', f.backend, controls);
+  const readSelection = controls => admitGnm(f.root, f.selected, firstOptions, 'poses', f.backend, undefined, controls);
   assert.deepEqual(readSelection(admitted.controls).gnm, admitted.gnm, 'the current dispatch can finish before its result binds the controls');
 
   const dispatch = gnmDispatchBinding(proof.request, context, undefined, admitted.controls);

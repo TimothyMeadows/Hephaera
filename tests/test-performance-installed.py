@@ -1,11 +1,13 @@
 """Exercise the built, pinned performance CLI in both disposable install layouts."""
 
 import argparse
+import ast
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import struct
 import subprocess
@@ -174,7 +176,7 @@ child.on('exit', (code, signal) => { process.exitCode = signal ? 1 : code; });
     return environment, verify
 
 
-def imported_mode_fixtures(host, base, cli, run, task):
+def imported_mode_fixtures(host, base, cli, run, task, *, residual_available=False):
     """Exercise all imported sources through the installed CLI with original synthetic material."""
     brief = json.loads((host / "inputs/brief.json").read_bytes())
     clock = {"rate": 24000, "length": "24000"}
@@ -234,10 +236,13 @@ def imported_mode_fixtures(host, base, cli, run, task):
     dub = {**capture, "timeMap": [{"destinationTick": str(destination), "sourceTick": str(source)}
                                  for destination, source in [(0, 0), (12000, 6000), (24000, 18000)]]}
 
-    def compose(mode, version, sources, parent=None):
-        recipe = put(version + "-recipe.json", {"schemaVersion": "bubo-performance-recipe/v1", "mode": mode, "rig": rig,
-                     "clock": original_clock if mode == "captured" else clock,
-                     "frameRate": {"numerator": 60, "denominator": 1}, "sources": sources})
+    def compose(mode, version, sources, parent=None, residual=None):
+        recipe_value = {"schemaVersion": "bubo-performance-recipe/v1", "mode": mode, "rig": rig,
+                        "clock": original_clock if mode == "captured" else clock,
+                        "frameRate": {"numerator": 60, "denominator": 1}, "sources": sources}
+        if residual:
+            recipe_value.update(schemaVersion="bubo-performance-recipe/v2", expressionResidual=residual)
+        recipe = put(version + "-recipe.json", recipe_value)
         voiced = {"audio": {"kind": "recording", **take, "authorization": dialogue},
                   "speechAncestry": [ancestry_ref]} if mode != "captured" else {}
         source = put(version + "-brief.json", {**brief, "mode": mode, "recipe": recipe, **voiced})
@@ -264,13 +269,119 @@ def imported_mode_fixtures(host, base, cli, run, task):
     assert value(cap_curves, "lid-left", 6000) == value(mix, "lid-left", 12000) == .6
     assert value(mix, "smile-left", 12000) == .4 and value(revised, "smile-left", 12000) == 0
     assert all(mix[name] == revised[name] for name in ("jaw", "seal", "lid-left"))
-    launch_evidence = verify_launches(("generated", "captured", "hybrid", "smile-revision"))
-    return {"generated": generated, "captured": captured, "hybrid": hybrid, "smileRevision": revision,
-            "sourceExpressionTick": 6000, "dubExpressionTick": 12000,
-            "inferenceDispatches": launch_evidence["providerDispatchCount"], "inferenceLaunchEvidence": launch_evidence}
+    results = {"generated": generated, "captured": captured, "hybrid": hybrid, "smileRevision": revision,
+               "sourceExpressionTick": 6000, "dubExpressionTick": 12000}
+    phases = ["generated", "captured", "hybrid", "smile-revision"]
+    if residual_available:
+        residual = {"schemaVersion": "bubo-performance-expression-residual/v1", "rules": [
+            {"channel": "smile-left", "closureChannel": "seal", "expressionSource": "capture",
+             "maximumResidual": .5, "closureThreshold": .75}]}
+        bounded, curves = compose("hybrid", "smile-residual", [speech, dub], parent=hybrid["manifest"], residual=residual)
+        assert value(curves, "seal", 11999) == 1 and value(curves, "smile-left", 11999) == 0
+        assert value(curves, "smile-left", 12000) == .2 and value(curves, "lid-left", 12000) == .6
+        assert value(curves, "jaw", 12000) == .25
+        results["smileResidual"] = bounded
+        phases.append("smile-residual")
+    launch_evidence = verify_launches(phases)
+    results["inferenceDispatches"] = launch_evidence["providerDispatchCount"]
+    results["inferenceLaunchEvidence"] = launch_evidence
+    return results
 
 
-def native_fixture(host, base, blender, cli, task, *, contact=False, calibration=False):
+def prepared_capture_fixture(host, ffmpeg, decoder_sha256, cli, pin):
+    task = "capture-fixture"
+    scope = host / ".hephaera/.cache/tasks" / task
+    scope.mkdir(parents=True)
+    (scope / "TASK.md").write_text("# Synthetic VFR capture fixture\n", encoding="utf-8")
+    clip = "inputs/capture.mov"
+    colors = [f"drawbox=x=0:y=0:w=8:h=6:color={color}:t=fill:enable='eq(n,{frame})'"
+              for frame, color in ((0, "red"), (2, "lime"), (5, "blue"))]
+    filtergraph = ",".join([*colors, "select='eq(n,0)+eq(n,2)+eq(n,5)'", "setpts=PTS+1/TB"])
+    subprocess.run([str(ffmpeg), "-hide_banner", "-loglevel", "error", "-nostdin", "-f", "lavfi", "-i",
+                    "testsrc2=size=8x6:rate=20:duration=0.35", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=24000:duration=0.35",
+                    "-map", "0:v:0", "-map", "1:a:0", "-vf", filtergraph,
+                    "-fps_mode", "passthrough",
+                    "-c:v", "png", "-threads:v", "1", "-c:a", "pcm_s16le", "-video_track_timescale", "1000", "-movflags", "+faststart", clip],
+                   cwd=host, check=True, timeout=30)
+    # Inspect decoded timestamps independently of the Bubo preparation and the selected ROI sheet.
+    decoded = subprocess.run([str(ffmpeg), "-hide_banner", "-loglevel", "info", "-nostdin", "-copyts", "-i", clip,
+                              "-map", "0:v:0", "-an", "-sn", "-dn", "-vf", "showinfo@capture_origin=checksum=0",
+                              "-fps_mode", "passthrough", "-c:v", "rawvideo", "-threads:v", "1", "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1"],
+                             cwd=host, capture_output=True, check=True, timeout=30)
+    decoder_log = decoded.stderr.decode("utf-8")
+    log_prefix = r"\[showinfo@capture_origin @ [^\]]+\]"
+    decoded_timebase = re.search(log_prefix + r" config in time_base: (\d+)/(\d+),", decoder_log)
+    assert decoded_timebase and decoded_timebase.groups() == ("1", "1000")
+    decoded_pts = re.findall(log_prefix + r" n:\s*\d+\s+pts:\s*(-?\d+)\s+pts_time:", decoder_log)
+    assert decoded_pts == ["1000", "1100", "1250"], decoder_log
+    assert re.search(r"Stream #0:\d+[^\n]*: Audio:", decoder_log), decoder_log
+    frame_bytes = 8 * 6 * 3
+    assert len(decoded.stdout) == 3 * frame_bytes
+    assert len({decoded.stdout[index:index + frame_bytes] for index in range(0, len(decoded.stdout), frame_bytes)}) == 3
+
+    def ref(name):
+        return {"path": name, "sha256": digest(host / name)}
+
+    def put(name, value):
+        save(host / name, value)
+        return ref(name)
+
+    original = ref(clip)
+    frames = [{"pts": decoded_pts[0], "shot": "first", "roi": [0, 0, 6, 5]},
+              {"pts": decoded_pts[1], "shot": "first", "roi": None},
+              {"pts": decoded_pts[2], "shot": "reaction", "roi": [2, 1, 8, 6]}]
+    performer = "synthetic-performer"
+    timebase = {"numerator": 1, "denominator": 1000}
+    roi = put("inputs/capture-roi.json", {"schemaVersion": "bubo-performance-capture-selection/v1", "original": original,
+              "performer": performer, "videoStream": 0, "width": 8, "height": 6, "timebase": timebase, "origin": decoded_pts[0], "offset": "120",
+              "clock": {"rate": 24000, "length": "24000"}, "mirrored": False, "frames": [frames[2], frames[0], frames[1]]})
+    grant = {"schemaVersion": "bubo-performance-capture-preparation-consent/v1", "task": task, "purpose": "model-to-performance",
+             "scope": "prepare-gnm-capture", "original": original, "selection": roi, "performer": performer,
+             "decoderSha256": decoder_sha256, "expiresAt": (datetime.now(timezone.utc) + timedelta(minutes=30)).isoformat(), "authorized": True}
+    request = {"schemaVersion": "hephaera-performance-prepare-capture-selection/v1", "original": original, "captureSelection": roi,
+               "ffmpeg": {"path": str(ffmpeg), "sha256": decoder_sha256}, "budgets": {"timeoutSeconds": 30, "maxLogBytes": 65536}}
+
+    def prepare(name, authorization, error=None):
+        selection = put("inputs/" + name + ".json", {**request, "authorization": authorization})
+        return cli("prepare-capture", "--task", task, "--selection", selection["path"], error=error)
+
+    rejected = put("inputs/capture-wrong-scope.json", {**grant, "scope": "gnm-capture"})
+    prepare("capture-denied", rejected, error="Current capture preparation consent")
+    assert not (scope / "performance-capture/attempts").exists()
+    result = prepare("capture-approved", put("inputs/capture-consent.json", grant))
+    assert result["operation"] == "prepare-capture" and result["stage"] == "prepared-capture"
+    for key in ("rgb", "timeline", "evidence", "capturePreparation"):
+        assert ref(result[key]["path"]) == result[key]
+    receipt = json.loads((host / result["capturePreparation"]["path"]).read_bytes())
+    assert receipt["pinned"]["revision"] == pin["revision"] and receipt["pinned"]["resourceCatalogSha256"] == pin["resourceCatalogSha256"]
+    assert all(receipt["result"][key] == result[key] for key in ("rgb", "timeline", "evidence"))
+    attempt = scope / "performance-capture/attempts" / receipt["requestId"]
+    assert host / result["timeline"]["path"] == attempt / "timeline.json"
+    assert host / result["rgb"]["path"] == attempt / "capture.npy"
+    rgb = (attempt / "capture.npy").read_bytes()
+    assert rgb.startswith(b"\x93NUMPY\x01\x00")
+    header_length = int.from_bytes(rgb[8:10], "little")
+    assert 1 <= header_length <= 1024
+    assert ast.literal_eval(rgb[10:10 + header_length].decode("ascii").strip()) == {
+        "descr": "|u1", "fortran_order": False, "shape": (3, 6, 8, 3)
+    }
+    assert rgb[10 + header_length:] == decoded.stdout
+    timeline = json.loads((attempt / "timeline.json").read_bytes())
+    assert timeline["frames"] == frames and timeline["origin"] == decoded_pts[0] and timeline["timebase"] == timebase
+    assert timeline["offset"] == "120"
+    native = json.loads((host / result["evidence"]["path"]).read_bytes())
+    assert native["audioExtracted"] is False and native["decoderSha256"] == decoder_sha256 and native["frameCount"] == 3
+    assert ref(native["nativeTimeline"]["path"]) == native["nativeTimeline"]
+    raw_pts = (host / native["nativeTimeline"]["path"]).read_text(encoding="ascii").splitlines()
+    assert raw_pts == [f"{index} {index} {pts} 1/1000 {frame_bytes}" for index, pts in enumerate(decoded_pts)]
+    assert ref(clip) == original and not (scope / "performance-inference").exists()
+    return {"fixture": "synthetic VFR capture with audio stream", "separateConsentVerified": True, "audioExtracted": False,
+            "decodedPts": decoded_pts, "origin": timeline["origin"], "timebase": timebase, "offset": timeline["offset"],
+            "verifiedDistinctFrames": len(frames),
+            "frames": frames, "decoderSha256": decoder_sha256, "result": result}
+
+
+def native_fixture(host, base, blender, cli, task, *, contact=False, calibration=False, timing=False):
     asset = "contact-rig" if contact else "fixture-rig"
     inputs = host / ("contact-inputs" if contact else "native-inputs")
     inputs.mkdir()
@@ -387,7 +498,7 @@ def native_fixture(host, base, blender, cli, task, *, contact=False, calibration
     if calibrated is not None:
         result["calibration"] = calibrated
     if contact:
-        result["measurements"] = contact_measurements(host, cli, baked, initialized["manifest"], prepared, evidence, ref, task)
+        result["measurements"] = contact_measurements(host, cli, baked, initialized["manifest"], prepared, evidence, ref, task, timing=timing)
         assert ref(source) == source_ref
     return result
 
@@ -422,7 +533,7 @@ def calibration_checks(host, cli, manifest, prepared, ref, task):
     return result
 
 
-def contact_measurements(host, cli, bake, manifest, prepared, review, ref, task):
+def contact_measurements(host, cli, bake, manifest, prepared, review, ref, task, *, timing=False):
     package_path = host / bake["package"]["path"]
     package = json.loads(package_path.read_bytes())
     candidate = package_path.with_name(package["glb"]["path"])
@@ -474,7 +585,34 @@ def contact_measurements(host, cli, bake, manifest, prepared, review, ref, task)
     failed = {row["window"]: row["value"] for row in report["metrics"]["observations"] if not row["passed"]}
     assert set(failed) == {"lost-contact", "penetration"} and failed["lost-contact"] > .015 and failed["penetration"] < -.005
     assert ref(candidate) == candidate_ref and ref(package_path) == bake["package"]
-    return {"passed": good, "thresholdFailures": bad, "failedDistancesMeters": failed}
+    results = {"passed": good, "thresholdFailures": bad, "failedDistancesMeters": failed}
+    if not timing:
+        return results
+
+    search = {**plan, "probes": [plan["probes"][0]], "windows": [
+        {**window("speech-closure", 23500, 24000, ["seal"]), "stepTicks": "100"},
+    ]}
+    search_path = directory / "timing-search.json"
+    save(search_path, search)
+    measurement = cli("contact-qa", "--manifest", manifest["path"], "--probes", ref(search_path)["path"])
+    assert measurement["passed"] is False and measurement["failureCount"] > 0
+    annotations = directory / "visual-timing.json"
+    save(annotations, {"schemaVersion": "bubo-performance-contact-timing-annotations/v1",
+                       "package": bake["package"], "probes": ref(search_path), "clip": package["clip"], "clock": package["clock"],
+                       "events": [{"id": "visual-onset", "window": "speech-closure", "probe": "seal", "transition": "close",
+                                   "earliestTick": "23700", "latestTick": "23900"}]})
+    scored = cli("contact-timing", "--manifest", manifest["path"], "--measurement", measurement["receipt"]["path"],
+                 "--annotations", ref(annotations)["path"])
+    assert scored["matchedEvents"] == 1 and scored["missedEvents"] == 0 and scored["passed"] is False
+    report_path, receipt_path = (host / scored[key]["path"] for key in ("evidence", "receipt"))
+    assert ref(report_path) == scored["evidence"] and ref(receipt_path) == scored["receipt"]
+    timing_report, timing_receipt = (json.loads(file.read_bytes()) for file in (report_path, receipt_path))
+    event = timing_report["metrics"]["events"][0]
+    assert event["outcome"] == "within" and event["bracket"] == {"beforeTick": "23700", "afterTick": "23800"}
+    assert "p95AbsoluteError" not in timing_report["metrics"]
+    assert timing_receipt["measurement"] == measurement["receipt"] and timing_receipt["contactReport"] == measurement["evidence"]
+    assert ref(host / measurement["evidence"]["path"]) == measurement["evidence"]
+    return {**results, "timing": scored, "measuredTimingBracket": event["bracket"]}
 
 
 def main():
@@ -483,17 +621,25 @@ def main():
     parser.add_argument("--prepare-only", action="store_true", help="Leave both disposable installs with fresh directed inputs for the quickstart")
     parser.add_argument("--blender", type=Path, help="Exact Blender 4.5 LTS executable for the optional native fixture")
     parser.add_argument("--contact-qa", action="store_true", help="Also measure the synthetic contact actor in fresh Blender")
+    parser.add_argument("--contact-timing", action="store_true", help="Score independent visual markers on the retained synthetic contact measurements")
     parser.add_argument("--calibrate", action="store_true", help="Also verify the private rig calibration diagnostic")
+    parser.add_argument("--capture-ffmpeg", type=Path, help="Exact existing FFmpeg executable for the native synthetic capture fixture")
     options = parser.parse_args()
-    if options.prepare_only and (options.blender or options.contact_qa or options.calibrate):
+    if options.prepare_only and (options.blender or options.contact_qa or options.calibrate or options.capture_ffmpeg):
         parser.error("--prepare-only cannot be combined with native verification options.")
     if options.contact_qa and options.blender is None:
         parser.error("--contact-qa requires an explicit --blender executable.")
+    if options.contact_timing and not options.contact_qa:
+        parser.error("--contact-timing requires --contact-qa.")
     if options.calibrate and options.blender is None:
         parser.error("--calibrate requires an explicit --blender executable.")
     blender = options.blender.resolve() if options.blender else None
     if blender is not None and not blender.is_file():
         parser.error("--blender must name an existing executable file.")
+    ffmpeg = options.capture_ffmpeg.resolve() if options.capture_ffmpeg else None
+    if ffmpeg is not None and not ffmpeg.is_file():
+        parser.error("--capture-ffmpeg must name an existing executable file.")
+    decoder_sha256 = digest(ffmpeg) if ffmpeg else None
     evidence = options.evidence.resolve()
     if evidence.exists() or not evidence.is_relative_to(BASE / ".local"):
         parser.error("Choose a new evidence directory under .local.")
@@ -562,6 +708,8 @@ def main():
         assert doctor["capability"] and doctor["blocker"] is None and doctor["gpuProbed"] is False
         if options.contact_qa:
             assert "contact-qa" in doctor["capability"]["operations"], "The verified Bubo pin must advertise contact-qa."
+        if options.contact_timing:
+            assert "contact-timing" in doctor["capability"]["operations"], "The verified Bubo pin must advertise contact-timing."
         if options.calibrate:
             assert "calibrate" in doctor["capability"]["operations"], "The verified Bubo pin must advertise calibrate."
         assert cli("setup", "--brief", "inputs/brief.json")["installation"] is False
@@ -584,19 +732,29 @@ def main():
         results[form] = {"head": head, "runtime": pin["revision"], "manifest": manifest,
                          "curveSha256": composed["curves"]["sha256"], "peak": peak}
         print(f"PASS: {form}, native directed composition and stale-source rejection", flush=True)
-        results[form]["importedModes"] = imported_mode_fixtures(host, base, cli, run, task)
+        schemas = doctor["capability"]["schemaVersions"]
+        residual_available = (schemas.get("recipeExpressionResidual") == "bubo-performance-recipe/v2"
+                              and schemas.get("expressionResidual") == "bubo-performance-expression-residual/v1")
+        results[form]["importedModes"] = imported_mode_fixtures(host, base, cli, run, task, residual_available=residual_available)
         print(f"PASS: {form}, real CLI generated, captured, hybrid and smile revision from synthetic imported tracks", flush=True)
+        if ffmpeg:
+            assert "prepare-capture" in doctor["capability"]["operations"], "The verified Bubo pin must advertise prepare-capture."
+            results[form]["preparedCapture"] = prepared_capture_fixture(host, ffmpeg, decoder_sha256, cli, pin)
+            print(f"PASS: {form}, prepared real synthetic VFR capture using FFmpeg SHA-256 {decoder_sha256}", flush=True)
         if blender:
             results[form]["blender"] = native_fixture(host, base, blender, cli, task, calibration=options.calibrate)
             print(f"PASS: {form}, protected Blender bake, export and independent re-import", flush=True)
         if options.calibrate:
             print(f"PASS: {form}, private inspected-rig calibration before independent review", flush=True)
         if options.contact_qa:
-            results[form]["contact"] = native_fixture(host, base, blender, cli, task, contact=True)
+            results[form]["contact"] = native_fixture(host, base, blender, cli, task, contact=True, timing=options.contact_timing)
             print(f"PASS: {form}, installed contact measurement, detected threshold failures and stale probe rejection", flush=True)
+            if options.contact_timing:
+                print(f"PASS: {form}, exact retained contact samples score the independently marked visual transition", flush=True)
     scope = "Prepared synthetic quickstart projects" if options.prepare_only else "Pinned CLI and synthetic fixtures"
     save(evidence / "summary.json", {"scope": scope, "blenderExecutableSha256": digest(blender) if blender else None,
-                                      "contactQaRequested": options.contact_qa, "calibrationRequested": options.calibrate, "results": results})
+                                      "contactQaRequested": options.contact_qa, "contactTimingRequested": options.contact_timing,
+                                      "calibrationRequested": options.calibrate, "results": results})
 
 
 if __name__ == "__main__":

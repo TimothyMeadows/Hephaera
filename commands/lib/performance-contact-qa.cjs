@@ -9,7 +9,7 @@ const REPORT = 'bubo-performance-contact-qa/v1';
 const CLIP = 'PerformanceFace';
 const REPORT_LIMIT = 2 * JSON_LIMIT;
 
-function admit(root, selected, mode, { baked, rig, inspection, review, manifest, bakeReceipt }, probePath, add) {
+function admit(root, selected, mode, { baked, rig, inspection, review, manifest, bakeReceipt }, probe, add) {
   const staging = selected.staging + '/';
   const packagePath = baked.package?.path;
   if (typeof packagePath !== 'string' || !packagePath.startsWith(staging)
@@ -41,7 +41,7 @@ function admit(root, selected, mode, { baked, rig, inspection, review, manifest,
     fail('Contact measurement requires the exact verified portable face clip and inventory.');
   const glb = add({ path: dir + '/performance.glb', sha256: pkg.glb.sha256 }, 'input', BINARY_LIMIT);
   const bindings = add({ path: dir + '/bindings.json', sha256: pkg.bindings.sha256 });
-  const probes = add(probePath, 'input', JSON_LIMIT, true, { protectedEvidence: true });
+  const probes = add(probe, 'input', JSON_LIMIT, typeof probe === 'string', { protectedEvidence: true });
   const spec = fields(readEvidence(root, probes), ['schemaVersion', 'glb', 'clock', 'clip', 'units', 'probes', 'windows'], [], 'contact probe');
   if (spec.schemaVersion !== PROBES || !equal(spec.glb, glb) || !equal(spec.clock, pkg.clock)
       || spec.clip !== CLIP || spec.units !== 'meters')
@@ -77,20 +77,23 @@ function checkedResult(root, selected, admitted, data, observe) {
   return { mode: admitted.mode, stage: data.stage, ...references, evidence, passed, failureCount, passCount: observations.length - failureCount };
 }
 
-function retain(root, prepared, launched, pinned, data) {
-  function verifyEvidence() {
-    prepared.recheckRetainedBake?.();
+function measurementCommitCheck(prepared) {
+  return admitAtCommit(prepared.revalidateAdmission, () => {
     const verifyReceipt = prepared.receiptEvidence?.verify();
+    prepared.recheckRetainedBake?.();
     return () => {
       verifyReceipt?.();
       prepared.recheckRetainedBake?.();
     };
-  }
+  });
+}
+
+function retain(root, prepared, launched, pinned, data) {
   return write(root, prepared.stateRoot + '/contact-qa-result.json', {
     schemaVersion: 'hephaera-performance-contact-measurement/v1', requestId: prepared.requestId, pinned,
     request: prepared.requestRef, context: { path: launched.contextFile, sha256: launched.hostContextSha256 },
     calibration: prepared.contact.calibration, ...data
-  }, admitAtCommit(prepared.revalidateAdmission, verifyEvidence));
+  }, measurementCommitCheck(prepared));
 }
 
-module.exports = { admit, checkedResult, retain };
+module.exports = { admit, checkedResult, retain, measurementCommitCheck };

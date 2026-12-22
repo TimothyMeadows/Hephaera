@@ -6,7 +6,7 @@ const runtime = require('./bubo-runtime.cjs');
 const { CACHE, SHA, JSON_LIMIT, TRACK_LIMIT, collect, collectPolicy, budgets, fields, equal, evidenceIdentity, projectFile, currentExpiry,
   read, fail, admitDialogue, dialogueMetadataGuard, protectProducerMetadata, protectProducerInventory,
   observeAuthorizations, settleProducerControl } = require('./performance-pipeline.cjs');
-const { assertNoProtectedVoiceReferences, assertDialogueMetadata } = require('./performance-voice-handoff.cjs');
+const { assertNoProtectedVoiceReferences, assertDialogueMetadata, validatePlayableClock } = require('./performance-voice-handoff.cjs');
 
 const SPEECH_BACKEND = 'audio2face-3d-regression';
 const MEDIA_STATE = CACHE + '/local-media/shared-state';
@@ -74,16 +74,40 @@ function installedSpeech(root, installation, selected, supplied, add, { offline 
   return { terms, expiresAt: grant.expiresAt, install: value, tool, toolRoot: value.toolRoot };
 }
 
+function requireLiveSpeech(value) {
+  const sources = ['wav', 'authorization', 'installation', 'terms', 'map'];
+  fields(value, [...sources, 'clock', 'playableStart', 'playableEnd'], [], 'authorized live speech');
+  for (const role of sources) {
+    const ref = fields(value[role], ['path', 'sha256'], [], 'authorized live speech ' + role + ' identity');
+    if (typeof ref.path !== 'string' || !ref.path || typeof ref.sha256 !== 'string' || !SHA.test(ref.sha256))
+      fail('Incremental Audio2Face requires exact authorized speech input identities.');
+  }
+  const clock = validatePlayableClock(value.clock);
+  if (value.playableStart !== '0' || value.playableEnd !== clock.length)
+    fail('Incremental Audio2Face requires the exact authorized mono take and playable interval.');
+  return value;
+}
+
 function admitSpeech(root, selected, options) {
   if (typeof options.purpose !== 'string' || !options.purpose.trim() || options.purpose.length > 256 || options.purpose.includes('\0'))
     fail('Speech inference requires the approved bounded dialogue use purpose.');
-  const references = new Map(), add = collect(root, references);
-  protectProducerMetadata(root, options.selection);
-  const selection = add(options.selection, 'input', JSON_LIMIT, true);
-  const supplied = fields(read(root, selection), ['schemaVersion', 'backend', 'audio', 'authorization', 'installation', 'terms', 'map', 'budgets'],
+  options.assertLiveAuthority?.();
+  const references = options.liveScope ?? new Map(), add = collect(root, references);
+  const expected = options.assertLiveAuthority || Object.hasOwn(options, 'expectedLiveSpeech')
+    ? requireLiveSpeech(options.expectedLiveSpeech) : undefined;
+  const liveAuthority = { assertReadAuthority: options.assertLiveAuthority };
+  protectProducerMetadata(root, options.selection, expected?.wav);
+  const selection = add(options.selection, 'input', JSON_LIMIT, true, liveAuthority);
+  const supplied = fields(read(root, selection, JSON_LIMIT, liveAuthority),
+    ['schemaVersion', 'backend', 'audio', 'authorization', 'installation', 'terms', 'map', 'budgets'],
     ['localSelection', 'engine'], 'speech inference selection');
   if (supplied.schemaVersion !== 'hephaera-performance-speech-selection/v1' || supplied.backend !== SPEECH_BACKEND)
     fail('Explicitly select the versioned Audio2Face regression speech route.');
+  if (expected) {
+    if (!equal(expected.wav, supplied.audio?.output)
+        || !['authorization', 'installation', 'terms', 'map'].every(role => equal(expected[role], supplied[role])))
+      fail('Incremental Audio2Face requires the exact authorized mono take and playable interval.');
+  }
   for (const ref of [supplied.authorization, supplied.terms, supplied.installation, supplied.map, supplied.localSelection])
     assertDialogueMetadata(ref, supplied.audio?.output);
   function addMetadata(ref, ...args) {
@@ -93,6 +117,7 @@ function admitSpeech(root, selected, options) {
   for (const role of ['authorization', 'terms', 'installation', 'map'])
     protectProducerMetadata(root, supplied[role], supplied.audio?.output, { speechRole: role });
   const bounds = budgets(supplied.budgets);
+  if (expected && bounds.timeoutSeconds > 900) fail('Incremental Audio2Face requires a bounded live session.');
   const protectPolicy = ref => protectProducerMetadata(root, ref, supplied.audio?.output);
   const policy = collectPolicy(root, selected.task, { selection: supplied.localSelection, engine: supplied.engine },
     supplied.backend, addMetadata, undefined, { beforeDiscoveredRead: protectPolicy, checkDiscovered: protectPolicy });
@@ -113,16 +138,40 @@ function admitSpeech(root, selected, options) {
   const mapping = fields(read(root, map), ['schemaVersion', 'bindings'], [], 'Audio2Face channel mapping');
   if (mapping.schemaVersion !== 'bubo-audio2face-map/v1' || !Array.isArray(mapping.bindings) || !mapping.bindings.length || mapping.bindings.length > 512)
     fail('A bounded explicit Audio2Face channel mapping is required.');
-  const dialogue = admitDialogue(root, selected.task, options.purpose, supplied.audio, WAV_LIMIT, rights.verify,
-    dialogueMetadataGuard(root, supplied.audio.output));
-  const { handoff, revalidateVoice } = dialogue;
-  dialogue.registerReferences(add);
-  for (const item of references.values()) {
-    if ([selected.output, selected.host, selected.staging, MEDIA_STATE, toolRoot].some(scope => overlaps(root, scope, item.path)))
+  function verifyAuthority() {
+    options.assertLiveAuthority?.();
+    rights.verify();
+  }
+  const protectedRoots = [selected.output, selected.host, selected.staging, MEDIA_STATE, toolRoot];
+  function verifyContainedInput(file) {
+    if (protectedRoots.some(scope => overlaps(root, scope, file)))
       fail('Inference inputs overlap mutable execution state or the immutable installation.');
   }
+  if (options.runtimeRoots?.some(folder => [selected.output, selected.staging, MEDIA_STATE, toolRoot]
+    .some(name => overlaps(root, folder, name))))
+    fail('The inferred stream roots overlap the verified Bubo dependency.');
+  function preflightDialogue(incoming) {
+    const declared = new Map(references);
+    for (const { file, kind } of incoming) {
+      verifyContainedInput(file.path);
+      const key = process.platform === 'win32' ? file.path.toLowerCase() : file.path;
+      const prior = declared.get(key);
+      if (prior && (prior.path !== file.path || prior.sha256 !== file.sha256 || prior.kind !== kind))
+        fail('Conflicting performance input identity: ' + file.path);
+      declared.set(key, { ...file, kind });
+    }
+  }
+  if (options.liveScope) {
+    for (const ref of references.values()) verifyContainedInput(ref.path);
+  }
+  const dialogue = admitDialogue(root, selected.task, options.purpose, supplied.audio, WAV_LIMIT, verifyAuthority,
+    dialogueMetadataGuard(root, supplied.audio.output), expected?.clock, options.liveScope ? preflightDialogue : undefined);
+  const { handoff, revalidateVoice } = dialogue;
+  dialogue.registerReferences(add);
+  const revalidateRights = options.assertLiveAuthority ? dialogue.assertReadAuthority : rights.verify;
+  for (const item of references.values()) verifyContainedInput(item.path);
   const { output: wav, playable: clock } = handoff;
-  return { scope: references, policy, bounds, tool, toolRoot, inventoryFiles: install.files, revalidateVoice, revalidateRights: rights.verify,
+  return { scope: references, policy, bounds, tool, toolRoot, inventoryFiles: install.files, revalidateVoice, revalidateRights,
     speech: { wav, authorization, installation, terms, map, clock, playableStart: '0', playableEnd: clock.length } };
 }
 
@@ -430,6 +479,6 @@ function rejectPrivateProducerInventory(root, refs, allowedInstallation) {
     fail('A private native Audio2Face artifact cannot serve as a provider inventory file.');
 }
 
-module.exports = { MEDIA_STATE, SPEECH_BACKEND, locations, overlaps, installedSpeech, verifyInferenceTool, admitSpeech, checkSpeechResult,
+module.exports = { MEDIA_STATE, SPEECH_BACKEND, locations, overlaps, installedSpeech, verifyInferenceTool, requireLiveSpeech, admitSpeech, checkSpeechResult,
   retainSpeech, readVerifiedSpeechReceipt, isNativeSpeechReceiptPath, isNativeSpeechTrackPath, isNativeTrack,
   rejectPrivateProducerMetadata, rejectPrivateProducerInventory };

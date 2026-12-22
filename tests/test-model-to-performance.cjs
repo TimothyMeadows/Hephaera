@@ -16,6 +16,7 @@ const { createAdapter } = require('../commands/lib/bubo-performance-adapter.cjs'
 const { execute: executePerformanceNative } = require('../commands/lib/bubo-host-adapter.cjs');
 const runtimeFiles = require('../commands/lib/bubo-runtime.cjs');
 const contactQa = require('../commands/lib/performance-contact-qa.cjs');
+const contactTiming = require('../commands/lib/performance-contact-timing.cjs');
 const { generate } = require('../commands/lib/engine-contract.cjs');
 const { parse, run } = require('../commands/lib/model-to-performance-command.cjs');
 const { admitBrief, authoringSubject, collect, importedSpeechSubject, identity, locations, read,
@@ -169,8 +170,8 @@ test('a retired provider writer leaves an exact recoverable publication link', a
 const task = 'forge-line', asset = 'smith', version = 'take-01', purpose = 'Animate the forge reaction';
 const scope = locations(task, asset, version);
 const revision = '1'.repeat(40), resourceCatalogSha256 = '2'.repeat(64);
-const runtimeBuildSha256 = '4'.repeat(64);
 const fixtureBuild = { cliSha256: '5'.repeat(64), resourceCatalogSha256 };
+const runtimeBuildSha256 = crypto.createHash('sha256').update(JSON.stringify(fixtureBuild)).digest('hex');
 const calibrationSchema = 'bubo-performance-calibration-plan/v1';
 const clock = { rate: 24000, length: '96000' };
 const operationFolder = scope.host + '/native-operations';
@@ -295,8 +296,10 @@ function fixture(t, response = {}, capability = true, beforeNativeLaunch = () =>
   const brief = save('inputs/brief.json', briefValue);
   const pinned = { revision, resourceCatalogSha256, apiVersion: 2 };
   const info = { pinned, capability: { apiVersions: [2], build: fixtureBuild, ...(capability ? { performance: {
-    schemaVersions: { request: 'bubo-performance-request/v1', calibration: calibrationSchema },
-    operations: ['doctor', 'setup', 'init', 'inspect', 'compose', 'prepare-rig', 'calibrate', 'bake', 'export', 'validate', 'verify-package', 'contact-qa', 'stream', 'move-directory'],
+    schemaVersions: { request: 'bubo-performance-request/v1', calibration: calibrationSchema,
+      contactTimingAnnotations: contactTiming.ANNOTATIONS, contactTiming: contactTiming.REPORT },
+    platformLimits: { contactTimingPublication: true },
+    operations: ['doctor', 'setup', 'init', 'inspect', 'compose', 'prepare-rig', 'calibrate', 'bake', 'export', 'validate', 'verify-package', 'contact-qa', contactTiming.OPERATION, 'stream', 'move-directory'],
     directoryMove: { operation: 'move-directory', mode: 'atomic-no-replace', scope: 'performance-publication', platformSupported: true },
     backends: [], bufferedPlayback: { transport: 'local-named-pipe', endpointPrefix: 'bubo-face-' }
   } } : {}) } };
@@ -305,7 +308,7 @@ function fixture(t, response = {}, capability = true, beforeNativeLaunch = () =>
     execute: async (workflow, operation, options, prepared, _info, emit, hooks) => {
       assert.equal(emit, false);
       const request = read(root, options.get('request'));
-      const context = save(prepared.stateRoot + (operation === 'bake'
+      const context = save(prepared.stateRoot + (['bake', 'contact-qa', 'contact-timing'].includes(operation)
         ? '/bubo-host/' + crypto.randomUUID() + '/host-context.json' : '/context.json'), prepared.context);
       beforeNativeLaunch(operation, { prepared, context });
       hooks.beforeLaunch({ hostContextSha256: context.sha256, contextFile: context.path });
@@ -381,15 +384,38 @@ function fixture(t, response = {}, capability = true, beforeNativeLaunch = () =>
         if (operation === 'contact-qa') {
           const bake = read(root, request.bakeReceipt), spec = read(root, request.contactProbes);
           const bindings = identity(root, path.posix.dirname(bake.package.path) + '/bindings.json');
-          const measuredGap = .001, passed = measuredGap <= spec.probes[0].maximumGap, failureCount = Number(!passed);
+          const value = .001;
+          const observations = spec.windows.flatMap(window => {
+            const ticks = [];
+            for (let tick = Number(window.startTick); tick < Number(window.endTick); tick += Number(window.stepTicks)) ticks.push(String(tick));
+            ticks.push(window.endTick);
+            return ticks.flatMap(tick => window.probes.map(id => {
+              const { maximumGap: maximum, kind } = spec.probes.find(probe => probe.id === id);
+              return { window: window.id, probe: id, tick, kind, minimum: 0, maximum, value, passed: value <= maximum };
+            }));
+          });
+          const failureCount = observations.filter(item => !item.passed).length, passed = failureCount === 0;
           const attempt = request.requestId.slice(-36).replaceAll('-', '');
           const evidence = save(output + '/contact-qa/' + attempt + '/contact-qa/contact-qa.json', {
             schemaVersion: 'bubo-performance-contact-qa/v1', blenderVersion: '4.5.18', freshImport: true,
             clip: spec.clip, clock: spec.clock, units: spec.units, bodyLayer: 'independent-face', glb: spec.glb, bindings,
-            curves: bake.curves, probes: request.contactProbes, metrics: { passed, failureCount, observations: [{ passed }] }
+            curves: bake.curves, probes: request.contactProbes, metrics: { passed, failureCount, observations }
           });
           data = { ...data, stage: 'contact-measured', mode: 'directed', bakeReceipt: request.bakeReceipt,
             package: bake.package, glb: spec.glb, probes: request.contactProbes, evidence, passed, failureCount };
+        }
+        if (operation === contactTiming.OPERATION) {
+          const timing = request.contactTiming, annotations = read(root, timing.annotations), report = read(root, timing.report);
+          const exact = { manifest: request.manifest, bakeReceipt: request.bakeReceipt, package: annotations.package,
+            glb: report.glb, contactReport: timing.report, probes: timing.probes, annotations: timing.annotations };
+          const events = annotations.events.map(event => ({ ...event, outcome: 'missed', crossings: 0 }));
+          const stats = { passed: false, matchedEvents: 0, missedEvents: events.length, ambiguousEvents: 0 };
+          const evidence = save(output + '/contact-timing/' + request.requestId.slice(-36).replaceAll('-', '') + '/completed.json', {
+            schemaVersion: contactTiming.REPORT, ...exact, clip: annotations.clip, clock: annotations.clock,
+            limits: { medianMinimumEvents: 5, p95MinimumEvents: 20, medianLimitMs: 40, p95LimitMs: 80 },
+            metrics: { annotatedEvents: events.length, earlyEvents: 0, lateEvents: 0, withinEvents: 0, uncertainEvents: 0, ...stats, events }
+          });
+          data = { stage: 'contact-timing-scored', mode: 'directed', ...exact, evidence, ...stats };
         }
       }
       const envelope = { schemaVersion: 'bubo-execution-result/v1', apiVersion: 2, workflow, operation, status: 'succeeded',
@@ -417,6 +443,9 @@ test('public wrapper admits separate operation arguments and keeps native contex
     /protected/);
   assert.throws(() => parse(['contact-qa', '--root', 'x', '--manifest', 'a']), /--probes/);
   assert.throws(() => parse(['contact-qa', '--root', 'x', '--manifest', 'a', '--probes', 'b', '--bake-receipt', 'c']), /protected/);
+  assert.throws(() => parse(['contact-timing', '--root', 'x', '--manifest', 'a', '--measurement', 'b']), /--annotations/);
+  for (const protectedFlag of ['--report', '--probes', '--bake-receipt', '--host-context'])
+    assert.throws(() => parse(['contact-timing', '--root', 'x', '--manifest', 'a', '--measurement', 'b', '--annotations', 'c', protectedFlag, 'd']), /protected/);
   assert.throws(() => parse(['calibrate', '--root', 'x', '--manifest', 'a']), /--calibration/);
   assert.throws(() => parse(['calibrate', '--root', 'x', '--manifest', 'a', '--calibration', 'b', '--rig-review', 'c']), /protected/);
 });
@@ -3178,6 +3207,111 @@ test('doctor, setup and silent intake keep dialogue bytes out of metadata roles'
   assert.equal(f.calls.length, 1);
 });
 
+test('versioned expression residuals require the exact runtime support and owned rig and source controls', async t => {
+  const f = fixture(t);
+  const recipeSchema = 'bubo-performance-recipe/v2', profileSchema = 'bubo-performance-expression-residual/v1';
+  const versions = f.info.capability.performance.schemaVersions;
+  const shape = (id, region, name) => ({ id, region, target: { kind: 'shapeKeyWeight', object: 'Face', name },
+    neutral: 0, minimum: 0, maximum: 1 });
+  const rig = f.save('inputs/residual-rig.json', { schemaVersion: 'bubo-face-rig/v1', rigFingerprint: '3'.repeat(64), channels: [
+    shape('smile-left', 'expression', 'SmileLeft'), shape('lip-seal', 'articulation', 'LipSeal') ] });
+  const channel = id => ({ id, neutral: 0, keys: [{ tick: '0', value: 0 }, { tick: '400', value: .8 }, { tick: clock.length, value: 0 }] });
+  const source = (kind, channels, suffix = kind) => {
+    const track = f.save(`inputs/residual-${suffix}.json`, { ...f.trackValue, kind, channels });
+    if (kind === 'authored') return { track };
+    const authorization = f.save(`inputs/residual-${suffix}-use.json`, { schemaVersion: 'bubo-performance-input-authorization/v1',
+      task, purpose: 'model-to-performance', scope: kind === 'speech' ? 'speech-animation' : 'capture-retarget',
+      source: track, expiresAt: '2099-01-01T00:00:00Z', authorized: true });
+    return { track, authorization };
+  };
+  const speech = source('speech', [channel('lip-seal')]);
+  const authored = source('authored', [channel('smile-left')]);
+  const capture = source('capture', [channel('smile-left'), channel('lip-seal')]);
+  const output = f.save('inputs/residual.wav', fixtureWav());
+  const take = { output, language: 'english', playable: clock };
+  const use = f.save('inputs/residual-dialogue-use.json', { schemaVersion: 'hephaera-performance-dialogue-use/v1',
+    task, purpose, take, allowed: true, evidence: f.evidence });
+  const reviewer = { id: 'timing-reviewer', model: 'fixture', effort: 'high', mode: 'higher-effort' };
+  function reviewSpeech(track) {
+    const ancestry = { schemaVersion: 'hephaera-performance-speech-ancestry/v1', track, original: output, clock,
+      playableStart: '0', playableEnd: clock.length, evidence: f.save('inputs/residual-timing.txt', 'Synthetic timing evidence.') };
+    return f.save('inputs/residual-ancestry.json', { ...ancestry, reviewer: reviewer.id, modelReview: {
+      schemaVersion: 'hephaera-model-review/v1', subject: importedSpeechSubject(ancestry), verdict: 'pass', summary: 'Fixture.', findings: [],
+      reviewer, workers: [{ id: 'timing-worker', model: 'fixture', effort: 'medium' }]
+    } });
+  }
+  const rule = { channel: 'smile-left', closureChannel: 'lip-seal', expressionSource: 'authored', maximumResidual: .5, closureThreshold: .75 };
+  const profile = { schemaVersion: profileSchema, rules: [rule] };
+  const generated = { ...f.recipeValue, schemaVersion: recipeSchema, mode: 'generated', rig,
+    sources: [speech, authored], expressionResidual: profile };
+  function setBrief(recipeData, mode = recipeData.mode) {
+    const recipe = f.save('inputs/residual-recipe.json', recipeData);
+    f.save(f.brief.path, { ...f.briefValue, mode, recipe, audio: { kind: 'recording', ...take, authorization: use },
+      speechAncestry: [reviewSpeech(recipeData.sources[0].track)] });
+    return recipe;
+  }
+  setBrief(generated);
+  await assert.rejects(f.init(), /does not advertise the v2 calibrated expression residual/);
+  assert.match((await f.native.run('doctor', { root: f.root, brief: f.brief.path })).blocker, /does not advertise the v2/);
+  versions.recipeExpressionResidual = recipeSchema;
+  await assert.rejects(f.init(), /does not advertise the v2/);
+  versions.expressionResidual = profileSchema;
+
+  for (const [recipe, mode, message] of [
+    [{ ...generated, schemaVersion: 'bubo-performance-recipe/v1' }, 'generated', /native recipe fields/],
+    [{ ...generated, expressionResidual: null }, 'generated', /expression residual profile fields/],
+    [{ ...generated, expressionResidual: { ...profile, rules: [{ ...rule, provider: 'unexpected' }] } }, 'generated', /expression residual rule fields/],
+    [{ ...generated, expressionResidual: { ...profile, rules: [rule, rule] } }, 'generated', /unique targets/],
+    [{ ...generated, expressionResidual: { ...profile, rules: [{ ...rule, maximumResidual: '0.5' }] } }, 'generated', /normalized positive limits/],
+    [{ ...generated, expressionResidual: { ...profile, rules: [{ ...rule, closureThreshold: .00001 }] } }, 'generated', /at least 0.001 above calibrated neutral/],
+    [generated, 'hybrid', /Native recipe mode must bind the brief/],
+    [{ ...generated, expressionResidual: { ...profile, rules: [{ ...rule, expressionSource: 'capture' }] } }, 'generated', /explicit capture expression for hybrid/],
+    [{ ...generated, mode: 'hybrid', sources: [speech, capture], expressionResidual: { ...profile, rules: [
+      { channel: rule.channel, closureChannel: rule.closureChannel, maximumResidual: .5, closureThreshold: .75 }
+    ] } }, 'hybrid', /expression residual rule fields/],
+    [{ ...generated, mode: 'hybrid', sources: [source('speech', [channel('smile-left')], 'wrong-closure'), capture],
+      expressionResidual: { ...profile, rules: [{ ...rule, expressionSource: 'capture' }] } }, 'hybrid', /closure owned by replacement speech/],
+    [{ ...generated, mode: 'hybrid', sources: [speech, capture] }, 'hybrid', /selected expression source must contain its declared channel/]
+  ]) {
+    setBrief(recipe, mode);
+    await assert.rejects(f.init(), message);
+  }
+  assert.equal(f.calls.length, 0);
+  assert.ok(!fs.existsSync(f.file(scope.host)));
+  const hybrid = { ...generated, mode: 'hybrid', sources: [speech, capture],
+    expressionResidual: { ...profile, rules: [{ ...rule, expressionSource: 'capture' }] } };
+  const hybridRecipe = setBrief(hybrid);
+  assert.deepEqual(admitBrief(f.root, f.brief.path, { task, asset }, 'init').recipe, hybridRecipe);
+  function calibrated(neutral, closureThreshold) {
+    const roundingRig = f.save('inputs/rounding-rig.json', { ...read(f.root, rig), channels: [shape('smile-left', 'expression', 'SmileLeft'),
+      { ...shape('lip-seal', 'articulation', 'LipSeal'), neutral }] });
+    return { ...generated, rig: roundingRig, expressionResidual: { ...profile, rules: [{ ...rule, closureThreshold }] } };
+  }
+  for (const [neutral, threshold, below] of [[.01, .011, .010999999999999998], [.029, .030, .029999999999999995],
+    [1.0842034648544941e-13, .0010000000001084205, .0010000000001084202], [.999, 1, .9999999999999999]]) {
+    const inclusive = setBrief(calibrated(neutral, threshold));
+    assert.deepEqual(admitBrief(f.root, f.brief.path, { task, asset }, 'init').recipe, inclusive);
+    setBrief(calibrated(neutral, below));
+    assert.throws(() => admitBrief(f.root, f.brief.path, { task, asset }, 'init'), /at least 0.001 above calibrated neutral/);
+  }
+  setBrief(calibrated(.9990000000000001, 1));
+  assert.throws(() => admitBrief(f.root, f.brief.path, { task, asset }, 'init'), /at least 0.001 above calibrated neutral/);
+
+  const exact = setBrief(generated);
+  assert.equal((await f.native.run('doctor', { root: f.root, brief: f.brief.path })).blocker, null);
+  assert.equal((await f.init()).stage, 'initialized');
+  const held = read(f.root, f.calls[0].request.recipe);
+  assert.deepEqual(held, generated);
+  assert.equal(f.calls[0].request.recipe.sha256, exact.sha256);
+  assert.deepEqual(f.calls[0].context.references.find(ref => ref.path === speech.authorization.path),
+    { ...speech.authorization, kind: 'rights' });
+  delete versions.expressionResidual;
+  await assert.rejects(f.later('compose'), /does not advertise the v2/);
+  assert.equal(f.calls.length, 1);
+  versions.expressionResidual = profileSchema;
+  assert.equal((await f.later('compose')).stage, 'composed');
+});
+
 test('native response substitution and unauthorized imported sources fail closed', async t => {
   const f = fixture(t, { requestId: 'substituted' });
   const track = f.save('inputs/capture.json', { ...f.trackValue, kind: 'capture' });
@@ -4072,10 +4206,10 @@ test('publication rechecks recording ownership after final guarded policy reads'
   publication.recheck();
 });
 
-function cloneDeclarationFixture(f, transcript) {
+function cloneDeclarationFixture(f, transcript, recording) {
   const voice = require('../commands/lib/voice-pipeline.cjs');
   const lifecycle = require('../commands/lib/media-pipeline-state.cjs');
-  const audio = f.save('private/source.wav', fixtureWav());
+  const audio = recording ?? f.save('private/source.wav', fixtureWav());
   const evidence = f.save('private/source-consent.txt', 'Synthetic fixture source consent.');
   const rights = f.save('private/source-rights.json', { schemaVersion: 'bubo-voice-reference-rights/v1', task,
     owner: 'Synthetic fixture', audio, transcript, recordingRightsConfirmed: true });
@@ -4444,8 +4578,10 @@ isolatedTest('bake', 'bake requires the exact independently reviewed rig and kee
   let beforeBakeConsumer = () => {};
   let afterBakeConsumer = () => {};
   let substituted, missingVerification, corruptGeneratedComposition, generatedComposition;
+  let mutateTimingResult = data => data;
   const f = fixture(t, (envelope, save) => {
     if (envelope.operation === 'contact-qa') envelope.data = mutateContactResult(envelope.data);
+    if (envelope.operation === 'contact-timing') envelope.data = mutateTimingResult(envelope.data);
     if (envelope.operation === 'verify-package' && substituted)
       envelope.data.blend = save(scope.staging + '/substitute.blend', 'substitute whose hash is valid');
     if (envelope.operation === 'bake' && missingVerification) delete envelope.data.verification;
@@ -4974,7 +5110,10 @@ isolatedTest('bake', 'bake requires the exact independently reviewed rig and kee
   });
   const candidateGlb = identity(f.root, path.posix.dirname(baked.package.path) + '/performance.glb');
   const probeValue = { schemaVersion: 'bubo-performance-contact-probes/v1', glb: candidateGlb, clip: 'PerformanceFace', clock, units: 'meters',
-    probes: [{ id: 'seal', kind: 'lip-contact', maximumGap: .002 }], windows: [{ id: 'closure', startTick: '24000', endTick: '24000', stepTicks: '1', probes: ['seal'] }] };
+    probes: [{ id: 'seal', kind: 'lip-contact', maximumGap: .002,
+      first: { mesh: { node: 0, name: 'UpperLip' }, triangle: 0, vertices: [0, 1, 2], weights: [.5, .25, .25] },
+      second: { mesh: { node: 1, name: 'LowerLip' }, triangle: 0, vertices: [0, 1, 2], weights: [.5, .25, .25] } }],
+    windows: [{ id: 'closure', startTick: '23900', endTick: '24000', stepTicks: '100', probes: ['seal'] }] };
   const plan = f.save(scope.taskRoot + '/probes/closure.json', probeValue);
   const contact = probes => cli('contact-qa', '--probes', probes.path);
   const contactReceipt = () => f.file(scope.host + '/dispatch/' + f.calls.at(-1).request.requestId + '/contact-qa-result.json');
@@ -5123,7 +5262,7 @@ isolatedTest('bake', 'bake requires the exact independently reviewed rig and kee
   const measured = await contact(plan);
   assert.equal(measured.passed, true);
   assert.equal(measured.failureCount, 0);
-  assert.equal(measured.passCount, 1);
+  assert.equal(measured.passCount, 2);
   assert.deepEqual(f.calls.at(-1).request, { schemaVersion: 'bubo-performance-request/v1', requestId: f.calls.at(-1).request.requestId,
     operation: 'contact-qa', manifest: initialized.manifest, bakeReceipt: baked.bakeReceipt, contactProbes: plan });
   assert.deepEqual(f.calls.at(-1).context.references.find(ref => ref.path === prepared.inspection.path), { ...prepared.inspection, kind: 'input' });
@@ -5133,10 +5272,224 @@ isolatedTest('bake', 'bake requires the exact independently reviewed rig and kee
   assert.deepEqual(retained.calibration, { rigReceipt: prepared.rigReceipt, inspection: prepared.inspection, review });
   assert.deepEqual(retained.evidence, measured.evidence);
   assert.deepEqual(retained.bakeReceipt, baked.bakeReceipt);
+  const annotationValue = { schemaVersion: contactTiming.ANNOTATIONS, package: baked.package, probes: plan,
+    clip: 'PerformanceFace', clock, events: [{ id: 'closure-mark', window: 'closure', probe: 'seal', transition: 'close',
+      earliestTick: '24000', latestTick: '24000' }] };
+  const annotations = f.save(scope.taskRoot + '/probes/independent-timing.json', annotationValue);
+  const time = (measurement = measured.receipt, annotation = annotations) =>
+    cli('contact-timing', '--measurement', measurement.path, '--annotations', annotation.path);
+  await t.test('contact timing refuses private VOICE bytes as either timing input before reading', async sub => {
+    require('../commands/lib/media-pipeline-contract.cjs').generate({ root: f.root, domain: 'VOICE', inline: true });
+    const waveform = fixtureWav();
+    waveform.writeInt16LE(4096, 44);
+    const original = f.save('private/timing-source.wav', waveform);
+    const transcript = f.save('private/timing-transcript.txt', 'Approved synthetic reference transcript.');
+    const copiedMeasurement = f.save(scope.host + '/dispatch/perf-00000000-0000-4000-8000-000000000000/contact-qa-result.json', waveform);
+    const copiedAnnotations = f.save(scope.taskRoot + '/probes/copied-timing.json', waveform);
+    const { stateFile } = cloneDeclarationFixture(f, transcript, original)();
+    const declaration = path.dirname(f.file(stateFile));
+    const watched = [original, copiedMeasurement, copiedAnnotations].map(ref => f.file(ref.path));
+    const identities = watched.map(file => fs.statSync(file, { bigint: true }));
+    const reads = [], descriptors = [];
+    monitorPathReads(sub, file => { if (watched.includes(file)) reads.push(file); });
+    monitorDescriptorReads(sub, fd => {
+      const stat = fs.fstatSync(fd, { bigint: true });
+      if (identities.some(expected => stat.dev === expected.dev && stat.ino === expected.ino)) descriptors.push(fd);
+    });
+    const calls = f.calls.length;
+    try {
+      await assert.rejects(time(copiedMeasurement), /protected VOICE cloning reference/);
+      await assert.rejects(time(measured.receipt, copiedAnnotations), /protected VOICE cloning reference/);
+      assert.equal(f.calls.length, calls);
+      assert.deepEqual(reads, []);
+      assert.deepEqual(descriptors, []);
+    } finally {
+      fs.renameSync(declaration, f.file('private/retained-timing-control-custody'));
+      fs.rmdirSync(path.dirname(declaration));
+    }
+  });
+  const timed = await time();
+  assert.equal(timed.stage, 'contact-timing-scored');
+  assert.equal(timed.passed, false);
+  assert.equal(timed.missedEvents, 1);
+  const timingDispatch = f.calls.at(-1);
+  const expectedTiming = { report: measured.evidence, probes: plan, annotations };
+  assert.deepEqual(timingDispatch.request, { schemaVersion: 'bubo-performance-request/v1', requestId: timingDispatch.request.requestId,
+    operation: 'contact-timing', manifest: initialized.manifest, bakeReceipt: baked.bakeReceipt, contactTiming: expectedTiming });
+  for (const ref of [measured.receipt, retained.request, retained.context, ...Object.values(expectedTiming)]) {
+    assert.deepEqual(timingDispatch.context.references.find(item => item.path === ref.path), { ...ref, kind: 'input' });
+  }
+  const timingReceipt = read(f.root, timed.receipt);
+  assert.equal(timingReceipt.schemaVersion, 'hephaera-performance-contact-timing/v1');
+  assert.equal(timingReceipt.runtimeBuildSha256, runtimeBuildSha256);
+  assert.deepEqual(timingReceipt.measurement, measured.receipt);
+  assert.deepEqual(timingReceipt.evidence, timed.evidence);
+  assert.deepEqual(identity(f.root, measured.evidence), measured.evidence);
+  assert.deepEqual(identity(f.root, baked.package), baked.package);
+  await t.test('contact timing retains custody of authored bake bytes through its receipt link', async sub => {
+    const original = f.file(baked.blend.path), copy = f.save('private/timing-bake-copy.txt', fs.readFileSync(original));
+    const declare = cloneDeclarationFixture(f, copy);
+    const link = fs.linkSync;
+    let stateFile, receipt, protectedReads = 0;
+    const stopMonitoring = monitorPathReads(sub, file => {
+      if (stateFile && (file === original || file === f.file(copy.path))) protectedReads++;
+    });
+    const linking = sub.mock.method(fs, 'linkSync', (from, to) => {
+      link(from, to);
+      if (path.basename(to) !== 'contact-timing-result.json') return;
+      receipt = to;
+      ({ stateFile } = declare());
+    });
+    try {
+      await assert.rejects(time(), /protected VOICE cloning reference/);
+      assert.ok(stateFile && receipt);
+      assert.equal(protectedReads, 0);
+      assert.equal(fs.existsSync(receipt), false);
+      assert.deepEqual(identity(f.root, timed.receipt), timed.receipt);
+    } finally {
+      linking.mock.restore();
+      stopMonitoring();
+      if (stateFile) {
+        const declaration = path.dirname(f.file(stateFile));
+        fs.renameSync(declaration, f.file('private/retained-contact-timing-custody'));
+        fs.rmdirSync(path.dirname(declaration));
+      }
+    }
+  });
+
+  const beforeInvalidTiming = f.calls.length;
+  await assert.rejects(time(measured.evidence), /retained contact measurement/);
+  const unallocated = f.save(scope.taskRoot + '/unallocated-contact.json', read(f.root, measured.evidence));
+  const open = fs.openSync;
+  const opened = [];
+  const evidenceOpens = t.mock.method(fs, 'openSync', (file, ...args) => {
+    if (file === f.file(unallocated.path) || file === f.file(plan.path)) opened.push(file);
+    return open(file, ...args);
+  });
+  f.save(measured.receipt.path, { ...retained, evidence: unallocated });
+  await assert.rejects(time(), /allocated private attempt path/);
+  assert.equal(opened.includes(f.file(unallocated.path)), false);
+  f.save(measured.receipt.path, retained);
+  opened.length = 0;
+  const guard = voiceHandoff.assertNoProtectedVoiceReference;
+  const protectedDigest = t.mock.method(voiceHandoff, 'assertNoProtectedVoiceReference', (root, ref) => {
+    if (ref?.sha256 === plan.sha256) throw new Error('Fixture probe matches a protected VOICE cloning digest.');
+    return guard(root, ref);
+  });
+  await assert.rejects(time(), /protected VOICE cloning digest/);
+  assert.equal(opened.includes(f.file(plan.path)), false);
+  protectedDigest.mock.restore();
+  evidenceOpens.mock.restore();
+  const changedMeasurement = { ...retained, context: { ...retained.context, path: path.posix.dirname(retained.request.path) + '/host-context.json' } };
+  f.save(measured.receipt.path, changedMeasurement);
+  await assert.rejects(time(), /another protected dispatch/);
+  const originalContext = read(f.root, retained.context);
+  for (const change of [
+    { roots: { ...originalContext.roots, staging: scope.staging + '/foreign' } },
+    { permissions: { ...originalContext.permissions, promotion: true } },
+    { tools: originalContext.tools.map(tool => ({ ...tool, sha256: 'e'.repeat(64) })) }
+  ]) {
+    const context = f.save(retained.context.path, { ...originalContext, ...change });
+    f.save(measured.receipt.path, { ...retained, context });
+    await assert.rejects(time(), /original contact request and context do not bind/);
+  }
+  const rights = originalContext.references.filter(ref => ref.kind === 'rights');
+  assert.ok(rights.length >= 2);
+  for (const authority of rights) {
+    for (const replacement of [null, { ...authority, sha256: 'e'.repeat(64) }, { ...authority, kind: 'input' }]) {
+      const references = originalContext.references.flatMap(ref => ref !== authority ? [ref] : replacement ? [replacement] : []);
+      const context = f.save(retained.context.path, { ...originalContext, references });
+      f.save(measured.receipt.path, { ...retained, context });
+      await assert.rejects(time(), /exact measurement rights and consent/);
+    }
+  }
+  const extraConsent = { ...rights[0], kind: 'consent' };
+  const additionalContext = f.save(retained.context.path, { ...originalContext, references: [...originalContext.references, extraConsent] });
+  f.save(measured.receipt.path, { ...retained, context: additionalContext });
+  await assert.rejects(time(), /exact measurement rights and consent/);
+  const contactReport = read(f.root, measured.evidence);
+  for (const removed of [candidateGlb, contactReport.curves, contactReport.bindings, prepared.rigReceipt]) {
+    assert.ok(originalContext.references.some(ref => ref.path === removed.path));
+    const references = originalContext.references.filter(ref => ref.path !== removed.path);
+    const context = f.save(retained.context.path, { ...originalContext, references });
+    f.save(measured.receipt.path, { ...retained, context });
+    await assert.rejects(time(), /complete measurement references/);
+  }
+  const annotatedOriginal = f.save(retained.context.path, { ...originalContext,
+    references: [...originalContext.references, { ...annotations, kind: 'input' }] });
+  f.save(measured.receipt.path, { ...retained, context: annotatedOriginal });
+  await assert.rejects(time(), /complete measurement references/);
+  f.save(retained.context.path, originalContext);
+  f.save(measured.receipt.path, retained);
+  const badAnnotations = f.save(scope.taskRoot + '/probes/other-timing.json', { ...annotationValue,
+    package: { ...baked.package, sha256: 'f'.repeat(64) } });
+  await assert.rejects(time(measured.receipt, badAnnotations), /exact package, probes, clip and master clock/);
+  f.info.capability.performance.platformLimits.contactTimingPublication = false;
+  await assert.rejects(time(), /contact timing/);
+  f.info.capability.performance.platformLimits.contactTimingPublication = true;
+  f.info.capability.build = { ...fixtureBuild, cliSha256: '9'.repeat(64) };
+  await assert.rejects(time(), /different verified Bubo build/);
+  f.info.capability.build = fixtureBuild;
+  assert.equal(f.calls.length, beforeInvalidTiming);
+  const repeatedAnnotations = f.save(scope.taskRoot + '/probes/repeated-timing.json', {
+    ...annotationValue, events: Array.from({ length: 20 }, (_, index) => ({ ...annotationValue.events[0], id: 'closure-' + index }))
+  });
+  await assert.rejects(time(measured.receipt, repeatedAnnotations), /same contact transition and physical probe pair must not overlap/);
+  assert.equal(f.calls.length, beforeInvalidTiming);
+  for (const forged of [
+    { outcome: 'within', crossings: 0 },
+    { outcome: 'within', crossings: 1 },
+    { outcome: 'within', crossings: 1, bracket: { beforeTick: '23800', afterTick: '23900' }, minimumSignedError: '0', maximumSignedError: '0' },
+    { outcome: 'within', crossings: 1, bracket: { beforeTick: '23900', afterTick: '24000' }, minimumSignedError: '0', maximumSignedError: '0' }
+  ]) {
+    mutateTimingResult = data => {
+      const report = read(f.root, data.evidence);
+      const range = { minimumMilliseconds: 0, maximumMilliseconds: 0 };
+      const evidence = f.save(data.evidence.path, { ...report, metrics: { ...report.metrics,
+        missedEvents: 0, matchedEvents: 1, withinEvents: 1, passed: true, meanSignedError: range,
+        events: report.metrics.events.map(event => ({ ...event, ...forged })) } });
+      return { ...data, evidence, passed: true, matchedEvents: 1, missedEvents: 0 };
+    };
+    await assert.rejects(time(), /timing events or crossings differ/);
+  }
+  mutateTimingResult = data => data;
+  const measuredBytes = fs.readFileSync(f.file(measured.evidence.path));
+  f.save(measured.evidence.path, measuredBytes.toString().replace('"meters"', '"metric"'));
+  assert.equal(fs.statSync(f.file(measured.evidence.path)).size, measuredBytes.length);
+  await assert.rejects(time(), /changed|identity/);
+  f.save(measured.evidence.path, measuredBytes);
+  const annotationAlias = f.file(scope.taskRoot + '/probes/annotation-alias.json');
+  fs.linkSync(f.file(annotations.path), annotationAlias);
+  await assert.rejects(time(), /single.link/);
+  fs.unlinkSync(annotationAlias);
+  assert.equal(f.calls.length, beforeInvalidTiming + 4);
+  const exactGlb = fs.readFileSync(f.file(candidateGlb.path));
+  const unlink = fs.unlinkSync;
+  let glbReplaced = false;
+  const replaceGlb = t.mock.method(fs, 'unlinkSync', file => {
+    unlink(file);
+    if (!glbReplaced && typeof file === 'string' && path.basename(file).startsWith('contact-timing-result.json.') && file.endsWith('.pending')) {
+      const changed = Buffer.from(exactGlb);
+      changed[0] ^= 1;
+      fs.writeFileSync(f.file(candidateGlb.path), changed);
+      glbReplaced = true;
+    }
+  });
+  await assert.rejects(time(), /Contact timing evidence changed during receipt commitment/);
+  assert.ok(glbReplaced);
+  assert.equal(fs.existsSync(f.file(scope.host + '/dispatch/' + f.calls.at(-1).request.requestId + '/contact-timing-result.json')), false);
+  assert.deepEqual(identity(f.root, timed.receipt), timed.receipt);
+  replaceGlb.mock.restore();
+  f.save(candidateGlb.path, exactGlb);
+  mutateTimingResult = data => ({ ...data, contactReport: { ...data.contactReport, sha256: 'e'.repeat(64) } });
+  await assert.rejects(time(), /exact admitted performance and annotations/);
+  const refusedTimingPath = scope.host + '/dispatch/' + f.calls.at(-1).request.requestId + '/contact-timing-result.json';
+  assert.equal(fs.existsSync(f.file(refusedTimingPath)), false);
+  mutateTimingResult = data => data;
   const strictPlan = f.save(scope.taskRoot + '/probes/strict-closure.json', { ...probeValue, probes: [{ ...probeValue.probes[0], maximumGap: .0005 }] });
   const missed = await contact(strictPlan);
   assert.equal(missed.passed, false);
-  assert.equal(missed.failureCount, 1);
+  assert.equal(missed.failureCount, 2);
   assert.equal(missed.passCount, 0);
   assert.equal(read(f.root, missed.receipt).passed, false);
   assert.notEqual(missed.receipt.path, measured.receipt.path);
@@ -5390,6 +5743,86 @@ isolatedTest('bake', 'bake requires the exact independently reviewed rig and kee
   await assert.rejects(f.later('verify-package'), /latest rig review requires a revision/);
   f.save(fixtureTool.path, 'changed fake executable');
   await assert.rejects(f.later('verify-package'), /executable changed/);
+});
+
+test('timing reports derive percentiles from calibrated contact transitions', t => {
+  const f = fixture(t);
+  const clock = { rate: 1000, length: '4500' };
+  const point = (node, name, vertices, weights, triangle = 0) => ({ mesh: { node, name }, triangle, vertices, weights });
+  const upper = point(6, 'UpperLip', [0, 1, 2], [.5, .5, 0]);
+  const lower = point(7, 'LowerLip', [4, 5, 6], [.75, .25, 0]);
+  const calibration = { id: 'seal', kind: 'lip-contact', maximumGap: .002, first: upper, second: lower };
+  const measured = Array.from({ length: 20 }, (_, index) => ({
+    id: 'closure-' + index, beforeTick: String(200 * index), afterTick: String(200 * index + 40), probe: 'seal'
+  }));
+  const range = { minimumMilliseconds: 0, maximumMilliseconds: 40 };
+  function verify(measurements, calibrated, p95AbsoluteError = range) {
+    const windows = measurements.map(({ id, beforeTick, afterTick, probe }) => ({ id, startTick: beforeTick, endTick: afterTick,
+      stepTicks: '40', probes: [probe] }));
+    const probes = f.save('timing/probes.json', { probes: calibrated, windows });
+    const observations = measurements.flatMap(({ id, beforeTick, afterTick, probe }) => {
+      const maximum = calibrated.find(item => item.id === probe).maximumGap;
+      return [beforeTick, afterTick].map((tick, index) => ({ window: id, probe, kind: 'lip-contact', tick, minimum: 0, maximum,
+        value: index === 0 ? maximum * 1.5 : maximum / 2, passed: index === 1 }));
+    });
+    const contactReport = f.save('timing/measured.json', { metrics: { observations } });
+    const events = measurements.map(({ id, eventId, beforeTick, probe }) => ({
+      id: eventId ?? id, window: id, probe, transition: 'close', earliestTick: beforeTick, latestTick: beforeTick
+    }));
+    const annotations = f.save('timing/annotations.json', { clock, events });
+    const exact = { probes, contactReport, annotations, manifest: f.evidence, bakeReceipt: f.evidence, package: f.evidence, glb: f.evidence };
+    const admitted = { ...exact, clock, plan: { events }, mode: 'directed' };
+    const scored = events.map((event, index) => ({ ...event, outcome: 'uncertain', crossings: 1,
+      bracket: { beforeTick: measurements[index].beforeTick, afterTick: measurements[index].afterTick },
+      minimumSignedError: '0', maximumSignedError: '40' }));
+    const counts = { matchedEvents: scored.length, missedEvents: 0, ambiguousEvents: 0 };
+    const metrics = { ...counts, events: scored, annotatedEvents: scored.length, earlyEvents: 0, lateEvents: 0, withinEvents: 0,
+      uncertainEvents: scored.length, meanSignedError: range, medianAbsoluteError: range, p95AbsoluteError, passed: true };
+    const report = { ...exact, schemaVersion: contactTiming.REPORT, clip: 'PerformanceFace', clock, metrics,
+      limits: { medianMinimumEvents: 5, p95MinimumEvents: 20, medianLimitMs: 40, p95LimitMs: 80 } };
+    const evidence = f.save(f.scope.output + '/contact-timing/' + 'a'.repeat(32) + '/completed.json', report);
+    return contactTiming.checkedResult(f.root, f.scope, admitted, { ...exact, ...counts, evidence, passed: true,
+      mode: 'directed', stage: 'contact-timing-scored' });
+  }
+
+  assert.equal(verify(measured, [calibration]).passed, true);
+  assert.throws(() => verify(measured, [calibration], { ...range, maximumMilliseconds: 0 }), /ranges differ from the measured transition/);
+  assert.throws(() => verify(measured.map(item => ({ ...item, eventId: 'repeated' })), [calibration]), /requires a unique id/);
+  for (const [first, reason] of [
+    [undefined, /exact mesh vertex basis/],
+    [{ ...upper, mesh: { ...upper.mesh, node: 4096 } }, /exact mesh vertex basis/],
+    [{ ...upper, vertices: [0, 0, 2] }, /distinct vertices/],
+    [{ ...upper, weights: [.2, .4, .400000010000001] }, /normalized barycentric weights/]
+  ]) assert.throws(() => verify(measured, [{ ...calibration, first }]), reason);
+  assert.equal(verify(measured, [{ ...calibration, first: { ...upper, weights: [.2, .4, .40000001] } }]).passed, true);
+
+  // Each alias has one genuine crossing at the same two sampled times. Probe,
+  // window, triangle and mesh names vary, along with equivalent endpoint encoding.
+  const sameCrossing = measured.map(({ id }, index) => ({ id, beforeTick: '0', afterTick: '40', probe: 'probe-' + index }));
+  const aliases = sameCrossing.map(({ probe }, index) => {
+    const scale = 1 - index * 2 ** -32;
+    return { ...calibration, id: probe, first: point(7, 'LowerAlias', [33, 5, 4], [0, .25 * scale, .75 * scale], index),
+      second: point(6, 'UpperAlias', [1, 32, 0], [.5 * scale, 0, .5 * scale], index) };
+  });
+  aliases[0] = { ...calibration, id: aliases[0].id };
+  assert.throws(() => verify(sameCrossing, aliases), /same contact transition and physical probe pair must not overlap/);
+  const proportional = offset => [4, 5, 6].map(term => term * (1200959900632132 + offset) * 2 ** -54);
+  const nontrivial = [0, 1, 2, 3, 5].flatMap(first => [0, 1, 2, 3].map(second => [first, second]))
+    .map(([first, second], index) => ({ ...calibration, id: sameCrossing[index].probe,
+      first: point(6, 'UpperLip', [0, 1, 2], proportional(first)),
+      second: point(7, 'LowerLip', [4, 5, 6], proportional(second)) }));
+  const roundedRatios = nontrivial.map(({ first }) => {
+    const sum = first.weights.reduce((total, weight) => total + weight, 0);
+    return JSON.stringify(first.weights.map(weight => weight / sum));
+  });
+  assert.ok(new Set(roundedRatios).size > 1, 'Ordinary floating division would give the exact proportional basis multiple identities.');
+  assert.throws(() => verify(sameCrossing, nontrivial), /same contact transition and physical probe pair must not overlap/);
+  const distinct = sameCrossing.map(({ probe }, index) => ({
+    ...calibration, id: probe, first: index % 2 === 0 ? point(6, 'UpperLip', [0, 1, 2],
+      [.5 + index * Number.EPSILON / 4, .5 - index * Number.EPSILON / 4, 0])
+      : point(8 + index, 'OtherContact', [0, 1, 2], [.5, .5, 0])
+  }));
+  assert.equal(verify(sameCrossing, distinct).passed, true);
 });
 
 test('session review sends findings to the worker and records each fresh candidate verdict', async t => {

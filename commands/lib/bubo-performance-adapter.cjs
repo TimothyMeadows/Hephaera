@@ -13,9 +13,13 @@ const localInference = require('./performance-inference.cjs');
 const gnmInference = require('./performance-gnm-inference.cjs');
 const providerRegistration = require('./performance-registration.cjs');
 const bufferedPlayback = require('./performance-stream.cjs');
+const inferredLive = require('./performance-inferred-live.cjs');
 const { assertNoProtectedVoiceReference, assertNoProtectedVoiceDigest, assertDialogueMetadata } = require('./performance-voice-handoff.cjs');
 const calibration = require('./performance-calibration.cjs');
+const rigCopy = require('./performance-rig-copy.cjs');
 const contactQa = require('./performance-contact-qa.cjs');
+const capturePreparation = require('./performance-prepare-capture.cjs');
+const contactTiming = require('./performance-contact-timing.cjs');
 const modelReview = require('./model-review.cjs');
 const transition = require('./state-transition.cjs');
 
@@ -27,12 +31,12 @@ const STAGE_REQUEST = new RegExp('^perf-' + ID_PATTERN + '/request\\.json$');
 const STAGE_CONTEXT = new RegExp('^/bubo-host/' + ID_PATTERN + '/host-context\\.json$');
 const COMPOSITION_LIMIT = 65536;
 const { JSON_LIMIT, TRACK_LIMIT, fail, equal, persistedIdentity, evidenceIdentity, read, readEvidence, write,
-  projectFile, rootDirectory, locations, locationFromManifest, ident, admitBrief } = pipeline;
+  projectFile, rootDirectory, locations, locationFromManifest, ident, admitBrief, EXPRESSION_RECIPE, EXPRESSION_PROFILE } = pipeline;
 const plain = ({ path: file, sha256 }) => ({ path: file, sha256 });
 const nativeOperations = new Set(['inspect', 'prepare-rig', 'calibrate', 'compose',
-  'bake', 'export', 'review', 'validate', 'verify-package', 'contact-qa', 'record', 'status', 'provision', 'setup']);
-const foundation = new Set(['init', 'inspect', 'prepare-rig', 'calibrate', 'compose', 'bake', 'export', 'status', 'validate', 'verify-package', 'contact-qa', 'doctor', 'setup']);
-const authoringOperations = new Set(['prepare-rig', 'calibrate', 'bake', 'export', 'verify-package', 'contact-qa']);
+  'bake', 'export', 'review', 'validate', 'verify-package', 'contact-qa', contactTiming.OPERATION, 'record', 'status', 'provision', 'setup']);
+const foundation = new Set(['init', 'inspect', 'prepare-rig', 'calibrate', 'compose', 'bake', 'export', 'status', 'validate', 'verify-package', 'contact-qa', contactTiming.OPERATION, 'doctor', 'setup']);
+const authoringOperations = new Set(['prepare-rig', 'calibrate', 'bake', 'export', 'verify-package', 'contact-qa', contactTiming.OPERATION]);
 
 const advertisedBackend = (capability, operation, provider) =>
   capability.backends.find(item => item?.id === provider && item.operation === operation);
@@ -47,9 +51,21 @@ function requireCapability(info, operation, provider) {
   if (!capability.operations.includes(operation)) fail('Pinned Bubo does not advertise performance ' + operation + '.');
   if (operation === 'calibrate' && capability.schemaVersions.calibration !== calibration.PLAN)
     fail('Pinned Bubo lacks the supported rig calibration plan schema.');
+  if (operation === capturePreparation.OPERATION && capability.schemaVersions.captureSelection !== capturePreparation.SELECTION)
+    fail('Pinned Bubo lacks the supported capture preparation selection schema.');
+  if (operation === contactTiming.OPERATION && (capability.schemaVersions.contactTimingAnnotations !== contactTiming.ANNOTATIONS
+      || capability.schemaVersions.contactTiming !== contactTiming.REPORT || capability.platformLimits?.contactTimingPublication !== true))
+    fail('Pinned Bubo lacks the supported contact timing schemas or protected receipt publication on this platform.');
+  if (operation === rigCopy.OPERATION) rigCopy.requireProfile(capability);
   if (provider && !advertisedBackend(capability, operation, provider))
     fail('Selected performance provider is unavailable: ' + provider + '.');
   return capability;
+}
+
+function requireRecipeCapability(capability, schemaVersion) {
+  if (schemaVersion === EXPRESSION_RECIPE && (capability?.schemaVersions?.recipeExpressionResidual !== EXPRESSION_RECIPE
+      || capability?.schemaVersions?.expressionResidual !== EXPRESSION_PROFILE))
+    fail('Pinned Bubo does not advertise the v2 calibrated expression residual. Use a verified compatible revision.');
 }
 
 function diagnosticIdentity(info) {
@@ -129,7 +145,8 @@ function nextState(root, selected, info, operation, observe) {
   if (record.schemaVersion !== HOST || record.task !== selected.task || record.asset !== selected.asset || record.version !== selected.version)
     fail('Performance manifest and host version ownership differ.');
   if (!equal(record.pinned, diagnosticIdentity(info))) fail('This performance version was admitted against another Bubo revision. Retain historical ancestry.');
-  const admitted = admitBrief(root, record.brief, selected, operation, observe);
+  const admitted = admitBrief(root, record.brief, selected, operation, observe,
+    schema => requireRecipeCapability(info.capability?.performance, schema));
   if (!equal(record.policy, admitted.policy)) fail('Performance style or engine policy changed. Initialize a new version.');
   const resultPath = selected.host + '/init-result.json';
   if (!fs.existsSync(projectFile(root, resultPath)))
@@ -314,7 +331,7 @@ function verifyRetainedBake(root, selected, baked, approval, retained, observe, 
   return { composition, recheck, rehash };
 }
 
-function verifyBlender(root, selection, dialogue) {
+function verifyBlender(root, selection, dialogue, assertReadAuthority) {
   const executable = path.resolve(runtime.native(selection.path));
   runtime.syntax(executable);
   runtime.components(executable);
@@ -329,15 +346,16 @@ function verifyBlender(root, selection, dialogue) {
     if (fs.lstatSync(executable).nlink !== 1) fail('Expected a single-link file before reading.');
     assertNoProtectedVoiceDigest(root, selection.sha256);
   }
-  if (!fs.lstatSync(executable).isFile() || runtime.hash(executable, { singleLink: true }) !== selection.sha256)
+  if (!fs.lstatSync(executable).isFile() || runtime.hash(executable, { singleLink: true, assertReadAuthority }) !== selection.sha256)
     fail('Selected Blender executable changed. Use the exact verified Blender selection.');
   return { path: executable, sha256: selection.sha256, kind: 'blender' };
 }
 
-function verifyProtectedTool(root, { tool, inference, registration, protectedDialogue }) {
-  if (tool?.kind === 'blender') verifyBlender(root, tool, protectedDialogue);
+function verifyProtectedTool(root, selected, { tool, inference, registration, stream, rigCopy, protectedDialogue }) {
+  if (tool?.kind === 'blender') verifyBlender(root, tool, protectedDialogue, rigCopy?.admitted.revalidateReadAuthority);
   if (tool?.kind === 'audio2face' || tool?.kind === 'python')
-    localInference.verifyInferenceTool(root, tool, inference?.inventoryFiles ?? registration?.inventoryFiles);
+    localInference.verifyInferenceTool(root, tool, inference?.inventoryFiles ?? registration?.inventoryFiles ?? stream?.inventoryFiles);
+  if (tool?.kind === 'ffmpeg') capturePreparation.verifyTool(root, selected, tool);
 }
 
 function requireRigDecision(root, selected, ref, fingerprint) {
@@ -376,7 +394,7 @@ function admitRigApproval(root, selected, { rig, baked, explicit, baking = false
 }
 
 function nativeAuthoring(root, selected, operation, admitted, options, add, request, info, observe,
-  { recovery, recoveredBake, retainedHostBake, expectedComposition }) {
+  { recovery, recoveredBake, retainedHostBake, expectedComposition, scope }) {
   if (!authoringOperations.has(operation) && operation !== 'validate') return {};
   let baked = recoveredBake;
   if (!baked && !['calibrate', 'prepare-rig'].includes(operation) && !(recovery && operation === 'bake'))
@@ -393,7 +411,7 @@ function nativeAuthoring(root, selected, operation, admitted, options, add, requ
     return { tool, diagnostic };
   }
   if (operation === 'prepare-rig' || operation === 'bake') Object.assign(request, { source, blender: tool.path, authorization });
-  if (baked && ['bake', 'export', 'verify-package', 'validate', 'contact-qa'].includes(operation)) {
+  if (baked && ['bake', 'export', 'verify-package', 'validate', 'contact-qa', contactTiming.OPERATION].includes(operation)) {
     if (baked.receipt?.path !== selected.output + '/bake-receipt.json')
       fail('The retained bake receipt belongs to another performance version.');
     request.bakeReceipt = add(baked.receipt);
@@ -417,9 +435,6 @@ function nativeAuthoring(root, selected, operation, admitted, options, add, requ
     retainedComposition = admitBakeComposition(root, selected, request.manifest, observe, retainedComposition, false);
   } : undefined;
   if (!retained) revalidateRetainedBake?.();
-  const contact = operation === 'contact-qa' ? contactQa.admit(root, selected, admitted.brief.mode,
-    { baked, rig, inspection, review, manifest: request.manifest, bakeReceipt: request.bakeReceipt }, options.probes, add) : undefined;
-  if (contact) request.contactProbes = contact.probes;
   const recheckRetainedBake = retained ? permission => {
     const verify = retained.recheck();
     (permission ?? admitted.revalidateRights)();
@@ -430,7 +445,14 @@ function nativeAuthoring(root, selected, operation, admitted, options, add, requ
     if (!equal(current?.ref ?? null, rigApproval.decision)) fail('The latest rig review changed during execution.');
     requireRigDecision(root, selected, review, inspection.sha256);
   } : undefined;
-  return { tool, rigApproval, contact, retainedBake, retainedComposition,
+  const candidate = { baked, rig, inspection, review, manifest: request.manifest, bakeReceipt: request.bakeReceipt };
+  const contact = operation === 'contact-qa' ? contactQa.admit(root, selected, admitted.brief.mode, candidate, options.probes, add) : undefined;
+  if (contact) request.contactProbes = contact.probes;
+  const timing = operation === contactTiming.OPERATION ? contactTiming.admit(root, selected, admitted.brief.mode,
+    candidate, options, add, info, diagnosticIdentity(info), performanceContext(root, selected, admitted, info, scope, tool),
+    ref => pipeline.protectProducerMetadata(root, ref, admitted.brief.audio?.output)) : undefined;
+  if (timing) request.contactTiming = { report: timing.contactReport, probes: timing.probes, annotations: timing.annotations };
+  return { tool, rigApproval, contact, timing, retainedBake, retainedComposition,
     recheckRetainedBake, recheckFirstBakeRig, revalidateRetainedBake };
 }
 
@@ -512,8 +534,9 @@ function prepare(root, selected, operation, admitted, manifest, parentManifest, 
   const expectedComposition = recovery?.bakeEvidence?.composition;
   if (verifiedReplay && (!expectedComposition?.receipt || !equal(recovery.bakeEvidence.origin, origin)))
     fail('The interrupted verify-only bake differs from its retained original owner, launch or composition witness.');
-  const authoring = { ...stageOptions, expectedComposition, ...(verifiedReplay && { recoveredBake: verifiedReplay }) };
-  const { tool, rigApproval, contact, retainedBake, retainedComposition, diagnostic, revalidateRetainedBake, recheckRetainedBake, recheckFirstBakeRig } =
+  const authoring = { ...stageOptions, expectedComposition, scope, ...(verifiedReplay && { recoveredBake: verifiedReplay }) };
+  const { tool, rigApproval, contact, timing, retainedBake, retainedComposition, diagnostic,
+    revalidateRetainedBake, recheckRetainedBake, recheckFirstBakeRig } =
     nativeAuthoring(root, selected, operation, admitted, command, add, request, info, observe, authoring);
   if (recovery && !equal(original, request)) fail('The interrupted stage differs from the exact current request.');
   const requestRef = recovery?.launch.request ?? write(root, dispatch + '/request.json', request);
@@ -528,7 +551,7 @@ function prepare(root, selected, operation, admitted, manifest, parentManifest, 
   }
   return { root, task: selected.task, stateRoot: dispatch, context, options, scope, requestRef, requestId, tool, rigApproval,
     protectedDialogue: admitted.brief.audio?.output,
-    bakeReceipt: request.bakeReceipt, contact, retainedBake, retainedComposition, diagnostic, stageEvidence, stageBuild,
+    bakeReceipt: request.bakeReceipt, contact, timing, retainedBake, retainedComposition, diagnostic, stageEvidence, stageBuild,
     priorStage: stageOptions.priorStage, priorStageReference: stageOptions.priorStageReference,
     bakeEvidence: operation === 'bake' && retainedComposition ? { origin, composition: retainedComposition } : undefined,
     retiredBakeEvidence: retiredBake && [retiredBake.launchRef, retiredBake.closed, retiredBake.launch.request, retiredBake.launch.context],
@@ -538,10 +561,13 @@ function prepare(root, selected, operation, admitted, manifest, parentManifest, 
 
 function checkedResult(prepared, selected, operation, result, launched) {
   const { root, requestRef, requestId } = prepared;
-  const verifyInferenceRights = prepared.inference?.revalidateRights;
-  const inferenceReadOptions = { assertReadAuthority: verifyInferenceRights };
-  const custody = prepared.stageEvidence || prepared.inference || prepared.diagnostic || prepared.contact
-    ? pipeline.observeReceiptEvidence(root) : undefined;
+  const verifyLiveRights = prepared.stream?.request.profile === inferredLive.PROFILE ? prepared.stream.revalidateRights : undefined;
+  const verifyCapturedInputs = prepared.verifyCapturedInputs;
+  const verifySourceAuthority = prepared.inference?.revalidateRights ?? verifyLiveRights ?? verifyCapturedInputs;
+  const sourceReadOptions = { assertReadAuthority: verifySourceAuthority };
+  const custody = prepared.receiptEvidence ?? (prepared.stageEvidence || prepared.inference || prepared.diagnostic || prepared.contact || prepared.timing
+    || prepared.stream?.request.profile === inferredLive.PROFILE
+    ? pipeline.observeReceiptEvidence(root, prepared.timing ? 'Contact timing evidence changed during receipt commitment:' : undefined) : undefined);
   if (prepared.priorStageReference) custody.observe(prepared.priorStageReference);
   const observe = prepared.stageEvidence ? ref => {
     prepared.stageEvidence.observe(ref);
@@ -549,7 +575,7 @@ function checkedResult(prepared, selected, operation, result, launched) {
   } : custody?.observe;
   function bind(ref) {
     observe?.(ref);
-    return evidenceIdentity(root, ref, undefined, false, inferenceReadOptions);
+    return evidenceIdentity(root, ref, undefined, false, sourceReadOptions);
   }
   if (result?.schemaVersion !== 'bubo-execution-result/v1' || result.apiVersion !== 2 || result.workflow !== WORKFLOW
       || result.operation !== operation || result.requestId !== requestId || result.requestSha256 !== requestRef.sha256
@@ -558,15 +584,18 @@ function checkedResult(prepared, selected, operation, result, launched) {
   }
   prepared.recheckRetainedBake?.();
   prepared.recheckFirstBakeRig?.();
-  verifyInferenceRights?.();
+  const verifyRigAuthority = prepared.rigCopy?.admitted.revalidateRights;
+  verifySourceAuthority?.();
+  verifyRigAuthority?.();
   bind({ path: launched.contextFile, sha256: launched.hostContextSha256 });
   for (const ref of prepared.scope.values()) {
-    verifyInferenceRights?.();
+    verifySourceAuthority?.();
+    verifyRigAuthority?.();
     observe?.(plain(ref));
-    const assertReadAuthority = verifyInferenceRights && ref.assertReadAuthority ? () => {
-      verifyInferenceRights();
+    const assertReadAuthority = verifySourceAuthority && ref.assertReadAuthority ? () => {
+      verifySourceAuthority();
       ref.assertReadAuthority();
-    } : verifyInferenceRights ?? ref.assertReadAuthority;
+    } : verifySourceAuthority ?? ref.assertReadAuthority;
     if (ref.protectedEvidence) evidenceIdentity(root, plain(ref), ref.limit, false, { assertReadAuthority });
     else persistedIdentity(root, plain(ref), ref.limit, { assertReadAuthority });
   }
@@ -581,23 +610,43 @@ function checkedResult(prepared, selected, operation, result, launched) {
     if (host) bind(host);
   }
   prepared.receiptEvidence = custody;
-  verifyInferenceRights?.();
-  verifyProtectedTool(root, prepared);
+  verifySourceAuthority?.();
+  verifyRigAuthority?.();
+  verifyProtectedTool(root, selected, prepared);
   if (!result.data || typeof result.data !== 'object' || Array.isArray(result.data)) fail('Native performance data envelope is missing.');
+  if (prepared.rigCopy) return rigCopy.checkedResult(root, selected, prepared.rigCopy.staging, prepared.rigCopy.admitted, result.data,
+    { request: requestRef, context: { path: launched.contextFile, sha256: launched.hostContextSha256 },
+      resourceCatalogSha256: prepared.rigCopy.catalog, runtimeBuildSha256: prepared.rigCopy.build }, observe);
   if (prepared.registration)
     return providerRegistration.checkedResult(root, selected, result.data, operation, prepared.registration,
       requestRef, launched.hostContextSha256, prepared.build, prepared.observeRegistrationReceipt);
+  if (prepared.stream?.request.profile === inferredLive.PROFILE) {
+    const { data, commitReservation } = inferredLive.checkedResult(root, selected, result.data, prepared.stream, requestRef, launched.hostContextSha256,
+      prepared.runtimeBuildSha256, observe, requestId);
+    prepared.commitReservation = commitReservation;
+    return data;
+  }
   if (prepared.stream)
     return bufferedPlayback.checkedResult(root, selected, result.data, prepared.stream, requestRef, launched.hostContextSha256);
+  if (prepared.capturePreparation) {
+    const admitted = prepared.capturePreparation;
+    const collectOutput = pipeline.collect(root, new Map());
+    return capturePreparation.verifyResult(root, selected, requestId, admitted.request, admitted.layout, admitted.tool.sha256,
+      result.data, requestRef, launched.hostContextSha256, prepared.runtimeBuildSha256, (file, kind, limit, discovered, options) => {
+        observe(file);
+        return collectOutput(file, kind, limit, discovered, options);
+      }, verifyCapturedInputs);
+  }
   if (prepared.inference) {
     if (operation === 'speech') return localInference.checkSpeechResult(root, selected, result.data, prepared.inference.speech,
-      { observe, ...inferenceReadOptions });
+      { observe, ...sourceReadOptions });
     const { workerTrack } = gnmInference.gnmResultEvidence(root, selected, operation, result.data, prepared.inference, prepared.backend, { observe });
     prepared.gnmWorkerTrack = workerTrack;
     return result.data;
   }
   if (prepared.diagnostic) return calibration.checkedResult(root, selected, prepared.diagnostic, result.data, observe);
   if (prepared.contact) return contactQa.checkedResult(root, selected, prepared.contact, result.data, observe);
+  if (prepared.timing) return contactTiming.checkedResult(root, selected, prepared.timing, result.data, observe);
   if (['init', 'compose'].includes(operation) || result.data.manifest) {
     if (result.data.manifest?.path !== selected.manifest) fail('Native result references a different performance manifest.');
     bind(result.data.manifest);
@@ -710,12 +759,21 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
     let launched;
     const result = await execute(WORKFLOW, operation, prepared.options, prepared, info, false, {
       beforeLaunch(ownership) {
+        const verifyRigAuthority = prepared.rigCopy?.admitted.revalidateRights;
+        const verifySourceAuthority = prepared.inference?.gnm ? prepared.inference.revalidateRights
+          : prepared.stream?.revalidateRights ?? prepared.verifyCapturedInputs;
+        prepared.bindCaptureDispatch?.(ownership);
+        verifySourceAuthority?.();
         for (const ref of prepared.scope.values()) {
-          if (!ref.protectedEvidence) continue;
-          if (prepared.inference?.gnm) prepared.inference.revalidateRights();
-          evidenceIdentity(root, plain(ref), ref.limit, false, { assertReadAuthority: ref.assertReadAuthority });
+          verifyRigAuthority?.();
+          if (ref.protectedEvidence) {
+            verifySourceAuthority?.();
+            evidenceIdentity(root, plain(ref), ref.limit, false, { assertReadAuthority: prepared.verifyCapturedInputs ?? ref.assertReadAuthority });
+          }
         }
-        verifyProtectedTool(root, prepared);
+        verifyRigAuthority?.();
+        verifyProtectedTool(root, selected, prepared);
+        prepared.rigCopy?.admitted.revalidateTool();
         prepared.auditLaunch?.({ request: prepared.requestRef,
           context: { path: ownership.contextFile, sha256: ownership.hostContextSha256 } });
         owner?.beforeLaunch(ownership, prepared.requestRef, prepared.stateRoot, prepared.stageBuild);
@@ -763,7 +821,7 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
       const backend = advertisedBackend(capability, operation, provider);
       if (!speech && process.platform !== 'win32') fail('GNM requires its registered Windows x64 Python and owned memory profile.');
       const admit = controls => speech ? localInference.admitSpeech(root, selected, options)
-        : gnmInference.admitGnm(root, selected, options, operation, backend, controls);
+        : gnmInference.admitGnm(root, selected, options, operation, backend, diagnosticIdentity(info), controls);
       const admitted = admit();
       const { tool, toolRoot } = admitted, scope = new Map(admitted.scope);
       const key = speech ? 'speech' : 'gnm';
@@ -818,22 +876,87 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
       transition.assertProductionAllowed(root, WORKFLOW + ' ' + operation);
       const info = metadata.verified();
       const capability = requireCapability(info, operation);
-      const admitted = bufferedPlayback.admit(root, selected, options.selection, capability.bufferedPlayback);
-      const scope = new Map(admitted.scope);
-      const requestId = 'perf-' + crypto.randomUUID(), stateRoot = selected.host + '/dispatch/' + requestId;
+      if (options.profile !== undefined && options.profile !== inferredLive.PROFILE) fail('Select a declared performance stream profile.');
+      const nativeProvider = options.profile === inferredLive.PROFILE;
       const inputs = info.folder && runtime.within(root, info.folder)
         ? [path.relative(root, info.folder).split(path.sep).join('/')] : [];
+      const admitted = nativeProvider ? inferredLive.admit(root, selected, options.selection, capability.audio2FaceLive, inputs)
+        : bufferedPlayback.admit(root, selected, options.selection, capability.bufferedPlayback);
+      const scope = new Map(admitted.scope);
+      const requestId = 'perf-' + crypto.randomUUID(), stateRoot = selected.host + '/dispatch/' + requestId;
       const requestRef = write(root, stateRoot + '/request.json', { schemaVersion: REQUEST, requestId, operation, stream: admitted.request });
       pipeline.collect(root, scope)(requestRef);
       const context = { schemaVersion: 'bubo-host-context/v1', projectRoot: root, task: selected.task,
-        roots: { state: selected.output, staging: selected.staging, tools: [], inputs, outputs: [] },
-        policy: admitted.policy, references: [...scope.values()].map(({ path, sha256, kind }) => ({ path, sha256, kind })), tools: [],
+        roots: { state: selected.output, staging: selected.staging, tools: nativeProvider ? [admitted.toolRoot] : [], inputs, outputs: [],
+          ...(nativeProvider && { mediaState: localInference.MEDIA_STATE }) },
+        policy: admitted.policy, references: [...scope.values()].map(({ path, sha256, kind }) => ({ path, sha256, kind })),
+        tools: nativeProvider ? [admitted.tool] : [],
         budgets: admitted.bounds, permissions: { provisioning: false, promotion: false } };
       const nativeOptions = new Map([['root', root], ['request', requestRef.path]]);
       const prepared = { root, task: selected.task, stateRoot, context, options: nativeOptions, scope,
-        requestRef, requestId, stream: admitted, revalidateAdmission: admitted.revalidateVoice };
+        requestRef, requestId, stream: admitted, tool: admitted.tool, runtimeBuildSha256: info.capability.build?.cliSha256,
+        revalidateAdmission: nativeProvider ? verifyAdmission(admitted) : admitted.revalidateVoice };
       const { data } = await dispatch(root, selected, operation, prepared, info);
+      if (nativeProvider) {
+        pipeline.admitAtCommit(prepared.revalidateAdmission, prepared.receiptEvidence.verify)()();
+        prepared.commitReservation?.();
+      }
       return data;
+    });
+  }
+
+  async function prepareCapture(root, options) {
+    const operation = capturePreparation.OPERATION;
+    const selected = capturePreparation.locations(ident(options.task, 'task'));
+    return lease(root, async () => {
+      transition.assertProductionAllowed(root, WORKFLOW + ' ' + operation);
+      const info = metadata.verified();
+      requireCapability(info, operation);
+      if (!info.capability.build) fail('Capture preparation requires an exact verified Bubo build.');
+      const admitted = capturePreparation.admit(root, selected, options.selection);
+      const { tool } = admitted, scope = new Map(admitted.scope);
+      const requestId = 'perf-' + crypto.randomUUID(), stateRoot = selected.host + '/dispatch/' + requestId;
+      const inputs = info.folder && runtime.within(root, info.folder)
+        ? [path.relative(root, info.folder).split(path.sep).join('/')] : [];
+      if (inputs.some(folder => [selected.output, selected.staging, selected.host]
+          .some(name => localInference.overlaps(root, folder, name)))) fail('Capture preparation overlaps the verified Bubo dependency.');
+      const requestRef = write(root, stateRoot + '/request.json', {
+        schemaVersion: REQUEST, requestId, operation, prepareCapture: admitted.request
+      });
+      pipeline.collect(root, scope)(requestRef);
+      const context = { schemaVersion: 'bubo-host-context/v1', projectRoot: root, task: selected.task,
+        roots: { state: selected.output, staging: selected.staging, tools: [], inputs, outputs: [] },
+        policy: admitted.policy, references: [...scope.values()].map(({ path, sha256, kind }) => ({ path, sha256, kind })), tools: [tool],
+        budgets: admitted.bounds, permissions: { provisioning: false, promotion: false } };
+      const runtimeBuildSha256 = crypto.createHash('sha256').update(JSON.stringify(info.capability.build)).digest('hex');
+      const receiptEvidence = pipeline.observeReceiptEvidence(root, 'Prepared capture outputs changed during result commitment:');
+      const dispatchFiles = pipeline.observeFiles(root, 'Prepared capture outputs changed during result commitment:');
+      receiptEvidence.observe(requestRef);
+      dispatchFiles.observe(requestRef);
+      function verifyCapturedInputs() {
+        admitted.revalidateRights();
+        dispatchFiles.verify();
+      }
+      function bindCaptureDispatch({ contextFile, hostContextSha256 }) {
+        const ref = { path: contextFile, sha256: hostContextSha256 };
+        dispatchFiles.observe(ref);
+        evidenceIdentity(root, ref, undefined, false, { assertReadAuthority: verifyCapturedInputs });
+        receiptEvidence.observe(ref);
+      }
+      const prepared = { root, task: selected.task, stateRoot, context, scope, requestRef, requestId, runtimeBuildSha256, tool,
+        options: new Map([['root', root], ['request', requestRef.path]]), capturePreparation: admitted,
+        receiptEvidence, bindCaptureDispatch, verifyCapturedInputs,
+        revalidateAdmission() { verifyCapturedInputs(); return verifyCapturedInputs; } };
+      const { data, launched } = await dispatch(root, selected, operation, prepared, info);
+      const fresh = capturePreparation.admit(root, selected, options.selection, verifyCapturedInputs);
+      if (!equal(fresh, admitted) || !equal([...fresh.scope.values()], [...admitted.scope.values()]))
+        fail('The capture preparation selection changed during decoding.');
+      const verifyCommit = pipeline.admitAtCommit(prepared.revalidateAdmission, receiptEvidence.verify);
+      const handoff = write(root, capturePreparation.handoffPath(selected, requestId), {
+        schemaVersion: capturePreparation.HOST_RECEIPT, task: selected.task, requestId, pinned: diagnosticIdentity(info),
+        runtimeBuildSha256, request: requestRef, context: { path: launched.contextFile, sha256: launched.hostContextSha256 }, result: data
+      }, verifyCommit);
+      return { ...data, capturePreparation: handoff };
     });
   }
 
@@ -898,6 +1021,61 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
     });
   }
 
+  async function prepareRigCopy(root, options) {
+    const operation = rigCopy.OPERATION, selected = rigCopy.locations(ident(options.task, 'task'));
+    return lease(root, async () => {
+      transition.assertProductionAllowed(root, WORKFLOW + ' ' + operation);
+      const info = metadata.verified();
+      requireCapability(info, operation);
+      const catalog = info.pinned.resourceCatalogSha256, build = info.capability.build;
+      if (!build || build.resourceCatalogSha256 !== catalog || !pipeline.SHA.test(catalog || ''))
+        fail('Rig-copy preparation requires an exact verified Bubo build and resource catalogue.');
+      const runtimeBuildSha256 = crypto.createHash('sha256').update(JSON.stringify(build)).digest('hex');
+      const requestId = 'perf-' + crypto.randomUUID(), stateRoot = selected.host + '/dispatch/' + requestId;
+      const staging = selected.staging + '/' + requestId, state = selected.state + '/' + requestId;
+      const inputs = info.folder && runtime.within(root, info.folder)
+        ? [path.relative(root, info.folder).split(path.sep).join('/')] : [];
+      if (inputs.some(folder => [stateRoot, state, staging].some(output => localInference.overlaps(root, folder, output))))
+        fail('Rig-copy preparation overlaps the verified Bubo dependency.');
+      const admitted = rigCopy.admit(root, selected, staging, options.selection,
+        (projectRoot, selection, assertReadAuthority) => verifyBlender(projectRoot, selection, undefined, assertReadAuthority));
+      const scope = new Map(admitted.scope);
+      if (admitted.policy.libraries.some(({ root: library }) => [stateRoot, state, staging].some(name => {
+        const output = projectFile(root, name), directory = runtime.native(library);
+        return runtime.within(directory, output) || runtime.within(output, directory);
+      }))) fail('Rig-copy preparation overlaps a configured read-only asset library.');
+      const requestRef = write(root, stateRoot + '/request.json', { schemaVersion: REQUEST, requestId, operation, ...admitted.request });
+      pipeline.collect(root, scope)(requestRef);
+      const context = { schemaVersion: 'bubo-host-context/v1', projectRoot: root, task: selected.task,
+        roots: { state, staging, tools: [], inputs, outputs: [] }, policy: admitted.policy,
+        references: [...scope.values()].map(({ path, sha256, kind }) => ({ path, sha256, kind })),
+        tools: [admitted.tool], budgets: admitted.bounds, permissions: { provisioning: false, promotion: false } };
+      const custody = pipeline.observeReceiptEvidence(root, 'Rig-copy dispatch or output changed during commitment:');
+      custody.observe(requestRef);
+      const prepared = { root, task: selected.task, stateRoot, requestRef, requestId, context, scope, tool: admitted.tool,
+        options: new Map([['root', root], ['request', requestRef.path]]), revalidateAdmission: verifyAdmission(admitted),
+        receiptEvidence: custody,
+        auditLaunch({ context: file }) { custody.observe(file); },
+        rigCopy: { admitted, staging, catalog, build: runtimeBuildSha256 } };
+      const { data, launched } = await dispatch(root, selected, operation, prepared, info);
+      const verifyCommit = pipeline.admitAtCommit(prepared.revalidateAdmission, () => {
+        const settle = custody.verify();
+        admitted.revalidateTool();
+        return () => { settle(); admitted.revalidateTool(); };
+      });
+      const handoff = write(root, stateRoot + '/verified-rig-copy.json', {
+        schemaVersion: rigCopy.HOST_RECEIPT, requestId, task: selected.task, pinned: diagnosticIdentity(info),
+        selection: admitted.selection, request: requestRef, context: { path: launched.contextFile, sha256: launched.hostContextSha256 },
+        runtimeBuildSha256, result: data
+      }, () => {
+        admitted.revalidateRights();
+        verifyBlender(root, admitted.tool, undefined, admitted.revalidateReadAuthority);
+        return verifyCommit();
+      });
+      return { ...data, rigCopy: handoff };
+    });
+  }
+
   async function doctor(options, operation = 'doctor') {
     const root = rootDirectory(options.root);
     let dependency = null, capability = null, blocker = null;
@@ -915,6 +1093,8 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
       const rights = readEvidence(root, brief.rights);
       const task = ident(rights.task, 'task'), asset = ident(rights.asset, 'asset');
       const admitted = admitBrief(root, options.brief, { task, asset }, operation);
+      try { requireRecipeCapability(capability, admitted.recipeSchema); }
+      catch (error) { blocker ??= error.message; }
       subject = { brief: admitted.briefRef, mode: admitted.brief.mode, task, asset, engine: admitted.policy.engine.effectiveEngine };
       authoring = admitted.authoring;
       protectedDialogue = admitted.brief.audio?.output;
@@ -1023,6 +1203,8 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
     const root = rootDirectory(options.root);
     if (operation === 'provision' || operation === 'setup' && options.selection) return registerProvider(root, operation, options);
     if (operation === 'doctor' || operation === 'setup') return doctor(options, operation);
+    if (operation === capturePreparation.OPERATION) return prepareCapture(root, options);
+    if (operation === rigCopy.OPERATION) return prepareRigCopy(root, options);
     if (operation === 'speech' || Object.hasOwn(gnmInference.backends, operation)) return inference(root, operation, options);
     if (operation === 'stream') return stream(root, options);
     let selected;
@@ -1038,7 +1220,7 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
     return lease(root, async () => {
       transition.assertProductionAllowed(root, WORKFLOW + ' ' + operation);
       const info = metadata.verified();
-      requireCapability(info, operation);
+      const capability = requireCapability(info, operation);
       // Later workers can add grants and DTOs for those operations. The host
       // must never forward a newly advertised operation through a prior schema.
       if (!foundation.has(operation)) fail('The current host does not admit performance ' + operation + '.');
@@ -1071,7 +1253,8 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
             fail('Performance initialization is incomplete and its exact retired publication witness is unavailable. Preserve its files.');
           fail('Native performance version already exists.');
         }
-        admitted = admitBrief(root, options.brief, selected, operation, initInputs.observe);
+        admitted = admitBrief(root, options.brief, selected, operation, initInputs.observe,
+          schema => requireRecipeCapability(capability, schema));
         if (options['parent-manifest']) {
           const parent = locationFromManifest(options['parent-manifest']);
           if (parent.task !== selected.task || parent.asset !== selected.asset || parent.version === selected.version)
@@ -1183,6 +1366,9 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
           return { ...data, receipt };
         } else if (prepared.contact) {
           const receipt = contactQa.retain(root, prepared, launched, diagnosticIdentity(info), data);
+          return { ...data, receipt };
+        } else if (prepared.timing) {
+          const receipt = contactTiming.retain(root, prepared, launched, diagnosticIdentity(info), data);
           return { ...data, receipt };
         } else {
           const permission = prepared.revalidateAdmission?.();
