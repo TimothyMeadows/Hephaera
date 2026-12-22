@@ -245,6 +245,10 @@ function rejectWorkerTrack(ref) {
     fail('Private GNM worker output requires its canonical track and committed native provenance.');
 }
 
+function isNativeGnmTrackPath(name) {
+  return typeof name === 'string' && nativeTrackPath.test(name);
+}
+
 function exactRef(ref, name) {
   return Boolean(ref) && typeof name === 'string' && ref.path === name
     && typeof ref.sha256 === 'string' && SHA.test(ref.sha256) && Object.keys(ref).length === 2;
@@ -428,4 +432,4 @@ function requireGnmProvenance(root, ref, kind, add, rights) {
   return readOptions;
 }
 
-module.exports = { backends, installedGnm, admitGnm, checkGnmResult, gnmResultEvidence, rejectWorkerTrack, requireGnmProvenance };
+module.exports = { backends, installedGnm, admitGnm, checkGnmResult, gnmResultEvidence, rejectWorkerTrack, isNativeGnmTrackPath, requireGnmProvenance };

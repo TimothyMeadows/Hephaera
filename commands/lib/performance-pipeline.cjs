@@ -440,26 +440,50 @@ function collectPolicy(root, task, brief, provider, add, observe, { readDiscover
   return policy;
 }
 
-function registerTrack(root, selected, source, add, rights) {
+function registerTrack(root, selected, source, add, rights, ancestry) {
   fields(source, ['track'], ['timeMap', 'authorization'], 'track source');
   const gnm = require('./performance-gnm-inference.cjs');
-  gnm.rejectWorkerTrack(source.track);
+  const speech = require('./performance-inference.cjs');
+  const sourceRef = fields(source.track, ['path', 'sha256'], [], 'source track identity');
+  gnm.rejectWorkerTrack(sourceRef);
+  const nativeSpeech = speech.isNativeSpeechTrackPath(sourceRef.path);
+  const nativeGnm = gnm.isNativeGnmTrackPath(sourceRef.path);
   let expectedKind = 'authored';
   if (source.authorization) {
-    rights.observe(source.authorization);
-    const grant = fields(readEvidence(root, source.authorization),
+    const authorization = fields(source.authorization, ['path', 'sha256'], [], 'track-use authorization identity');
+    if (speech.isNativeSpeechTrackPath(authorization.path) || gnm.isNativeGnmTrackPath(authorization.path))
+      fail('A private native track cannot serve as a track-use grant.');
+    rights.observe(authorization);
+    const grant = fields(readEvidence(root, authorization),
       ['schemaVersion', 'task', 'purpose', 'scope', 'source', 'expiresAt', 'authorized'], [], 'track-use grant');
     expectedKind = { 'capture-retarget': 'capture', 'speech-animation': 'speech' }[grant.scope];
     if (grant.schemaVersion !== 'bubo-performance-input-authorization/v1' || grant.task !== selected.task
         || grant.purpose !== 'model-to-performance' || !equal(grant.source, source.track)
         || !['capture', 'speech'].includes(expectedKind) || grant.authorized !== true || !currentExpiry(grant.expiresAt))
       fail('The track-use grant must be current and bind the exact task, use and track.');
-    rights.deadline(source.authorization, grant.expiresAt);
-    add(source.authorization, expectedKind === 'capture' ? 'consent' : 'rights');
+    rights.deadline(authorization, grant.expiresAt);
+    add(authorization, expectedKind === 'capture' ? 'consent' : 'rights');
   }
-  const sourceRef = fields(source.track, ['path', 'sha256'], [], 'source track identity');
+  if (nativeGnm && expectedKind === 'speech')
+    fail('A native GNM track requires its original producer authority and a matching track-use grant.');
+  if (nativeSpeech && expectedKind !== 'speech')
+    fail('An Audio2Face attempt track requires a current speech-animation grant.');
   const provenanceOptions = expectedKind !== 'speech' ? gnm.requireGnmProvenance(root, sourceRef, expectedKind, add, rights) : undefined;
   const readOptions = provenanceOptions ?? (source.authorization ? { assertReadAuthority: rights.verify } : undefined);
+  if (nativeSpeech) {
+    const expectedReceipt = path.posix.dirname(sourceRef.path) + '/receipt.json';
+    const supplied = Array.isArray(ancestry) && ancestry.find(ref => ref?.path === expectedReceipt);
+    if (!supplied) fail('An Audio2Face attempt track requires its retained verified speech dispatch.');
+    // Verify private ancestry before the first track read. The normal audio
+    // handoff still registers that proof in its original dispatch order.
+    const verify = collect(root, new Map());
+    const verifyInput = (value, kind, limit, discovered) => verify(value, kind, limit, discovered, readOptions);
+    const receiptRef = verifyInput(supplied, 'review');
+    const receipt = readEvidence(root, receiptRef, JSON_LIMIT, readOptions);
+    if (receipt.schemaVersion !== 'bubo-performance-speech/v1' || !equal(receipt.track, sourceRef))
+      fail('An Audio2Face attempt track requires its retained verified speech dispatch.');
+    speech.verifySpeechProof(root, verifyInput, receiptRef, receipt);
+  }
   const ref = add(sourceRef, 'input', TRACK_LIMIT, false, readOptions);
   const track = fields(read(root, ref, TRACK_LIMIT, readOptions), ['schemaVersion', 'kind', 'clock', 'channels'], [], 'native source track');
   if (track.schemaVersion !== 'bubo-face-track/v1' || track.kind !== expectedKind)
@@ -554,7 +578,7 @@ function admitBrief(root, name, selected, operation, observe) {
   if (data.schemaVersion !== 'bubo-performance-recipe/v1' || data.mode !== brief.mode) fail('Native recipe mode must bind the brief.');
   const rig = add(data.rig);
   if (!Array.isArray(data.sources) || data.sources.length > 16) fail('Performance recipe requires a bounded source-track list.');
-  const sources = data.sources.map(source => registerTrack(root, selected, source, add, rights));
+  const sources = data.sources.map(source => registerTrack(root, selected, source, add, rights, brief.speechAncestry));
   const kinds = sources.map(source => source.kind);
   const required = { directed: ['authored'], generated: ['speech'], captured: ['capture'], hybrid: ['speech', 'capture'] }[brief.mode];
   if (required.some(kind => !kinds.includes(kind)) || kinds.some(kind => kind !== 'authored' && !required.includes(kind)))

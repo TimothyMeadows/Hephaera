@@ -137,6 +137,10 @@ const nativeReceiptPath = /^\.hephaera\/\.cache\/tasks\/([a-z0-9][a-z0-9_-]{0,63
 const nativeTrackPath = /^\.hephaera\/\.cache\/tasks\/[a-z0-9][a-z0-9_-]{0,63}\/performance-inference\/audio2face\/attempts\/[a-f0-9]{32}\/speech-track\.json$/i;
 const requestIdentity = /^perf-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 
+function isNativeSpeechTrackPath(name) {
+  return typeof name === 'string' && nativeTrackPath.test(name);
+}
+
 function nativeProofPath(receipt) {
   const match = nativeReceiptPath.exec(receipt.path);
   if (!match) fail('Native speech ancestry must use a retained verified speech dispatch.');
@@ -200,7 +204,7 @@ function isNativeTrack(root, file) {
     } finally { dir.closeSync(); }
   }
 
-  if (nativeTrackPath.test(file.path)) return true;
+  if (isNativeSpeechTrackPath(file.path)) return true;
   const bytes = fs.statSync(projectFile(root, file.path)).size;
   for (const task of entries(CACHE + '/tasks')) {
     if (!task.isDirectory() || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(task.name)) continue;
@@ -258,4 +262,4 @@ function isNativeTrack(root, file) {
 }
 
 module.exports = { MEDIA_STATE, SPEECH_BACKEND, locations, overlaps, installedSpeech, verifyInferenceTool, admitSpeech, checkSpeechResult,
-  retainSpeech, verifySpeechProof, isNativeTrack };
+  retainSpeech, verifySpeechProof, isNativeSpeechTrackPath, isNativeTrack };

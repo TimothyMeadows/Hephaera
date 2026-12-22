@@ -2225,6 +2225,73 @@ test('same-length replacement dialogue still requires matching speech ancestry a
   assert.throws(() => check(), /requires its retained verified speech dispatch/);
 });
 
+test('a canonical Audio2Face track stays unopened until its grant and original speech dispatch are verified', async t => {
+  const f = fixture(t), producer = speechInference.locations('native-speech-producer');
+  const attempt = producer.output + '/audio2face/attempts/' + 'a'.repeat(32);
+  const track = f.save(attempt + '/speech-track.json', { ...f.trackValue, kind: 'speech' });
+  const output = f.save('inputs/native-speech.wav', fixtureWav());
+  const take = { output, language: 'english', playable: clock };
+  const use = f.save('inputs/native-dialogue-use.json', { schemaVersion: 'hephaera-performance-dialogue-use/v1', task,
+    purpose, take, allowed: true, evidence: f.evidence });
+  const grant = { schemaVersion: 'bubo-performance-input-authorization/v1', task, purpose: 'model-to-performance',
+    scope: 'speech-animation', source: track, expiresAt: '2099-01-01T00:00:00Z', authorized: true };
+  const authorization = f.save('inputs/native-speech-animation.json', grant);
+  const mismatched = f.save('inputs/native-mismatched-authorization.json', { ...grant, scope: 'capture-retarget' });
+  const speech = { wav: output, installation: f.save('tools/native-fixture-installation.json', {}),
+    map: f.save('tools/native-fixture-map.json', {}), clock, playableStart: '0', playableEnd: clock.length };
+  const receipt = f.save(attempt + '/receipt.json', { schemaVersion: 'bubo-performance-speech/v1',
+    track, original: output, installation: speech.installation, map: speech.map,
+    clock, playableStart: '0', playableEnd: clock.length });
+  const pinned = { apiVersion: 2, revision, resourceCatalogSha256 };
+  const requestId = 'perf-76449251-c47e-4578-a2e3-e769d11917d0';
+  const directory = producer.host + '/dispatch/' + requestId;
+  const request = f.save(directory + '/request.json', { schemaVersion: 'bubo-performance-request/v1',
+    requestId, operation: 'speech', speech });
+  const context = f.save(directory + '/host-context.json', { schemaVersion: 'bubo-host-context/v1', task: producer.task,
+    roots: { state: producer.output, mediaState: speechInference.MEDIA_STATE }, policy: { pipeline: 'LOCAL' },
+    references: [{ ...request, kind: 'input' }] });
+  const result = f.save(directory + '/speech-result.json', { requestId, operation: 'speech',
+    stage: 'inferred-track', evidence: receipt, track, pinned });
+  function updateBrief(auth, ancestry = [receipt]) {
+    const recipe = f.save('inputs/receiving-native-speech-recipe.json', { ...f.recipeValue, mode: 'generated',
+      sources: [{ track, authorization: auth }] });
+    f.save(f.brief.path, { ...f.briefValue, mode: 'generated', recipe, speechAncestry: ancestry,
+      audio: { kind: 'recording', ...take, authorization: use } });
+  }
+
+  const trackFile = f.file(track.path), physical = fs.statSync(trackFile, { bigint: true });
+  const opened = [], directReads = [], descriptorReads = [];
+  monitorPathReads(t, file => { if (file === trackFile) opened.push(file); });
+  monitorDescriptorReads(t, fd => {
+    const state = fs.fstatSync(fd, { bigint: true });
+    if (state.dev === physical.dev && state.ino === physical.ino) descriptorReads.push(fd);
+  }, file => { if (file === trackFile) directReads.push(file); });
+  for (const auth of [undefined, mismatched]) {
+    updateBrief(auth);
+    await assert.rejects(f.init(), /Audio2Face attempt track requires a current speech-animation grant/);
+  }
+  updateBrief(track);
+  await assert.rejects(f.init(), /A private native track cannot serve as a track-use grant/);
+  updateBrief(authorization, []);
+  await assert.rejects(f.init(), /requires its retained verified speech dispatch/);
+  updateBrief(authorization);
+  await assert.rejects(f.init(), /no retained verified speech dispatch/);
+  assert.deepEqual(opened, []);
+  assert.deepEqual(descriptorReads, []);
+  assert.deepEqual(directReads, []);
+  assert.equal(f.calls.length, 0);
+  assert.equal(fs.existsSync(f.file(scope.host + '/init-result.json')), false);
+
+  speechInference.retainSpeech((_root, name, value) => f.save(name, value), f.root,
+    { evidence: receipt, track }, { requestId, requestRef: request }, { contextFile: context.path, hostContextSha256: context.sha256 }, pinned, result);
+  assert.equal((await f.init()).stage, 'initialized');
+  assert.equal(f.calls.length, 1);
+  assert.ok(opened.length > 0 && descriptorReads.length > 0);
+  assert.deepEqual(f.calls[0].context.references.find(item => item.path === track.path), { ...track, kind: 'input' });
+  assert.equal(crypto.createHash('sha256').update(fs.readFileSync(trackFile, 'utf8')).digest('hex'), track.sha256);
+  assert.ok(directReads.length > 0, 'the monitor observes an optimized read of the exact native track');
+});
+
 test('native response substitution and unauthorized imported sources fail closed', async t => {
   const f = fixture(t, { requestId: 'substituted' });
   const track = f.save('inputs/capture.json', { ...f.trackValue, kind: 'capture' });

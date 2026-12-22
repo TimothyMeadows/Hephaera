@@ -890,6 +890,45 @@ for (const operation of ['poses', 'capture']) test(`GNM ${operation} enforces so
   });
 });
 
+test('a canonical GNM capture track stays unopened with a missing or mismatched receiving grant', t => {
+  const f = fixture(t, 'capture'), expiresAt = '2044-01-01T00:00:00Z', expiry = Date.parse(expiresAt);
+  const producer = f.save('inputs/native-capture-consent.json', { ...f.grant, expiresAt });
+  const { data } = retainOlderDispatch(f, 'capture', { authorization: producer });
+  const admit = artBrief(f, 'capture', data.track);
+  const base = read(f.root, 'inputs/performance-brief.json'), recipe = read(f.root, base.recipe);
+  const capture = recipe.sources[0].authorization;
+  const speech = f.save('inputs/mismatched-native-capture-grant.json', {
+    ...read(f.root, capture), scope: 'speech-animation'
+  });
+  const trackFile = f.file(data.track.path), physical = fs.statSync(trackFile, { bigint: true });
+  const opened = [], directReads = [], decoded = [];
+  monitorPathReads(t, file => { if (file === trackFile) opened.push(file); });
+  monitorDescriptorReads(t, fd => {
+    const state = fs.fstatSync(fd, { bigint: true });
+    if (state.dev === physical.dev && state.ino === physical.ino) decoded.push(fd);
+  }, file => { if (file === trackFile) directReads.push(file); });
+  let expired = false;
+  t.mock.method(Date, 'now', () => expired ? expiry : expiry - 1);
+  assert.equal(admit().references.get(data.track.path).sha256, data.track.sha256);
+  assert.ok(opened.length > 0 && decoded.length > 0);
+  assert.equal(identity(f.root, data.track).sha256, data.track.sha256);
+  assert.ok(fs.readFileSync(trackFile, 'utf8').length > 0 && directReads.length > 0);
+  opened.length = directReads.length = decoded.length = 0;
+  expired = true;
+  function configured(authorization) {
+    const selected = f.save('inputs/alternate-native-capture-recipe.json', { ...recipe, sources: [{ track: data.track, authorization }] });
+    const brief = f.save('inputs/alternate-native-capture-brief.json', { ...base, recipe: selected });
+    return () => admitBrief(f.root, brief, { task, asset: 'actor' }, 'init');
+  }
+  assert.throws(configured(undefined), /differs from its retained verified dispatch/);
+  assert.throws(configured(speech), /native GNM track requires its original producer authority and a matching track-use grant/);
+  assert.throws(configured(data.track), /A private native track cannot serve as a track-use grant/);
+  assert.throws(configured(capture), /Current GNM source authority/);
+  assert.deepEqual(opened, []);
+  assert.deepEqual(directReads, []);
+  assert.deepEqual(decoded, []);
+});
+
 test('native track receipts without verified host provenance cannot enter an authored brief', t => {
   const f = fixture(t, 'poses');
   const result = f.result(f.admit());
