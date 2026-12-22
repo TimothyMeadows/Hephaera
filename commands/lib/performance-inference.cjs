@@ -3,9 +3,8 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const runtime = require('./bubo-runtime.cjs');
-const voice = require('./performance-voice-handoff.cjs');
 const { CACHE, SHA, JSON_LIMIT, TRACK_LIMIT, collect, collectPolicy, budgets, fields, equal, evidenceIdentity, projectFile, currentExpiry,
-  read, fail } = require('./performance-pipeline.cjs');
+  read, fail, admitDialogue } = require('./performance-pipeline.cjs');
 
 const SPEECH_BACKEND = 'audio2face-3d-regression';
 const MEDIA_STATE = CACHE + '/local-media/shared-state';
@@ -94,14 +93,14 @@ function admitSpeech(root, selected, options) {
   const mapping = fields(read(root, map), ['schemaVersion', 'bindings'], [], 'Audio2Face channel mapping');
   if (mapping.schemaVersion !== 'bubo-audio2face-map/v1' || !Array.isArray(mapping.bindings) || !mapping.bindings.length || mapping.bindings.length > 512)
     fail('A bounded explicit Audio2Face channel mapping is required.');
-  const handoff = voice.admit(root, selected.task, options.purpose, supplied.audio, WAV_LIMIT);
+  const { handoff, revalidateVoice } = admitDialogue(root, selected.task, options.purpose, supplied.audio, WAV_LIMIT);
   for (const ref of handoff.references) add(ref.file, ref.kind, ref.limit);
   for (const item of references.values()) {
     if ([selected.output, selected.host, selected.staging, MEDIA_STATE, toolRoot].some(scope => overlaps(root, scope, item.path)))
       fail('Inference inputs overlap mutable execution state or the immutable installation.');
   }
   const { output: wav, playable: clock } = handoff;
-  return { scope: references, policy, bounds, tool, toolRoot,
+  return { scope: references, policy, bounds, tool, toolRoot, revalidateVoice,
     speech: { wav, authorization, installation, terms, map, clock, playableStart: '0', playableEnd: clock.length } };
 }
 

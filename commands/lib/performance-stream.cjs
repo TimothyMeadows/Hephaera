@@ -1,8 +1,7 @@
 'use strict';
 
 const path = require('node:path');
-const voice = require('./performance-voice-handoff.cjs');
-const { CACHE, collect, collectPolicy, budgets, fields, equal, evidenceIdentity, currentExpiry, read, readEvidence, fail } =
+const { CACHE, collect, collectPolicy, budgets, fields, equal, evidenceIdentity, currentExpiry, read, readEvidence, fail, admitDialogue } =
   require('./performance-pipeline.cjs');
 
 const PURPOSE = 'model-to-performance-buffered-live';
@@ -47,11 +46,11 @@ function admit(root, selected, selection, profile) {
       || grant.playableStart !== value.playableStart || grant.playableEnd !== value.playableEnd)
     fail('Buffered playback needs a current grant for the exact face, WAV and playback interval.');
   add(value.face, 'input', FACE_LIMIT);
-  const handoff = voice.admit(root, selected.task, PURPOSE, supplied.audio, VOICE_LIMIT);
+  const { handoff, revalidateVoice } = admitDialogue(root, selected.task, PURPOSE, supplied.audio, VOICE_LIMIT);
   if (!equal(handoff.output, value.wav) || BigInt(value.playableEnd) > BigInt(handoff.playable.length))
     fail('The buffered interval must belong to the selected authorized dialogue take.');
   for (const ref of handoff.references) add(ref.file, ref.kind, ref.limit);
-  return { scope, policy, bounds, ticket, intervalLength: BigInt(value.playableEnd) - BigInt(value.playableStart),
+  return { scope, policy, bounds, ticket, revalidateVoice, intervalLength: BigInt(value.playableEnd) - BigInt(value.playableStart),
     request: { optIn: true, open, endpoint: profile.endpointPrefix + ticket.session.replaceAll('-', '') } };
 }
 

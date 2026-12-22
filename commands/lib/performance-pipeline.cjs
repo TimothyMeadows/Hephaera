@@ -101,6 +101,16 @@ function readEvidence(root, value, limit = JSON_LIMIT) {
 
 const read = readEvidence;
 
+function admitDialogue(root, task, purpose, audio, maximumBytes) {
+  const { admitSnapshot } = require('./performance-voice-handoff.cjs');
+  const initial = admitSnapshot(root, task, purpose, audio, maximumBytes);
+  function revalidateVoice() {
+    if (!equal(admitSnapshot(root, task, purpose, audio, maximumBytes), initial))
+      fail('The selected VOICE lifecycle changed during native execution.');
+  }
+  return { handoff: initial.handoff, revalidateVoice: initial.eventHeadSha256 === null ? undefined : revalidateVoice };
+}
+
 function locations(task, asset, version) {
   const root = CACHE + '/tasks/' + ident(task, 'task');
   const lineage = ident(asset, 'asset') + '/' + ident(version, 'version');
@@ -300,9 +310,9 @@ function admitBrief(root, name, selected, operation) {
   if (brief.direction) add(brief.direction);
   if (brief.mode === 'directed' && (brief.audio || brief.capture)) fail('Directed mode takes authored controls without voice or performer video.');
   if (['generated', 'hybrid'].includes(brief.mode) && !brief.audio) fail('Generated and hybrid performance require an exact approved dialogue take.');
-  let audio;
+  let audio, revalidateVoice;
   if (brief.audio) {
-    audio = require('./performance-voice-handoff.cjs').admit(root, selected.task, brief.purpose, brief.audio);
+    ({ handoff: audio, revalidateVoice } = admitDialogue(root, selected.task, brief.purpose, brief.audio));
     for (const ref of audio.references) add(ref.file, ref.kind, ref.limit);
     if (data.clock?.rate !== audio.playable.rate || data.clock?.length !== audio.playable.length) fail('Recipe clock differs from the admitted playable audio interval.');
   }
@@ -312,7 +322,7 @@ function admitBrief(root, name, selected, operation) {
     clock: data.clock, audioSelection: brief.audio, model, body, rig
   }) : undefined;
   return { briefRef, brief, recipe, provider, budgets: budgets(brief.budgets), references,
-    policy: collectPolicy(root, selected.task, brief, provider, add), authoring };
+    policy: collectPolicy(root, selected.task, brief, provider, add), authoring, revalidateVoice };
 }
 
 function authoringSubject({ model, body, bodyClip, source, rig }) {
@@ -362,4 +372,4 @@ function admitAuthoring(root, add, task, selected, { clock, audioSelection, mode
 
 module.exports = { CACHE, ID, SHA, JSON_LIMIT, TRACK_LIMIT, BINARY_LIMIT, fail, equal, fields, ident, currentExpiry, rootDirectory,
   projectFile, identity, persistedIdentity, read, persistedRead, evidenceIdentity, readEvidence, locations, locationFromManifest, write, collect, collectPolicy, budgets,
-  admitBrief, authoringSubject, importedSpeechSubject };
+  admitBrief, admitDialogue, authoringSubject, importedSpeechSubject };

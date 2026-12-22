@@ -283,7 +283,7 @@ function prepare(root, selected, operation, admitted, manifest, parentManifest, 
   const options = new Map([['root', root], ['request', requestRef.path]]);
   const context = performanceContext(root, selected, admitted, info, scope, tool);
   return { root, task: selected.task, stateRoot: dispatch, context, options, scope, requestRef, requestId, tool, rigApproval,
-    bakeReceipt: request.bakeReceipt, contact, retainedBake, diagnostic };
+    bakeReceipt: request.bakeReceipt, contact, retainedBake, diagnostic, revalidateVoice: admitted.revalidateVoice };
 }
 
 function checkedResult(prepared, selected, operation, result, launched) {
@@ -358,6 +358,7 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
         for (const ref of prepared.scope.values())
           if (ref.protectedEvidence) evidenceIdentity(root, plain(ref), ref.limit);
         verifyProtectedTool(root, prepared.tool);
+        prepared.revalidateVoice?.();
         prepared.auditLaunch?.({ request: prepared.requestRef,
           context: { path: ownership.contextFile, sha256: ownership.hostContextSha256 } });
         owner?.beforeLaunch(ownership, prepared.requestRef, prepared.stateRoot);
@@ -366,6 +367,7 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
       ...(owner && { spawned: owner.spawned, closed: owner.closed })
     });
     owner?.returned();
+    prepared.revalidateVoice?.();
     return { data: checkedResult(prepared, selected, operation, result, launched), launched };
   }
 
@@ -398,7 +400,7 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
         budgets: admitted.bounds, permissions: { provisioning: false, promotion: false } };
       const nativeOptions = new Map([['root', root], ['request', requestRef.path]]);
       const prepared = { root, task: selected.task, stateRoot, context, options: nativeOptions, scope, requestRef, requestId, tool,
-        inference: admitted, backend };
+        inference: admitted, backend, revalidateVoice: admitted.revalidateVoice };
       const { data, launched } = await dispatch(root, selected, operation, prepared, info);
       const fresh = admit();
       if (!equal(fresh[key], admitted[key]) || !equal(fresh.policy, admitted.policy) || !equal(fresh.tool, tool)
@@ -433,7 +435,7 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
         budgets: admitted.bounds, permissions: { provisioning: false, promotion: false } };
       const nativeOptions = new Map([['root', root], ['request', requestRef.path]]);
       const prepared = { root, task: selected.task, stateRoot, context, options: nativeOptions, scope,
-        requestRef, requestId, stream: admitted };
+        requestRef, requestId, stream: admitted, revalidateVoice: admitted.revalidateVoice };
       const { data } = await dispatch(root, selected, operation, prepared, info);
       return data;
     });
