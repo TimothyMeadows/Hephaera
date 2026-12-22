@@ -149,16 +149,88 @@ function locationFromManifest(manifest) {
   return { task, asset, version, ...locations(task, asset, version) };
 }
 
+function sameWrittenEntry(left, right) {
+  return left?.isFile() && right?.isFile() && left.ino !== 0n && left.ino === right.ino
+    && left.dev === right.dev && left.birthtimeNs === right.birthtimeNs;
+}
+
+function sameWrittenMetadata(left, right) {
+  return sameWrittenEntry(left, right) && left.size === right.size && left.mtimeNs === right.mtimeNs && left.mode === right.mode;
+}
+
+function sameWrittenState(left, right) {
+  return sameWrittenMetadata(left, right) && left.ctimeNs === right.ctimeNs && left.nlink === right.nlink;
+}
+
+function writeWithCommitCheck(root, name, file, pending, bytes, beforeCommit) {
+  const privateName = path.relative(root, pending).split(path.sep).join('/');
+  const serialized = Buffer.from(bytes), sha256 = crypto.createHash('sha256').update(serialized).digest('hex');
+  const stat = target => fs.lstatSync(projectFile(root, target), { bigint: true, throwIfNoEntry: false });
+  const fd = fs.openSync(pending, 'wx+', 0o600);
+  const descriptor = () => fs.fstatSync(fd, { bigint: true });
+  const owner = descriptor();
+  const invalid = () => fail('Pending or committed performance metadata changed: ' + name);
+  let linked = false, accepted = false, preserve = false;
+  function guardNames() {
+    try {
+      const { assertNoProtectedVoiceIdentity } = require('./performance-voice-handoff.cjs');
+      assertNoProtectedVoiceIdentity(root, { path: privateName, sha256 });
+      assertNoProtectedVoiceIdentity(root, { path: name, sha256 });
+    } catch (error) {
+      preserve = true;
+      throw error;
+    }
+  }
+  const observed = Buffer.alloc(serialized.length);
+  function matchesSerialized() {
+    for (let offset = 0; offset < observed.length;) {
+      const count = fs.readSync(fd, observed, offset, observed.length - offset, offset);
+      if (!count) return false;
+      offset += count;
+    }
+    return observed.equals(serialized);
+  }
+  try {
+    fs.writeFileSync(fd, serialized);
+    fs.fsyncSync(fd);
+    const written = descriptor();
+    if (!sameWrittenEntry(written, owner) || written.size !== BigInt(serialized.length) || written.nlink !== 1n) invalid();
+    beforeCommit();
+    guardNames();
+    const currentPending = () => sameWrittenState(stat(privateName), written) && sameWrittenState(descriptor(), written);
+    if (!currentPending() || !matchesSerialized() || !currentPending()) invalid();
+    fs.linkSync(pending, file);
+    linked = true;
+    guardNames();
+    const pair = stat(name), alias = stat(privateName);
+    if (!sameWrittenMetadata(pair, written) || !sameWrittenState(alias, pair) || pair.nlink !== 2n) invalid();
+    fs.unlinkSync(pending);
+    const committed = descriptor();
+    const current = () => sameWrittenMetadata(committed, written) && committed.nlink === 1n
+      && sameWrittenState(stat(name), committed) && sameWrittenState(descriptor(), committed);
+    guardNames();
+    if (!current() || !matchesSerialized() || !current()) invalid();
+    accepted = true;
+    return { path: name, sha256 };
+  } finally {
+    fs.closeSync(fd);
+    if (!preserve) {
+      if (linked && !accepted && sameWrittenEntry(stat(name), owner)) fs.unlinkSync(file);
+      if (sameWrittenEntry(stat(privateName), owner)) fs.unlinkSync(pending);
+    }
+  }
+}
+
 function write(root, name, value, beforeCommit) {
   const file = projectFile(root, name), bytes = JSON.stringify(value, null, 2) + '\n';
   if (Buffer.byteLength(bytes) > JSON_LIMIT) fail('Performance metadata exceeds its byte bound.');
   fs.mkdirSync(path.dirname(file), { recursive: true });
   runtime.components(file);
   const pending = file + '.' + crypto.randomUUID() + '.pending';
+  if (beforeCommit) return writeWithCommitCheck(root, name, file, pending, bytes, beforeCommit);
   try {
     const fd = fs.openSync(pending, 'wx', 0o600);
     try { fs.writeFileSync(fd, bytes); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
-    beforeCommit?.();
     fs.linkSync(pending, file);
   } finally {
     if (fs.existsSync(pending)) fs.unlinkSync(pending);

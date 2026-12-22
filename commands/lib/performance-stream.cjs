@@ -1,7 +1,8 @@
 'use strict';
 
 const path = require('node:path');
-const { CACHE, collect, collectPolicy, budgets, fields, equal, evidenceIdentity, currentExpiry, read, readEvidence, fail, admitDialogue } =
+const { CACHE, collect, collectPolicy, budgets, fields, equal, evidenceIdentity, currentExpiry, read, readEvidence, fail, admitDialogue,
+  observeFiles } =
   require('./performance-pipeline.cjs');
 
 const PURPOSE = 'model-to-performance-buffered-live';
@@ -29,6 +30,8 @@ function admit(root, selected, selection, profile) {
   if (bounds.timeoutSeconds > 900) fail('Buffered playback is limited to a fifteen-minute host session.');
   const policy = collectPolicy(root, selected.task, supplied, null, add);
   add(selected.taskRoot + '/TASK.md', 'policy', undefined, true);
+  const sessionFiles = observeFiles(root, 'Buffered playback session-open or admission evidence changed during dialogue admission.');
+  sessionFiles.observe(supplied.open);
   const open = add(supplied.open);
   const value = fields(read(root, open), ['schemaVersion', 'optIn', 'ticket', 'wav', 'face', 'admission', 'playableStart', 'playableEnd', 'limits'],
     [], 'buffered playback open');
@@ -38,6 +41,7 @@ function admit(root, selected, selection, profile) {
       || ![value.playableStart, value.playableEnd].every(position => typeof position === 'string' && SAMPLE.test(position))
       || BigInt(value.playableEnd) <= BigInt(value.playableStart))
     fail('Use an opted-in buffered take with a fresh session UUID and exact playable interval.');
+  sessionFiles.observe(value.admission);
   const admission = add(value.admission, 'rights');
   const rejectAdmission = () => fail('Buffered playback needs a current grant for the exact face, WAV and playback interval.');
   function verifyAdmission(opened) {
@@ -49,16 +53,19 @@ function admit(root, selected, selection, profile) {
       rejectAdmission();
     return grant.expiresAt;
   }
-  verifyAdmission(value);
+  const initialExpiry = verifyAdmission(value);
   add(value.face, 'input', FACE_LIMIT);
   const dialogue = admitDialogue(root, selected.task, PURPOSE, supplied.audio, VOICE_LIMIT);
   const { handoff } = dialogue;
   if (!equal(handoff.output, value.wav) || BigInt(value.playableEnd) > BigInt(handoff.playable.length))
     fail('The buffered interval must belong to the selected authorized dialogue take.');
   for (const ref of handoff.references) add(ref.file, ref.kind, ref.limit);
+  sessionFiles.verify();
+  if (!currentExpiry(initialExpiry)) rejectAdmission();
   function revalidateVoice() {
     const expiresAt = verifyAdmission(read(root, open));
     dialogue.revalidateVoice();
+    sessionFiles.verify();
     if (!currentExpiry(expiresAt)) rejectAdmission();
   }
   return { scope, policy, bounds, ticket, revalidateVoice, intervalLength: BigInt(value.playableEnd) - BigInt(value.playableStart),

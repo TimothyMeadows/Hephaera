@@ -7,7 +7,8 @@ const fs = require('node:fs');
 const { createHash } = require('node:crypto');
 const runtime = require('./bubo-runtime.cjs');
 const { originalIdentity } = require('./media-audio-evidence.cjs');
-const { fields, persistedRead, persistedIdentity, equal, fail, JSON_LIMIT, BINARY_LIMIT, ident, projectFile, currentExpiry } = require('./performance-pipeline.cjs');
+const { fields, persistedRead, persistedIdentity, equal, fail, JSON_LIMIT, BINARY_LIMIT, ident, projectFile, currentExpiry,
+  observeFiles } = require('./performance-pipeline.cjs');
 
 const TASKS = '.hephaera/.cache/tasks';
 const SHA256 = /^[a-f0-9]{64}$/;
@@ -353,7 +354,9 @@ function guardPresetValidation(root, assertNoProtected, brief, candidate) {
 }
 
 function grantFor(root, task, purpose, audio, unmanaged = () => {}) {
+  const observation = observeFiles(root, 'Dialogue-use authorization or supporting evidence changed during handoff.');
   unmanaged(audio.authorization);
+  observation.observe(audio.authorization);
   const ref = persistedIdentity(root, audio.authorization, JSON_LIMIT, singleLink);
   const grant = fields(persistedRead(root, ref, JSON_LIMIT, singleLink), ['schemaVersion', 'task', 'purpose', 'take', 'allowed', 'evidence'],
     ['expiresAt'], 'speech-use grant');
@@ -366,9 +369,11 @@ function grantFor(root, task, purpose, audio, unmanaged = () => {}) {
     fail('Dialogue-use grant must be current and name the exact performance task, purpose and take.');
   }
   unmanaged(grant.evidence);
+  observation.observe(grant.evidence);
   const references = [ref, persistedIdentity(root, grant.evidence, JSON_LIMIT, singleLink)]
     .map(file => ({ file, kind: 'rights', limit: JSON_LIMIT }));
   function requireCurrentGrant() {
+    observation.verify();
     if (grant.expiresAt !== undefined && !currentExpiry(grant.expiresAt)) fail('Dialogue-use grant expired during handoff.');
   }
   return { references, requireCurrentGrant };
