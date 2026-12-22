@@ -321,6 +321,28 @@ test('pending external VOICE staging protects unrecorded output without opening 
   assert.deepEqual(opened, []);
 });
 
+test('native cloning consent evidence, reference audio and their exact copies stay unopened', async t => {
+  const f = fixture(t);
+  const consentSource = f.save('sealed/consent-recording.wav', wav(.25));
+  const clone = await f.makeCandidate('consented-cloning', 'consent-recording', .375, { consentSource });
+  const consentCopy = f.save('recordings/copied-consent.wav', wav(.25));
+  const audioCopy = f.save('recordings/copied-reference.wav', fs.readFileSync(path.join(f.root, clone.reference.audio.path)));
+  assert.equal(consentCopy.sha256, consentSource.sha256);
+  assert.equal(audioCopy.sha256, clone.reference.audio.sha256);
+  const forbidden = [consentSource, consentCopy, clone.reference.audio, audioCopy];
+  const opened = monitorProtectedReads(t, f.root, [...Object.values(clone.reference), ...forbidden]);
+  for (const ref of forbidden) {
+    const selection = f.selection('recording', ref);
+    assert.throws(() => admit(f.root, performance, purpose, selection), managed);
+  }
+  const unrelated = f.save('recordings/independent.wav', wav(.125));
+  assert.deepEqual(admit(f.root, performance, purpose, f.selection('recording', unrelated)).output, unrelated);
+  assert.deepEqual(opened, []);
+  const { asset } = f.lifecycle.load({ root: f.root, stateFile: clone.stateFile });
+  assert.deepEqual(asset.cloningConsentSources, [{ itemId: 'line', consent: clone.reference.consent, sourceEvidence: consentSource }]);
+  assert.ok(asset.references.some(ref => ref.path === consentSource.path && ref.sha256 === consentSource.sha256));
+});
+
 test('pending VOICE ownership rejects a hard-linked cloning WAV without opening either name', async t => {
   const f = fixture(t);
   const clone = await f.makeCandidate('consented-cloning', 'private-pending-link', .375);

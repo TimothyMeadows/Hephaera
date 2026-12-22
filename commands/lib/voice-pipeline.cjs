@@ -68,11 +68,12 @@ function reserveCloningSources(brief,{root}){
   for(const item of brief.request.items)
     for(const ref of Object.values(item.voice.reference))requireCloneSource(ref,brief.historicalRoot);
 }
-function cloningAuthority(brief,{root,task,requireGeneration=false}={}){
+function cloningAuthority(brief,{root,task,requireGeneration=false,recordCloningConsentSources}={}){
   if(brief.kind!=='consented-cloning'){if(brief.localUse!==undefined)fail('Preset speech does not accept cloning local-use evidence.');return;}
   if(!root)return;
   const original=ref=>originalIdentity(root,ref,brief.historicalRoot),referenceTask=requireGeneration?task:undefined;
   let observedTask=null,scope=null;
+  const consentSources=[];
   for(const item of brief.request.items){
     const refs=item.voice.reference,identities=Object.values(refs).map(original);
     for(const ref of identities)readIdentity(root,ref);
@@ -80,14 +81,18 @@ function cloningAuthority(brief,{root,task,requireGeneration=false}={}){
     if(fs.statSync(audio).size<1||fs.statSync(audio).size>20971520||!['.m4a','.wav'].includes(path.extname(audio).toLowerCase()))fail('Voice recording requires a bounded local M4A or WAV file.');
     const transcriptBytes=fs.readFileSync(transcriptFile);if(transcriptBytes.length<1||transcriptBytes.length>16384)fail('Reference transcript requires1byte..16KiB.');
     let transcript;try{transcript=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(transcriptBytes);}catch{fail('Reference transcript must be strict UTF8.');}text(transcript,'exact reference transcript',4096);
-    const rights=read(root,original(refs.rights)).value,consent=read(root,original(refs.consent)).value;
+    const rights=read(root,original(refs.rights)).value,consentRef=original(refs.consent);
+    const {value:consent,sha256:consentDigest}=runtime.jsonWithIdentity(runtime.projectPath(root,consentRef.path),1048576);
+    if(consentDigest!==consentRef.sha256)fail('Native voice consent changed while it was being validated.');
     fields(rights,['schemaVersion','task','owner','audio','transcript','recordingRightsConfirmed'],['schemaVersion','task','owner','audio','transcript','recordingRightsConfirmed'],'recording rights');
     fields(consent,['schemaVersion','task','speaker','audio','transcript','speakerRightsConfirmed','consentGranted','scope','sourceEvidence'],['schemaVersion','task','speaker','audio','transcript','speakerRightsConfirmed','consentGranted','scope','sourceEvidence'],'native voice consent');
     text(rights.owner,'recording rights owner',160);text(consent.speaker,'consenting speaker assertion',160);
     if(rights.schemaVersion!=='bubo-voice-reference-rights/v1'||consent.schemaVersion!=='bubo-voice-consent/v1'||!ID.test(rights.task||'')||consent.task!==rights.task||(referenceTask&&rights.task!==referenceTask)||rights.recordingRightsConfirmed!==true||consent.speakerRightsConfirmed!==true||consent.consentGranted!==true||!['local-voice-cloning','local-voice-cloning-qa'].includes(consent.scope))fail('Current reference-bound native rights and local consent scope are required.');
     same(rights.audio,refs.audio,'Recording rights audio');same(rights.transcript,refs.transcript,'Recording rights transcript');same(consent.audio,refs.audio,'Native consent audio');same(consent.transcript,refs.transcript,'Native consent transcript');
     localIdentity(consent.sourceEvidence,'recorded human consent source');distinct([...Object.values(refs),consent.sourceEvidence]);
-    requireCloneSource(consent.sourceEvidence,brief.historicalRoot);readIdentity(root,original(consent.sourceEvidence));
+    requireCloneSource(consent.sourceEvidence,brief.historicalRoot);
+    const sourceEvidence=original(consent.sourceEvidence);readIdentity(root,sourceEvidence);
+    if(recordCloningConsentSources)consentSources.push({itemId:item.id,consent:consentRef,sourceEvidence});
     if(consent.scope==='local-voice-cloning-qa'&&brief.request.acceptance?.case!=='consented-cloning')fail('QA-only native consent requires its actual matching bounded cloning acceptance case.');
     if(observedTask!==null&&(observedTask!==rights.task||scope!==consent.scope))fail('Complete cloning references must share their declared task and local-use scope.');observedTask=rights.task;scope=consent.scope;
   }
@@ -97,6 +102,7 @@ function cloningAuthority(brief,{root,task,requireGeneration=false}={}){
   distinct([brief.localUse,assertion.sourceEvidence]);requireCloneSource(assertion.sourceEvidence);
   for(const item of brief.request.items)for(const ref of Object.values(item.voice.reference))distinct([brief.localUse,assertion.sourceEvidence,original(ref)]);
   readIdentity(root,assertion.sourceEvidence);
+  recordCloningConsentSources?.(consentSources);
 }
 function nativeItem(item){
   const value=evidence.normalizeNativeItem(item,['steps','guidance','seconds','width','height','music']);

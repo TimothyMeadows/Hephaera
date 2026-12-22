@@ -165,6 +165,16 @@ function voiceOwnership(root, recording) {
       for (const ref of Object.values(item.voice.reference)) keepProtected(originalIdentity(root, ref, brief.historicalRoot));
     }
     keepProtected(brief.localUse);
+    if (asset.cloningConsentSources !== undefined) {
+      const sources = asset.cloningConsentSources;
+      if (!Array.isArray(sources) || sources.length !== brief.request.items.length) voiceMetadataError();
+      for (const [index, item] of brief.request.items.entries()) {
+        const source = fields(sources[index], ['itemId', 'consent', 'sourceEvidence'], [], 'retained native consent source');
+        const consent = originalIdentity(root, item.voice.reference.consent, brief.historicalRoot);
+        if (source.itemId !== item.id || !equal(source.consent, consent)) voiceMetadataError();
+        keepProtected(source.sourceEvidence);
+      }
+    }
   }
   // An exact declared protected digest can reject an offered recording before
   // the managed-output inventory needs to read any staging WAV bytes.

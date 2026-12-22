@@ -97,8 +97,17 @@ function init(options) {
   const domain = context.domain, asset = text(options.asset,'asset'), version = identifier(options.version,'version');
   if (!context.modality) fail('An explicit supported modality is required for an asset.');
   identity(root, `${CACHE}/tasks/${task}/TASK.md`);
-  const brief = identity(root, options.brief), briefValue=document(root,brief.path);
-  const references = [...new Map([...(options.references || []).map(value => identity(root,value)),...typedReferences(root,briefValue,options.referenceMapper)].map(ref=>[ref.path,ref])).values()];
+  const brief = identity(root, options.brief);
+  const {value:briefValue,sha256:briefDigest}=runtime.jsonWithIdentity(runtime.projectPath(root,brief.path),1048576);
+  if (!briefValue || typeof briefValue !== 'object' || Array.isArray(briefValue)) fail('Lifecycle JSON must be an object.');
+  if (briefDigest !== brief.sha256) fail('Lifecycle brief changed during initialization.');
+  const cloningConsentSources=options.cloningConsentSources;
+  if (cloningConsentSources!==undefined && (domain!=='VOICE' || context.modality!=='consented-cloning'
+      || !Array.isArray(cloningConsentSources) || cloningConsentSources.length<1 || cloningConsentSources.length>4))
+    fail('Native consent sources require a bounded VOICE cloning declaration.');
+  const references = [...new Map([...(options.references || []).map(value => identity(root,value)),
+    ...typedReferences(root,briefValue,options.referenceMapper),
+    ...(cloningConsentSources || []).map(source=>identity(root,source.sourceEvidence))].map(ref=>[ref.path,ref])).values()];
   if (references.length > 128) fail('Too many asset references.');
   const parent = options.parent ? identity(root,options.parent) : null;
   if (parent) {
@@ -112,7 +121,8 @@ function init(options) {
     fail('Non-runtime staging must not overlap assets or lifecycle state.');
   const assetRecord = {schemaVersion:'hephaera-media-asset/v1',task,domain,modality:context.modality,asset,version,
     nativeRequestId:nativeId({task,domain,asset,version}),policySha256:context.policySha256,
-    stagingRoot:relative(root,staging),selection,brief,references,parent,createdAt:new Date().toISOString()};
+    stagingRoot:relative(root,staging),selection,brief,references,parent,createdAt:new Date().toISOString(),
+    ...(cloningConsentSources!==undefined && {cloningConsentSources})};
   lock(root,directory,() => put(root,stateFile,assetRecord));
   return {stateFile,asset:assetRecord};
 }
