@@ -1495,7 +1495,7 @@ adapter.run('bake', ${JSON.stringify(stageOptions)}).catch(error => { console.er
   const nativeOperations = ['author', 'verify', 'verify', 'verify', 'verify'];
   assert.deepEqual(fs.readFileSync(nativeLog, 'utf8').trim().split('\n'), nativeOperations);
 
-  const exists = fs.existsSync;
+  const statReceipt = fs.lstatSync;
   let displaced = false;
   const removeReceipts = () => {
     fs.renameSync(canonical, saved);
@@ -1509,12 +1509,13 @@ adapter.run('bake', ${JSON.stringify(stageOptions)}).catch(error => { console.er
     fs.renameSync(savedNative, f.file(nativeReceipt));
     displaced = false;
   };
-  const receiptLookup = t.mock.method(fs, 'existsSync', file => {
-    const found = exists(file);
-    if (file === canonical && found && !displaced) removeReceipts();
+  const receiptLookup = t.mock.method(fs, 'lstatSync', (file, ...args) => {
+    const found = statReceipt(file, ...args);
+    if (file === canonical && found?.isFile() && !displaced) removeReceipts();
     return found;
   });
-  await assert.rejects(adapter.run('bake', { ...options, 'rig-review': review.path }), /ENOENT.*bake-result\.json/);
+  await assert.rejects(adapter.run('bake', { ...options, 'rig-review': review.path }),
+    /(?:ENOENT|settled performance stage result does not match its retained publication).*bake-result\.json/);
   receiptLookup.mock.restore();
   restoreReceipts();
   const lateReceiptLoss = createAdapter({ metadata: { verified: () => metadata }, execute: (...args) => {
