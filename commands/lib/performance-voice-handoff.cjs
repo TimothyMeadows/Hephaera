@@ -186,6 +186,7 @@ function voiceOwnership(root, recording, observe) {
     }
     keepProtected(brief.localUse);
   }
+  const unresolvedConsent = [...unindexedConsent].some(key => !indexedConsent.has(key));
   // An exact declared protected digest can reject an offered recording before
   // the managed-output inventory needs to read any staging WAV bytes.
   if (recording && protectedInputs.has(recording)) managedRecording();
@@ -224,7 +225,7 @@ function voiceOwnership(root, recording, observe) {
   let uncertainOutput = false;
   let unrecordedProtected = false;
   if (recording) {
-    for (const key of unindexedConsent) if (!indexedConsent.has(key))
+    if (unresolvedConsent)
       fail('Cannot establish recording ownership for retained VOICE consent evidence. Validate a VOICE revision with the same exact consent to index its source.');
     let hashedBytes = 0;
     function keepCurrent(name, stat) {
@@ -284,12 +285,20 @@ function voiceOwnership(root, recording, observe) {
     if (states.get(claim.state.path) !== claim.state.sha256) voiceMetadataError();
     keepTarget(claim.target);
   }
+  function requireConsentIndex() {
+    if (unresolvedConsent)
+      fail('Cannot establish performance evidence ownership for retained VOICE consent evidence. Validate a VOICE revision with the same exact consent to index its source.');
+  }
+
   function assertNoProtected(ref) {
-    if (ref != null && protectedInputs.has(ref)) fail('A protected VOICE cloning reference cannot be read by the performance workflow.');
+    if (ref == null) return;
+    if (protectedInputs.has(ref)) fail('A protected VOICE cloning reference cannot be read by the performance workflow.');
+    requireConsentIndex();
   }
 
   function assertNoProtectedDigest(digest) {
     if (protectedInputs.hasDigest(digest)) fail('A protected VOICE cloning reference cannot be read by the performance workflow.');
+    requireConsentIndex();
   }
   function assertUnmanaged(ref) {
     const name = storedReference(ref);

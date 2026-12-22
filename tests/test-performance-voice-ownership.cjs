@@ -401,11 +401,24 @@ test('legacy consent recordings remain unopened until VOICE indexes its exact co
   const copied = f.save('recordings/legacy-consent-copy.wav', wav(.25));
   const independent = f.save('recordings/independent-after-consent-index.wav', wav(.5));
   assert.equal(copied.sha256, source.sha256);
+  const model = f.save('model/actor.glb', 'Synthetic model');
+  const rights = f.save('model/use-rights.json', {
+    schemaVersion: 'hephaera-performance-model-use/v1', task: performance, asset: 'actor',
+    model, purpose, allowed: true, evidence: copied
+  });
+  const brief = f.save('model/brief.json', {
+    schemaVersion: 'hephaera-performance-brief/v1', mode: 'directed', model, rights, purpose,
+    recipe: model, acceptance: {}, budgets: { timeoutSeconds: 30, maxLogBytes: 16384 }
+  });
+  const receive = () => admitBrief(f.root, brief, {task: performance, asset: 'actor', version: 'v1'}, 'init');
   const requests = [source, copied, independent].map(ref => f.selection('recording', ref));
   const monitored = [...Object.values(old.reference), source, copied, independent];
   const earlier = monitorProtectedReads(t, f.root, monitored);
   for (const request of requests)
     assert.throws(() => admit(f.root, performance, purpose, request), /Cannot establish recording ownership for retained VOICE consent evidence/);
+  assert.throws(receive, /Cannot establish performance evidence ownership for retained VOICE consent evidence/);
+  assert.throws(() => assertNoProtectedVoiceReference(f.root, independent),
+    /Cannot establish performance evidence ownership for retained VOICE consent evidence/);
   assert.deepEqual(earlier, []);
   t.mock.restoreAll();
   const indexed = await f.revise(old);
@@ -416,6 +429,8 @@ test('legacy consent recordings remain unopened until VOICE indexes its exact co
   assert.equal(f.lifecycle.identity(f.root, old.stateFile).sha256, original.identity.sha256);
   const later = monitorProtectedReads(t, f.root, monitored.slice(0, -1));
   for (const request of requests.slice(0, -1)) assert.throws(() => admit(f.root, performance, purpose, request), managed);
+  assert.throws(receive, protectedVoice);
+  assert.doesNotThrow(() => assertNoProtectedVoiceReference(f.root, independent));
   assert.deepEqual(admit(f.root, performance, purpose, requests.at(-1)).output, independent);
   assert.deepEqual(later, []);
 });
