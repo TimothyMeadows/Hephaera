@@ -2676,6 +2676,7 @@ test('native ownership checks a long claim history without rescanning every orig
   } finally { changedOrigin.mock.restore(); }
 
   const suffixError = Object.assign(new Error('Fixture later origin denied.'), { code: 'EACCES' });
+  const prefixError = Object.assign(new Error('Fixture earlier origin read error.'), { code: 'EIO' });
   let suffixDenied = false, prefixDenied = false;
   const failures = t.mock.method(fs, 'lstatSync', (file, ...args) => {
     if (args[0]?.bigint && file === firstClaim) {
@@ -2688,12 +2689,13 @@ test('native ownership checks a long claim history without rescanning every orig
     }
     if (args[0]?.bigint && suffixDenied && file === firstOrigin) {
       prefixDenied = true;
-      throw Object.assign(new Error('Fixture earlier origin read error.'), { code: 'EIO' });
+      throw prefixError;
     }
     return lstat(file, ...args);
   });
   try {
-    assert.throws(() => requireSettledInitialization(f.root, scope), error => error === suffixError);
+    assert.throws(() => requireSettledInitialization(f.root, scope), error => error === prefixError);
+    assert.equal(suffixDenied, true);
     assert.equal(prefixDenied, true);
   } finally {
     failures.mock.restore();

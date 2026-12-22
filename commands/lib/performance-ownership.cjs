@@ -54,7 +54,6 @@ function attemptOrigins(root, attempts) {
   let next = 0;
   return claim => {
     const identity = key(claim);
-    let discoveryError;
     try {
       while (!known.has(identity) && next < attempts.length) {
         const directory = attempts[next], observed = observe(directory);
@@ -69,16 +68,13 @@ function attemptOrigins(root, attempts) {
           return hint;
         }
       }
-    } catch (error) {
-      discoveryError = error;
+    } catch {
+      // An indexed probe can reach a later unreadable entry ahead of the matching origin.
     }
     // When the hint is stale, use the same ordered search as a fresh admission.
-    try {
-      for (const directory of attempts) {
-        if (observe(directory) === identity) return directory;
-      }
-    } catch (error) { throw discoveryError ?? error; }
-    if (discoveryError) throw discoveryError;
+    for (const directory of attempts) {
+      if (observe(directory) === identity) return directory;
+    }
     return undefined;
   };
 }
