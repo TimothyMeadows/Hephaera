@@ -620,9 +620,12 @@ function checkedResult(prepared, selected, operation, result, launched) {
   if (prepared.registration)
     return providerRegistration.checkedResult(root, selected, result.data, operation, prepared.registration,
       requestRef, launched.hostContextSha256, prepared.build, prepared.observeRegistrationReceipt);
-  if (prepared.stream?.request.profile === inferredLive.PROFILE)
-    return inferredLive.checkedResult(root, selected, result.data, prepared.stream, requestRef, launched.hostContextSha256,
+  if (prepared.stream?.request.profile === inferredLive.PROFILE) {
+    const { data, commitReservation } = inferredLive.checkedResult(root, selected, result.data, prepared.stream, requestRef, launched.hostContextSha256,
       prepared.runtimeBuildSha256, observe, requestId);
+    prepared.commitReservation = commitReservation;
+    return data;
+  }
   if (prepared.stream)
     return bufferedPlayback.checkedResult(root, selected, result.data, prepared.stream, requestRef, launched.hostContextSha256);
   if (prepared.capturePreparation) {
@@ -894,7 +897,10 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
         requestRef, requestId, stream: admitted, tool: admitted.tool, runtimeBuildSha256: info.capability.build?.cliSha256,
         revalidateAdmission: nativeProvider ? verifyAdmission(admitted) : admitted.revalidateVoice };
       const { data } = await dispatch(root, selected, operation, prepared, info);
-      if (nativeProvider) pipeline.admitAtCommit(prepared.revalidateAdmission, prepared.receiptEvidence.verify)()();
+      if (nativeProvider) {
+        pipeline.admitAtCommit(prepared.revalidateAdmission, prepared.receiptEvidence.verify)()();
+        prepared.commitReservation?.();
+      }
       return data;
     });
   }

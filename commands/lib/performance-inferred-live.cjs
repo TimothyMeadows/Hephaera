@@ -41,12 +41,13 @@ function reservationInventory(root, directory) {
     let observed = 0;
     for (let entry = ledger.readSync(); entry; entry = ledger.readSync()) {
       if (++observed > LEDGER_SCAN_LIMIT) fail('The Audio2Face reservation ledger exceeds its entry bound.');
-      const name = process.platform === 'win32' ? entry.name.toLowerCase() : entry.name;
-      if (!CLAIM.test(name)) continue;
-      const snapshot = physical(projectFile(root, directory + '/' + name));
-      // A case-sensitive Windows directory can contain a different file
-      // under the alternate spelling. Bubo reserves only the canonical name.
-      if (name !== entry.name && !sameFile(snapshot, physical(projectFile(root, directory + '/' + entry.name)))) continue;
+      const canonical = entry.name.toLowerCase();
+      if (!CLAIM.test(canonical)) continue;
+      const snapshot = physical(projectFile(root, directory + '/' + entry.name));
+      // Case rules belong to the directory. Keep distinct alternate names
+      // in the bounded inventory and use the canonical name for real aliases.
+      const name = canonical !== entry.name && sameFile(snapshot, physical(projectFile(root, directory + '/' + canonical)))
+        ? canonical : entry.name;
       if (!snapshot?.isFile() || !snapshot.ino || entries.size >= 16 || entries.has(name))
         fail('The Audio2Face reservation ledger has an invalid physical inventory.');
       entries.set(name, snapshot);
@@ -224,7 +225,7 @@ function verifyUncharged(root, stream, outcome, attempt, requestId, observe) {
     }
     const value = readReservation(root, stream, reference, snapshot);
     if (value.requestId === requestId) charged();
-    requireCompletedReservation(root, stream, CLAIM.exec(name)[1], value);
+    requireCompletedReservation(root, stream, CLAIM.exec(name.toLowerCase())[1], value);
   }
   const confirmed = reservationInventory(root, stream.reservationDirectory);
   if (confirmed.size !== current.size || [...current].some(([name, prior]) => !sameSnapshot(prior, confirmed.get(name))))
@@ -256,7 +257,7 @@ function verifyClaim(root, selected, stream, outcome, attempt, buildSha256, requ
       || value.runtimeBuildSha256 !== buildSha256)
     fail('Incremental Audio2Face reservation differs from the protected attempt and speech selection.');
   requireCompletedReservation(root, stream, attempt, value);
-  rememberReservation(root, claim, snapshot, value.requestId);
+  return () => rememberReservation(root, claim, snapshot, value.requestId);
 }
 
 function checkedResult(root, selected, data, stream, request, contextSha256, buildSha256, observe, requestId) {
@@ -293,8 +294,9 @@ function checkedResult(root, selected, data, stream, request, contextSha256, bui
       || !equal(started.open, stream.request.open) || !equal(started.ticket, stream.ticket)
       || started.hostContextSha256 !== contextSha256 || started.runtimeBuildSha256 !== buildSha256)
     fail('Incremental Audio2Face closure does not bind the exact protected request and runtime build.');
-  verifyClaim(root, selected, stream, outcome, outcome.workerAttempt?.slice(attempts.length), buildSha256, requestId, observe);
-  return data;
+  const commitReservation = verifyClaim(root, selected, stream, outcome, outcome.workerAttempt?.slice(attempts.length),
+    buildSha256, requestId, observe);
+  return { data, commitReservation };
 }
 
 module.exports = { PROFILE, admit, checkedResult };

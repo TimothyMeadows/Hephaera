@@ -691,6 +691,88 @@ test('Windows resolves an exact worker reservation independently of the director
   assert.deepEqual([opens, reads], [0, 0]);
 });
 
+test('request-only live closure checks a case-equivalent reservation on the actual filesystem', { skip: fixtureUnavailable }, async t => {
+  asSyntheticX64(t);
+  const f = fixture(t), selected = f.selection();
+  let canonical, variant, watched, reads = 0;
+  const { lstatSync } = fs;
+  watchDescriptorReads(t, () => {}, file => {
+    if (watched && (file === canonical || file === variant)) reads++;
+  });
+  const openObserved = fs.openSync;
+  await assert.rejects(f.invoke(selected.select, { nativeSupported: true, terminal: 'disconnected', opened: false, charged: false,
+    afterReply({ evidence }) {
+      assert.equal(Object.hasOwn(read(f.root, evidence), 'workerAttempt'), false);
+      const { requestId } = f.calls.at(-1).request;
+      const id = requestId.slice('perf-'.length).replaceAll('-', '');
+      const { wav: output, installation, terms } = selected.speech;
+      const folder = MEDIA_STATE + '/model-to-performance/audio2face/' + output.sha256;
+      const ref = f.save(folder + '/CLAIM-' + id.toUpperCase() + '.JSON', {
+        task, attempt: scope.output + '/audio2face/attempts/' + id, requestId, wav: output,
+        installation, terms, runtimeBuildSha256: build.cliSha256, reservedAt: '2040-01-01T00:00:00Z'
+      });
+      variant = f.file(ref.path);
+      canonical = f.file(folder + '/claim-' + id + '.json');
+      if (!fs.existsSync(canonical)) {
+        // Represent only this case-equivalent lookup on a case-sensitive test
+        // volume. Keep the real directory entry, inode, open and body reads.
+        t.mock.method(fs, 'lstatSync', (file, ...args) => lstatSync(file === canonical ? variant : file, ...args));
+        t.mock.method(fs, 'openSync', (file, ...args) => openObserved(file === canonical ? variant : file, ...args));
+      }
+      watched = fs.lstatSync(canonical, { bigint: true });
+      const actual = fs.lstatSync(variant, { bigint: true });
+      assert.deepEqual([watched.dev, watched.ino], [actual.dev, actual.ino]);
+      assert.notEqual(canonical, variant);
+      assert.ok(fs.readdirSync(f.file(folder)).includes(path.basename(variant)));
+    } }), /disconnection requires its original reservation/);
+  assert.ok(watched && reads > 0, 'the request-only closure reads the real reservation to establish its request ID');
+  assert.equal(f.calls.length, 1);
+});
+
+test('a distinct alternate claim in a case-sensitive ledger stays visible', { skip: platform !== 'linux' }, async t => {
+  asSyntheticX64(t);
+  const f = fixture(t), selected = f.selection();
+  const lower = f.save('case-sensitivity/claim.json', 'lower');
+  const upper = f.save('case-sensitivity/CLAIM.json', 'upper');
+  if (fs.statSync(f.file(lower.path)).ino === fs.statSync(f.file(upper.path)).ino)
+    return t.skip('This test needs distinct case-sensitive entries.');
+  const otherRequest = 'perf-54d41529-4c8c-4460-a88a-54d830650004';
+  let alternate, reads = 0;
+  watchDescriptorReads(t, () => {}, file => { if (file === alternate) reads++; });
+  await assert.rejects(f.invoke(selected.select, { nativeSupported: true, terminal: 'disconnected', opened: false, charged: false,
+    afterReply({ evidence }) {
+      assert.equal(Object.hasOwn(read(f.root, evidence), 'workerAttempt'), false);
+      const { requestId } = f.calls.at(-1).request;
+      const id = requestId.slice('perf-'.length).replaceAll('-', '');
+      const { wav: output, installation, terms } = selected.speech;
+      const folder = MEDIA_STATE + '/model-to-performance/audio2face/' + output.sha256;
+      const value = { task, attempt: scope.output + '/audio2face/attempts/' + id, wav: output,
+        installation, terms, runtimeBuildSha256: build.cliSha256, reservedAt: '2040-01-01T00:00:00Z' };
+      const predecessor = f.save(folder + '/claim-' + id + '.json', { ...value, requestId: otherRequest });
+      alternate = f.file(f.save(folder + '/CLAIM-' + id.toUpperCase() + '.JSON', { ...value, requestId }).path);
+      assert.notEqual(fs.statSync(alternate).ino, fs.statSync(f.file(predecessor.path)).ino);
+    } }), /disconnection requires its original reservation/);
+  assert.ok(reads > 0, 'a physically distinct alternate name must undergo the same reservation check');
+});
+
+test('distinct case variants count toward the reservation inventory bound', { skip: platform !== 'linux' }, async t => {
+  asSyntheticX64(t);
+  const f = fixture(t), selected = f.selection();
+  const folder = MEDIA_STATE + '/model-to-performance/audio2face/' + selected.output.sha256;
+  const names = new Set();
+  for (let index = 0; index < 17; index++) {
+    const prefix = Array.from('claim', (letter, bit) => index & (1 << bit) ? letter.toUpperCase() : letter).join('');
+    names.add(f.file(f.save(folder + '/' + prefix + '-' + 'a'.repeat(32) + '.json', '{}').path));
+  }
+  const actual = new Set(fs.readdirSync(f.file(folder)));
+  if (actual.size !== names.size) return t.skip('This test needs distinct case-sensitive entries.');
+  let opens = 0;
+  monitorPathReads(t, file => { if (names.has(file)) opens++; });
+  await assert.rejects(f.invoke(selected.select, { nativeSupported: true, terminal: 'disconnected', opened: false, charged: false }),
+    /reservation ledger has an invalid physical inventory/);
+  assert.deepEqual([opens, f.calls.length], [0, 0]);
+});
+
 test('claimless closure excludes a physical copy of unmanaged dialogue before reading discovered metadata', { skip: fixtureUnavailable }, async t => {
   asSyntheticX64(t);
   const f = fixture(t), selected = f.selection();
@@ -794,20 +876,35 @@ test('inferred result custody covers the authorization reads after native receip
     await t.test(artifact, async sub => {
       asSyntheticX64(sub);
       const f = fixture(sub), selected = f.selection();
-      let locations, validated, mutated = false;
+      let locations, claimSnapshot, claimReads = 0, mutated = false;
+      watchDescriptorReads(sub, () => {}, file => {
+        if (locations && file === f.file(locations.claim.path)) claimReads++;
+      });
       monitorPathReads(sub, file => {
         if (!locations) return;
-        if (file === f.file(locations.started.path)) validated = true;
-        if (validated && !mutated && file === f.file(selected.output.path)) {
+        if (claimReads > 0 && !mutated && file === f.file(selected.output.path)) {
           mutated = true;
           // Equivalent JSON still has a different identity after the first native receipt check.
           fs.appendFileSync(f.file(locations[artifact].path), '\n');
         }
       });
-      await assert.rejects(f.invoke(selected.select, { nativeSupported: true, afterReply: evidence => { locations = evidence; } }),
+      await assert.rejects(f.invoke(selected.select, { nativeSupported: true, afterReply: evidence => {
+        locations = evidence;
+        claimSnapshot = fs.lstatSync(f.file(evidence.claim.path), { bigint: true });
+      } }),
         /protected performance receipt evidence changed during commitment/i);
-      assert.ok(validated && mutated, 'the exact native receipt was replaced during the final authorized audio read');
+      assert.ok(claimReads > 0 && mutated, 'the exact native receipt was replaced after an actual reservation body read');
       assert.equal(f.calls.length, 1);
+      if (artifact !== 'claim') {
+        const current = fs.lstatSync(f.file(locations.claim.path), { bigint: true });
+        for (const name of ['dev', 'ino', 'birthtimeNs', 'ctimeNs', 'mtimeNs', 'size'])
+          assert.equal(current[name], claimSnapshot[name]);
+        const before = claimReads;
+        const next = await f.invoke(selected.select, { nativeSupported: true, terminal: 'disconnected', opened: false, charged: false });
+        assert.equal(next.terminal, 'disconnected');
+        assert.ok(claimReads > before, 'the rejected closure must never cache its unchanged reservation');
+        assert.equal(f.calls.length, 2);
+      }
     });
   }
 });
