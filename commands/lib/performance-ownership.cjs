@@ -3,7 +3,7 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const crypto = require('node:crypto');
-const { SHA, equal, fail, fields, identity, projectFile, read, write } = require('./performance-pipeline.cjs');
+const { SHA, equal, fail, fields, evidenceIdentity, projectFile, read, write } = require('./performance-pipeline.cjs');
 
 const SCHEMA = 'hephaera-performance-operation-owner/v1';
 const EVENT = 'hephaera-performance-operation-event/v1';
@@ -64,11 +64,13 @@ function ownerAt(root, folder, sequence, attempts) {
   const ref = { path: index, sha256: crypto.createHash('sha256').update(bytes).digest('hex') };
   let value;
   try { value = JSON.parse(bytes.toString('utf8')); } catch { invalid(); }
-  fields(value, ['schemaVersion', 'sequence', 'id', 'host', 'pid', 'createdAt', 'operation', 'manifest', 'previous'], [], 'performance owner');
+  fields(value, ['schemaVersion', 'sequence', 'id', 'host', 'pid', 'createdAt', 'operation', 'manifest', 'previous'],
+    ['initializationSha256'], 'performance owner');
   if (value.schemaVersion !== SCHEMA || value.sequence !== sequence || directory !== folder + '/attempt-' + value.id
       || typeof value.host !== 'string' || !value.host.length || !validPid(value.pid)
       || !Number.isFinite(Date.parse(value.createdAt)) || !/^[a-z-]+$/.test(value.operation || '')
-      || typeof value.manifest !== 'string') invalid();
+      || typeof value.manifest !== 'string'
+      || value.initializationSha256 !== undefined && (value.operation !== 'init' || !SHA.test(value.initializationSha256))) invalid();
   return { ref, value, directory };
 }
 
@@ -76,7 +78,7 @@ function latest(root, selected) {
   if (fs.existsSync(projectFile(root, selected.host + '/running')))
     fail('The legacy performance running directory has no verifiable process owner. Preserve it until the prior operation is accounted for.');
   const folder = selected.host + '/native-operations', absolute = projectFile(root, folder);
-  if (!fs.existsSync(absolute)) return { folder, prior: null };
+  if (!fs.existsSync(absolute)) return { folder, prior: null, attempts: [] };
   const numbers = [], attempts = [];
   let count = 0;
   const contents = fs.opendirSync(absolute);
@@ -91,14 +93,14 @@ function latest(root, selected) {
   } finally { contents.closeSync(); }
   numbers.sort((a, b) => a - b);
   if (numbers.some((number, offset) => number !== offset + 1)) invalid();
-  if (!numbers.length) return { folder, prior: null };
+  if (!numbers.length) return { folder, prior: null, attempts };
   const sequence = numbers.at(-1);
   const prior = ownerAt(root, folder, sequence, attempts);
   const previous = prior.value.previous;
   if (prior.value.manifest !== selected.manifest || (sequence === 1 ? previous !== null
     : previous?.sha256 !== ownerAt(root, folder, sequence - 1, attempts).ref.sha256
       || !['completed', 'failed', 'interrupted-before-launch', 'observed-close', 'native-process-exited'].includes(previous.observation))) invalid();
-  return { folder, prior };
+  return { folder, prior, attempts };
 }
 
 function event(root, owner, name) {
@@ -147,10 +149,12 @@ function describe(root, selected) {
   return null;
 }
 
-function acquire(root, selected, operation) {
-  const { folder, prior } = latest(root, selected);
+function acquire(root, selected, operation, initializationSha256) {
+  const { folder, prior, attempts } = latest(root, selected);
   const observed = prior && outcome(root, prior);
   if (observed && !observed.observation) fail('Performance operation ownership is ' + observed.state + '; inspect status before retrying.');
+  if (operation === 'init' && prior?.value.initializationSha256 && prior.value.initializationSha256 !== initializationSha256)
+    fail('Retry initialization with the exact retained brief, actor, parent and protected initialization inputs, scope and native build.');
   const sequence = (prior?.value.sequence ?? 0) + 1;
   if (sequence > MAX_ATTEMPTS) fail('Performance operation history exceeds its retained attempt bound.');
   const id = crypto.randomUUID(), directory = folder + '/attempt-' + id;
@@ -158,7 +162,7 @@ function acquire(root, selected, operation) {
   fs.mkdirSync(projectFile(root, directory), { mode: 0o700 });
   const record = { schemaVersion: SCHEMA, sequence, id, host: os.hostname(), pid: process.pid,
     createdAt: new Date().toISOString(), operation, manifest: selected.manifest,
-    previous: prior ? { sha256: prior.ref.sha256, observation: observed.observation } : null };
+    previous: prior ? { sha256: prior.ref.sha256, observation: observed.observation } : null, initializationSha256 };
   const source = directory + '/owner.json', absolute = projectFile(root, source);
   const fd = fs.openSync(absolute, 'wx', 0o600);
   try { fs.writeFileSync(fd, JSON.stringify(record) + '\n'); fs.fsyncSync(fd); }
@@ -179,11 +183,40 @@ function acquire(root, selected, operation) {
     if (!equal(ownerAt(root, folder, sequence, [directory]).ref, owner.ref)) invalid();
     write(root, directory + '/' + name + '.json', { schemaVersion: EVENT, event: name, ownerSha256: owner.ref.sha256, ...detail });
   };
+  function* priorInits() {
+    for (let previous = prior; previous;) {
+      if (previous.value.operation !== 'init' || previous.value.manifest !== selected.manifest) return;
+      yield previous;
+      if (previous.value.sequence === 1) return;
+      const earlier = ownerAt(root, folder, previous.value.sequence - 1, attempts);
+      if (previous.value.previous?.sha256 !== earlier.ref.sha256) invalid();
+      previous = earlier;
+    }
+  }
   return {
+    predecessor: prior && { operation: prior.value.operation, observation: observed.observation },
+    retainInitReservation(reservation) {
+      for (const previous of priorInits()) {
+        const witness = event(root, previous, 'init-reservation');
+        if (witness && !equal(witness.reservation, reservation))
+          fail('The initialization reservation differs from its previous protected operation claim.');
+      }
+      recordEvent('init-reservation', { reservation });
+    },
+    *initLaunches(reservation) {
+      for (const previous of priorInits()) {
+        if (!equal(event(root, previous, 'init-reservation')?.reservation, reservation)) continue;
+        const launch = event(root, previous, 'launch');
+        const child = event(root, previous, 'child'), closed = event(root, previous, 'closed');
+        if (launch && (child && validPid(child.pid) && equal(child.context, launch.context)
+            || closed?.state === 'started' && closed.spawned === true && validPid(closed.pid)
+              && equal(closed.context, launch.context))) yield launch;
+      }
+    },
     beforeLaunch(ownership, request, dispatch) {
       const context = { path: ownership.contextFile, sha256: ownership.hostContextSha256 };
       if (launch || !context.path?.startsWith(dispatch + '/') || !SHA.test(context.sha256 || '')) invalid();
-      const ref = identity(root, context);
+      const ref = evidenceIdentity(root, context);
       launch = { context: ref, request };
       safeToFinish = false;
       recordEvent('launch', launch);
@@ -204,8 +237,8 @@ function acquire(root, selected, operation) {
   };
 }
 
-async function run(root, selected, operation, work) {
-  const owner = acquire(root, selected, operation);
+async function run(root, selected, operation, work, initializationSha256) {
+  const owner = acquire(root, selected, operation, initializationSha256);
   let result = 'failed';
   try {
     const output = await work(owner);

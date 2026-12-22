@@ -2,6 +2,7 @@
 
 const assert = require('node:assert/strict');
 const { spawn } = require('node:child_process');
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -19,6 +20,7 @@ const task = 'forge-line', asset = 'smith', version = 'take-01', purpose = 'Anim
 const scope = locations(task, asset, version);
 const revision = '1'.repeat(40), resourceCatalogSha256 = '2'.repeat(64);
 const runtimeBuildSha256 = '4'.repeat(64);
+const fixtureBuild = { cliSha256: '5'.repeat(64), resourceCatalogSha256 };
 const calibrationSchema = 'bubo-performance-calibration-plan/v1';
 const clock = { rate: 24000, length: '96000' };
 const operationFolder = scope.host + '/native-operations';
@@ -103,7 +105,7 @@ function fixture(t, response = {}, capability = true, beforeNativeLaunch = () =>
     budgets: { timeoutSeconds: 30, maxLogBytes: 16384 } };
   const brief = save('inputs/brief.json', briefValue);
   const pinned = { revision, resourceCatalogSha256, apiVersion: 2 };
-  const info = { pinned, capability: { apiVersions: [2], ...(capability ? { performance: {
+  const info = { pinned, capability: { apiVersions: [2], build: fixtureBuild, ...(capability ? { performance: {
     schemaVersions: { request: 'bubo-performance-request/v1', calibration: calibrationSchema },
     operations: ['doctor', 'setup', 'init', 'inspect', 'compose', 'prepare-rig', 'calibrate', 'bake', 'export', 'validate', 'verify-package', 'contact-qa', 'stream'],
     backends: [], bufferedPlayback: { transport: 'local-named-pipe', endpointPrefix: 'bubo-face-' }
@@ -215,7 +217,7 @@ function fixture(t, response = {}, capability = true, beforeNativeLaunch = () =>
   });
   const init = (changes = {}) => native.run('init', { root, task, asset, version, actor: 'smith', brief: brief.path, ...changes });
   const later = (operation, manifest = scope.manifest) => native.run(operation, { root, manifest });
-  return { root, file, save, evidence, scope, clock, trackValue, recipeValue, briefValue, brief, native, calls, init, later };
+  return { root, file, save, evidence, scope, clock, trackValue, recipeValue, briefValue, brief, native, calls, init, later, info };
 }
 
 test('public wrapper admits separate operation arguments and keeps native context protected', async () => {
@@ -273,6 +275,10 @@ test('host pins exact inputs and results to an immutable directed version', asyn
   assert.equal((await f.native.doctor({ root: f.root, brief: f.brief.path })).subject.mode, 'directed');
   const initialized = await f.init();
   assert.equal(initialized.manifest.path, scope.manifest);
+  const nativeRecipe = f.calls[0].request.recipe;
+  assert.match(nativeRecipe.path, /\/init-input-[a-f0-9-]+\/recipe\.json$/);
+  assert.equal(nativeRecipe.sha256, f.briefValue.recipe.sha256);
+  assert.deepEqual(fs.readFileSync(f.file(nativeRecipe.path)), fs.readFileSync(f.file(f.briefValue.recipe.path)));
   assert.equal(f.calls[0].context.policy.engine.effectiveEngine, 'THREEJS');
   assert.deepEqual(f.calls[0].context.permissions, { provisioning: false, promotion: false });
   assert.equal(f.calls[0].context.roots.state, scope.output);
@@ -280,6 +286,7 @@ test('host pins exact inputs and results to an immutable directed version', asyn
   assert.equal((await f.later('compose')).stage, 'composed');
   assert.equal((await f.later('status')).stage, 'composed');
   assert.equal(f.calls[1].context.references.find(ref => ref.path === scope.manifest).sha256, initialized.manifest.sha256);
+  assert.deepEqual(f.calls[1].context.references.find(ref => ref.path === nativeRecipe.path), { ...nativeRecipe, kind: 'input' });
   assert.equal((await f.later('compose')).stage, 'composed');
   await assert.rejects(f.init(), /already exists/);
   await f.init({ version: 'take-02', 'parent-manifest': scope.manifest });
@@ -287,6 +294,138 @@ test('host pins exact inputs and results to an immutable directed version', asyn
   f.save('inputs/directed.json', 'mutated input');
   await assert.rejects(f.later('compose'), /Performance input changed/);
   assert.equal((await f.later('status')).stage, 'stale');
+});
+
+test('a killed init resumes from its owned reservation before native creation or recovers the verified manifest', async t => {
+  for (const afterWrite of [false, true]) {
+    await t.test(afterWrite ? 'manifest exists without an accepted init' : 'reservation exists before native launch', async sub => {
+      const f = fixture(sub);
+      const metadata = { ...f.info, executable: process.execPath };
+      const options = { root: f.root, task, asset, version, actor: 'smith', brief: f.brief.path };
+      const release = f.file('finish-interrupted-run');
+      const build = crypto.createHash('sha256').update(JSON.stringify(fixtureBuild)).digest('hex');
+      f.save('model-to-performance', `
+const fs = require('node:fs'), path = require('node:path'), crypto = require('node:crypto');
+const [operation, ...args] = process.argv.slice(2);
+const flags = Object.fromEntries(Array.from({ length: args.length / 2 }, (_, i) => args.slice(i * 2, i * 2 + 2)));
+const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
+const requestBytes = fs.readFileSync(flags['--request']), request = JSON.parse(requestBytes);
+const contextBytes = fs.readFileSync(flags['--host-context']), context = JSON.parse(contextBytes);
+fs.appendFileSync('native-operation-log', operation + '\\n');
+let data;
+if (operation === 'init') {
+  const manifest = request.output + '/manifest.json';
+  fs.mkdirSync(request.output, { recursive: true });
+  fs.writeFileSync(manifest, JSON.stringify({ schemaVersion: 'bubo-performance-manifest/v1', task: context.task,
+    directory: request.output, mode: 'directed', hostPolicySha256: 'a'.repeat(64), runtimeBuildSha256: ${JSON.stringify(build)},
+    recipe: request.recipe, parentManifest: request.parentManifest }), { flag: 'wx' });
+  data = { stage: 'initialized', mode: 'directed', manifest: { path: manifest, sha256: hash(fs.readFileSync(manifest)) } };
+} else {
+  if (operation !== 'validate' || hash(fs.readFileSync(request.manifest.path)) !== request.manifest.sha256) throw Error('Wrong recovery request');
+  if (!context.references.some(ref => ref.path === JSON.parse(fs.readFileSync(request.manifest.path)).recipe.path))
+    throw Error('Recovery did not register the exact recipe snapshot');
+  data = { stage: 'initialized', mode: 'directed', manifest: request.manifest, valid: true };
+}
+const result = { schemaVersion: 'bubo-execution-result/v1', apiVersion: 2, workflow: 'model-to-performance', operation,
+  requestId: request.requestId, requestSha256: hash(requestBytes), hostContextSha256: hash(contextBytes), status: 'succeeded', data };
+if (operation === 'init' && fs.existsSync('interrupt-after-manifest')) {
+  fs.writeFileSync('interrupt-ready', String(process.pid), { flag: 'wx' });
+  const timer = setInterval(() => {
+    if (fs.existsSync('finish-interrupted-run')) { clearInterval(timer); process.exit(0); }
+  }, 20);
+  setTimeout(() => process.exit(2), 15000).unref();
+} else process.stdout.write(JSON.stringify(result));
+`);
+      if (afterWrite) f.save('interrupt-after-manifest', 'fixture');
+      const writer = f.save('interrupt-host.cjs', `
+const fs = require('node:fs');
+const { createAdapter } = require(${JSON.stringify(require.resolve('../commands/lib/bubo-performance-adapter.cjs'))});
+const metadata = { verified: () => (${JSON.stringify(metadata)}) };
+const execute = ${afterWrite} ? undefined : () => {
+  fs.writeFileSync('interrupt-ready', '', { flag: 'wx' });
+  return new Promise(() => setInterval(() => {}, 1000));
+};
+createAdapter({ metadata, execute }).run('init', ${JSON.stringify(options)}).catch(error => { console.error(error); process.exitCode = 1; });
+`);
+      const host = startTestHost(f.root, f.file(writer.path));
+      sub.after(async () => {
+        if (fs.existsSync(f.root) && !fs.existsSync(release)) fs.writeFileSync(release, '');
+        if (host.child.exitCode === null && host.child.signalCode === null) host.child.kill('SIGKILL');
+        await host.closed;
+      });
+      await waitUntil(() => {
+        if (host.child.exitCode !== null) assert.fail(host.errors);
+        return fs.existsSync(f.file('interrupt-ready'));
+      }, 'the selected initialization window');
+      if (afterWrite) {
+        const active = (await f.later('status')).nativeOperation;
+        await waitUntil(() => fs.existsSync(f.file(active.attempt + '/child.json')), 'the real child PID receipt');
+      }
+      assert.equal(fs.existsSync(f.file(scope.manifest)), afterWrite);
+      assert.ok(host.child.kill('SIGKILL'));
+      await host.exited;
+      fs.writeFileSync(release, '', { flag: 'wx' });
+      const status = await waitUntil(async () => {
+        const current = await f.later('status');
+        return current.nativeOperation?.state === 'recoverable' && current;
+      }, 'dead initialization ownership');
+      assert.equal(status.stage, 'initialization-incomplete');
+      assert.equal(fs.existsSync(f.file(scope.host + '/init-result.json')), false);
+      await assert.rejects(f.later('compose'), /Retry init with the exact retained/);
+      const adapter = createAdapter({ metadata: { verified: () => metadata } });
+      const retry = changes => adapter.run('init', { ...options, ...changes });
+      await assert.rejects(retry({ actor: 'different' }), /exact retained brief, actor/);
+      const taskPolicy = scope.taskRoot + '/TASK.md';
+      const originalPolicy = fs.readFileSync(f.file(taskPolicy));
+      f.save(taskPolicy, 'different task policy');
+      await assert.rejects(retry(), /initialization inputs, scope/);
+      f.save(taskPolicy, originalPolicy);
+      const newBuild = { ...fixtureBuild, cliSha256: '9'.repeat(64) };
+      const staleAdapter = createAdapter({ metadata: { verified: () => ({ ...metadata, capability: { ...metadata.capability, build: newBuild } }) } });
+      await assert.rejects(staleAdapter.run('init', options), /scope and native build/);
+      const reservation = read(f.root, scope.host + '/init-reservation.json');
+      assert.equal(reservation.nativeRecipe.sha256, f.briefValue.recipe.sha256);
+
+      let oldManifest, physicalBefore;
+      if (afterWrite) {
+        oldManifest = fs.readFileSync(f.file(scope.manifest));
+        const outside = f.save('models/foreign-shadow.txt', 'private fixture');
+        const manifestFile = f.file(scope.manifest);
+        fs.renameSync(manifestFile, f.file(scope.output + '/.init-' + 'a'.repeat(32) + '.json'));
+        fs.linkSync(f.file(outside.path), manifestFile);
+        let opened = false;
+        const open = fs.openSync;
+        const monitor = sub.mock.method(fs, 'openSync', (file, ...args) => {
+          if (file === manifestFile) opened = true;
+          return open(file, ...args);
+        });
+        await assert.rejects(retry(), /single.link/);
+        assert.equal(opened, false);
+        monitor.mock.restore();
+        fs.unlinkSync(manifestFile);
+        f.save(scope.manifest, { ...JSON.parse(oldManifest), recipe: f.briefValue.recipe });
+        await assert.rejects(retry(), /existing native manifest differs/);
+        fs.unlinkSync(manifestFile);
+        fs.renameSync(f.file(scope.output + '/.init-' + 'a'.repeat(32) + '.json'), manifestFile);
+        physicalBefore = fs.statSync(manifestFile, { bigint: true });
+      }
+      const result = await retry();
+      assert.equal(result.stage, 'initialized');
+      assert.equal(result.manifest.path, scope.manifest);
+      const retained = read(f.root, scope.host + '/init-result.json');
+      assert.deepEqual(retained.manifest, result.manifest);
+      const calls = fs.readFileSync(f.file('native-operation-log'), 'utf8').trim().split('\n');
+      assert.deepEqual(calls, afterWrite ? ['init', 'validate'] : ['init']);
+      if (afterWrite) {
+        assert.ok(retained.recoveredFrom.path.endsWith('/request.json'));
+        assert.deepEqual(fs.readFileSync(f.file(scope.manifest)), oldManifest);
+        const current = fs.statSync(f.file(scope.manifest), { bigint: true });
+        assert.equal(current.ino, physicalBefore.ino);
+        assert.equal(current.mtimeNs, physicalBefore.mtimeNs);
+      }
+      assert.equal((await f.later('status')).stage, 'initialized');
+    });
+  }
 });
 
 test('a terminated performance host leaves a live native owner protected and admits retry after it exits', async t => {

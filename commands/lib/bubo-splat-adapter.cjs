@@ -411,4 +411,4 @@ async function invoke(operation, options, { emit = true, policyReferences = [], 
   });
 }
 
-module.exports = { parse, document, requireCapability, executionBudgets, contextFor, invoke, bindSharedState, ROOT_BINDING };
+module.exports = { parse, boundedBytes, document, requireCapability, executionBudgets, contextFor, invoke, bindSharedState, ROOT_BINDING };

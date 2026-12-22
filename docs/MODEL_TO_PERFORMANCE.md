@@ -48,6 +48,8 @@ bash "$performance" status --manifest "$manifest"
 
 `status` reports `nativeOperation` when the version has a retained operation claim. A live host or native process retains its claim. Once the current host proves that the previous owner exited and the recorded Bubo child closed or exited, the next command can take a new claim on the same version. A host that exited before recording launch intent can also be followed. The new claim retains the prior observation. The command reuses any immutable result that Bubo verifies and leaves incomplete attempt files available for diagnosis.
 
+When initialization is incomplete, retry `init` with the same task, asset, version, actor, brief and optional parent manifest. Hephaera checks the retained selection, scope and exact Bubo build. If the native manifest already exists, Hephaera checks its reservation and asks Bubo to validate it before recording initialization. The retry preserves the original manifest and the interrupted operation history.
+
 An interrupted launch with no recorded native PID or verified close remains unresolved. The status points to the retained claim and launch evidence. An older `running` directory has no native process identity. Preserve that state until the earlier operation can be accounted for. Managed installations also enforce their existing baseline maintenance lease.
 
 | Mode | Prepare |

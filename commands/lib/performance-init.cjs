@@ -1,0 +1,145 @@
+'use strict';
+
+const fs = require('node:fs');
+const path = require('node:path');
+const crypto = require('node:crypto');
+const { boundedBytes } = require('./bubo-splat-adapter.cjs');
+const { canonical } = require('./bubo-runtime.cjs');
+const { assertNoProtectedVoiceReference } = require('./performance-voice-handoff.cjs');
+const { SHA, equal, fail, fields, write, projectFile, evidenceIdentity, readEvidence } = require('./performance-pipeline.cjs');
+
+const RESERVATION = 'hephaera-performance-initialization/v1';
+const MANIFEST = 'bubo-performance-manifest/v1';
+const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+const RECIPE_LIMIT = 262144;
+const MANIFEST_LIMIT = 65536;
+const digest = value => crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex');
+
+function entry(root, name) {
+  return fs.lstatSync(projectFile(root, name), { throwIfNoEntry: false });
+}
+
+function readReservation(root, selected, name) {
+  const value = fields(readEvidence(root, name), ['schemaVersion', 'hostState', 'nativeRecipe', 'scopeSha256', 'buildSha256'], [],
+    'initialization reservation');
+  const prefix = selected.host + '/init-input-';
+  const recipePath = value.nativeRecipe?.path;
+  if (value.schemaVersion !== RESERVATION || value.hostState?.path !== selected.host + '/state.json'
+      || typeof recipePath !== 'string' || !recipePath.startsWith(prefix) || !recipePath.endsWith('/recipe.json')
+      || !UUID.test(recipePath.slice(prefix.length, -'/recipe.json'.length))
+      || !SHA.test(value.scopeSha256 || '') || !SHA.test(value.buildSha256 || ''))
+    fail('The initialization reservation does not identify the exact task version.');
+  return value;
+}
+
+function boundRecipe(root, selected, originalRecipe, expected) {
+  const name = selected.host + '/init-reservation.json';
+  if (expected === undefined && !entry(root, name)) return originalRecipe;
+  if (expected?.path !== name) fail('Initialized performance has no matching protected recipe reservation.');
+  const reservation = readReservation(root, selected, expected);
+  evidenceIdentity(root, reservation.hostState);
+  if (reservation.nativeRecipe.sha256 !== originalRecipe.sha256) fail('The reserved native recipe differs from the approved input.');
+  return evidenceIdentity(root, reservation.nativeRecipe, RECIPE_LIMIT);
+}
+
+function snapshotRecipe(root, selected, source) {
+  assertNoProtectedVoiceReference(root, source);
+  const bytes = boundedBytes(projectFile(root, source.path), RECIPE_LIMIT, source.sha256, { singleLink: true });
+  const directory = selected.host + '/init-input-' + crypto.randomUUID();
+  fs.mkdirSync(projectFile(root, directory), { mode: 0o700 });
+  const name = directory + '/recipe.json', file = projectFile(root, name);
+  const fd = fs.openSync(file, 'wx', 0o600);
+  try { fs.writeFileSync(fd, bytes); fs.fsyncSync(fd); }
+  finally { fs.closeSync(fd); }
+  return evidenceIdentity(root, { path: name, sha256: source.sha256 }, RECIPE_LIMIT);
+}
+
+function binding(state, basis, info) {
+  const build = info.capability?.build;
+  if (!build || !SHA.test(build.cliSha256 || '')) fail('An exact Bubo build is required to reserve initialization.');
+  const scopeSha256 = digest(canonical(basis)), buildSha256 = digest(build);
+  return { scopeSha256, buildSha256, initializationSha256: digest(canonical({ state, scopeSha256, buildSha256 })) };
+}
+
+function reserve(root, selected, state, sourceRecipe, binding, owner) {
+  const statePath = selected.host + '/state.json', name = selected.host + '/init-reservation.json';
+  const initiated = entry(root, statePath);
+  const prior = owner.predecessor;
+  if (entry(root, selected.host + '/init-result.json')) fail('Native performance version already exists.');
+  if (initiated) {
+    if (prior?.operation !== 'init' || prior.observation === 'completed')
+      fail('The unfinished performance initialization has no recoverable operation claim.');
+    if (!equal(readEvidence(root, statePath), state))
+      fail('Retry initialization with the exact retained brief, actor, parent, engine and Bubo revision.');
+  } else {
+    if (entry(root, selected.output) || entry(root, name)) fail('An unowned native performance version already exists.');
+    write(root, statePath, state);
+  }
+  const expected = {
+    schemaVersion: RESERVATION, hostState: evidenceIdentity(root, statePath, undefined, true),
+    scopeSha256: binding.scopeSha256, buildSha256: binding.buildSha256
+  };
+  if (entry(root, name)) {
+    const reference = evidenceIdentity(root, name, undefined, true);
+    const reservation = readReservation(root, selected, reference);
+    const { nativeRecipe, ...retained } = reservation;
+    if (!equal(retained, expected) || nativeRecipe.sha256 !== sourceRecipe.sha256)
+      fail('The protected initialization inputs, scope or exact native build changed. Retain this reservation.');
+    evidenceIdentity(root, nativeRecipe, RECIPE_LIMIT);
+    owner.retainInitReservation(reference);
+    return { ...reservation, reference };
+  }
+  if (entry(root, selected.output)) fail('An unowned native performance version already exists.');
+  const reservation = { ...expected, nativeRecipe: snapshotRecipe(root, selected, sourceRecipe) };
+  const reference = write(root, name, reservation);
+  owner.retainInitReservation(reference);
+  return { ...reservation, reference };
+}
+
+function pendingManifest(root, selected, admitted, parentManifest, reservation, owner, contextForRequest) {
+  const native = entry(root, selected.output);
+  if (!native) return null;
+  if (!native.isDirectory()) fail('The reserved native initialization path is occupied by a foreign file.');
+  function matches(launch) {
+    const requestName = launch.request?.path, contextName = launch.context?.path;
+    const prefix = selected.host + '/dispatch/perf-';
+    if (typeof requestName !== 'string' || !requestName.startsWith(prefix) || !requestName.endsWith('/request.json')
+        || !UUID.test(requestName.slice(prefix.length, -'/request.json'.length))
+        || typeof contextName !== 'string' || !contextName.startsWith(path.posix.dirname(requestName) + '/'))
+      fail('An earlier initialization launch escaped its exact dispatch.');
+    const request = readEvidence(root, launch.request);
+    if (request.operation !== 'init') return false;
+    const expectedRequest = { schemaVersion: 'bubo-performance-request/v1', operation: 'init',
+      requestId: path.posix.basename(path.posix.dirname(requestName)), output: selected.output,
+      recipe: reservation.nativeRecipe, ...(parentManifest && { parentManifest }) };
+    const context = readEvidence(root, launch.context);
+    return equal(request, expectedRequest) && equal(context, contextForRequest(launch.request));
+  }
+  let approved;
+  for (const launch of owner.initLaunches(reservation.reference)) {
+    if (matches(launch)) { approved = launch; break; }
+  }
+  if (!approved) fail('The native initialization output has no matching retired launch for this exact reservation.');
+  const contents = fs.opendirSync(projectFile(root, selected.output));
+  let count = 0;
+  try {
+    for (let child; (child = contents.readSync()) !== null;) {
+      if (++count > 8192 || !child.isFile() || child.name !== 'manifest.json' && !/^\.init-[a-f0-9]{32}\.json$/.test(child.name))
+        fail('The reserved native initialization directory contains unexpected entries.');
+    }
+  } finally { contents.closeSync(); }
+  if (!entry(root, selected.manifest)) return null;
+
+  const manifest = evidenceIdentity(root, selected.manifest, MANIFEST_LIMIT, true);
+  const data = fields(readEvidence(root, manifest, MANIFEST_LIMIT),
+    ['schemaVersion', 'task', 'directory', 'mode', 'hostPolicySha256', 'runtimeBuildSha256', 'recipe'],
+    ['parentManifest'], 'recovered native manifest');
+  if (data.schemaVersion !== MANIFEST || data.task !== selected.task || data.directory !== selected.output
+      || data.mode !== admitted.brief.mode || !SHA.test(data.hostPolicySha256 || '')
+      || data.runtimeBuildSha256 !== reservation.buildSha256 || !equal(data.parentManifest, parentManifest)
+      || !equal(data.recipe, reservation.nativeRecipe))
+    fail('The existing native manifest differs from the exact protected initialization.');
+  return { manifest, launch: approved.request };
+}
+
+module.exports = { binding, reserve, boundRecipe, pendingManifest };
