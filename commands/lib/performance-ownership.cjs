@@ -51,21 +51,30 @@ function attemptOrigins(root, attempts) {
     const entry = fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
     return entry?.isFile() && entry.nlink === 2n ? key(entry) : undefined;
   }
+  function refresh(identity, end) {
+    for (let index = 0; index < end; index++) {
+      const directory = attempts[index];
+      if (observe(directory) === identity) return directory;
+    }
+    return undefined;
+  }
   let next = 0;
   return claim => {
     const identity = key(claim);
     const previouslyScanned = next;
-    while (!known.has(identity) && next < attempts.length) {
-      const directory = attempts[next++], observed = observe(directory);
-      if (observed !== undefined && !known.has(observed)) known.set(observed, directory);
+    try {
+      while (!known.has(identity) && next < attempts.length) {
+        const directory = attempts[next], observed = observe(directory);
+        next++;
+        if (observed !== undefined && !known.has(observed)) known.set(observed, directory);
+      }
+    } catch (error) {
+      // A valid earlier origin can have a new stamp while a later attempt is unreadable.
+      const earlier = refresh(identity, previouslyScanned);
+      if (earlier === undefined) throw error;
+      return earlier;
     }
-    // A timestamp may have changed on both links since listing the origin.
-    if (known.has(identity)) return known.get(identity);
-    for (let retry = 0; retry < previouslyScanned; retry++) {
-      const directory = attempts[retry];
-      if (observe(directory) === identity) return directory;
-    }
-    return undefined;
+    return known.get(identity) ?? refresh(identity, previouslyScanned);
   };
 }
 
