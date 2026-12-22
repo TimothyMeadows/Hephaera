@@ -816,3 +816,107 @@ test('buffered metadata rejects selected WAV paths and byte-identical renamed co
     'the same current take is read with its authorized dialogue role');
   assert.ok(events.every(event => event.file !== projectFile(root, copy.path)));
 });
+
+test('buffered face descriptors enforce session authority at intake, launch, and result acceptance', async t => {
+  for (const phase of ['intake', 'launch', 'result']) {
+    for (const change of ['expires', 'withdrawn']) {
+      for (const boundary of ['open', 'first chunk']) await t.test(`${phase} grant ${change} at ${boundary}`, async sub => {
+        const { root, save } = fixture(sub);
+        const selected = bufferedPlayback.locations(task), purpose = 'model-to-performance-buffered-live';
+        save(selected.taskRoot + '/TASK.md', '# Synthetic prepared face authority fixture');
+        const audioClock = { rate: 24000, length: '20' }, faceClock = { rate: 24000, length: '12' };
+        const wav = save('inputs/approved-take.wav', recordedPcm(Number(audioClock.length), audioClock.rate));
+        const face = save('inputs/prepared-face.json', { schemaVersion: 'bubo-buffered-face-take/v1', rigFingerprint: 'a'.repeat(64),
+          clock: faceClock, channels: ['jaw-open'], neutral: [.1], frames: [.1, .4, .8, .7, .5, .3, .1]
+            .map((value, index) => ({ at: String(index * 2), values: [value] })) });
+        const take = { output: wav, language: 'english', playable: audioClock };
+        const authorization = save('inputs/approved-take-use.json', { schemaVersion: 'hephaera-performance-dialogue-use/v1',
+          task, purpose, take, allowed: true, evidence: save('inputs/approved-take-evidence.txt', 'Original synthetic PCM fixture.') });
+        const playableStart = '2', playableEnd = '14', now = Date.now(), expiry = now + 300000;
+        const grant = { schemaVersion: 'bubo-buffered-live-admission/v1', task, purpose, wav, face,
+          playableStart, playableEnd, authorized: true, expiresAt: new Date(expiry).toISOString() };
+        const admission = save('inputs/session-grant.json', grant);
+        const limits = { rate: 24000, audioChannels: 1, capacity: 8, maximumBlock: 4, facialCapacity: 4, minimumFaceInterval: 2,
+          lookAhead: 2, hold: 1, release: 2, maximumFrames: 20, lifetime: '00:00:10', underrun: 'holdThenRelease' };
+        const progress = { queued: faceClock.length, handedToPlayback: faceClock.length, presented: faceClock.length };
+        const faceFile = projectFile(root, face.path), wavFile = projectFile(root, wav.path);
+        const monitored = new Set([faceFile, wavFile]);
+        let step, interrupt = false, lostAuthority, outcome;
+        let entries = 0, launches = 0, nativeReplies = 0, hostResults = 0;
+        sub.mock.method(Date, 'now', () => change === 'expires' && lostAuthority ? expiry : now);
+        const events = observeProtectedReads(sub, monitored, event => {
+          event.phase = step;
+          const boundaryReached = boundary === 'open' ? event.kind === 'open' : event.kind === 'readSync' && event.count > 0;
+          if (interrupt && !lostAuthority && event.file === faceFile && step === phase && boundaryReached) {
+            lostAuthority = event;
+            if (change === 'withdrawn') fs.writeFileSync(projectFile(root, admission.path), JSON.stringify({ ...grant, authorized: false }));
+          }
+        }, file => file === faceFile ? 32 : undefined);
+        const adapter = createAdapter({ lease: (_root, work) => work(), metadata: { verified: () => ({
+          pinned: { apiVersion: 2 }, capability: { apiVersions: [2], performance: { schemaVersions: { request: 'bubo-performance-request/v1' },
+            operations: ['stream'], backends: [], bufferedPlayback: { transport: 'local-named-pipe', endpointPrefix: 'bubo-face-' } } }
+        }) }, async execute(workflow, operation, flags, prepared, _info, _provisioning, hooks) {
+          entries++;
+          step = 'launch';
+          const request = read(root, flags.get('request'));
+          const opened = read(root, request.stream.open), ticket = opened.ticket;
+          assert.deepEqual(opened.face, face);
+          assert.deepEqual(prepared.context.references.find(ref => ref.path === face.path), { ...face, kind: 'input' });
+          assert.deepEqual(prepared.context.references.find(ref => ref.path === admission.path), { ...admission, kind: 'rights' });
+          const context = save(prepared.stateRoot + '/context.json', prepared.context);
+          hooks.beforeLaunch({ contextFile: context.path, hostContextSha256: context.sha256 });
+          // Only the native execute boundary is substituted. The real adapter decides whether it may be reached.
+          launches++;
+          step = 'reply fixture';
+          const folder = selected.output + '/buffered-live/' + ticket.session.replaceAll('-', '');
+          const started = save(folder + '/started.json', { schemaVersion: 'bubo-buffered-live-attempt/v1', request: prepared.requestRef,
+            open: request.stream.open, ticket, hostContextSha256: context.sha256 });
+          const evidence = save(folder + '/outcome.json', { schemaVersion: 'bubo-buffered-live-outcome/v1', started,
+            terminal: 'closed', outcome: { terminal: 'closed', ticket, progress } });
+          outcome = projectFile(root, evidence.path);
+          monitored.add(outcome);
+          monitored.add(projectFile(root, started.path));
+          nativeReplies++;
+          step = 'result';
+          return { schemaVersion: 'bubo-execution-result/v1', apiVersion: 2, workflow, operation,
+            requestId: prepared.requestId, requestSha256: prepared.requestRef.sha256, hostContextSha256: context.sha256,
+            status: 'succeeded', data: { stage: 'buffered-session-ended', profile: 'prepared-mono-pcm', terminal: 'closed',
+              ticket, progress, evidence } };
+        } });
+        async function stream() {
+          step = 'intake';
+          const ticket = { session: crypto.randomUUID(), generation: 1 };
+          const open = save('inputs/session-open.json', { schemaVersion: 'bubo-buffered-live-open/v1', optIn: true, ticket,
+            wav, face, admission, playableStart, playableEnd, limits });
+          const selection = save('inputs/session-selection.json', { schemaVersion: 'hephaera-performance-buffered-selection/v1',
+            open, audio: { kind: 'recording', ...take, authorization }, budgets: { timeoutSeconds: 30, maxLogBytes: 32768 } });
+          const result = await run(['stream', '--root', root, '--task', task, '--selection', selection.path], adapter);
+          hostResults++;
+          assert.deepEqual(result.ticket, ticket);
+          return result;
+        }
+
+        assert.equal((await stream()).terminal, 'closed');
+        assert.deepEqual([entries, launches, nativeReplies, hostResults], [1, 1, 1, 1]);
+        for (const activePhase of ['intake', 'launch', 'result'])
+          assert.ok(events.some(event => event.file === faceFile && event.phase === activePhase && event.count === 32),
+            `current session authority reaches a real ${activePhase} face chunk`);
+        assert.ok(events.some(event => event.file === outcome && event.count > 0), 'the current result reaches closure admission');
+
+        interrupt = true;
+        outcome = undefined;
+        events.length = entries = launches = nativeReplies = hostResults = 0;
+        await assert.rejects(stream(), change === 'expires' ? /needs a current grant for the exact face/
+          : /session-open or admission evidence changed.*session-grant\.json/);
+        assert.ok(lostAuthority, 'the authorization change followed the selected physical boundary');
+        const affectedReads = events.filter(event => event.file === faceFile && event.phase === phase);
+        assert.deepEqual(affectedReads.map(event => event.kind), boundary === 'open' ? ['open'] : ['open', 'readSync']);
+        if (boundary === 'first chunk') assert.equal(lostAuthority.count, 32, 'the real first chunk is shorter than the face document');
+        assert.equal(events.at(-1), lostAuthority, 'no protected body read, descriptor reopen, or closure admission follows lost authority');
+        assert.deepEqual([entries, launches, nativeReplies, hostResults], phase === 'intake' ? [0, 0, 0, 0]
+          : phase === 'launch' ? [1, 0, 0, 0] : [1, 1, 1, 0]);
+        assert.equal(Boolean(outcome && fs.existsSync(outcome)), phase === 'result', 'only a previously launched native fixture can leave a reply');
+      });
+    }
+  }
+});
