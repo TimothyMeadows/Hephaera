@@ -304,17 +304,18 @@ test('capture checks current consent and terms before protected launch hashing',
   });
 });
 
-function monitorCaptureResultReads(t, protectedFiles, original, accepting) {
+function monitorCaptureResultReads(t, protectedFiles, original, accepting, invalidated) {
   const observed = { originalBytes: 0, openedWhileCurrent: new Set(), reopenedAfterExpiry: [], readsAfterExpiry: [] };
+  const afterBoundary = invalidated ?? (() => observed.originalBytes > 0);
   const descriptors = new Map();
   function successfulRead(file, bytes, method) {
     if (!accepting() || !protectedFiles.has(file) || bytes <= 0) return;
-    if (observed.originalBytes > 0) observed.readsAfterExpiry.push({ file, method });
+    if (afterBoundary()) observed.readsAfterExpiry.push({ file, method });
     else if (file === original) observed.originalBytes += bytes;
   }
   monitorPathReads(t, file => {
     if (!accepting() || !protectedFiles.has(file)) return;
-    if (observed.originalBytes > 0) observed.reopenedAfterExpiry.push(file);
+    if (afterBoundary()) observed.reopenedAfterExpiry.push(file);
     else observed.openedWhileCurrent.add(file);
   });
   const { openSync, closeSync, readSync, readFileSync } = fs;
@@ -435,29 +436,34 @@ test('historical GNM reuse requires current producer authorization and terms bef
       const dispatched = [...current.references.values()];
       for (const historical of [f.source, f.capturePreparation, f.original, f.prep.rgb, f.prep.timeline, f.prep.evidence].filter(Boolean))
         assert.ok(!dispatched.some(ref => ref.path === historical.path), 'the receiving dispatch never registers ' + historical.path);
-      const derived = dispatched.find(ref => ref.path === data.track.path);
-      assert.ok(derived?.assertReadAuthority, 'derived track rehash retains the same current producer authority');
+      const derived = [data.track, data.evidence, observations].map(expected => {
+        const registered = dispatched.find(ref => ref.path === expected.path);
+        assert.equal(registered?.sha256, expected.sha256, 'receiving dispatch registers the exact protected bytes of ' + expected.path);
+        assert.equal(typeof registered.assertReadAuthority, 'function', 'derived rehash retains producer authority for ' + expected.path);
+        assert.doesNotThrow(registered.assertReadAuthority);
+        return registered;
+      });
       opened.length = 0;
       if (mutation === 'expiry') sub.mock.method(Date, 'now', () => expiry);
       else fs.writeFileSync(f.file(binding.path), JSON.stringify({ ...grant, authorized: false }));
       assert.throws(current.revalidateRights, /source authorization (expired|changed)/);
-      assert.throws(derived.assertReadAuthority, /source authorization (expired|changed)/);
+      for (const registered of derived) assert.throws(registered.assertReadAuthority, /source authorization (expired|changed)/);
       assert.throws(admit, /Current GNM (source authority|terms)|Performance input changed/);
       assert.deepEqual(opened, [], 'an invalid original grant prevents opening or reading source, preparation, and derived evidence');
     });
 });
 
-test('historical GNM capture reuse stops after a positive source read when original consent or terms change', async t => {
-  for (const role of ['authorization', 'terms']) for (const mutation of ['expiry', 'revocation'])
-    await t.test(`${role} ${mutation}`, sub => {
-      const f = fixture(sub, 'capture'), expiresAt = '2044-01-01T00:00:00Z', expiry = Date.parse(expiresAt);
+test('historical GNM reuse stops after a positive source read when original authority or terms change', async t => {
+  for (const operation of ['poses', 'capture']) for (const role of ['authorization', 'terms']) for (const mutation of ['expiry', 'revocation'])
+    await t.test(`${operation} ${role} ${mutation}`, sub => {
+      const f = fixture(sub, operation), expiresAt = '2044-01-01T00:00:00Z', expiry = Date.parse(expiresAt);
       const grant = { ...(role === 'terms' ? f.termsValue : f.grant), expiresAt };
       const binding = f.save('inputs/changing-producer-' + role + '.json', grant);
-      const { data } = retainOlderDispatch(f, 'capture', { [role]: binding });
+      const { data } = retainOlderDispatch(f, operation, { [role]: binding });
       const { observations } = read(f.root, data.evidence);
-      const admit = artBrief(f, 'capture', data.track);
+      const admit = artBrief(f, operation, data.track);
       const source = f.file(f.source.path);
-      const protectedFiles = new Set([f.source, f.capturePreparation, data.track, data.evidence, observations].map(ref => f.file(ref.path)));
+      const protectedFiles = new Set([f.source, f.capturePreparation, data.track, data.evidence, observations].filter(Boolean).map(ref => f.file(ref.path)));
       const seen = monitorCaptureResultReads(sub, protectedFiles, source, () => true);
       let revoked = false;
       if (mutation === 'expiry') sub.mock.method(Date, 'now', () => seen.originalBytes ? expiry : expiry - 1);
@@ -481,24 +487,36 @@ test('historical GNM capture reuse stops after a positive source read when origi
     });
 });
 
-test('historical GNM capture checks producer authority again on the open preparation descriptor', t => {
-  const f = fixture(t, 'capture'), expiresAt = '2044-01-01T00:00:00Z', expiry = Date.parse(expiresAt);
-  const terms = f.save('inputs/descriptor-producer-terms.json', { ...f.termsValue, expiresAt });
-  const { data } = retainOlderDispatch(f, 'capture', { terms });
-  const admit = artBrief(f, 'capture', data.track), preparation = f.file(f.capturePreparation.path);
-  const opened = monitorCaptureResultReads(t, new Set([preparation, f.file(data.track.path)]), preparation, () => true);
-  let expired = false;
-  t.mock.method(Date, 'now', () => expired ? expiry : expiry - 1);
-  const open = fs.openSync;
-  t.mock.method(fs, 'openSync', (file, ...args) => {
-    const descriptor = open(file, ...args);
-    if (file === preparation) expired = true;
-    return descriptor;
-  });
-  assert.throws(admit, /source authorization expired.*descriptor-producer-terms/);
-  assert.ok(expired && opened.openedWhileCurrent.has(preparation), 'the protected preparation descriptor really opened');
-  assert.equal(opened.originalBytes, 0, 'the descriptor yielded no preparation bytes after expiry');
-  assert.ok(!opened.openedWhileCurrent.has(f.file(data.track.path)), 'canonical track remained unopened');
+test('historical GNM capture checks producer authority again on the open preparation descriptor', async t => {
+  for (const role of ['authorization', 'terms']) for (const mutation of ['expiry', 'revocation'])
+    await t.test(`${role} ${mutation}`, sub => {
+      const f = fixture(sub, 'capture'), expiresAt = '2044-01-01T00:00:00Z', expiry = Date.parse(expiresAt);
+      const grant = { ...(role === 'terms' ? f.termsValue : f.grant), expiresAt };
+      const binding = f.save(`inputs/descriptor-producer-${role}.json`, grant);
+      const { data } = retainOlderDispatch(f, 'capture', { [role]: binding });
+      const { observations } = read(f.root, data.evidence);
+      const admit = artBrief(f, 'capture', data.track), preparation = f.file(f.capturePreparation.path);
+      const protectedFiles = new Set([f.source, f.capturePreparation, data.track, data.evidence, observations].map(ref => f.file(ref.path)));
+      let invalidated = false;
+      const observed = monitorCaptureResultReads(sub, protectedFiles, preparation, () => true, () => invalidated);
+      if (mutation === 'expiry') sub.mock.method(Date, 'now', () => invalidated ? expiry : expiry - 1);
+      const open = fs.openSync;
+      sub.mock.method(fs, 'openSync', (file, ...args) => {
+        const descriptor = open(file, ...args);
+        if (file === preparation && !invalidated) {
+          invalidated = true;
+          if (mutation === 'revocation') fs.writeFileSync(f.file(binding.path), JSON.stringify({ ...grant, authorized: false }));
+        }
+        return descriptor;
+      });
+      const changed = mutation === 'expiry' ? 'expired' : 'changed';
+      assert.throws(admit, new RegExp(`source authorization ${changed}.*descriptor-producer-${role}`));
+      assert.ok(invalidated, 'the first physical preparation descriptor reached the mutation boundary');
+      assert.deepEqual([...observed.openedWhileCurrent], [f.file(f.source.path), preparation]);
+      assert.equal(observed.originalBytes, 0);
+      assert.deepEqual(observed.reopenedAfterExpiry, [], 'no private file reopens after invalidation at the descriptor boundary');
+      assert.deepEqual(observed.readsAfterExpiry, [], 'the opened descriptor and other protected files yield zero bytes');
+    });
 });
 
 for (const operation of ['poses', 'capture']) test(`GNM ${operation} rejects missing native worker identity before retaining a result`, async t => {
