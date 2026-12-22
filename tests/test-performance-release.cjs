@@ -721,6 +721,27 @@ test('a successful native rename followed by adapter rejection withdraws the own
   assert.equal(fs.readFileSync(authorization, 'utf8'), 'withdrawn by the fixture owner');
 });
 
+test('an unrelated malformed intent cannot block rollback of the just-exposed owner', async t => {
+  const f = releaseFixture(t);
+  const approved = await f.review('reviewer-one');
+  const destination = 'assets/models/smith';
+  const grant = f.grantFor(destination, (await approved.record()).decision);
+  const directory = path.join(f.root, f.scope.host, 'promotion');
+  const unrelated = path.join(directory, '0'.repeat(64) + '-intent.json');
+  const move = f.adapter.moveDirectory;
+  t.mock.method(f.adapter, 'moveDirectory', async (...args) => {
+    const result = await move(...args);
+    if (args[2].action === 'publish' && result === 'moved') {
+      fs.writeFileSync(unrelated, 'unrelated invalid record');
+      throw new Error('The adapter rejected the exposed output.');
+    }
+    return result;
+  });
+  await assert.rejects(f.promote(destination, grant), /adapter rejected the exposed output/);
+  assert.equal(fs.existsSync(path.join(f.root, destination)), false);
+  assert.equal(fs.readFileSync(unrelated, 'utf8'), 'unrelated invalid record');
+});
+
 test('adapter rejection after a durable receipt preserves the physically owned publication', async t => {
   const f = releaseFixture(t);
   const approved = await f.review('reviewer-one');
@@ -913,6 +934,44 @@ test('real native directory move binds the Node source identity and preserves co
   assert.equal(fs.statSync(path.join(f.root, recovery, 'output'), {bigint:true}).ino, stat.ino);
 });
 
+test('real promotion automatically reconciles an owned native move after STYLE changes', {skip:!testDirectoryMover}, async t => {
+  const f = releaseFixture(t);
+  fs.copyFileSync(path.join(__dirname, '..', 'STYLE.md'), path.join(f.root, 'STYLE.md'));
+  generate(f.root, 'THREEJS', {inline:true});
+  const result = spawnSync(testDirectoryMover, ['capabilities', '--api-version', '2'], {encoding:'utf8'});
+  assert.equal(result.status, 0, result.stderr);
+  const capability = JSON.parse(result.stdout);
+  const metadata = {verified:() => ({capability, executable:testDirectoryMover,
+    pinned:{apiVersion:2, revision:'a'.repeat(40), resourceCatalogSha256:capability.build.resourceCatalogSha256}})};
+  const nativeActions = [];
+  const adapter = createAdapter({ metadata, async execute(...args) {
+    const value = await execute(...args);
+    nativeActions.push(value.data.action);
+    if (value.data.action === 'publish' && value.data.status === 'moved')
+      fs.appendFileSync(path.join(f.root, 'STYLE.md'), '\nVerified fixture policy revision.\n');
+    return value;
+  } });
+  const policy = adapter.publicationPolicy(f.root, f.scope);
+  const state = path.join(f.root, f.scope.host, 'state.json');
+  fs.writeFileSync(state, JSON.stringify({ ...JSON.parse(fs.readFileSync(state, 'utf8')), policy }));
+  const { effectiveEngine:id, contractSha256, registrySha256, definitionSha256 } = policy.engine;
+  const observed = f.save(f.scope.host + '/real-mover-observation.json', {
+    ...f.observations, engine:{id, contractSha256, registrySha256, definitionSha256}
+  });
+  const reviewed = await f.review('reviewer-one', 'pass', observed.path);
+  const destination = 'assets/models/smith';
+  const grant = f.grantFor(destination, (await reviewed.record()).decision);
+  const port = { ...f.adapter, moveDirectory:adapter.moveDirectory, publicationPolicy:adapter.publicationPolicy };
+  await assert.rejects(f.promote(destination, grant, port), /Performance input changed.*STYLE\.md/);
+  assert.deepEqual(nativeActions, ['publish', 'withdraw']);
+  assert.equal(fs.existsSync(path.join(f.root, destination)), false);
+  const promotion = path.join(f.root, f.scope.host, 'promotion');
+  const entries = fs.readdirSync(promotion);
+  const ownership = path.join(promotion, entries.find(entry => entry.endsWith('-ownership')));
+  assert.equal(fs.readdirSync(ownership).filter(entry => entry.endsWith('.move.json')).length, 1);
+  assert.ok(!entries.some(entry => /-(published|complete)\.json$/.test(entry)));
+});
+
 test('retry binds retained physical ownership after an interrupted withdrawal', async t => {
   const f = releaseFixture(t);
   const accepted = await f.review('reviewer-one');
@@ -1028,6 +1087,20 @@ test('a completion write failure preserves its verified receipt and finishes wit
   assert.ok(fs.readdirSync(publication).some(name => name.endsWith('-complete.json')));
 });
 
+test('completed historical v2 publications verify without a newer move sidecar', async t => {
+  const f = releaseFixture(t);
+  const approved = await f.review('reviewer-one');
+  const destination = 'assets/models/smith';
+  const grant = f.grantFor(destination, (await approved.record()).decision);
+  const result = await f.promote(destination, grant);
+  const publication = path.dirname(path.join(f.root, result.receipt.path));
+  const owners = path.join(publication, fs.readdirSync(publication).find(name => name.endsWith('-ownership')));
+  fs.unlinkSync(path.join(owners, fs.readdirSync(owners).find(name => name.endsWith('.move.json'))));
+  const move = t.mock.method(f.adapter, 'moveDirectory', () => { throw new Error('A historical verified publication must stay in place.'); });
+  assert.deepEqual(await f.promote(destination, grant), result);
+  assert.equal(move.mock.callCount(), 0);
+});
+
 test('retry withdraws an owned incomplete destination when an unrelated receipt replaced the original', async t => {
   const { f, grant, destination, directory, receiptRef, publication } = await interruptCompletion(t);
   const receipt = path.join(f.root, receiptRef.path);
@@ -1080,6 +1153,17 @@ test('recovery preserves an owned output when a crash leaves its published recei
   fs.unlinkSync(pending);
   assert.deepEqual((await f.promote(destination, grant)).receipt, receiptRef);
   assert.equal(move.mock.callCount(), 0);
+});
+
+test('a corrupted pending-linked receipt cannot keep an owned incomplete destination exposed', async t => {
+  const { f, grant, destination, directory, receiptRef } = await interruptCompletion(t);
+  const receipt = path.join(f.root, receiptRef.path);
+  const pending = receipt + '-' + randomUUID() + '.pending';
+  fs.linkSync(receipt, pending);
+  fs.writeFileSync(pending, 'unrelated bytes through the known alias');
+  await assert.rejects(f.promote(destination, grant), /publication receipt must have a single link/);
+  assert.equal(fs.existsSync(directory), false);
+  assert.equal(fs.readFileSync(receipt, 'utf8'), 'unrelated bytes through the known alias');
 });
 
 test('an interrupted v2 publication cannot use its receipt to adopt a foreign byte-identical directory', async t => {

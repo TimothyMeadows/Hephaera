@@ -470,7 +470,7 @@ function verifyMoveEvidence(root, selected, intent, owner, launch) {
     fail('Native publication evidence differs from the exact owned move.');
 }
 
-function retainedPublicationOwner(root, selected, ownershipFolder, intentRef, intent, target) {
+function retainedPublicationOwner(root, ownershipFolder, intentRef, intent, target) {
   const folder = projectFile(root, ownershipFolder);
   let requiresPhysicalOwner = intent.ownershipVersion === 2;
   if (!fileStat(folder)) return { owner: null, requiresPhysicalOwner };
@@ -494,11 +494,7 @@ function retainedPublicationOwner(root, selected, ownershipFolder, intentRef, in
       requiresPhysicalOwner = true;
       if (!equal(value.directory, value.stageOwner)) fail('The retained publication directory differs from its staged physical owner.');
     }
-    if (owns(target, value.directory)) {
-      const owner = { ...value, ref };
-      if (modern) verifyMoveEvidence(root, selected, intent, owner, read(root, moveEvidencePath(owner)));
-      matches.push(owner);
-    }
+    if (owns(target, value.directory)) matches.push({ ...value, ref });
   }
   const eligible = requiresPhysicalOwner
     ? matches.filter(value => value.schemaVersion === 'hephaera-performance-publication-ownership/v2') : matches;
@@ -576,6 +572,25 @@ function checkLibraryOverlap(file, policy) {
   }
 }
 
+function matchesPendingReceipt(file, alias, snapshot, digest) {
+  if (snapshot.size < 1n || snapshot.size > 1048576n) return false;
+  const stat = fd => fs.fstatSync(fd, { bigint: true });
+  const current = () => sameChangeState(fileStat(file), snapshot) && sameChangeState(fileStat(alias), snapshot);
+  const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0);
+  const fd = fs.openSync(file, flags);
+  try {
+    if (!sameChangeState(stat(fd), snapshot) || !current()) return false;
+    const bytes = Buffer.alloc(Number(snapshot.size));
+    let offset = 0;
+    while (offset < bytes.length) {
+      const size = fs.readSync(fd, bytes, offset, bytes.length - offset, null);
+      if (!size) return false;
+      offset += size;
+    }
+    return sameChangeState(stat(fd), snapshot) && current() && crypto.createHash('sha256').update(bytes).digest('hex') === digest;
+  } finally { fs.closeSync(fd); }
+}
+
 function hasPublicationReceipt(root, expected) {
   const receipt = projectFile(root, expected.path);
   const snapshot = fileStat(receipt);
@@ -584,9 +599,10 @@ function hasPublicationReceipt(root, expected) {
     // An observed private pending link can survive an interrupted receipt write.
     const prefix = path.basename(receipt) + '-';
     const folder = path.dirname(receipt);
-    if (fs.readdirSync(folder).some(name => name.startsWith(prefix)
+    const alias = fs.readdirSync(folder).find(name => name.startsWith(prefix)
       && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\.pending$/.test(name.slice(prefix.length))
-      && sameChangeState(fileStat(path.join(folder, name)), snapshot))) return true;
+      && sameChangeState(fileStat(path.join(folder, name)), snapshot));
+    if (alias && matchesPendingReceipt(receipt, path.join(folder, alias), snapshot, expected.sha256)) return true;
   }
   try {
     persistedIdentity(root, expected, undefined, singleLink);
@@ -630,7 +646,7 @@ async function reconcilePublication(root, selected, destination, native) {
         || !equal(intent.output.map(item => item.path).sort(), portableNames.map(item => destination + '/' + item))
         || intent.output.some(item => !SHA.test(item.sha256 || '')))
       fail('Retained publication history is inconsistent with the owned destination.');
-    const retained = retainedPublicationOwner(root, selected, history + '/' + transaction + '-ownership', ref, intent, target);
+    const retained = retainedPublicationOwner(root, history + '/' + transaction + '-ownership', ref, intent, target);
     if (retained.owner) matches.push({ intent, owner: retained.owner });
   }
   if (matches.length > 1) fail('Multiple publication transactions claim the destination.');
@@ -700,15 +716,17 @@ async function promote(root, selected, options, nativeAdapter) {
   const destination = options.destination;
   if (!/^assets\/models\/[a-z0-9][a-z0-9_-]{0,63}$/.test(destination || ''))
     fail('Select a fresh destination in assets/models with a stable lowercase name.');
+  let active;
   try {
-    return await publish(root, selected, options, nativeAdapter);
+    return await publish(root, selected, options, nativeAdapter, (intent, owner) => { active = { intent, owner }; });
   } catch (error) {
-    await reconcilePublication(root, selected, destination, nativeAdapter);
+    if (active) await withdrawIncomplete(root, selected, active.intent, active.owner, nativeAdapter);
+    else await reconcilePublication(root, selected, destination, nativeAdapter);
     throw error;
   }
 }
 
-async function publish(root, selected, options, nativeAdapter) {
+async function publish(root, selected, options, nativeAdapter, retainRecovery) {
   const destination = options.destination;
   const last = latest(root, selected, 'final-model');
   if (last?.value.verdict !== 'pass') fail('Promotion requires the current passing final model review.');
@@ -794,7 +812,7 @@ async function publish(root, selected, options, nativeAdapter) {
 
   if (targetStat) {
     if (!intentRef) fail('The runtime destination already exists.');
-    const { owner: retained, requiresPhysicalOwner } = retainedPublicationOwner(root, selected, ownershipFolder, intentRef, intent, targetStat);
+    const { owner: retained, requiresPhysicalOwner } = retainedPublicationOwner(root, ownershipFolder, intentRef, intent, targetStat);
     if (!retained && requiresPhysicalOwner) fail('The runtime destination differs from its retained physical publication ownership.');
     if (completion || !retained || retained.schemaVersion === 'hephaera-performance-publication-ownership/v1'
         && previouslyReceipted) {
@@ -804,6 +822,8 @@ async function publish(root, selected, options, nativeAdapter) {
       if (completion && !equal(completion.receipt, receipt)) fail('The completed publication receipt changed.');
       return { promoted: true, destination, output, receipt };
     }
+    verifyMoveEvidence(root, selected, intent, retained, read(root, moveEvidencePath(retained)));
+    retainRecovery(intent, retained);
     return finish(retained, current.state);
   }
   if (completion) fail('The completed runtime destination is no longer present.');
@@ -848,6 +868,7 @@ async function publish(root, selected, options, nativeAdapter) {
         const evidence = { ownership: owner.ref, ...launch };
         verifyMoveEvidence(root, selected, intent, owner, evidence);
         write(root, moveEvidencePath(owner), evidence);
+        retainRecovery(intent, owner);
       } });
     if (moved === 'destination-exists') fail('The runtime destination appeared during promotion.');
     verifyMoveEvidence(root, selected, intent, owner, read(root, moveEvidencePath(owner)));
