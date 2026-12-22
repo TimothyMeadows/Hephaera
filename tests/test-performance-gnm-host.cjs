@@ -1203,7 +1203,7 @@ for (const operation of ['poses', 'capture']) test(`GNM ${operation} enforces au
     const expected = new RegExp('source authorization expired.*expiring-' + branch);
     const name = role === 'source' ? operation + '-result.json' : 'gnm-provenance.json';
     const open = fs.openSync, sync = fs.fsyncSync;
-    let pending, expired = false;
+    let pending, clockMock, expired = false;
     phase.mock.method(fs, 'openSync', (file, flags, ...args) => {
       const fd = open(file, flags, ...args);
       if (typeof file === 'string' && flags === 'wx+' && path.basename(file).startsWith(name + '.')
@@ -1214,11 +1214,12 @@ for (const operation of ['poses', 'capture']) test(`GNM ${operation} enforces au
       sync(fd);
       if (fd === pending && !expired) {
         expired = true;
-        phase.mock.method(Date, 'now', () => Date.parse(expiresAt) + 1);
+        clockMock = phase.mock.method(Date, 'now', () => Date.parse(expiresAt) + 1);
       }
     });
     await assert.rejects(f.run({ [branch]: expiring }), expected);
     assert.ok(expired);
+    clockMock.mock.restore();
     const { dispatch } = f.calls[0];
     assert.equal(fs.existsSync(f.file(dispatch + '/' + operation + '-result.json')), role === 'terms');
     assert.ok(!fs.existsSync(f.file(dispatch + '/gnm-provenance.json')));
@@ -1227,7 +1228,16 @@ for (const operation of ['poses', 'capture']) test(`GNM ${operation} enforces au
     assert.throws(artBrief(f, operation, originalTrack), /requires its committed native provenance/);
     const copy = f.save('inputs/copied-gnm-track.json', fs.readFileSync(f.file(trackPath), 'utf8'));
     assert.equal(copy.sha256, originalTrack.sha256);
-    assert.throws(artBrief(f, operation, copy), /original GNM track with its committed native provenance/);
+    const rejectCopy = /original GNM track with its committed native provenance|Private GNM producer data cannot supply performance metadata/;
+    function rejectBeforeRead(ref) {
+      const file = f.file(ref.path), accessed = [];
+      const restore = monitorPathReads(phase, candidate => { if (candidate === file) accessed.push(candidate); });
+      try {
+        assert.throws(artBrief(f, operation, ref), rejectCopy);
+        assert.deepEqual(accessed, []);
+      } finally { restore(); }
+    }
+    rejectBeforeRead(copy);
     if (role === 'terms') {
       const nativeReceipt = read(f.root, path.posix.dirname(trackPath) + '/receipt.json');
       const worker = nativeReceipt.workerTrack;
@@ -1236,8 +1246,8 @@ for (const operation of ['poses', 'capture']) test(`GNM ${operation} enforces au
       assert.notEqual(workerCopy.sha256, originalTrack.sha256);
       assert.deepEqual(read(f.root, dispatch + '/' + operation + '-result.json').workerTrack, worker);
       removeAttemptFiles(f, path.posix.dirname(trackPath));
-      assert.throws(artBrief(f, operation, copy), /original GNM track with its committed native provenance/);
-      assert.throws(artBrief(f, operation, workerCopy), /original GNM track with its committed native provenance/);
+      rejectBeforeRead(copy);
+      rejectBeforeRead(workerCopy);
     }
   });
 });
