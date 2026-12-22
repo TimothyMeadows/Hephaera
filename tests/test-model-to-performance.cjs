@@ -1403,6 +1403,14 @@ adapter.run('bake', ${JSON.stringify(stageOptions)}).catch(error => { console.er
     try { await blocked(/stage-result-publication-publication\.json/, 'A journal without its exact physical publication witness stays unopened.'); }
     finally { fs.renameSync(unavailable, witness); }
 
+    const missingCloseWitness = closeWitness + '.retained';
+    fs.renameSync(closeWitness, missingCloseWitness);
+    try {
+      await blocked(/exact native close publication witness is missing.*closed-publication\.json/,
+        'A linked journal stays unopened while its native close witness is missing.');
+      stillOwned(missingCloseWitness, closeWitnessBefore);
+    } finally { fs.renameSync(missingCloseWitness, closeWitness); }
+
     // Keep the real journal and both witnesses in place for these independent mutations.
     for (const [file, before, reason, label] of [
       [owner, ownerBefore, /operation ownership is unverified/, 'A foreign copy cannot replace the original linked owner.'],
@@ -1525,17 +1533,45 @@ adapter.run('bake', ${JSON.stringify(stageOptions)}).catch(error => { console.er
     const stat = fs.statSync(close, { bigint: true });
     const native = fs.statSync(f.file(nativeReceipt), { bigint: true });
     assert.equal(stat.nlink, 1n);
-    assert.ok(fs.statSync(witness).isFile());
+    const witnessStat = fs.statSync(witness, { bigint: true });
+    assert.ok(witnessStat.isFile());
+    const originalOwner = JSON.parse(fs.readFileSync(path.join(path.dirname(close), 'owner.json')));
+    assert.equal(originalOwner.schemaVersion, 'hephaera-performance-operation-owner/v2');
     assert.ok(!fs.existsSync(path.join(path.dirname(close), 'stage-result-publication.json')));
-    const held = close + '.retained';
+    const held = close + '.retained', heldWitness = witness + '.retained';
     fs.renameSync(close, held);
     fs.copyFileSync(held, close);
-    assert.notEqual(fs.statSync(close, { bigint: true }).ino, stat.ino);
-    const unopened = monitorPathReads(t, file => assert.notEqual(file, close, 'A foreign close body must remain unopened.'));
-    try {
-      await assert.rejects(adapter.run('bake', options), /settled performance stage result does not match.*closed\.json/);
+    const foreign = fs.statSync(close, { bigint: true });
+    assert.notEqual(foreign.ino, stat.ino);
+    assert.equal(foreign.nlink, 1n);
+    assert.deepEqual(fs.readFileSync(close), fs.readFileSync(held));
+    let closeReads = 0, nativeLaunches = 0;
+    const unopened = monitorPathReads(t, file => {
+      if (file === close || file === held) closeReads++;
+    });
+    const blockedAdapter = createAdapter({ metadata: { verified: () => metadata }, execute: (...args) => {
+      nativeLaunches++;
+      return executePerformanceNative(...args);
+    } });
+    async function blocked(reason) {
+      await assert.rejects(blockedAdapter.run('bake', options), reason);
+      assert.equal(closeReads, 0, 'The foreign and original close bodies must remain unopened.');
+      assert.equal(nativeLaunches, 0);
+      assert.equal(fs.statSync(close, { bigint: true }).ino, foreign.ino);
+      assert.equal(fs.statSync(held, { bigint: true }).ino, stat.ino);
+      assert.equal(fs.statSync(f.file(nativeReceipt), { bigint: true }).ino, native.ino);
       assert.equal(fs.readFileSync(f.file('bake-native-log'), 'utf8').trim(), 'author');
       assert.ok(!fs.existsSync(f.file(hostReceipt)));
+    }
+    try {
+      await blocked(/settled performance stage result does not match.*closed\.json/);
+      fs.renameSync(witness, heldWitness);
+      try {
+        assert.ok(!fs.existsSync(witness));
+        assert.equal(fs.statSync(heldWitness, { bigint: true }).ino, witnessStat.ino);
+        await blocked(/exact native close publication witness is missing.*closed-publication\.json/);
+        assert.ok(!fs.existsSync(witness));
+      } finally { fs.renameSync(heldWitness, witness); }
     } finally {
       unopened();
       fs.unlinkSync(close);
@@ -1544,8 +1580,30 @@ adapter.run('bake', ${JSON.stringify(stageOptions)}).catch(error => { console.er
     const recovered = await adapter.run('bake', options);
     assert.deepEqual(recovered.bakeReceipt, first.bakeEnvelope.data.bakeReceipt);
     assert.equal(fs.statSync(close, { bigint: true }).ino, stat.ino);
+    assert.equal(fs.statSync(witness, { bigint: true }).ino, witnessStat.ino);
     assert.equal(fs.statSync(f.file(nativeReceipt), { bigint: true }).ino, native.ino);
     assert.equal(fs.readFileSync(f.file('bake-native-log'), 'utf8').trim(), 'author\nverify');
+
+    // A first historical claim used the same linked owner record and exact
+    // launch context, with a settled single-link close and no close witness.
+    const historical = { ...f.scope, host: scope.host + '/historical-v1' };
+    const folder = historical.host + '/native-operations', id = crypto.randomUUID(), oldAttempt = folder + '/attempt-' + id;
+    const oldOwner = f.save(oldAttempt + '/owner.json', { ...originalOwner, schemaVersion: 'hephaera-performance-operation-owner/v1',
+      id, sequence: 1, previous: null });
+    fs.linkSync(f.file(oldOwner.path), f.file(folder + '/claim-000001.json'));
+    const legacyEvent = event => ({ ...JSON.parse(fs.readFileSync(path.join(path.dirname(close), event + '.json'))),
+      ownerSha256: oldOwner.sha256 });
+    for (const event of ['launch', 'child']) f.save(oldAttempt + '/' + event + '.json', legacyEvent(event));
+    const legacyClose = legacyEvent('closed'), legacyClosePath = oldAttempt + '/closed.json';
+    f.save(legacyClosePath, { ...legacyClose, context: { ...legacyClose.context, sha256: '8'.repeat(64) } });
+    assert.equal(nativeOwnership.describe(f.root, historical).state, 'unverified');
+    f.save(legacyClosePath, legacyClose);
+    assert.ok(!fs.existsSync(f.file(oldAttempt + '/closed-publication.json')));
+    assert.equal(fs.statSync(f.file(oldOwner.path)).nlink, 2);
+    assert.equal(fs.statSync(f.file(legacyClosePath)).nlink, 1);
+    assert.equal(nativeOwnership.describe(f.root, historical).observation, 'observed-close');
+    await nativeOwnership.run(f.root, historical, 'init', async ownership =>
+      assert.deepEqual(ownership.predecessor, { operation: 'bake', observation: 'observed-close' }));
     return;
   }
   if (firstPublisherCase) {

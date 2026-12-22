@@ -8,7 +8,8 @@ const { JSON_LIMIT, SHA, equal, fail, fields, evidenceIdentity, observeFiles, pr
   write } = require('./performance-pipeline.cjs');
 const { assertNoProtectedVoiceIdentity } = require('./performance-voice-handoff.cjs');
 
-const SCHEMA = 'hephaera-performance-operation-owner/v1';
+const SCHEMA = 'hephaera-performance-operation-owner/v2';
+const LEGACY_SCHEMA = 'hephaera-performance-operation-owner/v1';
 const EVENT = 'hephaera-performance-operation-event/v1';
 const MAX_ATTEMPTS = 8192;
 const TOKEN = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
@@ -80,7 +81,8 @@ function ownerAt(root, folder, sequence, attempts) {
   try { value = JSON.parse(bytes.toString('utf8')); } catch { invalid(); }
   fields(value, ['schemaVersion', 'sequence', 'id', 'host', 'pid', 'createdAt', 'operation', 'manifest', 'previous'],
     ['initializationSha256'], 'performance owner');
-  if (value.schemaVersion !== SCHEMA || value.sequence !== sequence || directory !== folder + '/attempt-' + value.id
+  if ((value.schemaVersion !== SCHEMA && value.schemaVersion !== LEGACY_SCHEMA)
+      || value.sequence !== sequence || directory !== folder + '/attempt-' + value.id
       || typeof value.host !== 'string' || !value.host.length || !validPid(value.pid)
       || !Number.isFinite(Date.parse(value.createdAt)) || !/^[a-z-]+$/.test(value.operation || '')
       || typeof value.manifest !== 'string'
@@ -132,10 +134,12 @@ function validateEvent(owner, name, value) {
   return value;
 }
 
-function ownedClose(root, owner, expected) {
+function ownedClose(root, owner, expected, requireWitness = false) {
   const name = owner.directory + '/closed.json';
   const witnessName = owner.directory + '/closed-publication.json';
-  if (!fs.existsSync(projectFile(root, witnessName))) {
+  if (!fs.lstatSync(projectFile(root, witnessName), { throwIfNoEntry: false })) {
+    if (owner.value.schemaVersion === SCHEMA || requireWitness)
+      fail('The exact native close publication witness is missing: ' + witnessName);
     const reference = expected ?? evidenceIdentity(root, name, JSON_LIMIT, true);
     return { value: read(root, reference, JSON_LIMIT), reference };
   }
@@ -291,7 +295,7 @@ function retiredStageJournal(root, selected, owner, journal) {
   const witnessName = owner.directory + '/closed-publication.json';
   const evidence = observeFiles(root, 'The linked stage journal native close changed:');
   for (const name of [closeName, witnessName, owner.directory + '/launch.json']) evidence.observe(name);
-  const { witness, reference: committed, value } = ownedClose(root, owner);
+  const { witness, reference: committed, value } = ownedClose(root, owner, undefined, true);
   const observed = outcome(root, owner);
   const { launch, closed, successful } = stageClose(root, owner, observed);
   const reference = retiredNativePublication(root, owner, observed, launch);
