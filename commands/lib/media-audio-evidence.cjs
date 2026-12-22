@@ -61,15 +61,17 @@ function read(root,identity,maximum=1048576){
   if(path.relative(root,file).split(path.sep).join('/')!==identity.path||!fs.statSync(file).isFile()||fs.statSync(file).size>maximum||runtime.hash(file)!==identity.sha256)fail('Referenced media evidence is noncanonical, changed or oversized.');
   return {file,value:JSON.parse(fs.readFileSync(file,'utf8'))};
 }
-function nested(root,value,depth=0,historicalRoot){
+function nested(root,value,depth=0,historicalRoot,guardReference){
   if(depth>24)fail('media assertion nesting bound exceeded.');
-  if(Array.isArray(value)){if(value.length>256)fail('media assertion array bound exceeded.');for(const item of value)nested(root,item,depth+1,historicalRoot);return;}
+  if(Array.isArray(value)){if(value.length>256)fail('media assertion array bound exceeded.');for(const item of value)nested(root,item,depth+1,historicalRoot,guardReference);return;}
   if(!value||typeof value!=='object')return;
-  if(typeof value.path==='string'&&Object.hasOwn(value,'sha256'))readIdentity(root,originalIdentity(root,value,historicalRoot));
-  for(const item of Object.values(value))nested(root,item,depth+1,historicalRoot);
+  if(typeof value.path==='string'&&Object.hasOwn(value,'sha256')){
+    guardReference?.(value,historicalRoot);readIdentity(root,originalIdentity(root,value,historicalRoot));
+  }
+  for(const item of Object.values(value))nested(root,item,depth+1,historicalRoot,guardReference);
 }
 function readIdentity(root,identity){typed(identity);const file=runtime.projectPath(root,identity.path);if(path.relative(root,file).split(path.sep).join('/')!==identity.path||!fs.statSync(file).isFile()||runtime.hash(file)!==identity.sha256)fail('Nested media assertion source changed.');return file;}
-function requireRights(backend,brief,{root,task,requireGeneration=false}={}){
+function requireRights(backend,brief,{root,task,requireGeneration=false,guardReference}={}){
   typed(brief.request.rights,'rights');
   if(!root)return;
   const value=read(root,brief.request.rights).value;
@@ -82,11 +84,15 @@ function requireRights(backend,brief,{root,task,requireGeneration=false}={}){
     const receipt=read(root,brief.request.installation,33554432).value;
     if(receipt.schemaVersion!=='bubo-media-installation/v1'||receipt.backend!==backend||!Array.isArray(receipt.licenses)||receipt.licenses.length<1||receipt.licenses.length>16)fail('Applicable LOCAL installation/license assertions are required.');
     for(const ref of receipt.licenses){
+      guardReference?.(ref,brief.historicalRoot);
       const license=read(root,originalIdentity(root,ref,brief.historicalRoot)).value;
       if(license.schemaVersion!=='bubo-media-license-evidence/v1'||license.accepted!==true||!Array.isArray(license.backends)||!license.backends.includes(backend)||!Array.isArray(license.licenseIds)||!license.licenseIds.length)fail('Applicable explicit license evidence is missing.');
       if(license.licenseIds.some(id=>typeof id!=='string'||!id.trim()))fail('Explicit nonempty license identifiers are required.');
-      if(license.sourceEvidence!==undefined)readIdentity(root,originalIdentity(root,license.sourceEvidence,brief.historicalRoot));
-      nested(root,license,0,brief.historicalRoot);
+      if(license.sourceEvidence!==undefined){
+        guardReference?.(license.sourceEvidence,brief.historicalRoot);
+        readIdentity(root,originalIdentity(root,license.sourceEvidence,brief.historicalRoot));
+      }
+      nested(root,license,0,brief.historicalRoot,guardReference);
     }
   }
 }

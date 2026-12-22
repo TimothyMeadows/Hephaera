@@ -49,10 +49,11 @@ function acceptance(brief,{root}={}){
 }
 function referenceSet(brief){return brief.request.items.map(item=>({itemId:item.id,...item.voice.reference}));}
 function requireCloneSource(ref,historicalRoot){
-  const name=historicalRoot?historicalRoot+'/'+ref.path:ref.path;
-  if(isLifecycleHeaderPath(name)||isLifecycleHeaderPath(ref.path))
+  const relative=ref?.path;if(typeof relative!=='string')return;
+  const name=historicalRoot?historicalRoot+'/'+relative:relative;
+  if(isLifecycleHeaderPath(name)||isLifecycleHeaderPath(relative))
     fail('VOICE cloning sources cannot use a managed lifecycle asset header.');
-  if(isLifecycleRecordPath(name)||isLifecycleRecordPath(ref.path))
+  if(isLifecycleRecordPath(name)||isLifecycleRecordPath(relative))
     fail('VOICE cloning sources cannot use a managed lifecycle event.');
 }
 function reserveCloningSources(brief,{root}){
@@ -60,7 +61,10 @@ function reserveCloningSources(brief,{root}){
   localIdentity(brief.localUse,'purpose-bound local-use evidence');
   // Rootless shape checks support discovery of retained declarations without reading source bytes.
   if(!root)return;
-  requireCloneSource(brief.localUse);
+  const {rights,installation,acceptance}=brief.request;
+  // These roles are current-root identities and can otherwise be read before
+  // a native consent file reveals the same path as its source evidence.
+  for(const ref of [brief.localUse,rights,installation,acceptance?.approval])requireCloneSource(ref);
   for(const item of brief.request.items)
     for(const ref of Object.values(item.voice.reference))requireCloneSource(ref,brief.historicalRoot);
 }
@@ -117,7 +121,9 @@ function validateBrief(brief,context={}){
     voiceOptions(item.voice,brief.kind,local);if(local){number(item.seed,0,2147483647,'voice int32 seed',true);if(item.negativePrompt!==''||item.loopCandidate!==false)fail('Voice negative prompts and loop generation are unsupported.');}
   }
   fields(brief.technical,['maxPeak','maxClippedFraction','maxSilentFraction'],['maxPeak','maxClippedFraction','maxSilentFraction'],'voice technical policy');for(const [key,max] of [['maxPeak',Number.MAX_VALUE],['maxClippedFraction',1],['maxSilentFraction',1]])if(brief.technical[key]!==null)number(brief.technical[key],0,max,key);
-  reserveCloningSources(brief,context);acceptance(brief,context);evidence.requireRights(backendFor(brief.kind),brief,context);cloningAuthority(brief,context);return JSON.parse(JSON.stringify(brief));
+  reserveCloningSources(brief,context);acceptance(brief,context);
+  const rightsContext=brief.kind==='consented-cloning'?{...context,guardReference:requireCloneSource}:context;
+  evidence.requireRights(backendFor(brief.kind),brief,rightsContext);cloningAuthority(brief,context);return JSON.parse(JSON.stringify(brief));
 }
 function request(brief,{root,asset}={}){
   if(!root)fail('Current project root is required to rehash voice dispatch authority.');if(brief?.historicalRoot!==undefined)fail('Historical-root briefs are import-only.');const record=asset?.task?asset:asset?.asset;if(!record?.task)fail('Task-owned asset identity is required.');

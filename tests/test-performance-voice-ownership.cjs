@@ -143,7 +143,7 @@ function fixture(t) {
   function cloneReferences(shared) {
     const audio = shared.audio ?? save('sealed/reference.wav', wav(.75));
     const transcript = shared.transcript ?? save('sealed/transcript.txt', 'Fictional reference transcript.');
-    const sourceEvidence = save('sealed/source-evidence.json', { synthetic: true });
+    const sourceEvidence = shared.consentSource ?? save('sealed/source-evidence.json', { synthetic: true });
     const recordingRights = save('sealed/rights.json', { schemaVersion: 'bubo-voice-reference-rights/v1', task,
       owner: 'Fixture voice', audio, transcript, recordingRightsConfirmed: true });
     const consent = save('sealed/consent.json', { schemaVersion: 'bubo-voice-consent/v1', task,
@@ -163,10 +163,11 @@ function fixture(t) {
     let extra = {};
     if (local) {
       const license = save('voice-admin/license.json', { schemaVersion: 'bubo-media-license-evidence/v1',
-        accepted: true, backends: [backend], licenseIds: ['fixture-only'] });
-      const installation = save('voice-admin/installation.json', { schemaVersion: 'bubo-media-installation/v1',
-        backend, licenses: [license] });
+        accepted: true, backends: [backend], licenseIds: ['fixture-only'], ...shared.licenseDetails });
+      const installation = shared.installation ?? save('voice-admin/installation.json', { schemaVersion: 'bubo-media-installation/v1',
+        backend, licenses: [shared.license ?? license] });
       extra = { installation, settings: { device: 'cuda:0', precision: 'bfloat16', offload: 'none' } };
+      if (shared.acceptanceApproval) extra.acceptance = { case: kind, kind: 'candidate', approval: shared.acceptanceApproval };
       budget.maximumPixels = 4096;
       speech.reference = reference;
       speech.sampling = { maximumNewTokens: 64, doSample: true, temperature: .9, topK: 50, topP: 1, repetitionPenalty: 1,
@@ -669,6 +670,33 @@ test('VOICE reserves lifecycle events at admission and leaves a retained legacy 
   const opened = monitorProtectedReads(t, f.root, [event]);
   assert.throws(() => admit(f.root, performance, purpose, request), /malformed or incomplete managed state/);
   assert.deepEqual(opened, []);
+});
+
+test('cloning admission leaves lifecycle evidence unopened when the consent source overlaps an earlier role', async t => {
+  const f = fixture(t);
+  const preset = await f.makeCandidate('preset-speech', 'existing-preset-event', .25);
+  const state = f.lifecycle.load({ root: f.root, stateFile: preset.stateFile });
+  assert.equal(state.events[0].kind, 'candidate');
+  const event = f.lifecycle.identity(f.root, state.directory + '/events/000001.json');
+  assert.equal(fs.statSync(path.join(f.root, event.path)).nlink, 1);
+  const transcript = f.save('sealed/independent-transcript.txt', 'An ordinary fictional reference transcript.');
+  for (const [name, options] of [
+    ['consent source alone', {}],
+    ['prompt rights', { promptRights: event }],
+    ['acceptance approval', { acceptanceApproval: event }],
+    ['installation', { installation: event }],
+    ['installation license', { license: event }],
+    ['license source', { licenseDetails: { sourceEvidence: event } }],
+    ['nested license source', { licenseDetails: { notices: [{ evidence: event }] } }]
+  ]) await t.test(name, async phase => {
+    const opened = monitorProtectedReads(phase, f.root, [event]);
+    const asset = 'deny-overlap-' + name.replaceAll(' ', '-');
+    await assert.rejects(f.makeCandidate('consented-cloning', asset, .375,
+      { ...options, native: true, transcript, consentSource: event }), /cannot use a managed lifecycle event/);
+    assert.deepEqual(opened, []);
+    const stateFile = f.lifecycle.statePath({ task, domain: 'VOICE', asset, version: 'v1' });
+    assert.equal(fs.existsSync(path.join(f.root, stateFile)), false);
+  });
 });
 
 test('preset handoff rejects output and nested VOICE provenance shared with a clone before reading them', async t => {
