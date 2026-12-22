@@ -35,6 +35,7 @@ function identityIndex() {
   const paths = new Set(), hashes = new Set();
   return {
     add(ref) { paths.add(storedReference(ref)); hashes.add(ref.sha256); },
+    hasDigest: digest => hashes.has(digest),
     has(ref) {
       return typeof ref === 'string' ? paths.has(storedPath(ref))
         : paths.has(storedReference(ref)) || hashes.has(ref.sha256);
@@ -240,6 +241,10 @@ function voiceOwnership(root, currentBytes = false) {
   function assertNoProtected(ref) {
     if (ref != null && protectedInputs.has(ref)) fail('A protected VOICE cloning reference cannot be read by the performance workflow.');
   }
+
+  function assertNoProtectedDigest(digest) {
+    if (protectedInputs.hasDigest(digest)) fail('A protected VOICE cloning reference cannot be read by the performance workflow.');
+  }
   function assertUnmanaged(ref) {
     const name = storedReference(ref);
     const defaultStaging = /(?:^|\/)\.art-staging\/media\/voice\//.test(name)
@@ -252,13 +257,17 @@ function voiceOwnership(root, currentBytes = false) {
     if (unrecordedProtected) fail('Cannot establish recording ownership while an unrecorded VOICE output is a protected cloning reference.');
     denyLinkedReference(root, ref);
   }
-  return { assertNoProtected, assertUnmanaged };
+  return { assertNoProtected, assertNoProtectedDigest, assertUnmanaged };
 }
 
 function assertNoProtectedVoiceReference(root, ref) {
   if (ref == null) return;
   voiceOwnership(root).assertNoProtected(ref);
   denyLinkedReference(root, ref);
+}
+
+function assertNoProtectedVoiceDigest(root, digest) {
+  voiceOwnership(root).assertNoProtectedDigest(digest);
 }
 
 function guardPresetReferences(assertNoProtected, value, historicalRoot) {
@@ -462,4 +471,4 @@ function admit(root, task, purpose, audio, maximumBytes = BINARY_LIMIT) {
   fail('Select an explicitly approved recording or an exact reviewed VOICE output.');
 }
 
-module.exports = { admit, assertNoProtectedVoiceReference };
+module.exports = { admit, assertNoProtectedVoiceReference, assertNoProtectedVoiceDigest };

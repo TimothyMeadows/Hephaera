@@ -791,6 +791,84 @@ test('Blender refuses an absolute external hard link to a managed cloning input 
   assert.deepEqual(opened, []);
 });
 
+test('Blender refuses an external single-link copy matching a managed cloning digest before opening it', async t => {
+  const f = fixture(t);
+  const transcript = (await f.makeCandidate('consented-cloning', 'external-blender-copy', .375)).reference.transcript;
+  const executable = path.join(path.dirname(f.root), path.basename(f.root) + '-external-blender');
+  fs.copyFileSync(path.join(f.root, transcript.path), executable, fs.constants.COPYFILE_EXCL);
+  t.after(() => fs.unlinkSync(executable));
+  assert.equal(fs.statSync(executable).nlink, 1);
+  const configured = blenderBrief(f, { path: executable, sha256: transcript.sha256 });
+  const opened = monitorProtectedReads(t, f.root, [transcript, { path: executable }]);
+  const result = await createAdapter(configured).run('setup', { root: f.root, brief: configured.brief.path });
+  assert.match(result.blocker, protectedVoice);
+  assert.deepEqual(opened, []);
+});
+
+test('status never opens a retained composition, bake receipt or authored artifact outside its protected allocation', async t => {
+  const f = fixture(t);
+  const transcript = (await f.makeCandidate('consented-cloning', 'retained-bake-source', .375)).reference.transcript;
+  const tool = f.save('actor/blender.exe', 'Synthetic valid tool identity for the protected status fixture.');
+  const configured = blenderBrief(f, tool);
+  const { selected, brief, pinned } = configured;
+  const admitted = admitBrief(f.root, brief, selected, 'init');
+  const manifest = f.save(selected.manifest, { schemaVersion: 'bubo-performance-manifest/v1', recipe: admitted.recipe });
+  f.save(selected.host + '/state.json', { schemaVersion: 'hephaera-performance-host/v1', task: performance, asset: selected.asset,
+    version: selected.version, mode: 'directed', pinned, policy: admitted.policy, brief });
+  f.save(selected.host + '/init-result.json', { manifest });
+  const outside = f.save('actor/unallocated-metadata.json', { fixture: true });
+  const size = fs.statSync(path.join(f.root, transcript.path)).size;
+  function alias(name) {
+    const ref = f.save(name, Buffer.alloc(size, 0x31));
+    fs.unlinkSync(path.join(f.root, name));
+    fs.linkSync(path.join(f.root, transcript.path), path.join(f.root, name));
+    return ref;
+  }
+  const curves = alias(selected.output + '/composition/curves.json');
+  const composition = f.save(selected.output + '/composition/receipt.json', { fixture: true });
+  const bakePath = selected.output + '/bake-receipt.json';
+  const bakeAlias = alias(bakePath);
+  const stage = selected.staging + '/bake-' + 'a'.repeat(32);
+  const authoredGlb = alias(stage + '/authored.glb');
+  const blend = f.save(stage + '/performance.blend', 'Synthetic blend.');
+  const packageRef = f.save(stage + '/portable/package.json', { fixture: true });
+  const authoredBindings = f.save(stage + '/authored-bindings.json', { fixture: true });
+  const verification = f.save(stage + '/verification.json', { fixture: true });
+  const compositionResult = selected.host + '/composition-result.json';
+  const bakeResult = selected.host + '/bake-result.json';
+  const adapter = createAdapter(configured);
+  async function stale(reason) {
+    const result = await adapter.run('status', { root: f.root, manifest: selected.manifest });
+    assert.equal(result.stage, 'stale');
+    assert.match(result.reason, reason);
+  }
+  const opened = monitorProtectedReads(t, f.root, [transcript, outside, curves, bakeAlias, authoredGlb]);
+  f.save(compositionResult, { curves, composition: outside });
+  await stale(/composition files escaped/);
+  f.save(compositionResult, { curves, composition });
+  await stale(/single-link file/);
+  fs.unlinkSync(path.join(f.root, compositionResult));
+  f.save(bakeResult, { receipt: outside, blend, package: packageRef });
+  await stale(/bake receipt escaped/);
+  f.save(bakeResult, { receipt: bakeAlias, blend, package: packageRef });
+  await stale(/single-link file/);
+
+  fs.unlinkSync(path.join(f.root, bakePath));
+  t.mock.restoreAll();
+  function retainBake(bindings) {
+    const receipt = f.save(bakePath, { schemaVersion: 'bubo-performance-bake-receipt/v1', manifest, blend,
+      package: packageRef, authoredGlb, authoredBindings: bindings, verification });
+    f.save(bakeResult, { receipt, blend, package: packageRef });
+  }
+  retainBake(outside);
+  const sourceOpens = monitorProtectedReads(t, f.root, [transcript, outside, authoredGlb]);
+  await stale(/baked artifact escaped its staging version/);
+  retainBake(authoredBindings);
+  await stale(/single-link file/);
+  assert.deepEqual(opened, []);
+  assert.deepEqual(sourceOpens, []);
+});
+
 test('status and bake reject a substituted retained rig inspection before opening any cloning input', async t => {
   const f = fixture(t);
   const transcript = (await f.makeCandidate('consented-cloning', 'rig-inspection-source', .375)).reference.transcript;

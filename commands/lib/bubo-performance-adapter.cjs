@@ -13,7 +13,7 @@ const localInference = require('./performance-inference.cjs');
 const gnmInference = require('./performance-gnm-inference.cjs');
 const providerRegistration = require('./performance-registration.cjs');
 const bufferedPlayback = require('./performance-stream.cjs');
-const { assertNoProtectedVoiceReference } = require('./performance-voice-handoff.cjs');
+const { assertNoProtectedVoiceReference, assertNoProtectedVoiceDigest } = require('./performance-voice-handoff.cjs');
 const calibration = require('./performance-calibration.cjs');
 const contactQa = require('./performance-contact-qa.cjs');
 const modelReview = require('./model-review.cjs');
@@ -74,9 +74,7 @@ function stateDetail(root, selected) {
     status.stage = 'initialized';
     const compositionPath = selected.host + '/composition-result.json';
     if (fs.existsSync(projectFile(root, compositionPath))) {
-      const result = read(root, compositionPath);
-      status.curves = persistedIdentity(root, result.curves, TRACK_LIMIT);
-      status.composition = persistedIdentity(root, result.composition);
+      Object.assign(status, compositionEvidence(root, selected, read(root, compositionPath)));
       status.stage = 'composed';
     }
     const rig = stageReceipt(root, selected, 'rig');
@@ -126,20 +124,28 @@ function rigEvidence(root, selected, { inspection, receipt }, bind = ref => evid
   return { inspection: bind(inspection), receipt: bind(receipt) };
 }
 
+function compositionEvidence(root, selected, { curves, composition }) {
+  if (curves?.path !== selected.output + '/composition/curves.json'
+      || composition?.path !== selected.output + '/composition/receipt.json')
+    fail('Native composition files escaped their allocated output.');
+  return { curves: evidenceIdentity(root, curves, TRACK_LIMIT), composition: evidenceIdentity(root, composition) };
+}
+
 function bakedInventory(root, selected, baked) {
-  const receipt = persistedIdentity(root, baked.receipt);
+  if (baked.receipt?.path !== selected.output + '/bake-receipt.json')
+    fail('The bake receipt escaped its allocated version.');
+  const receipt = evidenceIdentity(root, baked.receipt);
   const value = read(root, receipt);
-  if (receipt.path !== selected.output + '/bake-receipt.json'
-      || value.schemaVersion !== 'bubo-performance-bake-receipt/v1' || value.manifest?.path !== selected.manifest
+  if (value.schemaVersion !== 'bubo-performance-bake-receipt/v1' || value.manifest?.path !== selected.manifest
       || !equal(value.blend, baked.blend) || !equal(value.package, baked.package)
       || baked.verification && !equal(value.verification, baked.verification))
     fail('The baked inventory differs from the original native receipt.');
-  persistedIdentity(root, value.manifest);
-  for (const [artifact, limit] of [[value.blend, pipeline.BINARY_LIMIT], [value.authoredGlb, pipeline.BINARY_LIMIT],
-    [value.authoredBindings, JSON_LIMIT], [value.verification, JSON_LIMIT]]) {
-    if (!artifact?.path?.startsWith(selected.staging + '/')) fail('The baked artifact escaped its staging version.');
-    persistedIdentity(root, artifact, limit);
-  }
+  const artifacts = [[value.blend, pipeline.BINARY_LIMIT], [value.authoredGlb, pipeline.BINARY_LIMIT],
+    [value.authoredBindings, JSON_LIMIT], [value.verification, JSON_LIMIT]];
+  if (artifacts.some(([artifact]) => typeof artifact?.path !== 'string' || !artifact.path.startsWith(selected.staging + '/')))
+    fail('The baked artifact escaped its staging version.');
+  evidenceIdentity(root, value.manifest);
+  for (const [artifact, limit] of artifacts) evidenceIdentity(root, artifact, limit);
   const packageRef = require('./performance-release.cjs').portable(root, selected, baked).ref;
   return { receipt, package: packageRef, blend: value.blend, verification: value.verification };
 }
@@ -152,6 +158,9 @@ function verifyBlender(root, selection) {
   if (projectLocal) {
     const relative = path.relative(root, executable).split(path.sep).join('/');
     assertNoProtectedVoiceReference(root, { path: relative, sha256: selection.sha256 });
+  } else {
+    if (fs.lstatSync(executable).nlink !== 1) fail('Expected a single-link file before reading.');
+    assertNoProtectedVoiceDigest(root, selection.sha256);
   }
   if (!fs.lstatSync(executable).isFile() || runtime.hash(executable, { singleLink: true }) !== selection.sha256)
     fail('Selected Blender executable changed. Use the exact verified Blender selection.');
@@ -186,9 +195,9 @@ function nativeAuthoring(root, selected, operation, admitted, options, add, requ
   }
   if (operation === 'prepare-rig' || operation === 'bake') Object.assign(request, { source, blender: tool.path, authorization });
   if (baked && ['bake', 'export', 'verify-package', 'validate', 'contact-qa'].includes(operation)) {
-    request.bakeReceipt = add(baked.receipt);
-    if (request.bakeReceipt.path !== selected.output + '/bake-receipt.json')
+    if (baked.receipt?.path !== selected.output + '/bake-receipt.json')
       fail('The retained bake receipt belongs to another performance version.');
+    request.bakeReceipt = add(baked.receipt);
   }
   if (operation === 'prepare-rig' || operation === 'validate' && !baked) return { tool };
   if (!rig) fail('Run prepare-rig and obtain an independent review of its exact inspection before baking.');
@@ -289,9 +298,7 @@ function checkedResult(prepared, selected, operation, result, launched) {
     evidenceIdentity(root, result.data.manifest);
   }
   if (operation === 'compose') {
-    const curves = persistedIdentity(root, result.data.curves, TRACK_LIMIT), receipt = persistedIdentity(root, result.data.composition);
-    if (curves.path !== selected.output + '/composition/curves.json' || receipt.path !== selected.output + '/composition/receipt.json')
-      fail('Native composition files escaped their allocated output.');
+    compositionEvidence(root, selected, result.data);
   }
   if (operation === 'prepare-rig') {
     const { inspection } = rigEvidence(root, selected, { inspection: result.data.inspection, receipt: result.data.rigReceipt });
