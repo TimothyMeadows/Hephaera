@@ -308,6 +308,9 @@ function rejectCopiedNativeTrack(root, ref) {
           fail('Retained GNM worker provenance is invalid.');
       } else {
         const pending = readIfPresent(root, base + '/receipt.pending.json');
+        // A surviving matching digest still reserves the native bytes when
+        // unrelated fields cannot establish custody for the rest of the attempt.
+        if (pending?.track?.sha256 === ref.sha256 || pending?.workerTrack?.sha256 === ref.sha256) reject();
         if (knownPendingTrack(pending, base)) custody = pending;
       }
       const trackDigest = custody?.track.sha256, workerDigest = custody?.workerTrack?.sha256;

@@ -638,6 +638,7 @@ test('exact GNM ownership rules out unrelated equal-size private tracks without 
 
   f.save(attempt + '/receipt.pending.json', { ...pending, workerRequest: { ...pending.workerRequest, path: 'inputs/foreign-request.json' } });
   assert.throws(admitIndependent, /original GNM track with its committed native provenance/);
+  for (const copy of copies) assert.throws(artBrief(f, 'poses', copy), /original GNM track with its committed native provenance/);
   assert.deepEqual(accesses, [], 'an unproven equal-size attempt forces rejection without opening native bodies');
   fs.unlinkSync(f.file(attempt + '/track.json'));
   f.save(attempt + '/worker-evidence.json', { workerTrackSha256: worker.sha256 });
@@ -719,23 +720,47 @@ test('damaged capture provenance alone reserves both exact track copies after na
     assert.doesNotThrow(artBrief(f, 'capture', copy), 'the synthetic copies have no other remaining custody source');
 });
 
-test('a same-attempt pending native receipt identifies the exact canonical and worker copies', t => {
+test('surviving pending native digests reserve the canonical and worker copies after cleanup', t => {
   const f = fixture(t, 'poses'), data = f.result(f.admit());
   const folder = path.posix.dirname(data.track.path), job = read(f.root, data.evidence);
+  const pendingPath = folder + '/receipt.pending.json';
   const canonical = f.save('inputs/copied-pending-canonical.json', fs.readFileSync(f.file(data.track.path), 'utf8'));
-  const raw = f.save('inputs/copied-pending-worker.json', { ...read(f.root, canonical),
+  const raw = f.save('inputs/copied-pending-worker.json', fs.readFileSync(f.file(job.workerTrack.path), 'utf8'));
+  const independent = f.save('inputs/independent-pending-track.json', { ...read(f.root, canonical),
     channels: [{ id: 'blink.left', neutral: 0, keys: [{ tick: '50', value: .2 }] }] });
   assert.equal(canonical.sha256, data.track.sha256);
+  assert.equal(raw.sha256, job.workerTrack.sha256);
   assert.notEqual(raw.sha256, canonical.sha256);
-  removeAttemptFiles(f, folder);
+  const rejectCopy = /original GNM track with its committed native provenance/;
+  const original = artBrief(f, 'poses', data.track);
   const pending = { ...job, runtimeBuildSha256: 'c'.repeat(64), qualification: 'needs-native-and-runtime-qualification',
-    workerTrack: { ...raw, path: folder + '/worker-track.json' },
     workerRequest: { path: folder + '/worker-request.json', sha256: 'b'.repeat(64) } };
-  f.save(folder + '/receipt.pending.json', pending);
-  assert.throws(artBrief(f, 'poses', canonical), /original GNM track with its committed native provenance/);
-  assert.throws(artBrief(f, 'poses', raw), /original GNM track with its committed native provenance/);
+  fs.unlinkSync(f.file(data.evidence.path));
+  f.save(pendingPath, pending);
+  assert.throws(original, /requires its committed native provenance/, 'a pending receipt cannot authorize native track reuse');
 
-  f.save(folder + '/receipt.pending.json', { ...pending, workerRequest: { ...pending.workerRequest, path: 'inputs/unrelated.json' } });
-  assert.doesNotThrow(artBrief(f, 'poses', canonical));
-  assert.doesNotThrow(artBrief(f, 'poses', raw));
+  const originals = new Set([data.track, job.workerTrack, job.observations].map(ref => f.file(ref.path)));
+  for (const file of originals) fs.unlinkSync(file);
+  assert.deepEqual(fs.readdirSync(f.file(folder)), ['receipt.pending.json']);
+  const accesses = [];
+  monitorPathReads(t, file => { if (originals.has(file)) accesses.push(file); });
+  const copiedCanonical = () => artBrief(f, 'poses', canonical)();
+  const copiedWorker = () => artBrief(f, 'poses', raw)();
+  assert.throws(copiedCanonical, rejectCopy);
+  assert.throws(copiedWorker, rejectCopy);
+
+  const damaged = { ...pending, workerRequest: { ...pending.workerRequest, path: 'inputs/unrelated.json' } };
+  f.save(pendingPath, damaged);
+  assert.throws(copiedCanonical, rejectCopy);
+  assert.throws(copiedWorker, rejectCopy);
+  f.save(pendingPath, { ...damaged, track: { sha256: canonical.sha256 }, workerTrack: undefined });
+  assert.throws(copiedCanonical, rejectCopy, 'the canonical digest has independent custody');
+  f.save(pendingPath, { ...damaged, track: undefined, workerTrack: { sha256: raw.sha256 } });
+  assert.throws(copiedWorker, rejectCopy, 'the worker digest has independent custody');
+  assert.doesNotThrow(artBrief(f, 'poses', independent));
+  assert.deepEqual(accesses, [], 'reserving the digest does not need any original track or observation body');
+
+  fs.unlinkSync(f.file(pendingPath));
+  assert.doesNotThrow(copiedCanonical, 'the synthetic canonical copy had no other custody source');
+  assert.doesNotThrow(copiedWorker, 'the synthetic worker copy had no other custody source');
 });
