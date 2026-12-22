@@ -1127,39 +1127,49 @@ test('unsuccessful current publication witnesses are retired so an exact retry c
   });
 });
 
-test('publication keeps the original composition evidence current through receipt and completion', async t => {
-  for (const source of ['native composition receipt', 'host composition result']) {
-    for (const boundary of ['receipt preparation', 'completion link']) await t.test(`${source} / ${boundary}`, async sub => {
+test('publication keeps original and final composition evidence current through receipt and completion', async t => {
+  for (const source of ['native composition receipt', 'host composition result']) for (const selected of ['original', 'final']) {
+    for (const boundary of ['receipt preparation', 'completion link']) await t.test(`${source} / ${selected} / ${boundary}`, async sub => {
       const f = releaseFixture(sub), destination = 'assets/models/smith', target = path.join(f.root, destination);
       const sourcePath = source === 'native composition receipt' ? f.scope.staging + '/composition/receipt.json' : f.scope.host + '/compose-result.json';
-      const composed = f.save(sourcePath, { fixture: source });
+      const order = ['original', 'staged', 'final'];
+      const sources = Object.fromEntries(order.map(invocation => [invocation,
+        f.save(invocation === selected ? sourcePath : sourcePath + '.' + invocation + '.json', { fixture: source, invocation })]));
+      const composed = sources[selected];
       const absolute = path.join(f.root, composed.path), original = fs.readFileSync(absolute);
-      const { run } = f.adapter;
-      let sourceRechecks = 0, checkedAfterChange = false, changed = false;
-      sub.mock.method(f.adapter, 'run', async (...args) => {
-        const native = await run(...args);
-        const admitted = identity(f.root, composed.path);
-        return { ...native, revalidateSource() {
-          sourceRechecks++;
-          if (changed) checkedAfterChange = true;
-          identity(f.root, admitted);
-        } };
-      });
       const approved = await f.review('reviewer-one');
       const grant = f.grantFor(destination, (await approved.record()).decision);
-      assert.ok(sourceRechecks > 0);
+      const { run } = f.adapter;
+      const invocations = [], afterChange = [];
+      let changed = false;
+      sub.mock.method(f.adapter, 'run', async (...args) => {
+        const native = await run(...args);
+        const invocation = order[invocations.length];
+        assert.ok(invocation, 'promotion verifies at entry, before moving and after moving');
+        const bound = { invocation, admitted: identity(f.root, sources[invocation]), rechecks: 0 };
+        invocations.push(bound);
+        return { ...native, revalidateSource() {
+          bound.rechecks++;
+          if (changed) afterChange.push(invocation);
+          identity(f.root, bound.admitted);
+        } };
+      });
       const { linkSync } = fs;
       const link = sub.mock.method(fs, 'linkSync', (from, to) => {
         linkSync(from, to);
         const reached = boundary === 'receipt preparation' ? to.endsWith('.pending.prepared.json') : to.endsWith('-complete.json');
         if (reached && !changed) {
+          assert.deepEqual(invocations.map(item => item.invocation), order);
+          assert.equal(new Set(invocations.map(item => item.admitted.sha256)).size, order.length);
+          assert.ok(invocations.every(item => item.rechecks > 0));
           changed = true;
           fs.appendFileSync(absolute, ' Changed retained composition evidence.');
         }
       });
       const move = sub.mock.method(f.adapter, 'moveDirectory');
       await assert.rejects(f.promote(destination, grant), error => error.message.includes(composed.path));
-      assert.ok(changed && checkedAfterChange);
+      assert.ok(changed);
+      assert.deepEqual(afterChange, selected === 'original' ? ['original'] : ['original', 'final']);
       assert.deepEqual(move.mock.calls.map(call => call.arguments[2].action), ['publish', 'withdraw']);
       assert.equal(fs.existsSync(target), false);
       const history = path.join(f.root, f.scope.host, 'promotion');
@@ -1167,7 +1177,10 @@ test('publication keeps the original composition evidence current through receip
       link.mock.restore();
       fs.writeFileSync(absolute, original);
       changed = false;
+      invocations.length = 0;
       assert.equal((await f.promote(destination, grant)).promoted, true);
+      assert.deepEqual(invocations.map(item => item.invocation), order);
+      assert.ok(invocations.every(item => item.rechecks > 0));
     });
   }
 });
