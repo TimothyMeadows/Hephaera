@@ -180,6 +180,49 @@ function sameWrittenState(left, right) {
   return sameWrittenMetadata(left, right) && left.ctimeNs === right.ctimeNs && left.nlink === right.nlink;
 }
 
+function writtenPhysical(stat) {
+  return { device: String(stat.dev), inode: String(stat.ino), birthtimeNs: String(stat.birthtimeNs) };
+}
+
+function retireInterruptedWrite(root, name, publication, value, revalidate) {
+  const invalid = () => fail('The linked initialization result does not match its retained publication: ' + name);
+  const { pending, sha256, physical } = publication;
+  const suffix = typeof pending === 'string' && pending.startsWith(name + '.') && pending.slice(name.length + 1);
+  const serialized = Buffer.from(JSON.stringify(value, null, 2) + '\n');
+  if (!suffix || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\.pending$/.test(suffix)
+      || serialized.length > JSON_LIMIT || sha256 !== crypto.createHash('sha256').update(serialized).digest('hex')) invalid();
+  const file = projectFile(root, name), alias = projectFile(root, pending);
+  const stat = target => fs.lstatSync(target, { bigint: true, throwIfNoEntry: false });
+  const original = stat(file);
+  const current = () => sameWrittenState(stat(file), original) && sameWrittenState(stat(alias), original);
+  if (!original?.isFile() || original.nlink !== 2n || original.size !== BigInt(serialized.length)
+      || !equal(writtenPhysical(original), physical) || !current()) invalid();
+  const guard = () => {
+    const { assertNoProtectedVoiceIdentity } = require('./performance-voice-handoff.cjs');
+    assertNoProtectedVoiceIdentity(root, { path: name, sha256 });
+    assertNoProtectedVoiceIdentity(root, { path: pending, sha256 });
+    if (!current()) invalid();
+  };
+  guard();
+  runtime.regularFile(file, (fd, size) => {
+    const unchanged = () => sameWrittenState(fs.fstatSync(fd, { bigint: true }), original) && current();
+    if (!unchanged() || size !== serialized.length) invalid();
+    guard();
+    const bytes = Buffer.alloc(size);
+    for (let offset = 0; offset < size;) {
+      const count = fs.readSync(fd, bytes, offset, size - offset, null);
+      if (!count) invalid();
+      offset += count;
+    }
+    if (!unchanged() || !bytes.equals(serialized)) invalid();
+  }, { maximumBytes: JSON_LIMIT });
+  revalidate();
+  guard();
+  fs.unlinkSync(alias);
+  const committed = stat(file);
+  if (!sameWrittenMetadata(committed, original) || committed.nlink !== 1n || stat(alias)) invalid();
+}
+
 function writeWithCommitCheck(root, name, file, pending, bytes, beforeCommit) {
   const privateName = path.relative(root, pending).split(path.sep).join('/');
   const serialized = Buffer.from(bytes), sha256 = crypto.createHash('sha256').update(serialized).digest('hex');
@@ -213,7 +256,7 @@ function writeWithCommitCheck(root, name, file, pending, bytes, beforeCommit) {
     fs.fsyncSync(fd);
     const written = descriptor();
     if (!sameWrittenEntry(written, owner) || written.size !== BigInt(serialized.length) || written.nlink !== 1n) invalid();
-    const completionCheck = beforeCommit();
+    const completionCheck = beforeCommit({ pending: privateName, sha256, physical: writtenPhysical(written) });
     const verifyCompletion = typeof completionCheck === 'function' ? completionCheck : undefined;
     guardNames();
     const currentPending = () => sameWrittenState(stat(privateName), written) && sameWrittenState(descriptor(), written);
@@ -522,5 +565,6 @@ function admitAuthoring(root, add, task, selected, { clock, audioSelection, mode
 }
 
 module.exports = { CACHE, ID, SHA, JSON_LIMIT, TRACK_LIMIT, BINARY_LIMIT, fail, equal, fields, ident, currentExpiry, rootDirectory,
-  projectFile, identity, persistedIdentity, read, persistedRead, evidenceIdentity, readEvidence, locations, locationFromManifest, write, collect, collectPolicy, budgets,
+  projectFile, identity, persistedIdentity, read, persistedRead, evidenceIdentity, readEvidence, locations, locationFromManifest, write,
+  retireInterruptedWrite, collect, collectPolicy, budgets,
   admitBrief, admitDialogue, authoringSubject, importedSpeechSubject, observeFiles, observeAuthorizations };

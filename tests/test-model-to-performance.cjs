@@ -473,8 +473,9 @@ test('an intact legacy version still admits its exact original recipe', async t 
 });
 
 test('a killed init resumes from its owned reservation before native creation or recovers the verified manifest', async t => {
-  for (const afterWrite of [false, true]) {
-    await t.test(afterWrite ? 'manifest exists without an accepted init' : 'reservation exists before native launch', async sub => {
+  for (const phase of ['reservation', 'manifest', 'result link']) {
+    const afterWrite = phase === 'manifest', afterLink = phase === 'result link';
+    await t.test(phase, async sub => {
       const f = fixture(sub);
       const metadata = { ...f.info, executable: process.execPath };
       const options = { root: f.root, task, asset, version, actor: 'smith', brief: f.brief.path };
@@ -515,12 +516,20 @@ if (operation === 'init' && fs.existsSync('interrupt-after-manifest')) {
       if (afterWrite) f.save('interrupt-after-manifest', 'fixture');
       const writer = f.save('interrupt-host.cjs', `
 const fs = require('node:fs');
+const path = require('node:path');
 const { createAdapter } = require(${JSON.stringify(require.resolve('../commands/lib/bubo-performance-adapter.cjs'))});
 const metadata = { verified: () => (${JSON.stringify(metadata)}) };
-const execute = ${afterWrite} ? undefined : () => {
+const execute = ${afterWrite || afterLink} ? undefined : () => {
   fs.writeFileSync('interrupt-ready', '', { flag: 'wx' });
   return new Promise(() => setInterval(() => {}, 1000));
 };
+if (${afterLink}) {
+  const link = fs.linkSync;
+  fs.linkSync = (from, to) => {
+    link(from, to);
+    if (path.basename(to) === 'init-result.json') process.exit(89);
+  };
+}
 createAdapter({ metadata, execute }).run('init', ${JSON.stringify(options)}).catch(error => { console.error(error); process.exitCode = 1; });
 `);
       const host = startTestHost(f.root, f.file(writer.path));
@@ -529,6 +538,64 @@ createAdapter({ metadata, execute }).run('init', ${JSON.stringify(options)}).cat
         if (host.child.exitCode === null && host.child.signalCode === null) host.child.kill('SIGKILL');
         await host.closed;
       });
+      if (afterLink) {
+        await host.exited;
+        assert.equal(host.child.exitCode, 89, host.errors);
+        const receipt = f.file(scope.host + '/init-result.json');
+        const [name] = fs.readdirSync(path.dirname(receipt)).filter(file => /^init-result\.json\..*\.pending$/.test(file));
+        assert.ok(name);
+        const pending = path.join(path.dirname(receipt), name), bytes = fs.readFileSync(receipt);
+        const oldMan = identity(f.root, scope.manifest);
+        const claimBefore = fs.readdirSync(f.file(operationFolder));
+        const status = await f.later('status');
+        assert.equal(status.stage, 'initialization-incomplete');
+        assert.equal(status.nativeOperation.state, 'recoverable');
+        assert.match(status.reason, /recover the interrupted receipt/);
+        assert.equal(fs.statSync(receipt).nlink, 2);
+        const retry = changes => createAdapter({ metadata: { verified: () => metadata } }).run('init', { ...options, ...changes });
+
+        const open = fs.openSync;
+        let reads = 0;
+        const spy = sub.mock.method(fs, 'openSync', (file, ...args) => {
+          if (file === receipt || file === pending) reads++;
+          return open(file, ...args);
+        });
+        await assert.rejects(retry({ actor: 'different' }), /exact retained brief, actor/);
+        const manifestFile = f.file(scope.manifest), manifestBytes = fs.readFileSync(manifestFile);
+        fs.appendFileSync(manifestFile, ' ');
+        await assert.rejects(retry(), /identity changed/);
+        fs.writeFileSync(manifestFile, manifestBytes);
+        const displaced = pending + '.displaced';
+        fs.renameSync(pending, displaced);
+        await assert.rejects(retry(), /does not match its retained publication/);
+        fs.renameSync(displaced, pending);
+        const receiptHash = crypto.createHash('sha256').update(bytes).digest('hex');
+        const guard = voiceHandoff.assertNoProtectedVoiceIdentity;
+        let protectedCheck = false;
+        const protect = sub.mock.method(voiceHandoff, 'assertNoProtectedVoiceIdentity', (root, ref) => {
+          if (ref.path === scope.host + '/init-result.json') {
+            assert.equal(ref.sha256, receiptHash);
+            protectedCheck = true;
+            throw new Error('Synthetic protected VOICE digest');
+          }
+          return guard(root, ref);
+        });
+        await assert.rejects(retry(), /protected VOICE digest/);
+        assert.equal(protectedCheck, true);
+        protect.mock.restore();
+        assert.equal(reads, 0);
+        assert.equal(fs.statSync(receipt).nlink, 2);
+        spy.mock.restore();
+
+        assert.deepEqual(await retry(), { manifest: oldMan, mode: 'directed', stage: 'initialized' });
+        assert.deepEqual(fs.readFileSync(receipt), bytes);
+        assert.equal(fs.statSync(receipt).nlink, 1);
+        assert.equal(fs.existsSync(pending), false);
+        assert.deepEqual(fs.readdirSync(f.file(operationFolder)), claimBefore);
+        assert.equal(fs.readFileSync(f.file('native-operation-log'), 'utf8').trim(), 'init');
+        assert.equal((await f.later('status')).stage, 'initialized');
+        return;
+      }
       await waitUntil(() => {
         if (host.child.exitCode !== null) assert.fail(host.errors);
         return fs.existsSync(f.file('interrupt-ready'));

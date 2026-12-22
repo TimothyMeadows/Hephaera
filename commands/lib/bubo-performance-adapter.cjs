@@ -79,7 +79,12 @@ function stateDetail(root, selected) {
   const status = { stage: 'initialization-incomplete', manifest: selected.manifest, mode: record.mode, pinned: record.pinned };
   const nativeOperation = nativeOwnership.describe(root, selected);
   if (nativeOperation) status.nativeOperation = nativeOperation;
-  if (!fs.existsSync(projectFile(root, initPath))) return status;
+  const init = fs.lstatSync(projectFile(root, initPath), { throwIfNoEntry: false });
+  if (!init) return status;
+  if (init.isFile() && init.nlink === 2 && nativeOperation?.operation === 'init' && nativeOperation.state === 'recoverable') {
+    status.reason = 'Retry init with the exact retained inputs to recover the interrupted receipt.';
+    return status;
+  }
   try {
     const pin = read(root, initPath), retained = pin.manifest;
     if (retained?.path !== selected.manifest) fail('Performance host state points at another native manifest.');
@@ -651,7 +656,9 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
       evidenceIdentity(root, selected.taskRoot + '/TASK.md', JSON_LIMIT, true);
       let admitted, manifest, parentManifest, state, initBinding;
       if (operation === 'init') {
-        if (fs.existsSync(projectFile(root, selected.host + '/init-result.json'))) fail('Native performance version already exists.');
+        const existing = fs.lstatSync(projectFile(root, selected.host + '/init-result.json'), { throwIfNoEntry: false });
+        const linkedResult = existing?.isFile() && existing.nlink === 2;
+        if (existing && !linkedResult) fail('Native performance version already exists.');
         admitted = admitBrief(root, options.brief, selected, operation);
         if (options['parent-manifest']) {
           const parent = locationFromManifest(options['parent-manifest']);
@@ -666,6 +673,10 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
           policy: admitted.policy, pinned: diagnosticIdentity(info) };
         const basis = protectedScope(root, selected, admitted, null, parentManifest).scope;
         initBinding = initialization.binding(state, performanceContext(root, selected, admitted, info, basis), info);
+        if (linkedResult) {
+          const witness = nativeOwnership.retiredInitResult(root, selected, initBinding.initializationSha256);
+          return initialization.recoverResult(root, selected, state, admitted.recipe, initBinding, witness, verifyAdmission(admitted));
+        }
       } else ({ admitted, manifest } = nextState(root, selected, info, operation));
       return nativeOwnership.run(root, selected, operation, async owner => {
         let resumed, reservation;
@@ -689,8 +700,13 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
           if (resumed && (data.valid !== true || data.stage !== 'initialized' || data.mode !== admitted.brief.mode
               || !equal(data.manifest, resumed.manifest))) fail('Native validation did not accept the exact initialized manifest.');
           initialization.boundRecipe(root, selected, admitted.recipe, reservation.reference, data.manifest);
-          write(root, selected.host + '/init-result.json', { manifest: data.manifest, requestId: prepared.requestId, reservation: reservation.reference,
-            ...(resumed && { recoveredFrom: resumed.launch }) }, prepared.revalidateAdmission);
+          const result = { manifest: data.manifest, requestId: prepared.requestId, reservation: reservation.reference,
+            ...(resumed && { recoveredFrom: resumed.launch }) };
+          write(root, selected.host + '/init-result.json', result, publication => {
+            const recheck = prepared.revalidateAdmission?.();
+            owner.retainInitPublication(publication, result);
+            return recheck;
+          });
           return resumed ? { manifest: data.manifest, mode: data.mode, stage: data.stage } : data;
         }
         if (operation === 'compose') {

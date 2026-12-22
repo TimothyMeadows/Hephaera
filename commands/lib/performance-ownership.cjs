@@ -154,6 +154,26 @@ function describe(root, selected) {
   return null;
 }
 
+function retiredInitResult(root, selected, initializationSha256) {
+  function inspect() {
+    const { prior } = latest(root, selected);
+    const observed = prior && outcome(root, prior);
+    if (prior?.value.operation !== 'init' || prior.value.initializationSha256 !== initializationSha256
+        || observed?.state !== 'recoverable' || !['observed-close', 'native-process-exited'].includes(observed.observation))
+      fail('Retry initialization with the exact retained brief, actor, parent and retired native initialization claim.');
+    const published = event(root, prior, 'init-result-publication');
+    const reservation = event(root, prior, 'init-reservation')?.reservation;
+    const launch = event(root, prior, 'launch');
+    if (!published?.publication || !published.result || !reservation || !launch)
+      fail('A linked initialization result has no exact retired publication witness.');
+    return { owner: prior.ref, observed, launch, reservation, publication: published.publication, result: published.result };
+  }
+  const retained = inspect();
+  return { ...retained, verify() {
+    if (!equal(inspect(), retained)) fail('The retired initialization publication witness changed.');
+  } };
+}
+
 function acquire(root, selected, operation, initializationSha256) {
   const { folder, prior, attempts } = latest(root, selected);
   const observed = prior && outcome(root, prior);
@@ -208,6 +228,10 @@ function acquire(root, selected, operation, initializationSha256) {
       }
       recordEvent('init-reservation', { reservation });
     },
+    retainInitPublication(publication, result) {
+      if (operation !== 'init' || !initializationSha256 || !launch || !safeToFinish) invalid();
+      recordEvent('init-result-publication', { publication, result });
+    },
     *initLaunches(reservation) {
       for (const previous of priorInits()) {
         if (!equal(event(root, previous, 'init-reservation')?.reservation, reservation)) continue;
@@ -252,4 +276,4 @@ async function run(root, selected, operation, work, initializationSha256) {
   } finally { owner.finish(result); }
 }
 
-module.exports = { describe, run };
+module.exports = { describe, retiredInitResult, run };

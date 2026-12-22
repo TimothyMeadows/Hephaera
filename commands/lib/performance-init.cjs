@@ -6,7 +6,8 @@ const crypto = require('node:crypto');
 const { boundedBytes } = require('./bubo-splat-adapter.cjs');
 const { canonical } = require('./bubo-runtime.cjs');
 const { assertNoProtectedVoiceReference } = require('./performance-voice-handoff.cjs');
-const { SHA, equal, fail, fields, write, projectFile, evidenceIdentity, readEvidence } = require('./performance-pipeline.cjs');
+const { SHA, equal, fail, fields, write, projectFile, evidenceIdentity, readEvidence, observeFiles,
+  retireInterruptedWrite } = require('./performance-pipeline.cjs');
 
 const RESERVATION = 'hephaera-performance-initialization/v1';
 const MANIFEST = 'bubo-performance-manifest/v1';
@@ -141,15 +142,60 @@ function pendingManifest(root, selected, admitted, parentManifest, reservation, 
   if (!entry(root, selected.manifest)) return null;
 
   const manifest = evidenceIdentity(root, selected.manifest, MANIFEST_LIMIT, true);
+  validateManifest(root, selected, manifest, admitted.brief.mode, parentManifest, reservation);
+  return { manifest, launch: approved.request };
+}
+
+function validateManifest(root, selected, manifest, mode, parentManifest, reservation) {
+  if (manifest.path !== selected.manifest) fail('Native performance manifest ownership changed.');
   const data = fields(readEvidence(root, manifest, MANIFEST_LIMIT),
     ['schemaVersion', 'task', 'directory', 'mode', 'hostPolicySha256', 'runtimeBuildSha256', 'recipe'],
     ['parentManifest'], 'recovered native manifest');
   if (data.schemaVersion !== MANIFEST || data.task !== selected.task || data.directory !== selected.output
-      || data.mode !== admitted.brief.mode || !SHA.test(data.hostPolicySha256 || '')
+      || data.mode !== mode || !SHA.test(data.hostPolicySha256 || '')
       || data.runtimeBuildSha256 !== reservation.buildSha256 || !equal(data.parentManifest, parentManifest)
       || !equal(data.recipe, reservation.nativeRecipe))
     fail('The existing native manifest differs from the exact protected initialization.');
-  return { manifest, launch: approved.request };
 }
 
-module.exports = { binding, reserve, boundRecipe, pendingManifest };
+function recoverResult(root, selected, state, recipe, binding, witness, revalidateAdmission) {
+  const result = fields(witness.result, ['manifest', 'requestId', 'reservation'], ['recoveredFrom'], 'interrupted initialization result');
+  const invalid = () => fail('The interrupted result differs from the exact reserved initialization.');
+  if (result.manifest?.path !== selected.manifest || !equal(result.reservation, witness.reservation)
+      || result.reservation?.path !== selected.host + '/init-reservation.json'
+      || typeof result.requestId !== 'string' || !result.requestId.startsWith('perf-') || !UUID.test(result.requestId.slice(5)))
+    invalid();
+
+  const dispatch = selected.host + '/dispatch/' + result.requestId;
+  if (witness.launch.request?.path !== dispatch + '/request.json'
+      || typeof witness.launch.context?.path !== 'string' || !witness.launch.context.path.startsWith(dispatch + '/'))
+    invalid();
+  const observation = observeFiles(root, 'The interrupted initialization evidence changed:');
+  const observe = observation.observe;
+  observe(result.reservation);
+  const reservation = readReservation(root, selected, result.reservation);
+  if (reservation.scopeSha256 !== binding.scopeSha256 || reservation.buildSha256 !== binding.buildSha256) invalid();
+  observe(reservation.hostState);
+  if (!equal(readEvidence(root, reservation.hostState), state)) invalid();
+  observe(witness.launch.request);
+  observe(witness.launch.context);
+  const launch = readEvidence(root, witness.launch.request), context = readEvidence(root, witness.launch.context);
+  if (launch.requestId !== result.requestId || context.task !== selected.task || context.roots?.state !== selected.output
+      || !Array.isArray(context.references) || !context.references.some(item => item.path === witness.launch.request.path
+        && item.sha256 === witness.launch.request.sha256 && item.kind === 'input')) invalid();
+  if (result.recoveredFrom
+      ? launch.operation !== 'validate' || !equal(launch.manifest, result.manifest)
+      : launch.operation !== 'init' || launch.output !== selected.output || !equal(launch.recipe, reservation.nativeRecipe)) invalid();
+  observe(result.manifest);
+  boundRecipe(root, selected, recipe, result.reservation, result.manifest, observe);
+  validateManifest(root, selected, result.manifest, state.mode, state.parentManifest, reservation);
+  const permission = revalidateAdmission?.();
+  retireInterruptedWrite(root, selected.host + '/init-result.json', witness.publication, result, () => {
+    witness.verify();
+    observation.verify();
+    permission?.();
+  });
+  return { manifest: result.manifest, mode: state.mode, stage: 'initialized' };
+}
+
+module.exports = { binding, reserve, boundRecipe, pendingManifest, recoverResult };
