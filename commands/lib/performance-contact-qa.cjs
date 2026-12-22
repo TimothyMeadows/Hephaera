@@ -78,11 +78,19 @@ function checkedResult(root, selected, admitted, data, observe) {
 }
 
 function retain(root, prepared, launched, pinned, data) {
+  function verifyEvidence() {
+    prepared.recheckRetainedBake?.();
+    const verifyReceipt = prepared.receiptEvidence?.verify();
+    return () => {
+      verifyReceipt?.();
+      prepared.recheckRetainedBake?.();
+    };
+  }
   return write(root, prepared.stateRoot + '/contact-qa-result.json', {
     schemaVersion: 'hephaera-performance-contact-measurement/v1', requestId: prepared.requestId, pinned,
     request: prepared.requestRef, context: { path: launched.contextFile, sha256: launched.hostContextSha256 },
     calibration: prepared.contact.calibration, ...data
-  }, admitAtCommit(prepared.revalidateAdmission, prepared.receiptEvidence?.verify));
+  }, admitAtCommit(prepared.revalidateAdmission, verifyEvidence));
 }
 
 module.exports = { admit, checkedResult, retain };

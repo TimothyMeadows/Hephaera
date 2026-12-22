@@ -2339,6 +2339,7 @@ test('composition rechecks engine discovery after the final approved recording r
 test('bake requires the exact independently reviewed rig and keeps the Blender selection immutable', async t => {
   let mutateContactResult = data => data;
   let beforeBakeConsumer = () => {};
+  let afterBakeConsumer = () => {};
   let substituted, missingVerification, corruptGeneratedComposition, generatedComposition;
   const f = fixture(t, (envelope, save) => {
     if (envelope.operation === 'contact-qa') envelope.data = mutateContactResult(envelope.data);
@@ -2351,6 +2352,7 @@ test('bake requires the exact independently reviewed rig and keeps the Blender s
       const composition = JSON.parse(generatedComposition);
       save(name, { ...composition, curves: { ...composition.curves, sha256:'e'.repeat(64) } });
     }
+    afterBakeConsumer(envelope.operation);
     return envelope;
   }, true, operation => beforeBakeConsumer(operation));
   const source = f.save('models/smith.blend', 'synthetic Blender source');
@@ -2544,7 +2546,7 @@ test('bake requires the exact independently reviewed rig and keeps the Blender s
       return fd;
     });
     try {
-      await assert.rejects(cli('verify-package'), /Retained bake evidence changed before native verification: .*\/decisions\/rig/);
+      await assert.rejects(cli('verify-package'), /Retained bake evidence changed during native verification: .*\/decisions\/rig/);
       assert.equal(inserted, true);
       assert.equal(f.calls.length, start);
     } finally {
@@ -2558,6 +2560,88 @@ test('bake requires the exact independently reviewed rig and keeps the Blender s
     probes: [{ id: 'seal', kind: 'lip-contact', maximumGap: .002 }], windows: [{ id: 'closure', startTick: '24000', endTick: '24000', stepTicks: '1', probes: ['seal'] }] };
   const plan = f.save(scope.taskRoot + '/probes/closure.json', probeValue);
   const contact = probes => cli('contact-qa', '--probes', probes.path);
+  const contactReceipt = () => f.file(scope.host + '/dispatch/' + f.calls.at(-1).request.requestId + '/contact-qa-result.json');
+  await t.test('native bake consumers reject a removed original host result even when the native candidate is unchanged', async sub => {
+    const file = f.file(hostBake), held = file + '.held';
+    const refs = [baked.bakeReceipt, baked.blend, candidateGlb];
+    for (const operation of ['verify-package', 'export', 'validate', 'contact-qa']) {
+      await sub.test(operation, async () => {
+        const start = f.calls.length;
+        afterBakeConsumer = actual => { if (actual === operation) fs.renameSync(file, held); };
+        try {
+          await assert.rejects(operation === 'contact-qa' ? contact(plan) : cli(operation),
+            /Retained bake evidence changed during native verification: .*\/bake-result\.json/);
+          assert.equal(f.calls.length, start + 1);
+          assert.deepEqual(refs.map(ref => identity(f.root, ref)), refs);
+          assert.equal(fs.existsSync(file), false);
+          if (operation === 'contact-qa') assert.equal(fs.existsSync(contactReceipt()), false);
+        } finally {
+          afterBakeConsumer = () => {};
+          if (fs.existsSync(held)) fs.renameSync(held, file);
+        }
+      });
+    }
+    await sub.test('removed during protected result reads', async phase => {
+      let returned = false, removed = false;
+      afterBakeConsumer = operation => { if (operation === 'verify-package') returned = true; };
+      const open = fs.openSync;
+      const style = f.file('STYLE.md');
+      const spy = phase.mock.method(fs, 'openSync', (name, ...args) => {
+        const fd = open(name, ...args);
+        if (returned && !removed && name === style) {
+          fs.renameSync(file, held);
+          removed = true;
+        }
+        return fd;
+      });
+      try {
+        await assert.rejects(cli('verify-package'), /Retained bake evidence changed during native verification: .*\/bake-result\.json/);
+        assert.equal(removed, true);
+      } finally {
+        spy.mock.restore();
+        afterBakeConsumer = () => {};
+        if (removed) fs.renameSync(held, file);
+      }
+    });
+  });
+  await t.test('native bake consumers leave newly protected candidate bytes unread through result commitment', async sub => {
+    for (const [operation, source, boundary] of [
+      ['verify-package', { path: hostBake }, 'result'], ['validate', baked.blend, 'result'], ['contact-qa', candidateGlb, 'commit']
+    ]) {
+      await sub.test(`${operation} at ${boundary}`, async phase => {
+        const original = f.file(source.path), copy = f.save('private/bake-postflight-copy.txt', fs.readFileSync(original));
+        const declare = cloneDeclarationFixture(f, copy);
+        let stateFile, protectedReads = 0;
+        const activate = () => { ({ stateFile } = declare()); };
+        const start = f.calls.length;
+        const stopMonitoring = monitorPathReads(phase, file => {
+          if (stateFile && (file === original || file === f.file(copy.path))) protectedReads++;
+        });
+        if (boundary === 'result') afterBakeConsumer = actual => { if (actual === operation) activate(); };
+        const link = fs.linkSync;
+        const linking = boundary === 'commit' ? phase.mock.method(fs, 'linkSync', (from, to) => {
+          link(from, to);
+          if (to === contactReceipt()) activate();
+        }) : undefined;
+        try {
+          await assert.rejects(operation === 'contact-qa' ? contact(plan) : cli(operation), /protected VOICE cloning reference/);
+          assert.ok(stateFile);
+          assert.equal(f.calls.length, start + 1);
+          assert.equal(protectedReads, 0);
+          if (operation === 'contact-qa') assert.equal(fs.existsSync(contactReceipt()), false);
+        } finally {
+          afterBakeConsumer = () => {};
+          linking?.mock.restore();
+          stopMonitoring();
+          if (stateFile) {
+            const declaration = path.dirname(f.file(stateFile));
+            fs.renameSync(declaration, f.file(`private/retained-${operation}-postflight-custody`));
+            fs.rmdirSync(path.dirname(declaration));
+          }
+        }
+      });
+    }
+  });
   const probeAlias = f.file(scope.taskRoot + '/probes/closure-alias.json');
   fs.linkSync(f.file(plan.path), probeAlias);
   const callsBeforeProbeAlias = f.calls.length;
