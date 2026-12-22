@@ -308,7 +308,19 @@ test('a reviewed VOICE batch hands off one take without reading a sibling WAV or
   const candidate = await f.makeCandidate('preset-speech', 'reviewed-take-batch', .25,
     { native: true, reviewable: true, siblingSample: .375 });
   const { output, sibling, state } = candidate;
-  await f.acceptPreset(candidate);
+  const approved = await f.acceptPreset(candidate);
+  const approvedTechnical = JSON.parse(fs.readFileSync(path.resolve(f.root, approved.technical.path)));
+  const approvedContent = JSON.parse(fs.readFileSync(path.resolve(f.root, approved.content.path)));
+  assert.deepEqual(approvedTechnical.outputs, [output, sibling]);
+  assert.deepEqual(approvedContent.outputs, [output, sibling]);
+  const lifecycle = f.lifecycle.load({ root: f.root, stateFile: candidate.stateFile });
+  const [technicalEvent, contentEvent] = lifecycle.events.slice(-2);
+  assert.equal(technicalEvent.kind, 'technical');
+  assert.equal(contentEvent.kind, 'review');
+  const eventPath = event => lifecycle.directory + '/events/' + String(event.sequence).padStart(6, '0') + '.json';
+  const technicalPath = eventPath(technicalEvent), contentPath = eventPath(contentEvent);
+  const eventFiles = [technicalPath, contentPath].map(file => path.resolve(f.root, file));
+  const originalEvents = eventFiles.map(file => fs.readFileSync(file));
   const alias = f.save('recordings/unselected-output-metadata.json', wav(.375, 3840));
   assert.equal(alias.sha256, sibling.sha256);
   const siblingPaths = [sibling, alias].map(ref => path.resolve(f.root, ref.path));
@@ -326,7 +338,46 @@ test('a reviewed VOICE batch hands off one take without reading a sibling WAV or
   const allowed = f.selection('VOICE', output, state);
   const first = admit(f.root, performance, purpose, allowed);
   assert.deepEqual(first.output, output);
+  assert.deepEqual(first.references.filter(ref => ref.kind === 'review').map(ref => ref.file),
+    [state, candidate.brief, approved.technical, approved.content, approvedContent.sourceEvidence]);
   assert.ok(selectedReads > 0, 'the granted output is verified through its actual descriptor');
+  const grant = path.resolve(f.root, allowed.authorization.path);
+  const selectedBytes = fs.readFileSync(selectedPath);
+  const grantBytes = fs.readFileSync(grant);
+  for (const [review, mutation] of [
+    ['technical', 'omission'], ['technical', 'substitution'], ['content', 'omission'], ['content', 'substitution']
+  ]) await t.test(review + ' sibling ' + mutation, () => {
+    function changeSibling(items) {
+      assert.deepEqual(items.map(({ path, sha256 }) => ({ path, sha256 })), [output, sibling]);
+      if (mutation === 'omission') return items.filter(item => item.path !== sibling.path);
+      const differentDigest = output.sha256;
+      assert.notEqual(differentDigest, sibling.sha256);
+      return items.map(item => item.path === sibling.path ? { ...item, sha256: differentDigest } : item);
+    }
+    const name = 'voice-admin/batch-' + review + '-' + mutation + '.json';
+    try {
+      if (review === 'technical') {
+        const evidence = f.save(name, { ...approvedTechnical, measurements: changeSibling(approvedTechnical.measurements) });
+        const event = f.save(technicalPath, { ...technicalEvent, data: { ...technicalEvent.data, evidence } });
+        f.save(contentPath, { ...contentEvent, previousSha256: event.sha256 });
+      } else {
+        const altered = mediaEvidence(f.root, name, 'VOICE', { ...approvedContent, outputs: changeSibling(approvedContent.outputs) });
+        const evidence = f.save(name, altered);
+        const previousSource = contentEvent.data.sourceEvidence;
+        const references = contentEvent.data.references.map(ref => ref.path === previousSource.path ? altered.sourceEvidence : ref);
+        f.save(contentPath, { ...contentEvent, data: { ...contentEvent.data, evidence, sourceEvidence: altered.sourceEvidence, references } });
+      }
+      const rejected = review === 'technical' ? /Current VOICE technical report/ : /VOICE reviewed output set/;
+      assert.throws(() => admit(f.root, performance, purpose, allowed), rejected);
+      assert.deepEqual(pathReads, []);
+      assert.deepEqual(descriptorReads, []);
+      assert.deepEqual(fs.readFileSync(grant), grantBytes);
+      assert.deepEqual(fs.readFileSync(selectedPath), selectedBytes);
+    } finally {
+      eventFiles.forEach((file, index) => fs.writeFileSync(file, originalEvents[index]));
+    }
+  });
+  assert.deepEqual(admit(f.root, performance, purpose, allowed), first);
   assert.throws(() => admit(f.root, performance, purpose, { ...allowed, output: sibling }), /Dialogue-use grant/);
   assert.throws(() => admit(f.root, performance, purpose, f.selection('VOICE', output, state, alias)), /VOICE audio output cannot supply/);
   assert.deepEqual(pathReads, []);
