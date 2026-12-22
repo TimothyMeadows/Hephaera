@@ -189,11 +189,10 @@ function recoverResult(root, selected, state, recipe, binding, witness, revalida
   observe(result.manifest);
   boundRecipe(root, selected, recipe, result.reservation, result.manifest, observe);
   validateManifest(root, selected, result.manifest, state.mode, state.parentManifest, reservation);
-  const permission = revalidateAdmission?.();
   reconcileInterruptedWrite(root, selected.host + '/init-result.json', witness, result, () => {
     witness.verify();
     revalidatePolicy?.();
-    permission?.();
+    revalidateAdmission?.();
     admittedInputs.verify();
     observation.verify();
   });
