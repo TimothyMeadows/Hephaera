@@ -243,6 +243,8 @@ function verifyRetainedBake(root, selected, baked, approval, retained, observe, 
     if (!files.has(name)) files.set(name, { physical: fs.lstatSync(projectFile(root, name), { bigint: true, throwIfNoEntry: false }) });
     if (typeof ref !== 'string') {
       const file = files.get(name);
+      if (!file.physical?.isFile() || typeof file.physical.ino !== 'bigint' || !file.physical.ino || file.physical.nlink !== 1n)
+        fail('A retained bake file has no original single-link identity: ' + name);
       if (file.ref && !equal(file.ref, ref)) fail('Conflicting retained bake evidence: ' + name);
       file.ref = ref;
       file.maximumBytes = Math.min(file.maximumBytes ?? maximumBytes, maximumBytes);
@@ -254,9 +256,13 @@ function verifyRetainedBake(root, selected, baked, approval, retained, observe, 
   if (!equal(rig?.inspection, approval.inspection) || !equal(rig?.receipt, approval.receipt))
     fail('The retained rig changed before native verification.');
   custody.observe(selected.host + '/decisions/rig');
-  const latest = require('./performance-release.cjs').latest(root, selected, 'rig')?.ref ?? null;
-  if (!equal(latest, approval.decision)) fail('The latest rig review changed before native verification.');
-  if (latest) retainFile(latest);
+  const latest = require('./performance-release.cjs').latest(root, selected, 'rig');
+  if (!equal(latest?.ref ?? null, approval.decision)) fail('The latest rig review changed before native verification.');
+  if (latest) {
+    retainFile(latest.ref);
+    retainFile(latest.value.evidence);
+    if (!equal(latest.value.evidence, approval.review)) evidenceIdentity(root, latest.value.evidence);
+  }
   rigEvidence(root, selected, approval, ref => {
     retainFile(ref);
     return evidenceIdentity(root, ref);
@@ -273,8 +279,12 @@ function verifyRetainedBake(root, selected, baked, approval, retained, observe, 
   for (const item of inventory.items) retainFile(item, item.path === inventory.package.path ? JSON_LIMIT : pipeline.BINARY_LIMIT);
   function recheck() {
     const settled = custody.verify();
-    inventory.recheck();
-    settled();
+    function verify() {
+      inventory.recheck();
+      settled();
+    }
+    verify();
+    return verify;
   }
   function rehash() {
     recheck();
@@ -393,9 +403,10 @@ function nativeAuthoring(root, selected, operation, admitted, options, add, requ
   const contact = operation === 'contact-qa' ? contactQa.admit(root, selected, admitted.brief.mode,
     { baked, rig, inspection, review, manifest: request.manifest, bakeReceipt: request.bakeReceipt }, options.probes, add) : undefined;
   if (contact) request.contactProbes = contact.probes;
-  const recheckRetainedBake = retained ? () => {
-    retained.recheck();
-    admitted.revalidateRights();
+  const recheckRetainedBake = retained ? permission => {
+    const verify = retained.recheck();
+    (permission ?? admitted.revalidateRights)();
+    verify();
   } : undefined;
   return { tool, rigApproval, contact, retainedBake, retainedComposition,
     recheckRetainedBake, revalidateRetainedBake };
@@ -666,12 +677,14 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
         try {
           const permission = prepared.revalidateAdmission?.();
           prepared.revalidateRetainedBake?.();
-          if (prepared.revalidateRetainedBake && !prepared.recheckRetainedBake) permission?.();
           prepared.revalidateRetiredBake?.();
-          prepared.recheckBakeAdmission?.();
-          if (operation === 'bake' || prepared.retainedComposition) prepared.stageEvidence?.verify();
-          prepared.recheckRetainedBake?.();
-          if (prepared.recheckRetainedBake) permission?.();
+          const verifyLaunchEvidence = () => {
+            if (prepared.revalidateRetainedBake) permission?.();
+            prepared.recheckBakeAdmission?.();
+            if (operation === 'bake' || prepared.retainedComposition) prepared.stageEvidence?.verify();
+          };
+          if (prepared.recheckRetainedBake) prepared.recheckRetainedBake(verifyLaunchEvidence);
+          else verifyLaunchEvidence();
         } catch (error) {
           // The transport has not reached spawn. Close the retained launch
           // intent through the same no-child path as a synchronous spawn failure.
@@ -1083,8 +1096,7 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
           return { ...data, receipt };
         } else {
           const permission = prepared.revalidateAdmission?.();
-          prepared.recheckRetainedBake?.();
-          if (prepared.recheckRetainedBake) permission?.();
+          prepared.recheckRetainedBake?.(permission);
         }
         if (operation === 'verify-package' && options.forPublication === true)
           return { ...data, rigApproval: { ...prepared.rigApproval, bakeReceipt: prepared.bakeReceipt } };

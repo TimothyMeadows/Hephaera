@@ -2591,6 +2591,87 @@ test('bake requires the exact independently reviewed rig and keeps the Blender s
       fs.rmdirSync(path.dirname(declaration));
     }
   });
+  await t.test('final launch rights reads cannot release a changed retained bake receipt', async sub => {
+    const canonical = f.file(hostBake), held = canonical + '.held';
+    const bindings = f.file(path.posix.dirname(baked.package.path) + '/bindings.json');
+    const grant = f.file(authorization.path), hash = runtimeFiles.hash, stat = fs.lstatSync;
+    const start = f.calls.length;
+    let launching = false, checkedBytes = false, removed = false;
+    beforeBakeConsumer = operation => { if (operation === 'verify-package') launching = true; };
+    sub.mock.method(runtimeFiles, 'hash', (file, ...args) => {
+      const digest = hash(file, ...args);
+      if (launching && file === bindings) checkedBytes = true;
+      return digest;
+    });
+    sub.mock.method(fs, 'lstatSync', (file, options) => {
+      if (checkedBytes && !removed && file === grant && options?.bigint) {
+        fs.renameSync(canonical, held);
+        removed = true;
+      }
+      return stat(file, options);
+    });
+    try {
+      await assert.rejects(cli('verify-package'), /Retained bake evidence changed during native verification: .*\/bake-result\.json/);
+      assert.equal(removed, true);
+      assert.equal(f.calls.length, start);
+    } finally {
+      beforeBakeConsumer = () => {};
+      sub.mock.restoreAll();
+      if (removed) fs.renameSync(held, canonical);
+    }
+  });
+  await t.test('an exact bake receipt cannot be bound after missing its original physical snapshot', async sub => {
+    const canonical = f.file(hostBake), start = f.calls.length, stat = fs.lstatSync;
+    let snapshots = 0;
+    sub.mock.method(fs, 'lstatSync', (file, options) => {
+      if (file === canonical && options?.bigint && options.throwIfNoEntry === false && ++snapshots === 2) return undefined;
+      return stat(file, options);
+    });
+    await assert.rejects(cli('verify-package'), /A retained bake file has no original single-link identity: .*\/bake-result\.json/);
+    assert.equal(snapshots, 2);
+    assert.equal(f.calls.length, start);
+  });
+  await t.test('a distinct latest rig approval remains verified during launch and result reads', async sub => {
+    const freshReviewer = { ...reviewer, id: 'replacement-latest-rig', effort: 'high' };
+    const latestEvidence = f.save(scope.taskRoot + '/reviews/replacement-latest-rig.json', {
+      ...decision, reviewer: freshReviewer.id, modelReview: { ...decision.modelReview, reviewer: freshReviewer }
+    });
+    const recorded = await cli('record', '--kind', 'rig', '--reviewer', freshReviewer.id, '--evidence', latestEvidence.path);
+    assert.equal(recorded.verdict, 'pass');
+    assert.notDeepEqual(latestEvidence, review);
+    const evidence = f.file(latestEvidence.path), bytes = fs.readFileSync(evidence);
+    try {
+      for (const boundary of ['launch', 'postflight']) {
+        await sub.test(boundary, async phase => {
+          let active = false, changed = false, rejection;
+          const start = f.calls.length, hash = runtimeFiles.hash;
+          const monitored = f.file(boundary === 'launch' ? hostBake : baked.blend.path);
+          if (boundary === 'launch') beforeBakeConsumer = operation => { if (operation === 'verify-package') active = true; };
+          else afterBakeConsumer = operation => { if (operation === 'verify-package') active = true; };
+          const mutation = phase.mock.method(runtimeFiles, 'hash', (name, ...args) => {
+            const digest = hash(name, ...args);
+            if (active && !changed && name === monitored) {
+              fs.appendFileSync(evidence, '\n');
+              changed = true;
+            }
+            return digest;
+          });
+          try {
+            await assert.rejects(cli('verify-package'), error => { rejection = error; return true; });
+            assert.equal(changed, true);
+            assert.equal(f.calls.length, start + Number(boundary === 'postflight'));
+            assert.match(rejection.message, /Retained file identity changed before reading|Retained bake evidence changed during native verification: .*\/replacement-latest-rig\.json/);
+          } finally {
+            mutation.mock.restore();
+            beforeBakeConsumer = afterBakeConsumer = () => {};
+            if (changed) fs.writeFileSync(evidence, bytes);
+          }
+        });
+      }
+    } finally {
+      fs.renameSync(f.file(recorded.decision.path), f.file(scope.taskRoot + '/reviews/replacement-latest-record.json'));
+    }
+  });
   const candidateGlb = identity(f.root, path.posix.dirname(baked.package.path) + '/performance.glb');
   const probeValue = { schemaVersion: 'bubo-performance-contact-probes/v1', glb: candidateGlb, clip: 'PerformanceFace', clock, units: 'meters',
     probes: [{ id: 'seal', kind: 'lip-contact', maximumGap: .002 }], windows: [{ id: 'closure', startTick: '24000', endTick: '24000', stepTicks: '1', probes: ['seal'] }] };
