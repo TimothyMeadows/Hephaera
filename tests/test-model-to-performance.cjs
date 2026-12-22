@@ -18,7 +18,8 @@ const runtimeFiles = require('../commands/lib/bubo-runtime.cjs');
 const contactQa = require('../commands/lib/performance-contact-qa.cjs');
 const { generate } = require('../commands/lib/engine-contract.cjs');
 const { parse, run } = require('../commands/lib/model-to-performance-command.cjs');
-const { admitBrief, authoringSubject, collect, importedSpeechSubject, identity, locations, read } = require('../commands/lib/performance-pipeline.cjs');
+const { admitBrief, authoringSubject, collect, importedSpeechSubject, identity, locations, read,
+  settleProducerControl } = require('../commands/lib/performance-pipeline.cjs');
 const { run: runRelease, runReviewLoop } = require('../commands/lib/performance-release.cjs');
 const nativeOwnership = require('../commands/lib/performance-ownership.cjs');
 const voiceHandoff = require('../commands/lib/performance-voice-handoff.cjs');
@@ -60,6 +61,43 @@ function isolatedTest(group, ...args) {
 function test(...args) {
   return isolatedTest('general', ...args);
 }
+
+test('a retired provider writer leaves an exact recoverable publication link', t => {
+  const f = fixture(t);
+  const producer = speechInference.locations('interrupted-control');
+  const request = 'perf-02000000-0000-4000-8000-000000000001';
+  const dispatch = producer.host + '/dispatch/' + request;
+  const pipelineModule = require.resolve('../commands/lib/performance-pipeline.cjs');
+  const childCode = `
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const [library, root, name, operation] = process.argv.slice(1);
+    const pipeline = require(library);
+    const destination = path.resolve(root, name);
+    const link = fs.linkSync;
+    fs.linkSync = (pending, committed) => {
+      link(pending, committed);
+      if (committed === destination) process.exit(86);
+    };
+    pipeline.writeProducerControl(root, name, { operation, stage: 'completed fixture control' }, () => () => {});
+  `;
+  for (const [operation, name] of [
+    ['speech', dispatch + '/speech-result.json'], ['poses', dispatch + '/poses-result.json'],
+    ['capture', dispatch + '/gnm-provenance.json'], ['speech', producer.host + '/verified-speech/' + 'b'.repeat(32) + '.json']
+  ]) {
+    const execution = spawnSync(process.execPath, ['-e', childCode, pipelineModule, f.root, name, operation],
+      { encoding: 'utf8', windowsHide: true });
+    assert.ifError(execution.error);
+    assert.equal(execution.status, 86, execution.stderr);
+    const witness = read(f.root, name + '.publication-witness.json');
+    const pending = f.file(witness.publication.pending);
+    assert.equal(fs.statSync(f.file(name)).nlink, 2);
+    settleProducerControl(f.root, name);
+    assert.equal(fs.statSync(f.file(name)).nlink, 1);
+    assert.equal(fs.existsSync(pending), false);
+    assert.deepEqual(read(f.root, name), { operation, stage: 'completed fixture control' });
+  }
+});
 
 const task = 'forge-line', asset = 'smith', version = 'take-01', purpose = 'Animate the forge reaction';
 const scope = locations(task, asset, version);

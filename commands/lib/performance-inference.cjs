@@ -5,7 +5,7 @@ const path = require('node:path');
 const runtime = require('./bubo-runtime.cjs');
 const { CACHE, SHA, JSON_LIMIT, TRACK_LIMIT, collect, collectPolicy, budgets, fields, equal, evidenceIdentity, projectFile, currentExpiry,
   read, fail, admitDialogue, dialogueMetadataGuard, protectProducerMetadata, protectProducerInventory,
-  observeAuthorizations } = require('./performance-pipeline.cjs');
+  observeAuthorizations, settleProducerControl } = require('./performance-pipeline.cjs');
 const { assertNoProtectedVoiceReferences, assertDialogueMetadata } = require('./performance-voice-handoff.cjs');
 
 const SPEECH_BACKEND = 'audio2face-3d-regression';
@@ -198,6 +198,7 @@ function verifySpeechDispatch(root, receiptRef, track, value, readOriginal, obse
       || !/^\/(?:host-context\.json|bubo-host\/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\/host-context\.json)$/.test(contextSuffix)
       || proof.result?.path !== dispatch + '/speech-result.json')
     fail('Native speech evidence points outside its verified dispatch.');
+  settleProducerControl(root, proof.result.path);
   for (const ref of [proof.request, proof.context, proof.result]) observe?.(ref);
   const request = readOriginal(proof.request, 'review');
   const protectedContext = readOriginal(proof.context, 'review');
@@ -230,6 +231,7 @@ function verifySpeechProducer(root, add, receiptRef, track, rights) {
   function readOriginal(ref, kind, limit = JSON_LIMIT) {
     return read(root, add(ref, kind, limit, false, readOptions), limit, readOptions);
   }
+  settleProducerControl(root, proofPath);
   rights.observe(proofPath);
   let proofRef;
   try { proofRef = add(proofPath, 'review', JSON_LIMIT, true, readOptions); }
@@ -335,6 +337,7 @@ function isNativeTrack(root, reference, metadata = false, role, allowedInstallat
       if (!entry.isDirectory() || !requestIdentity.test(entry.name)) continue;
       const outcomePath = dispatch + '/' + entry.name + '/speech-result.json';
       if (!fs.existsSync(projectFile(root, outcomePath))) continue;
+      settleProducerControl(root, outcomePath);
       const outcome = read(root, outcomePath);
       if (hashes.has(outcome?.track?.sha256)) return true;
       const ref = outcome?.track;
@@ -354,7 +357,7 @@ function isNativeTrack(root, reference, metadata = false, role, allowedInstallat
       const candidateDigests = dispatchTracks.get(ref.path) ?? new Set();
       candidateDigests.add(ref.sha256);
       dispatchTracks.set(ref.path, candidateDigests);
-      if (metadata && outcome.speechDispatch && !dispatchCustody.has(ref.path))
+      if (outcome.speechDispatch && !dispatchCustody.has(ref.path))
         dispatchCustody.set(ref.path, { ...outcome.speechDispatch, requestId: outcome.requestId, pinned: outcome.pinned,
           track: ref, evidence: outcome.evidence, schemaVersion: 'hephaera-performance-verified-speech/v1', outcomePath });
     }
@@ -371,6 +374,7 @@ function isNativeTrack(root, reference, metadata = false, role, allowedInstallat
       // The host dispatch identifies the reserved bytes without opening the
       // producer's private native receipt during unrelated file-role checks.
       const hostReceipt = verified + '/' + id + '.json';
+      settleProducerControl(root, hostReceipt);
       const proof = fs.existsSync(projectFile(root, hostReceipt)) ? read(root, hostReceipt) : undefined;
       if (proof?.track?.path === trackPath && hashes.has(proof.track.sha256)) return true;
       const physical = fs.lstatSync(projectFile(root, trackPath), { bigint: true, throwIfNoEntry: false });

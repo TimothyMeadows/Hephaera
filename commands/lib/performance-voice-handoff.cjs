@@ -95,6 +95,7 @@ function denyLinkedReference(root, ref) {
 
 function voiceOwnership(root, recording, observe, { assertReadAuthority, scanAudio = true } = {}) {
   const managed = identityIndex(), protectedInputs = identityIndex(), declaredCloneInputs = identityIndex();
+  const protectedFiles = new Set();
   const directories = new Set(), privateDirectories = new Set(), states = new Map(), stateRefs = [], cloneStates = [], currentOutputs = new Map();
   const publishedOutputs = new Map();
   const indexedConsent = new Map(), unindexedConsent = new Set();
@@ -168,6 +169,7 @@ function voiceOwnership(root, recording, observe, { assertReadAuthority, scanAud
     const keepProtected = ref => {
       if (!asset.references.some(item => equal(item, ref))) voiceMetadataError();
       protectedInputs.add(ref);
+      protectedFiles.add(ref.path);
     };
     const sources = asset.cloningConsentSources;
     if (sources !== undefined && (!Array.isArray(sources) || sources.length !== brief.request.items.length)) voiceMetadataError();
@@ -316,6 +318,11 @@ function voiceOwnership(root, recording, observe, { assertReadAuthority, scanAud
     if (typeof ref !== 'string') return;
     const offered = fs.lstatSync(projectFile(root, ref), { bigint: true, throwIfNoEntry: false });
     if (!offered?.isFile()) return;
+    for (const name of protectedFiles) {
+      const original = fs.lstatSync(projectFile(root, name), { bigint: true, throwIfNoEntry: false });
+      if (original?.isFile() && original.size === offered.size)
+        fail('A path-only metadata input could be a protected VOICE cloning reference. Use an exact metadata reference for this step.');
+    }
     for (const { ref: output } of currentOutputs.values()) {
       const original = fs.lstatSync(projectFile(root, output.path), { bigint: true, throwIfNoEntry: false });
       if (original?.isFile() && original.size === offered.size)

@@ -1,6 +1,7 @@
 'use strict';
 
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const runtime = require('./bubo-runtime.cjs');
@@ -357,6 +358,40 @@ function write(root, name, value, beforeCommit) {
     if (fs.existsSync(pending)) fs.unlinkSync(pending);
   }
   return identity(root, name);
+}
+
+const providerPublicationPath = /^\.hephaera\/\.cache\/tasks\/[a-z0-9][a-z0-9_-]{0,63}\/performance-inference-host\/(?:dispatch\/perf-[a-f0-9-]{36}\/(?:speech-result|poses-result|capture-result|gnm-provenance)|verified-speech\/[a-f0-9]{32})\.json$/;
+
+function writeProducerControl(root, name, value, verifyCommit) {
+  if (!providerPublicationPath.test(name)) fail('A producer control must be written in its allocated dispatch or verified-speech directory.');
+  return write(root, name, value, publication => {
+    const verifyCompletion = verifyCommit(publication);
+    write(root, name + '.publication-witness.json', { schemaVersion: 'hephaera-performance-producer-publication/v1',
+      name, publication, value, host: os.hostname(), pid: process.pid });
+    return verifyCompletion;
+  });
+}
+
+function settleProducerControl(root, name) {
+  if (typeof name !== 'string' || !providerPublicationPath.test(name)) return;
+  const file = projectFile(root, name);
+  if (fs.lstatSync(file, { bigint: true, throwIfNoEntry: false })?.nlink !== 2n) return;
+  const witnessPath = name + '.publication-witness.json';
+  const witnessReference = evidenceIdentity(root, witnessPath, JSON_LIMIT, true);
+  const record = fields(readEvidence(root, witnessReference),
+    ['schemaVersion', 'name', 'publication', 'value', 'host', 'pid'], [], 'producer publication witness');
+  if (record.schemaVersion !== 'hephaera-performance-producer-publication/v1' || record.name !== name
+      || record.host !== os.hostname() || !Number.isSafeInteger(record.pid) || record.pid < 1)
+    fail('Producer publication must be reconciled by the original host after its writer retires: ' + name);
+  let active = true;
+  try { process.kill(record.pid, 0); }
+  catch (error) {
+    if (error.code !== 'ESRCH') throw error;
+    active = false;
+  }
+  if (active) fail('The original producer publication writer is still active: ' + name);
+  const verifyWitness = () => persistedIdentity(root, witnessReference, JSON_LIMIT, { singleLink: true });
+  reconcileInterruptedWrite(root, name, { publication: record.publication, arm: verifyWitness }, record.value, verifyWitness);
 }
 
 function collect(root, closure) {
@@ -758,6 +793,6 @@ function admitAuthoring(root, add, task, selected, { clock, audioSelection, mode
 
 module.exports = { CACHE, ID, SHA, JSON_LIMIT, TRACK_LIMIT, BINARY_LIMIT, fail, equal, fields, ident, currentExpiry, rootDirectory,
   projectFile, identity, persistedIdentity, read, persistedRead, evidenceIdentity, readEvidence, locations, locationFromManifest, write,
-  reconcileInterruptedWrite, collect, collectPolicy, budgets, admitAtCommit, observeReceiptEvidence,
+  reconcileInterruptedWrite, writeProducerControl, settleProducerControl, collect, collectPolicy, budgets, admitAtCommit, observeReceiptEvidence,
   admitBrief, admitDialogue, protectProducerMetadata, protectProducerInventory, dialogueMetadataGuard, authoringSubject, importedSpeechSubject,
   observeFiles, observeAuthorizations };

@@ -4,7 +4,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const runtime = require('./bubo-runtime.cjs');
 const { CACHE, SHA, JSON_LIMIT, TRACK_LIMIT, fields, equal, currentExpiry, collect, collectPolicy, budgets, evidenceIdentity,
-  projectFile, read, fail, observeAuthorizations, protectProducerMetadata, protectProducerInventory } = require('./performance-pipeline.cjs');
+  projectFile, read, fail, observeAuthorizations, protectProducerMetadata, protectProducerInventory,
+  settleProducerControl } = require('./performance-pipeline.cjs');
 const { MEDIA_STATE, locations, overlaps, verifyInferenceTool } = require('./performance-inference.cjs');
 
 const backends = Object.freeze({ poses: 'gnm-head', capture: 'gnm-prediction' });
@@ -275,6 +276,7 @@ function exactRef(ref, name) {
 
 function readControl(root, ref, optional = false) {
   const file = typeof ref === 'string' ? ref : ref.path;
+  settleProducerControl(root, file);
   const stat = fs.lstatSync(projectFile(root, file), { throwIfNoEntry: false });
   if (!stat && optional) return undefined;
   if (!stat?.isFile() || stat.nlink !== 1) fail('Retained GNM control metadata needs an independent file.');
@@ -710,6 +712,7 @@ function requireGnmProvenance(root, ref, kind, add, rights) {
     const directory = dispatchRoot + '/' + entry.name;
     const file = directory + '/' + proofName;
     if (!fs.existsSync(projectFile(root, file))) continue;
+    settleProducerControl(root, file);
     const proofRef = evidenceIdentity(root, file, JSON_LIMIT, true), proof = read(root, proofRef);
     if (proof.track?.path !== ref.path) continue;
     if (retained) fail('Multiple native GNM dispatches claim the same track.');

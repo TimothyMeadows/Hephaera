@@ -13,7 +13,7 @@ const localInference = require('./performance-inference.cjs');
 const gnmInference = require('./performance-gnm-inference.cjs');
 const providerRegistration = require('./performance-registration.cjs');
 const bufferedPlayback = require('./performance-stream.cjs');
-const { assertNoProtectedVoiceReference, assertNoProtectedVoiceDigest } = require('./performance-voice-handoff.cjs');
+const { assertNoProtectedVoiceReference, assertNoProtectedVoiceDigest, assertDialogueMetadata } = require('./performance-voice-handoff.cjs');
 const calibration = require('./performance-calibration.cjs');
 const contactQa = require('./performance-contact-qa.cjs');
 const modelReview = require('./model-review.cjs');
@@ -313,14 +313,17 @@ function verifyRetainedBake(root, selected, baked, approval, retained, observe, 
   return { composition, recheck, rehash };
 }
 
-function verifyBlender(root, selection) {
+function verifyBlender(root, selection, dialogue) {
   const executable = path.resolve(runtime.native(selection.path));
   runtime.syntax(executable);
   runtime.components(executable);
   const projectLocal = runtime.within(root, executable);
+  assertDialogueMetadata({ path: executable, sha256: selection.sha256 }, dialogue);
   if (projectLocal) {
     const relative = path.relative(root, executable).split(path.sep).join('/');
-    assertNoProtectedVoiceReference(root, { path: relative, sha256: selection.sha256 });
+    const reference = { path: relative, sha256: selection.sha256 };
+    assertNoProtectedVoiceReference(root, reference);
+    pipeline.protectProducerMetadata(root, reference, dialogue);
   } else {
     if (fs.lstatSync(executable).nlink !== 1) fail('Expected a single-link file before reading.');
     assertNoProtectedVoiceDigest(root, selection.sha256);
@@ -330,8 +333,8 @@ function verifyBlender(root, selection) {
   return { path: executable, sha256: selection.sha256, kind: 'blender' };
 }
 
-function verifyProtectedTool(root, { tool, inference, registration }) {
-  if (tool?.kind === 'blender') verifyBlender(root, tool);
+function verifyProtectedTool(root, { tool, inference, registration, protectedDialogue }) {
+  if (tool?.kind === 'blender') verifyBlender(root, tool, protectedDialogue);
   if (tool?.kind === 'audio2face' || tool?.kind === 'python')
     localInference.verifyInferenceTool(root, tool, inference?.inventoryFiles ?? registration?.inventoryFiles);
 }
@@ -381,7 +384,7 @@ function nativeAuthoring(root, selected, operation, admitted, options, add, requ
   if (!authoringOperations.has(operation) && !(operation === 'validate' && (rig || baked))) return {};
   if (!admitted.authoring) fail('The immutable brief must name an authorized editable source and Blender executable.');
   const { source, blender, authorization, bodyClip, audio } = admitted.authoring;
-  const tool = verifyBlender(root, blender);
+  const tool = verifyBlender(root, blender, admitted.brief.audio?.output);
   if (operation === 'calibrate') {
     const diagnostic = calibration.admit(root, selected, admitted, request.manifest, rig, tool,
       options.calibration, add, info.pinned.resourceCatalogSha256);
@@ -523,6 +526,7 @@ function prepare(root, selected, operation, admitted, manifest, parentManifest, 
       fail('The interrupted stage differs from the exact current context or runtime build.');
   }
   return { root, task: selected.task, stateRoot: dispatch, context, options, scope, requestRef, requestId, tool, rigApproval,
+    protectedDialogue: admitted.brief.audio?.output,
     bakeReceipt: request.bakeReceipt, contact, retainedBake, retainedComposition, diagnostic, stageEvidence, stageBuild,
     priorStage: stageOptions.priorStage, priorStageReference: stageOptions.priorStageReference,
     bakeEvidence: operation === 'bake' && retainedComposition ? { origin, composition: retainedComposition } : undefined,
@@ -783,7 +787,7 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
           || !equal([...fresh.scope.values()], [...admitted.scope.values()])) fail('The inference selection changed during execution.');
       const pinned = diagnosticIdentity(info);
       const verifyCommit = pipeline.admitAtCommit(prepared.revalidateAdmission, prepared.receiptEvidence?.verify);
-      const writeResult = (resultRoot, name, value) => write(resultRoot, name, value, verifyCommit);
+      const writeResult = (resultRoot, name, value) => pipeline.writeProducerControl(resultRoot, name, value, verifyCommit);
       const workerEvidence = prepared.gnmWorkerTrack ? { workerTrack: prepared.gnmWorkerTrack } : {};
       const contextRef = { path: launched.contextFile, sha256: launched.hostContextSha256 };
       // The outcome remains a custody record if the host stops before publishing provenance.
@@ -896,7 +900,7 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
       dependency = diagnosticIdentity(info);
       capability = await lease(root, () => requireCapability(metadata.verified(), operation));
     } catch (error) { blocker = error.message; }
-    let subject = null, authoring;
+    let subject = null, authoring, protectedDialogue;
     if (options.manifest) subject = stateDetail(root, locationFromManifest(options.manifest));
     if (options.brief) {
       pipeline.protectProducerMetadata(root, options.brief);
@@ -907,11 +911,12 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
       const admitted = admitBrief(root, options.brief, { task, asset }, operation);
       subject = { brief: admitted.briefRef, mode: admitted.brief.mode, task, asset, engine: admitted.policy.engine.effectiveEngine };
       authoring = admitted.authoring;
+      protectedDialogue = admitted.brief.audio?.output;
     }
     if (operation === 'setup') {
       const prerequisites = [{ stage: 'runtime', status: blocker ? 'blocked' : 'capability-verified', ...(blocker ? { reason: blocker } : {}) }];
       if (authoring) {
-        try { verifyBlender(root, authoring.blender); prerequisites.push({ stage: 'blender', status: 'executable-identity-verified' }); }
+        try { verifyBlender(root, authoring.blender, protectedDialogue); prerequisites.push({ stage: 'blender', status: 'executable-identity-verified' }); }
         catch (error) { prerequisites.push({ stage: 'blender', status: 'blocked', reason: error.message }); blocker ??= error.message; }
       }
       return { schemaVersion: 'hephaera-performance-setup/v1', workflow: WORKFLOW, subject, dependency, capability, blocker,
