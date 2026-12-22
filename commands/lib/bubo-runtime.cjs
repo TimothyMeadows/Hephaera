@@ -72,7 +72,10 @@ function hash(file, options) {
   return regularFile(file, (fd, size) => {
     const digest = crypto.createHash('sha256'), buffer = Buffer.allocUnsafe(65536);
     let total = 0, count;
-    while ((count = fs.readSync(fd, buffer, 0, Math.min(buffer.length, size + 1 - total), null))) {
+    for (;;) {
+      options?.assertReadAuthority?.();
+      count = fs.readSync(fd, buffer, 0, Math.min(buffer.length, size + 1 - total), null);
+      if (!count) break;
       total += count;
       if (total > size) fail('File grew while it was being hashed.');
       digest.update(buffer.subarray(0, count));
@@ -87,7 +90,10 @@ function jsonBytes(file, maximumBytes, options) {
     if (size > maximumBytes) fail('Missing or oversized JSON: ' + file);
     const bytes = Buffer.alloc(size + 1);
     let total = 0, count;
-    while ((count = fs.readSync(fd, bytes, total, bytes.length - total, null))) {
+    for (;;) {
+      options?.assertReadAuthority?.();
+      count = fs.readSync(fd, bytes, total, bytes.length - total, null);
+      if (!count) break;
       total += count;
       if (total > size) fail('JSON grew while it was being read.');
     }

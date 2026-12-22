@@ -106,7 +106,8 @@ function preparedCapture(root, selected, ref, capture, preparation, preset, add,
     fail('Select one consented performer and the registered GNM capture preset and device.');
   const prep = add(preparation, 'review');
   verifyRights();
-  const evidence = fields(read(root, prep), ['schemaVersion', 'task', 'source', 'original', 'rgb', 'timeline', 'performer', 'decoder', 'evidence'],
+  const evidence = fields(read(root, prep, JSON_LIMIT, { assertReadAuthority: verifyRights }),
+    ['schemaVersion', 'task', 'source', 'original', 'rgb', 'timeline', 'performer', 'decoder', 'evidence'],
     [], 'capture preparation evidence');
   if (evidence.schemaVersion !== CAPTURE || evidence.task !== selected.task || !equal(evidence.source, ref)
       || !equal(evidence.original, capture.original) || !equal(evidence.rgb, capture.rgb) || !equal(evidence.timeline, capture.timeline)
@@ -168,13 +169,12 @@ function admitGnm(root, selected, options, operation, capability) {
   rights.observe(value.terms);
   const { ref: registration, install, tool, toolRoot, terms, expiresAt } = installedGnm(root, selected, value, capability, operation, add);
   rights.deadline(terms, expiresAt);
-  function addAuthorized(...reference) {
-    rights.verify();
-    return add(...reference);
+  function addAuthorized(reference, kind, limit, discovered) {
+    return add(reference, kind, limit, discovered, { assertReadAuthority: rights.verify });
   }
   const source = addAuthorized(value.source);
   rights.verify();
-  const packet = sourcePacket(root, source, poses);
+  const packet = sourcePacket(root, source, poses, { assertReadAuthority: rights.verify });
   assertCaptureGrant(grant, packet);
   if (poses && value.capturePreparation !== undefined) fail('GNM Head does not accept capture evidence.');
   const preparation = poses ? undefined : preparedCapture(root, selected, source, packet.capture, value.capturePreparation,

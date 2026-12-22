@@ -274,6 +274,7 @@ test('capture preparation stays unopened after either grant changes during the f
     assert.ok(observed.originalBytes > 0 && (mutation === 'expiration' || revoked), 'the first preparation read yielded physical bytes');
     assert.deepEqual([...observed.openedWhileCurrent], [sourceFile, prepFile]);
     assert.deepEqual(observed.reopenedAfterExpiry, [], 'the source, preparation and other capture inputs stay closed after authority loss');
+    assert.deepEqual(observed.attemptsAfterExpiry, [], 'no read is attempted against a protected input after authority loss');
     assert.deepEqual(observed.readsAfterExpiry, [], 'no more protected bytes can reach a parser after authority loss');
   });
 });
@@ -305,9 +306,12 @@ test('capture checks current consent and terms before protected launch hashing',
 });
 
 function monitorCaptureResultReads(t, protectedFiles, original, accepting, invalidated) {
-  const observed = { originalBytes: 0, openedWhileCurrent: new Set(), reopenedAfterExpiry: [], readsAfterExpiry: [] };
+  const observed = { originalBytes: 0, openedWhileCurrent: new Set(), reopenedAfterExpiry: [], readsAfterExpiry: [], attemptsAfterExpiry: [] };
   const afterBoundary = invalidated ?? (() => observed.originalBytes > 0);
   const descriptors = new Map();
+  function attempt(file, method) {
+    if (accepting() && protectedFiles.has(file) && afterBoundary()) observed.attemptsAfterExpiry.push({ file, method });
+  }
   function successfulRead(file, bytes, method) {
     if (!accepting() || !protectedFiles.has(file) || bytes <= 0) return;
     if (afterBoundary()) observed.readsAfterExpiry.push({ file, method });
@@ -325,15 +329,18 @@ function monitorCaptureResultReads(t, protectedFiles, original, accepting, inval
     return fd;
   });
   t.mock.method(fs, 'readSync', (fd, ...args) => {
+    attempt(descriptors.get(fd), 'readSync');
     const bytes = readSync(fd, ...args);
     successfulRead(descriptors.get(fd), bytes, 'readSync');
     return bytes;
   });
   t.mock.method(fs, 'readFileSync', (file, ...args) => {
-    const contents = readFileSync(file, ...args);
     const descriptor = typeof file === 'number';
-    successfulRead(descriptor ? descriptors.get(file) : file, Buffer.byteLength(contents),
-      descriptor ? 'readFileSync(fd)' : 'readFileSync(path)');
+    const path = descriptor ? descriptors.get(file) : file;
+    const method = descriptor ? 'readFileSync(fd)' : 'readFileSync(path)';
+    attempt(path, method);
+    const contents = readFileSync(file, ...args);
+    successfulRead(path, Buffer.byteLength(contents), method);
     return contents;
   });
   t.mock.method(fs, 'closeSync', fd => {
@@ -356,7 +363,11 @@ test('capture result monitoring detects optimized reads on descriptors opened be
     assert.equal(fs.readSync(retained, Buffer.alloc(1), 0, 1, 0), 1);
     const contents = fs.readFileSync(retained, 'utf8');
     assert.equal(JSON.parse(contents).fixture, 'prepared timeline');
+    assert.equal(fs.readSync(retained, Buffer.alloc(1), 0, 1, fs.fstatSync(retained).size), 0);
     assert.deepEqual(observed.reopenedAfterExpiry, [], 'the positive descriptor controls reuse an earlier open');
+    assert.deepEqual(observed.attemptsAfterExpiry, [
+      { file: timeline, method: 'readSync' }, { file: timeline, method: 'readFileSync(fd)' }, { file: timeline, method: 'readSync' }
+    ], 'an EOF read is still a protected access attempt even when it returns zero bytes');
     assert.ok(observed.readsAfterExpiry.some(read => read.file === timeline && read.method === 'readSync'));
     assert.ok(observed.readsAfterExpiry.some(read => read.file === timeline && read.method === 'readFileSync(fd)'));
     assert.equal(fs.readFileSync(timeline, 'utf8'), contents);
@@ -385,6 +396,7 @@ test('capture stops opening protected inputs when consent or terms expire during
       assert.ok(observed.openedWhileCurrent.has(original) && observed.openedWhileCurrent.has(f.file(f.capturePreparation.path)));
       assert.deepEqual(observed.reopenedAfterExpiry, [], 'no protected capture input may open or read by path after expiry');
       assert.deepEqual(observed.readsAfterExpiry, [], 'no protected descriptor or direct path may yield input bytes after expiry');
+      assert.deepEqual(observed.attemptsAfterExpiry, [], 'read attempts are also forbidden once producer authority expires');
       const { dispatch } = f.calls[0];
       for (const receipt of ['capture-result.json', 'gnm-provenance.json'])
         assert.equal(fs.existsSync(f.file(dispatch + '/' + receipt)), false);
@@ -426,13 +438,14 @@ test('historical GNM reuse requires current producer authorization and terms bef
       const { data } = retainOlderDispatch(f, operation, { [role]: binding });
       const { observations } = read(f.root, data.evidence);
       const admit = artBrief(f, operation, data.track);
-      const protectedRefs = [f.source, f.capturePreparation, data.track, data.evidence, observations].filter(Boolean);
-      const protectedFiles = new Set(protectedRefs.map(ref => f.file(ref.path))), opened = [];
-      monitorPathReads(sub, file => {
-        if (protectedFiles.has(file)) opened.push(file);
-      });
+      const readable = [f.source, f.capturePreparation, data.track, data.evidence, observations].filter(Boolean);
+      const privateCapture = operation === 'capture' ? [f.original, f.prep.rgb, f.prep.timeline, f.prep.evidence] : [];
+      const protectedFiles = new Set([...readable, ...privateCapture].map(ref => f.file(ref.path)));
+      let invalidated = false;
+      const observed = monitorCaptureResultReads(sub, protectedFiles, f.file(f.source.path), () => true, () => invalidated);
       const current = admit();
-      assert.deepEqual(new Set(opened), protectedFiles, 'current producer rights permit the exact historical inputs');
+      assert.deepEqual(observed.openedWhileCurrent, new Set(readable.map(ref => f.file(ref.path))),
+        'current producer rights permit only the receiving subset of exact historical inputs');
       const dispatched = [...current.references.values()];
       for (const historical of [f.source, f.capturePreparation, f.original, f.prep.rgb, f.prep.timeline, f.prep.evidence].filter(Boolean))
         assert.ok(!dispatched.some(ref => ref.path === historical.path), 'the receiving dispatch never registers ' + historical.path);
@@ -443,13 +456,15 @@ test('historical GNM reuse requires current producer authorization and terms bef
         assert.doesNotThrow(registered.assertReadAuthority);
         return registered;
       });
-      opened.length = 0;
+      invalidated = true;
       if (mutation === 'expiry') sub.mock.method(Date, 'now', () => expiry);
       else fs.writeFileSync(f.file(binding.path), JSON.stringify({ ...grant, authorized: false }));
       assert.throws(current.revalidateRights, /source authorization (expired|changed)/);
       for (const registered of derived) assert.throws(registered.assertReadAuthority, /source authorization (expired|changed)/);
       assert.throws(admit, /Current GNM (source authority|terms)|Performance input changed/);
-      assert.deepEqual(opened, [], 'an invalid original grant prevents opening or reading source, preparation, and derived evidence');
+      assert.deepEqual(observed.reopenedAfterExpiry, [], 'an invalid producer grant prevents reopening any protected input');
+      assert.deepEqual(observed.attemptsAfterExpiry, [], 'an invalid producer grant prevents attempted descriptor and direct reads');
+      assert.deepEqual(observed.readsAfterExpiry, [], 'an invalid producer grant prevents receiving protected bytes');
     });
 });
 
@@ -463,7 +478,9 @@ test('historical GNM reuse stops after a positive source read when original auth
       const { observations } = read(f.root, data.evidence);
       const admit = artBrief(f, operation, data.track);
       const source = f.file(f.source.path);
-      const protectedFiles = new Set([f.source, f.capturePreparation, data.track, data.evidence, observations].filter(Boolean).map(ref => f.file(ref.path)));
+      const privateCapture = operation === 'capture' ? [f.original, f.prep.rgb, f.prep.timeline, f.prep.evidence] : [];
+      const protectedFiles = new Set([f.source, f.capturePreparation, data.track, data.evidence, observations, ...privateCapture]
+        .filter(Boolean).map(ref => f.file(ref.path)));
       const seen = monitorCaptureResultReads(sub, protectedFiles, source, () => true);
       let revoked = false;
       if (mutation === 'expiry') sub.mock.method(Date, 'now', () => seen.originalBytes ? expiry : expiry - 1);
@@ -483,6 +500,7 @@ test('historical GNM reuse stops after a positive source read when original auth
       assert.ok(seen.originalBytes > 0 && (mutation === 'expiry' || revoked), 'the historical source yielded positive bytes before invalidation');
       assert.deepEqual([...seen.openedWhileCurrent], [source]);
       assert.deepEqual(seen.reopenedAfterExpiry, []);
+      assert.deepEqual(seen.attemptsAfterExpiry, []);
       assert.deepEqual(seen.readsAfterExpiry, []);
     });
 });
@@ -496,7 +514,8 @@ test('historical GNM capture checks producer authority again on the open prepara
       const { data } = retainOlderDispatch(f, 'capture', { [role]: binding });
       const { observations } = read(f.root, data.evidence);
       const admit = artBrief(f, 'capture', data.track), preparation = f.file(f.capturePreparation.path);
-      const protectedFiles = new Set([f.source, f.capturePreparation, data.track, data.evidence, observations].map(ref => f.file(ref.path)));
+      const protectedFiles = new Set([f.source, f.capturePreparation, f.original, f.prep.rgb, f.prep.timeline, f.prep.evidence,
+        data.track, data.evidence, observations].map(ref => f.file(ref.path)));
       let invalidated = false;
       const observed = monitorCaptureResultReads(sub, protectedFiles, preparation, () => true, () => invalidated);
       if (mutation === 'expiry') sub.mock.method(Date, 'now', () => invalidated ? expiry : expiry - 1);
@@ -515,6 +534,7 @@ test('historical GNM capture checks producer authority again on the open prepara
       assert.deepEqual([...observed.openedWhileCurrent], [f.file(f.source.path), preparation]);
       assert.equal(observed.originalBytes, 0);
       assert.deepEqual(observed.reopenedAfterExpiry, [], 'no private file reopens after invalidation at the descriptor boundary');
+      assert.deepEqual(observed.attemptsAfterExpiry, [], 'no protected read is attempted after invalidation at the descriptor boundary');
       assert.deepEqual(observed.readsAfterExpiry, [], 'the opened descriptor and other protected files yield zero bytes');
     });
 });

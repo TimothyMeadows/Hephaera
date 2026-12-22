@@ -47,9 +47,14 @@ function boundedBytes(file, maximum, expected, { singleLink = false, assertReadA
     ].join(':');
     if (!opened.isFile() || signature(opened) !== signature(before)) fail('Splat JSON changed before reading.');
     if (singleLink && opened.nlink !== 1) fail('Expected a single-link JSON document before reading.');
-    assertReadAuthority?.();
     const buffer = Buffer.alloc(opened.size + 1); let length = 0, read;
-    while ((read = fs.readSync(fd, buffer, length, buffer.length - length, null))) { length += read; if (length > opened.size) fail('Splat JSON grew while reading.'); }
+    for (;;) {
+      assertReadAuthority?.();
+      read = fs.readSync(fd, buffer, length, buffer.length - length, null);
+      if (!read) break;
+      length += read;
+      if (length > opened.size) fail('Splat JSON grew while reading.');
+    }
     if (length !== opened.size || signature(fs.fstatSync(fd)) !== signature(opened) || signature(fs.lstatSync(file)) !== signature(opened)) fail('Splat JSON changed while reading.');
     bytes = buffer.subarray(0, length);
   } finally { fs.closeSync(fd); }
