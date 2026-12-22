@@ -697,19 +697,26 @@ createAdapter({ metadata, execute }).run('init', ${JSON.stringify(options)}).cat
         if (damagedClose) {
           const closeFile = f.file(status.nativeOperation.attempt + '/closed.json');
           const closeBytes = fs.readFileSync(closeFile), closure = JSON.parse(closeBytes);
+          const heldClose = closeFile + '.fixture-retained';
+          const originalClose = fs.statSync(closeFile, { bigint: true });
           assert.equal(closure.status, 0);
           assert.equal(closure.signal, null);
-          if (damagedClose === 'missing') fs.unlinkSync(closeFile);
+          if (damagedClose === 'missing') fs.renameSync(closeFile, heldClose);
           else fs.writeFileSync(closeFile, JSON.stringify({ ...closure,
             status: damagedClose === 'failed' ? 1 : null, signal: damagedClose === 'signaled' ? 'SIGKILL' : null }));
           const spy = monitorPathReads(sub, file => {
             assert.ok(file !== receipt && file !== pending, 'invalid closure must leave both receipt names unopened');
           });
-          await assert.rejects(retry(), /has no exact retired publication witness/);
+          await assert.rejects(retry(), damagedClose === 'missing' ? /has no exact retired publication witness/
+            : /settled performance stage result does not match its retained publication.*closed\.json/);
           assert.equal((await f.later('status')).stage, 'initialization-incomplete');
           assert.equal(fs.statSync(receipt).nlink, 2);
           spy();
-          fs.writeFileSync(closeFile, closeBytes);
+          if (damagedClose === 'missing') fs.renameSync(heldClose, closeFile);
+          else fs.writeFileSync(closeFile, closeBytes);
+          const restoredClose = fs.statSync(closeFile, { bigint: true });
+          assert.deepEqual([restoredClose.dev, restoredClose.ino, restoredClose.birthtimeNs],
+            [originalClose.dev, originalClose.ino, originalClose.birthtimeNs], 'the retry sees the original witnessed native close');
           assert.deepEqual(await retry(), { manifest: oldMan, mode: 'directed', stage: 'initialized' });
           assert.equal((await f.later('status')).nativeOperation.state, 'completed');
           assert.equal(fs.readFileSync(f.file('native-operation-log'), 'utf8').trim(), 'init');
