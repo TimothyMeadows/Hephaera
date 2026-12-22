@@ -396,14 +396,17 @@ function checkMode(brief, operation) {
   if (operation === 'speech' && !['generated', 'hybrid'].includes(brief.mode)) fail('Speech inference requires generated or hybrid mode.');
 }
 
-function policyBytes(root, reference) {
+function policyBytes(root, reference, assertReadAuthority) {
   guardEvidence(root, reference);
-  return boundedBytes(projectFile(root, reference.path), JSON_LIMIT, reference.sha256, { singleLink: true });
+  const bytes = boundedBytes(projectFile(root, reference.path), JSON_LIMIT, reference.sha256, { singleLink: true, assertReadAuthority });
+  assertReadAuthority?.();
+  return bytes;
 }
 
-function collectPolicy(root, task, brief, provider, add, observe, { readDiscovery, withdrawal = false } = {}) {
+function collectPolicy(root, task, brief, provider, add, observe,
+  { readDiscovery, withdrawal = false, assertReadAuthority, checkDiscovered } = {}) {
   const style = add('STYLE.md', 'policy', JSON_LIMIT, true);
-  const styleInfo = styles.validate(projectFile(root, style.path), () => policyBytes(root, style));
+  const styleInfo = styles.validate(projectFile(root, style.path), () => policyBytes(root, style, assertReadAuthority));
   const policyFiles = ['ENGINE.md', 'ARCHITECTURE.md'];
   for (const name of policyFiles) observe?.(name);
   const admitted = new Map();
@@ -411,12 +414,18 @@ function collectPolicy(root, task, brief, provider, add, observe, { readDiscover
     if (fs.existsSync(projectFile(root, name))) admitted.set(name, add(name, 'policy', JSON_LIMIT, true));
   const resolveEngine = withdrawal ? engines.resolveForWithdrawal : engines.resolve;
   const engine = resolveEngine(root, {
-    readDiscovery,
+    readDiscovery: assertReadAuthority ? action => {
+      assertReadAuthority();
+      const found = readDiscovery ? readDiscovery(action) : action();
+      assertReadAuthority();
+      return found;
+    } : readDiscovery,
     readEvidence(file) {
       const name = path.relative(root, file).split(path.sep).join('/');
       observe?.(name);
-      const reference = admitted.get(name) ?? evidenceIdentity(root, name, JSON_LIMIT, true);
-      return policyBytes(root, reference);
+      const reference = admitted.get(name) ?? evidenceIdentity(root, name, JSON_LIMIT, true, { assertReadAuthority });
+      checkDiscovered?.(reference);
+      return policyBytes(root, reference, assertReadAuthority);
     }
   });
   if (engine.outputScope || engine.selectionSource === 'prompt') fail('Performance does not accept prototype engine overrides.');
@@ -424,7 +433,7 @@ function collectPolicy(root, task, brief, provider, add, observe, { readDiscover
   const policy = { pipeline: styleInfo.primary, styleSha256: style.sha256, engine,
     libraries: styleInfo.libraries.map(item => ({ id: item.id, root: item.path })) };
   if (brief.selection) {
-    const ref = add(brief.selection, 'policy'), selection = read(root, ref);
+    const ref = add(brief.selection, 'policy'), selection = read(root, ref, JSON_LIMIT, { assertReadAuthority });
     if (!ref.path.startsWith(CACHE + '/tasks/' + task + '/') || selection.schemaVersion !== 1
         || selection.pipeline !== 'LOCAL' || selection.fallbackPolicy !== 'stop' || selection.styleContract !== 'STYLE.md'
         || selection.styleSha256 !== style.sha256 || selection.styleContractHash && selection.styleContractHash !== style.sha256

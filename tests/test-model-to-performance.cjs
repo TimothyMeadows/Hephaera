@@ -350,6 +350,79 @@ test('buffered live admission binds a prepared local take, exact audio and priva
   assert.equal(f.calls.length, 1);
 });
 
+test('buffered playback protects task and engine metadata through both grants and the physical read', async t => {
+  const cases = [
+    { name: 'expired session grant', deny: 'session', copy: 'TASK.md' },
+    { name: 'denied dialogue grant', deny: 'dialogue', copy: 'package.json' },
+    { name: 'authorized task copy', copy: 'TASK.md' },
+    { name: 'authorized engine discovery copy', copy: 'package.json' },
+    { name: 'session grant changes at task open', revoke: 'session', file: 'TASK.md', pass: 1 },
+    { name: 'dialogue grant changes during engine decoding', revoke: 'dialogue', file: 'ENGINE.md', pass: 2 },
+    { name: 'ordinary policy of the same byte length' }
+  ];
+  for (const candidate of cases) await t.test(candidate.name, async sub => {
+    const f = fixture(sub), taskFile = scope.taskRoot + '/TASK.md';
+    const relative = name => name === 'TASK.md' ? taskFile : name;
+    const purpose = 'model-to-performance-buffered-live';
+    const wav = f.save('inputs/guarded-playback.wav', fixtureWav());
+    const faceBytes = Buffer.from(JSON.stringify({ schemaVersion: 'bubo-buffered-face-take/v1', fixture: true }));
+    const face = f.save('inputs/guarded-face.json', faceBytes);
+    const interval = { wav, face, playableStart: '0', playableEnd: clock.length };
+    const session = f.save('inputs/guarded-playback-grant.json', { schemaVersion: 'bubo-buffered-live-admission/v1', task, purpose,
+      ...interval, authorized: true, expiresAt: candidate.deny === 'session' ? '2000-01-01T00:00:00Z' : '2099-01-01T00:00:00Z' });
+    const take = { output: wav, language: 'en', playable: clock };
+    const dialogue = f.save('inputs/guarded-dialogue-grant.json', { schemaVersion: 'hephaera-performance-dialogue-use/v1', task, purpose,
+      take, allowed: candidate.deny !== 'dialogue', evidence: f.evidence });
+    const open = f.save('inputs/guarded-open.json', { schemaVersion: 'bubo-buffered-live-open/v1', optIn: true,
+      ticket: { session: crypto.randomUUID(), generation: 1 }, ...interval, admission: session, limits: { audioChannels: 1 } });
+    const selection = f.save('inputs/guarded-selection.json', { schemaVersion: 'hephaera-performance-buffered-selection/v1', open,
+      audio: { kind: 'recording', ...take, authorization: dialogue }, budgets: { timeoutSeconds: 30, maxLogBytes: 16384 } });
+    const paths = [taskFile, 'STYLE.md', 'ENGINE.md', 'ARCHITECTURE.md', 'package.json'].map(f.file);
+    const target = f.file(relative(candidate.file ?? candidate.copy ?? 'TASK.md'));
+    const ordinaryTask = f.save(taskFile, '# Buffered policy fixture'.padEnd(faceBytes.length));
+    f.save('package.json', '{"dependencies":{"three":"fixture"}}'.padEnd(faceBytes.length));
+    if (candidate.copy) assert.equal(f.save(relative(candidate.copy), faceBytes).sha256, face.sha256);
+
+    const physical = fs.lstatSync(target, { bigint: true });
+    let policyOpens = 0, targetOpens = 0, earlierReads = 0, rejectedPhaseReads = 0;
+    monitorDescriptorReads(sub, fd => {
+      const file = fs.fstatSync(fd, { bigint: true });
+      if (file.dev !== physical.dev || file.ino !== physical.ino) return;
+      if (candidate.pass && targetOpens >= candidate.pass) rejectedPhaseReads++;
+      else earlierReads++;
+    });
+    const beforeOpen = fs.openSync;
+    sub.mock.method(fs, 'openSync', (file, flags, ...args) => {
+      const descriptor = beforeOpen(file, flags, ...args);
+      if (paths.includes(file)) policyOpens++;
+      if (file === target && ++targetOpens === candidate.pass)
+        fs.unlinkSync(f.file((candidate.revoke === 'session' ? session : dialogue).path));
+      return descriptor;
+    });
+    const run = f.native.run('stream', { root: f.root, task, selection: selection.path });
+    if (candidate.deny) {
+      await assert.rejects(run, /current grant|authorized|dialogue-use|approve|allow/i);
+      assert.equal(policyOpens, 0, 'neither grant alone can authorize a task or engine policy open');
+      assert.equal(earlierReads, 0);
+    } else if (candidate.copy) {
+      await assert.rejects(run, /Prepared face data cannot supply buffered playback authorization or supporting metadata/);
+      assert.equal(targetOpens, 1, 'the authorized digest check rejects the exact copied bytes before policy decoding');
+      assert.ok(earlierReads > 0, 'the path-only copy was identified against the exact admitted face');
+    } else if (candidate.revoke) {
+      await assert.rejects(run, /authorization|admission evidence changed|current grant/i);
+      assert.equal(targetOpens, candidate.pass);
+      assert.equal(rejectedPhaseReads, 0, 'grant withdrawal after opening blocks the first body read through that descriptor');
+      assert.equal(earlierReads > 0, candidate.pass === 2, 'the typed engine pass follows a valid earlier digest check');
+    } else {
+      assert.equal((await run).terminal, 'closed');
+      assert.equal(f.calls[0].context.references.find(ref => ref.path === taskFile).sha256, ordinaryTask.sha256);
+      assert.equal(f.calls[0].context.policy.engine.effectiveEngine, 'THREEJS');
+      assert.ok(policyOpens > 0 && earlierReads > 0);
+    }
+    assert.equal(f.calls.length, candidate.deny || candidate.copy || candidate.revoke ? 0 : 1);
+  });
+});
+
 test('buffered playback rechecks the separate session grant through outcome admission', async t => {
   const executable = process.env.HEPHAERA_TEST_BUFFERED_BUBO;
   const cases = ['before launch', 'during receipt admission', 'during actual pipe receipt admission'];

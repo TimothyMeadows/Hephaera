@@ -56,12 +56,6 @@ function admit(root, selected, selection, profile) {
   }
   guardMetadata(value.admission);
   guardMetadata(supplied.audio?.output);
-  function addMetadata(ref, ...args) {
-    guardMetadata(ref);
-    return add(ref, ...args);
-  }
-  const policy = collectPolicy(root, selected.task, supplied, null, addMetadata, guardMetadata);
-  addMetadata(selected.taskRoot + '/TASK.md', 'policy', undefined, true);
   sessionFiles.observe(value.admission);
   const admission = add(value.admission, 'rights');
   const rejectAdmission = () => fail('Buffered playback needs a current grant for the exact face, WAV and playback interval.');
@@ -83,7 +77,19 @@ function admit(root, selected, selection, profile) {
   const { handoff } = dialogue;
   if (!equal(handoff.output, value.wav) || BigInt(value.playableEnd) > BigInt(handoff.playable.length))
     fail('The buffered interval must belong to the selected authorized dialogue take.');
-  add(face, 'input', FACE_LIMIT, false, { assertReadAuthority: dialogue.assertReadAuthority });
+  const { assertReadAuthority } = dialogue;
+  function addMetadata(ref, kind, limit, discovered) {
+    guardMetadata(ref);
+    assertReadAuthority();
+    const identity = add(ref, kind, limit, discovered, { assertReadAuthority });
+    guardMetadata(identity);
+    assertReadAuthority();
+    return identity;
+  }
+  const policy = collectPolicy(root, selected.task, supplied, null, addMetadata, guardMetadata,
+    { assertReadAuthority, checkDiscovered: guardMetadata });
+  addMetadata(selected.taskRoot + '/TASK.md', 'policy', undefined, true);
+  add(face, 'input', FACE_LIMIT, false, { assertReadAuthority });
   dialogue.registerReferences(addMetadata);
   assertSessionAuthority();
   function revalidateVoice() {
