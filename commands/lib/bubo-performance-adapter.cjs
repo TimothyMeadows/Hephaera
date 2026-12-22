@@ -552,7 +552,9 @@ function checkedResult(prepared, selected, operation, result, launched) {
   for (const ref of prepared.scope.values()) {
     verifyGnmRights?.();
     observe?.(plain(ref));
-    (ref.protectedEvidence ? evidenceIdentity : persistedIdentity)(root, plain(ref), ref.limit);
+    if (ref.protectedEvidence)
+      evidenceIdentity(root, plain(ref), ref.limit, false, { assertReadAuthority: ref.assertReadAuthority });
+    else persistedIdentity(root, plain(ref), ref.limit);
   }
   prepared.revalidateRetiredBake?.();
   for (const ref of prepared.retiredBakeEvidence ?? []) bind(ref);
@@ -696,7 +698,7 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
         for (const ref of prepared.scope.values()) {
           if (!ref.protectedEvidence) continue;
           if (prepared.inference?.gnm) prepared.inference.revalidateRights();
-          evidenceIdentity(root, plain(ref), ref.limit);
+          evidenceIdentity(root, plain(ref), ref.limit, false, { assertReadAuthority: ref.assertReadAuthority });
         }
         verifyProtectedTool(root, prepared);
         prepared.auditLaunch?.({ request: prepared.requestRef,

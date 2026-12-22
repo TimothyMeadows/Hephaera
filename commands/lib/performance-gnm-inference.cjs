@@ -77,19 +77,24 @@ function installation(root, selected, supplied, capability, operation, add) {
   return { ref, install, toolRoot };
 }
 
+function currentTerms(root, terms, task, backend, modelId, registration, readOptions) {
+  const covered = fields(read(root, terms, JSON_LIMIT, readOptions), ['schemaVersion', 'task', 'purpose', 'backend', 'modelId', 'installation', 'sharedState', 'expiresAt', 'authorized', 'maximumAttempts'],
+    [], 'GNM installation terms');
+  if (covered.schemaVersion !== 'bubo-gnm-terms/v1' || covered.task !== task || covered.purpose !== 'local-gnm-inference'
+      || covered.backend !== backend || covered.modelId !== modelId || !equal(covered.installation, registration)
+      || covered.sharedState !== MEDIA_STATE || covered.authorized !== true || !currentExpiry(covered.expiresAt)
+      || !Number.isInteger(covered.maximumAttempts) || covered.maximumAttempts < 1 || covered.maximumAttempts > 16)
+    fail('Current GNM terms must bind the exact local installation, shared state, task, and finite attempt allowance.');
+  return covered.expiresAt;
+}
+
 function installedGnm(root, selected, value, capability, operation, add) {
   const admitted = installation(root, selected, value, capability, operation, add);
   const terms = add(value.terms, 'rights');
-  const covered = fields(read(root, terms), ['schemaVersion', 'task', 'purpose', 'backend', 'modelId', 'installation', 'sharedState', 'expiresAt', 'authorized', 'maximumAttempts'],
-    [], 'GNM installation terms');
-  if (covered.schemaVersion !== 'bubo-gnm-terms/v1' || covered.task !== selected.task || covered.purpose !== 'local-gnm-inference'
-      || covered.backend !== value.backend || covered.modelId !== admitted.install.modelId || !equal(covered.installation, admitted.ref)
-      || covered.sharedState !== MEDIA_STATE || covered.authorized !== true || !currentExpiry(covered.expiresAt)
-      || !Number.isInteger(covered.maximumAttempts) || covered.maximumAttempts < 1 || covered.maximumAttempts > 16)
-    fail('GNM terms must bind the exact local installation, shared state, task, and finite attempt allowance.');
+  const expiresAt = currentTerms(root, terms, selected.task, value.backend, admitted.install.modelId, admitted.ref);
   const { python } = admitted.install;
   const tool = verifyInferenceTool(root, { path: projectFile(root, python.path), sha256: python.sha256, kind: 'python' });
-  return { ...admitted, tool, terms, expiresAt: covered.expiresAt };
+  return { ...admitted, tool, terms, expiresAt };
 }
 
 function preparedCapture(root, selected, ref, capture, preparation, preset, add, verifyRights) {
@@ -115,8 +120,9 @@ function preparedCapture(root, selected, ref, capture, preparation, preset, add,
   return prep;
 }
 
-function sourcePacket(root, source, poses) {
-  const packet = fields(read(root, source), ['schemaVersion', 'clock', 'bindings', poses ? 'pose' : 'capture'], [], 'GNM source');
+function sourcePacket(root, source, poses, readOptions) {
+  const packet = fields(read(root, source, JSON_LIMIT, readOptions),
+    ['schemaVersion', 'clock', 'bindings', poses ? 'pose' : 'capture'], [], 'GNM source');
   if (packet.schemaVersion !== 'bubo-gnm-source/v1' || !Array.isArray(packet.bindings) || packet.bindings.length < 1
       || packet.bindings.length > 68) fail('Select a versioned GNM source with a bounded semantic mapping.');
   fields(packet.clock, ['rate', 'length'], [], 'GNM clock');
@@ -126,8 +132,8 @@ function sourcePacket(root, source, poses) {
   return packet;
 }
 
-function sourceGrant(root, authorization, task, poses, source) {
-  const grant = fields(read(root, authorization), ['schemaVersion', 'task', 'purpose', 'scope', 'source', 'expiresAt', 'authorized'],
+function sourceGrant(root, authorization, task, poses, source, readOptions) {
+  const grant = fields(read(root, authorization, JSON_LIMIT, readOptions), ['schemaVersion', 'task', 'purpose', 'scope', 'source', 'expiresAt', 'authorized'],
     ['original', 'performer'], 'GNM source authority');
   if (grant.schemaVersion !== 'bubo-gnm-source-authorization/v1' || grant.task !== task || grant.purpose !== 'model-to-performance'
       || grant.scope !== (poses ? 'gnm-pose' : 'gnm-capture') || !equal(grant.source, source) || grant.authorized !== true)
@@ -192,14 +198,11 @@ function gnmResultEvidence(root, selected, operation, data, admitted, capability
   observe?.(data.track);
   observe?.(data.evidence);
   const verifyRights = admitted.revalidateRights;
-  verifyRights?.();
-  const track = evidenceIdentity(root, data.track, TRACK_LIMIT);
-  verifyRights?.();
-  const evidence = evidenceIdentity(root, data.evidence);
-  verifyRights?.();
-  const receipt = read(root, evidence);
-  verifyRights?.();
-  const canonical = read(root, track, TRACK_LIMIT), request = admitted.gnm;
+  const readOptions = { assertReadAuthority: verifyRights };
+  const track = evidenceIdentity(root, data.track, TRACK_LIMIT, false, readOptions);
+  const evidence = evidenceIdentity(root, data.evidence, JSON_LIMIT, false, readOptions);
+  const receipt = read(root, evidence, JSON_LIMIT, readOptions);
+  const canonical = read(root, track, TRACK_LIMIT, readOptions), request = admitted.gnm;
   if (canonical.schemaVersion !== 'bubo-face-track/v1' || canonical.kind !== (operation === 'poses' ? 'authored' : 'capture')
       || !equal(canonical.clock, admitted.clock) || receipt.schemaVersion !== 'bubo-performance-gnm/v1'
       || receipt.backend !== request.backend || receipt.sourceRevision !== capability.sourceRevision || receipt.operation !== operation
@@ -207,17 +210,14 @@ function gnmResultEvidence(root, selected, operation, data, admitted, capability
       || !['source', 'installation', 'terms', 'authorization'].every(name => equal(receipt[name], request[name]))
       || !exactRef(receipt.observations, attempt + '/worker-evidence.json')) fail('The GNM result does not bind the selected source, model and protected request.');
   observe?.(receipt.observations);
-  verifyRights?.();
-  const observations = evidenceIdentity(root, receipt.observations, 2 * MB);
+  const observations = evidenceIdentity(root, receipt.observations, 2 * MB, false, readOptions);
   const workerTrack = receipt.workerTrack;
-  verifyRights?.();
-  const observedWorker = read(root, observations, 2 * MB).workerTrackSha256;
+  const observedWorker = read(root, observations, 2 * MB, readOptions).workerTrackSha256;
   if (!exactRef(workerTrack, attempt + '/worker-track.json') || observedWorker !== workerTrack.sha256)
     fail('The GNM worker track differs from its retained native observations.');
   if (!historical) {
     observe?.(workerTrack);
-    verifyRights?.();
-    evidenceIdentity(root, workerTrack, TRACK_LIMIT);
+    evidenceIdentity(root, workerTrack, TRACK_LIMIT, false, readOptions);
   }
   return { workerTrack, observations };
 }
@@ -332,12 +332,12 @@ function rejectCopiedNativeTrack(root, ref) {
   }
 }
 
-function requireGnmProvenance(root, ref, track, add) {
+function requireGnmProvenance(root, ref, kind, add, rights) {
   rejectWorkerTrack(ref);
   const match = nativeTrackPath.exec(ref.path);
   if (!match) return rejectCopiedNativeTrack(root, ref);
   const producer = locations(match[1]);
-  const operation = { authored: 'poses', capture: 'capture' }[track.kind];
+  const operation = { authored: 'poses', capture: 'capture' }[kind];
   const dispatchRoot = producer.host + '/dispatch';
   const evidencePath = path.posix.dirname(ref.path) + '/receipt.json';
   let retained;
@@ -365,14 +365,11 @@ function requireGnmProvenance(root, ref, track, add) {
   add(proofRef, 'review');
   const request = read(root, add(proof.request, 'review'));
   const context = read(root, add(proof.context, 'review'));
-  const output = read(root, add(proof.result, 'review'));
-  const evidence = add(proof.evidence, 'review');
   if (request.schemaVersion !== 'bubo-performance-request/v1' || request.operation !== operation || request.requestId !== id
       || request.gnm?.backend !== backends[operation]
       || context.schemaVersion !== 'bubo-host-context/v1' || context.projectRoot !== root || context.task !== producer.task
       || context.roots?.state !== producer.output || context.roots?.mediaState !== MEDIA_STATE || context.policy?.pipeline !== 'LOCAL'
-      || !Array.isArray(context.references)
-      || output.requestId !== id || !equal(output.pinned, proof.pinned) || !equal(output.track, ref) || !equal(output.evidence, evidence))
+      || !Array.isArray(context.references))
     fail('The native GNM track differs from its verified request, context or result.');
   const gnm = fields(request.gnm, ['backend', 'installation', 'terms', 'source', 'authorization'], [], 'protected GNM request');
   const poses = operation === 'poses', grantRole = poses ? 'rights' : 'consent';
@@ -395,20 +392,40 @@ function requireGnmProvenance(root, ref, track, add) {
     fail('The native GNM track differs from its original protected selection.');
   const install = installationDocument(root, add(gnm.installation, 'input', 8 * MB));
   if (install.schemaVersion !== 'bubo-gnm-installation/v1' || install.backend !== gnm.backend
-      || install.target !== 'win-x64' || !SHA40.test(install.sourceRevision || ''))
+      || install.target !== 'win-x64' || !SHA40.test(install.sourceRevision || '') || !ModelId.test(install.modelId || ''))
     fail('The native GNM track differs from its original protected installation.');
-  const packet = sourcePacket(root, add(gnm.source, 'input'), poses);
-  const grant = sourceGrant(root, add(gnm.authorization, grantRole), producer.task, poses, gnm.source);
+  const readOptions = { assertReadAuthority: rights.verify };
+  const addAuthorized = (value, role, limit = JSON_LIMIT) => add(value, role, limit, false, readOptions);
+  rights.observe(gnm.authorization);
+  const authorization = addAuthorized(gnm.authorization, grantRole);
+  const grant = sourceGrant(root, authorization, producer.task, poses, gnm.source, readOptions);
+  if (!currentExpiry(grant.expiresAt)) fail('Current GNM source authority must bind the exact task, scope and source.');
+  rights.deadline(authorization, grant.expiresAt);
+  rights.observe(gnm.terms);
+  const terms = addAuthorized(gnm.terms, 'rights');
+  rights.deadline(terms, currentTerms(root, terms, producer.task, gnm.backend, install.modelId, gnm.installation, readOptions));
+
+  // Confirm the historical source and preparation here. A receiving operation
+  // uses the derived track and must not reopen either private source reference.
+  const packet = sourcePacket(root, gnm.source, poses, readOptions);
   assertCaptureGrant(grant, packet);
-  if (!poses) for (const file of [packet.capture.original, packet.capture.rgb, packet.capture.timeline]) requireRole(file, 'input');
+  if (!poses) {
+    for (const file of [packet.capture.original, packet.capture.rgb, packet.capture.timeline]) requireRole(file, 'input');
+    evidenceIdentity(root, proof.capturePreparation, JSON_LIMIT, false, readOptions);
+  }
+  const output = read(root, addAuthorized(proof.result, 'review'), JSON_LIMIT, readOptions);
+  const evidence = addAuthorized(proof.evidence, 'review');
+  if (output.requestId !== id || !equal(output.pinned, proof.pinned) || !equal(output.track, ref) || !equal(output.evidence, evidence))
+    fail('The native GNM track differs from its verified request, context or result.');
   const { requestId, pinned, workerTrack, ...nativeOutput } = output;
   const retainedEvidence = gnmResultEvidence(root, producer, operation, nativeOutput,
-    { gnm, clock: packet.clock, original: poses ? gnm.source : packet.capture.original }, { sourceRevision: install.sourceRevision }, { historical: true });
+    { gnm, clock: packet.clock, original: poses ? gnm.source : packet.capture.original, revalidateRights: rights.verify },
+    { sourceRevision: install.sourceRevision }, { historical: true });
   if ((workerTrack !== undefined || proof.workerTrack !== undefined)
       && (!equal(retainedEvidence.workerTrack, workerTrack) || !equal(retainedEvidence.workerTrack, proof.workerTrack)))
     fail('The verified GNM dispatch differs from its native worker track.');
-  add(retainedEvidence.observations, 'review', 2 * MB);
-  if (!poses) add(proof.capturePreparation, 'review');
+  addAuthorized(retainedEvidence.observations, 'review', 2 * MB);
+  return readOptions;
 }
 
 module.exports = { backends, installedGnm, admitGnm, checkGnmResult, gnmResultEvidence, rejectWorkerTrack, requireGnmProvenance };

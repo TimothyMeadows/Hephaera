@@ -157,10 +157,10 @@ function guardEvidence(root, ref) {
   require('./performance-voice-handoff.cjs').assertNoProtectedVoiceReference(root, ref);
 }
 
-function evidenceIdentity(root, value, limit, discovered = false) {
+function evidenceIdentity(root, value, limit, discovered = false, { assertReadAuthority } = {}) {
   if (!discovered) fields(value, ['path', 'sha256'], [], 'persisted file identity');
   guardEvidence(root, value);
-  const ref = identity(root, value, limit, { singleLink: true });
+  const ref = identity(root, value, limit, { singleLink: true, assertReadAuthority });
   if (typeof value === 'string') guardEvidence(root, ref);
   return ref;
 }
@@ -354,13 +354,15 @@ function write(root, name, value, beforeCommit) {
 }
 
 function collect(root, closure) {
-  return (value, kind = 'input', limit = JSON_LIMIT, discovered = false) => {
-    const ref = evidenceIdentity(root, value, limit, discovered);
-    const key = process.platform === 'win32' ? ref.path.toLowerCase() : ref.path;
+  return (value, kind = 'input', limit = JSON_LIMIT, discovered = false, options = {}) => {
+    const name = typeof value === 'string' ? value : value?.path;
+    const key = process.platform === 'win32' && typeof name === 'string' ? name.toLowerCase() : name;
     const prior = closure.get(key);
+    const assertReadAuthority = options.assertReadAuthority ?? prior?.assertReadAuthority;
+    const ref = evidenceIdentity(root, value, limit, discovered, { assertReadAuthority });
     if (prior && (prior.path !== ref.path || prior.sha256 !== ref.sha256 || prior.kind !== kind))
       fail('Conflicting performance input identity: ' + ref.path);
-    closure.set(key, { ...ref, kind, limit, protectedEvidence: true });
+    closure.set(key, { ...ref, kind, limit, protectedEvidence: true, ...(assertReadAuthority && { assertReadAuthority }) });
     return ref;
   };
 }
@@ -449,11 +451,12 @@ function registerTrack(root, selected, source, add, rights) {
     rights.deadline(source.authorization, grant.expiresAt);
     add(source.authorization, expectedKind === 'capture' ? 'consent' : 'rights');
   }
-  const ref = add(source.track, 'input', TRACK_LIMIT);
-  const track = fields(read(root, ref, TRACK_LIMIT), ['schemaVersion', 'kind', 'clock', 'channels'], [], 'native source track');
+  const sourceRef = fields(source.track, ['path', 'sha256'], [], 'source track identity');
+  const readOptions = expectedKind !== 'speech' ? gnm.requireGnmProvenance(root, sourceRef, expectedKind, add, rights) : undefined;
+  const ref = add(sourceRef, 'input', TRACK_LIMIT, false, readOptions);
+  const track = fields(read(root, ref, TRACK_LIMIT, readOptions), ['schemaVersion', 'kind', 'clock', 'channels'], [], 'native source track');
   if (track.schemaVersion !== 'bubo-face-track/v1' || track.kind !== expectedKind)
     fail('The canonical source track requires a matching current grant for its declared kind.');
-  if (track.kind === 'authored' || track.kind === 'capture') gnm.requireGnmProvenance(root, ref, track, add);
   return { kind: track.kind, ref };
 }
 
