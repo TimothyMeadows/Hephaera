@@ -539,6 +539,138 @@ test('historical GNM capture checks producer authority again on the open prepara
     });
 });
 
+test('receiving dispatch stops its actual protected GNM rehash before starting the native child', async t => {
+  const { createHash } = require('node:crypto');
+  const { execute } = require('../commands/lib/bubo-host-adapter.cjs');
+  const processes = require('node:child_process');
+  const build = { cliSha256: 'e'.repeat(64), resourceCatalogSha256: 'd'.repeat(64) };
+  const buildSha256 = createHash('sha256').update(JSON.stringify(build)).digest('hex');
+  const childScript = `
+const assert = require('node:assert/strict'), fs = require('node:fs'), crypto = require('node:crypto');
+const [operation, ...args] = process.argv.slice(2);
+assert.equal(operation, 'init');
+const flags = Object.fromEntries(Array.from({length: args.length / 2}, (_, index) => args.slice(index * 2, index * 2 + 2)));
+const requestBytes = fs.readFileSync(flags['--request']), contextBytes = fs.readFileSync(flags['--host-context']);
+const request = JSON.parse(requestBytes), context = JSON.parse(contextBytes);
+const hash = value => crypto.createHash('sha256').update(value).digest('hex');
+const mode = JSON.parse(fs.readFileSync(request.recipe.path)).mode;
+const manifest = request.output + '/manifest.json';
+fs.mkdirSync(request.output, { recursive: true });
+const bytes = JSON.stringify({ schemaVersion: 'bubo-performance-manifest/v1', task: context.task, directory: request.output,
+  mode, hostPolicySha256: 'a'.repeat(64), runtimeBuildSha256: ${JSON.stringify(buildSha256)}, recipe: request.recipe });
+fs.writeFileSync(manifest, bytes, { flag: 'wx' });
+fs.writeFileSync('receiving-child.json', JSON.stringify({ pid: process.pid, requestId: request.requestId }), { flag: 'wx' });
+process.stdout.write(JSON.stringify({ schemaVersion: 'bubo-execution-result/v1', apiVersion: 2, workflow: 'model-to-performance',
+  operation, requestId: request.requestId, requestSha256: hash(requestBytes), hostContextSha256: hash(contextBytes), status: 'succeeded',
+  data: { stage: 'initialized', mode, manifest: { path: manifest, sha256: hash(bytes) } } }));
+`;
+  for (const [target, operation, timing, role, change] of [
+    ['track', 'poses', 'open', 'authorization', 'expiry'],
+    ['track', 'capture', 'read', 'terms', 'revocation'],
+    ['receipt', 'capture', 'open', 'authorization', 'revocation'],
+    ['receipt', 'poses', 'read', 'terms', 'expiry'],
+    ['observations', 'poses', 'open', 'terms', 'revocation'],
+    ['observations', 'capture', 'read', 'authorization', 'expiry']
+  ]) await t.test(`${operation} ${target} ${role} ${change} at ${timing}`, async sub => {
+    const f = fixture(sub, operation), expiresAt = '2044-01-01T00:00:00Z', expiry = Date.parse(expiresAt);
+    const grant = { ...(role === 'terms' ? f.termsValue : f.grant), expiresAt };
+    const authority = f.save(`inputs/receiving-${role}.json`, grant);
+    const originalGrant = fs.readFileSync(f.file(authority.path));
+    const { data } = retainOlderDispatch(f, operation, { [role]: authority });
+    const { observations } = read(f.root, data.evidence);
+    const refs = { track: data.track, receipt: data.evidence, observations };
+    const targetFile = f.file(refs[target].path);
+    const privateCapture = operation === 'capture' ? [f.original, f.prep.rgb, f.prep.timeline, f.prep.evidence] : [];
+    const protectedFiles = new Set([...Object.values(refs), f.source, f.capturePreparation, ...privateCapture]
+      .filter(Boolean).map(item => f.file(item.path)));
+    const current = artBrief(f, operation, data.track)();
+    f.save('model-to-performance', childScript);
+    let launching = false, invalidated = false, inject = true;
+    const observed = monitorCaptureResultReads(sub, protectedFiles, targetFile, () => launching, () => invalidated);
+    if (change === 'expiry') sub.mock.method(Date, 'now', () => invalidated ? expiry : expiry - 1);
+    const invalidate = () => {
+      invalidated = true;
+      if (change === 'revocation') fs.writeFileSync(f.file(authority.path), JSON.stringify({ ...grant, authorized: false }));
+    };
+    if (timing === 'open') {
+      const open = fs.openSync;
+      sub.mock.method(fs, 'openSync', (file, ...args) => {
+        const descriptor = open(file, ...args);
+        if (inject && launching && file === targetFile && !invalidated) invalidate();
+        return descriptor;
+      });
+    } else {
+      const readSync = fs.readSync;
+      sub.mock.method(fs, 'readSync', (fd, ...args) => {
+        const count = readSync(fd, ...args);
+        if (inject && launching && observed.originalBytes > 0 && !invalidated) invalidate();
+        return count;
+      });
+    }
+    const native = createAdapter({ metadata: { verified: () => ({
+      executable: process.execPath, pinned: { apiVersion: 2, revision: version, resourceCatalogSha256: build.resourceCatalogSha256 },
+      capability: { apiVersions: [2], build, performance: {
+        schemaVersions: { request: 'bubo-performance-request/v1' }, operations: ['init'], backends: []
+      } }
+    }) }, execute(workflow, operation, flags, prepared, info, emit, hooks) {
+      for (const reference of Object.values(refs)) {
+        const registered = prepared.scope.get(reference.path);
+        assert.equal(registered?.sha256, reference.sha256);
+        assert.equal(typeof registered.assertReadAuthority, 'function');
+      }
+      return execute(workflow, operation, flags, prepared, info, emit, {
+        ...hooks,
+        beforeLaunch(ownership) {
+          const context = read(f.root, ownership.contextFile);
+          for (const reference of Object.values(refs))
+            assert.deepEqual(context.references.find(item => item.path === reference.path), {
+              ...reference, kind: reference.path === data.track.path ? 'input' : 'review'
+            });
+          launching = true;
+          try { hooks.beforeLaunch(ownership); } finally { launching = false; }
+        }
+      });
+    } });
+    const spawned = [], spawn = processes.spawn, childEvidence = f.file('receiving-child.json');
+    sub.mock.method(processes, 'spawn', (...args) => {
+      const entry = { args };
+      spawned.push(entry);
+      const child = spawn(...args);
+      entry.pid = child.pid;
+      return child;
+    });
+    const receive = () => native.run('init', { root: f.root, task, asset: 'actor', version: 'receive',
+      actor: 'actor', brief: current.briefRef.path });
+    try {
+      const verb = change === 'expiry' ? 'expired' : 'changed';
+      await assert.rejects(receive(), new RegExp(`source authorization ${verb}.*receiving-${role}`));
+      assert.ok(invalidated && observed.openedWhileCurrent.has(targetFile), 'the real transport opened the exact derived file');
+      if (timing === 'open') assert.equal(observed.originalBytes, 0);
+      else assert.ok(observed.originalBytes > 0, 'the derived file yielded physical bytes while both grants were current');
+      assert.deepEqual(observed.reopenedAfterExpiry, []);
+      assert.deepEqual(observed.attemptsAfterExpiry, []);
+      assert.deepEqual(observed.readsAfterExpiry, []);
+      assert.deepEqual(spawned, [], 'the real receiving transport never reached native process creation');
+      assert.equal(fs.existsSync(childEvidence), false);
+    } finally {
+      inject = false;
+      if (change === 'revocation' && invalidated) fs.writeFileSync(f.file(authority.path), originalGrant);
+      invalidated = false;
+    }
+    if (target === 'track') {
+      assert.equal((await receive()).stage, 'initialized');
+      assert.equal(spawned.length, 1, 'unchanged valid authority permits exactly one actual receiver launch');
+      const { args: [exe, args, options], pid } = spawned[0];
+      assert.equal(exe, process.execPath);
+      assert.equal(options.cwd, f.root);
+      assert.deepEqual(args.slice(0, 2), ['model-to-performance', 'init']);
+      const request = JSON.parse(fs.readFileSync(path.resolve(f.root, args[args.indexOf('--request') + 1]), 'utf8'));
+      assert.deepEqual(JSON.parse(fs.readFileSync(childEvidence, 'utf8')), { pid, requestId: request.requestId });
+      assert.ok(Number.isSafeInteger(pid) && pid > 0 && pid !== process.pid);
+    }
+  });
+});
+
 for (const operation of ['poses', 'capture']) test(`GNM ${operation} rejects missing native worker identity before retaining a result`, async t => {
   const f = fixture(t, operation, { omitWorkerIdentity: true });
   const admitted = f.admit(), result = f.result(admitted);
