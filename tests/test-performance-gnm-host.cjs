@@ -100,7 +100,7 @@ function fixture(t, operation, { omitWorkerIdentity = false, beforeLaunch } = {}
     return { schemaVersion: 'bubo-execution-result/v1', apiVersion: 2, status: 'succeeded', workflow, operation: op, requestId: request.requestId,
       requestSha256: prepared.requestRef.sha256, hostContextSha256: context.sha256, data: result(prepared.inference) };
   } });
-  return { root, file, save, selected, backend, config, calls, grant, prep, original, source, python, termsValue, installValue, result,
+  return { root, file, save, selected, backend, config, calls, grant, prep, capturePreparation, original, source, python, termsValue, installValue, result,
     admit: (changes = {}) => admitGnm(root, selected, config(changes), operation, backend), run: changes => adapter.run(operation, config(changes)) };
 }
 
@@ -225,7 +225,8 @@ test('capture checks current consent and terms after verifying the installation 
     const expiring = f.save('inputs/short-' + role + '.json', { ...(role === 'authorization' ? f.grant : f.termsValue), expiresAt });
     let now = expiry - 1, reachedTool = false;
     phase.mock.method(Date, 'now', () => now);
-    const protectedFiles = new Set([f.source, f.original, f.prep.rgb, f.prep.timeline, f.prep.evidence].map(ref => f.file(ref.path)));
+    const protectedFiles = new Set([f.source, f.capturePreparation, f.original, f.prep.rgb, f.prep.timeline, f.prep.evidence]
+      .map(ref => f.file(ref.path)));
     const accesses = [];
     monitorPathReads(phase, file => {
       if (file === f.file(f.python.path)) {
@@ -253,7 +254,8 @@ test('capture checks current consent and terms before protected launch hashing',
     } });
     const expiring = f.save('inputs/launch-' + role + '.json', { ...(role === 'authorization' ? f.grant : f.termsValue), expiresAt });
     phase.mock.method(Date, 'now', () => now);
-    const protectedFiles = new Set([f.source, f.original, f.prep.rgb, f.prep.timeline, f.prep.evidence].map(ref => f.file(ref.path)));
+    const protectedFiles = new Set([f.source, f.capturePreparation, f.original, f.prep.rgb, f.prep.timeline, f.prep.evidence]
+      .map(ref => f.file(ref.path)));
     const before = new Set(), after = [];
     monitorPathReads(phase, file => {
       if (!protectedFiles.has(file)) return;

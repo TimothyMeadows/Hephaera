@@ -1337,10 +1337,12 @@ adapter.run('bake', ${JSON.stringify(stageOptions)}).catch(error => { console.er
     const first = await interruptedBake('first-stage-event', { ...options, 'rig-review': review.path }, 'stage-result-publication-link');
     const journal = f.file(first.recordPath), witness = journal.replace(/\.json$/, '-publication.json');
     const owner = path.join(path.dirname(journal), 'owner.json'), close = path.join(path.dirname(journal), 'closed.json');
+    const launch = path.join(path.dirname(journal), 'launch.json');
     const closeWitness = close.replace(/\.json$/, '-publication.json');
     const original = fs.statSync(journal, { bigint: true });
     const nativeBefore = fs.statSync(f.file(nativeReceipt), { bigint: true });
     const ownerBefore = fs.statSync(owner, { bigint: true }), closeBefore = fs.statSync(close, { bigint: true });
+    const launchBefore = fs.statSync(launch, { bigint: true });
     const witnessBefore = fs.statSync(witness, { bigint: true }), closeWitnessBefore = fs.statSync(closeWitness, { bigint: true });
     const stillOwned = (absolute, before, links = before.nlink) => {
       const actual = fs.statSync(absolute, { bigint: true });
@@ -1391,6 +1393,24 @@ adapter.run('bake', ${JSON.stringify(stageOptions)}).catch(error => { console.er
       }
       stillOwned(file, before);
     }
+
+    const savedLaunch = launch + '.retained';
+    fs.renameSync(launch, savedLaunch);
+    try {
+      await blocked(/operation ownership is unverified/, 'A missing retired launch cannot open the linked journal or pending body.');
+      const substituted = JSON.parse(fs.readFileSync(savedLaunch, 'utf8'));
+      assert.notEqual(substituted.stageBuild, '0'.repeat(64));
+      fs.writeFileSync(launch, JSON.stringify({ ...substituted, stageBuild: '0'.repeat(64) }), { flag: 'wx' });
+      await blocked(/stage journal has no exact retired native close/, 'A changed retired launch cannot open the linked journal or pending body.');
+      stillOwned(savedLaunch, launchBefore);
+      stillOwned(close, closeBefore);
+      stillOwned(witness, witnessBefore);
+      stillOwned(closeWitness, closeWitnessBefore);
+    } finally {
+      if (fs.existsSync(launch)) fs.unlinkSync(launch);
+      fs.renameSync(savedLaunch, launch);
+    }
+    stillOwned(launch, launchBefore);
 
     require('../commands/lib/media-pipeline-contract.cjs').generate({ root: f.root, domain: 'VOICE', inline: true });
     const copy = f.save('private/bake-journal-transcript.txt', fs.readFileSync(journal));
