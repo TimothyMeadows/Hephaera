@@ -89,7 +89,7 @@ function denyLinkedReference(root, ref) {
 
 function voiceOwnership(root, currentBytes = false) {
   const managed = identityIndex(), protectedInputs = identityIndex(), declaredCloneInputs = identityIndex();
-  const directories = new Set(), states = new Map(), cloneStates = [], currentOutputs = new Map();
+  const directories = new Set(), states = new Map(), headers = [], cloneStates = [], currentOutputs = new Map();
   const pendingRoots = new Set();
   let entries = 0;
   function admitScanMetadata(ref) {
@@ -136,36 +136,12 @@ function voiceOwnership(root, currentBytes = false) {
       for (const version of children(assetFolder, false)) {
         if (!version.isDirectory() || !ID.test(version.name)) voiceMetadataError();
         const stateFile = assetFolder + '/' + version.name + '/asset.json';
-        admitScanMetadata(stateFile);
-        const state = media.load({ root, stateFile, singleLink: true });
-        if (state.asset.domain !== 'VOICE' || !voice.modalities.includes(state.asset.modality)) voiceMetadataError();
-        states.set(stateFile, state.identity.sha256);
-        const staging = storedPath(state.asset.stagingRoot);
-        directories.add(staging);
-        if (currentBytes && !state.events.some(event => event.kind === 'candidate')) {
-          const started = state.events.find(event => event.kind === 'dispatch-started');
-          let output = state.asset.stagingRoot;
-          if (started) {
-            storedPath(started.data?.workspace);
-            output = started.data.workspace + '/staging/voice/' + state.asset.nativeRequestId;
-            if (!runtime.within(projectFile(root, state.asset.stagingRoot), projectFile(root, output))) voiceMetadataError();
-          }
-          pendingRoots.add(output);
-        }
-        if (state.asset.modality === 'consented-cloning') {
-          keepFiles(state.asset.references, declaredCloneInputs.add);
-          cloneStates.push(state.asset);
-        }
-        for (const { kind, data, recordedAt } of state.events) {
-          if (kind === 'candidate') keepFiles(data?.outputs, ref => keepOutput(ref, recordedAt));
-          if (!kind.startsWith('promotion-')) continue;
-          keepTarget(data?.target);
-          keepFiles(data?.outputs, managed.add);
-          if (kind === 'promotion-started') directories.add(storedPath(data.stagingDirectory));
-          if (kind === 'promotion-completed') {
-            if (storedPath(data.runtimeDirectory) !== storedPath(data.target.directory)) voiceMetadataError();
-            keepFiles(data.runtimeOutputs, ref => keepOutput(ref, recordedAt));
-          }
+        const header = media.loadHeader({ root, stateFile, singleLink: true, guardMetadata: admitScanMetadata });
+        if (header.asset.domain !== 'VOICE' || !voice.modalities.includes(header.asset.modality)) voiceMetadataError();
+        headers.push(header);
+        if (header.asset.modality === 'consented-cloning') {
+          keepFiles(header.asset.references, declaredCloneInputs.add);
+          cloneStates.push(header.asset);
         }
       }
     }
@@ -183,6 +159,36 @@ function voiceOwnership(root, currentBytes = false) {
       for (const ref of Object.values(item.voice.reference)) keepProtected(originalIdentity(root, ref, brief.historicalRoot));
     }
     keepProtected(brief.localUse);
+  }
+
+  // Clone declarations can refer to an existing lifecycle event. Establish
+  // the full protected set before opening any event in any state.
+  for (const header of headers) {
+    const state = media.load({ root, stateFile: header.identity, singleLink: true, guardMetadata: admitScanMetadata });
+    states.set(state.stateFile, state.identity.sha256);
+    const staging = storedPath(state.asset.stagingRoot);
+    directories.add(staging);
+    if (currentBytes && !state.events.some(event => event.kind === 'candidate')) {
+      const started = state.events.find(event => event.kind === 'dispatch-started');
+      let output = state.asset.stagingRoot;
+      if (started) {
+        storedPath(started.data?.workspace);
+        output = started.data.workspace + '/staging/voice/' + state.asset.nativeRequestId;
+        if (!runtime.within(projectFile(root, state.asset.stagingRoot), projectFile(root, output))) voiceMetadataError();
+      }
+      pendingRoots.add(output);
+    }
+    for (const { kind, data, recordedAt } of state.events) {
+      if (kind === 'candidate') keepFiles(data?.outputs, ref => keepOutput(ref, recordedAt));
+      if (!kind.startsWith('promotion-')) continue;
+      keepTarget(data?.target);
+      keepFiles(data?.outputs, managed.add);
+      if (kind === 'promotion-started') directories.add(storedPath(data.stagingDirectory));
+      if (kind === 'promotion-completed') {
+        if (storedPath(data.runtimeDirectory) !== storedPath(data.target.directory)) voiceMetadataError();
+        keepFiles(data.runtimeOutputs, ref => keepOutput(ref, recordedAt));
+      }
+    }
   }
 
   let uncertainOutput = false;
@@ -283,10 +289,11 @@ function guardPresetReferences(assertNoProtected, value, historicalRoot) {
   function visit(node, depth = 0) {
     if (++seen > 150_000 || depth > 32) voiceMetadataError();
     if (!node || typeof node !== 'object') return;
-    if (typeof node.path === 'string' && Object.hasOwn(node, 'sha256')) {
-      const ref = { path: node.path, sha256: node.sha256 };
-      assertNoProtected(ref);
-      if (historicalRoot) assertNoProtected({ ...ref, path: historicalRoot + '/' + ref.path });
+    if (typeof node.path === 'string') {
+      const declared = Object.hasOwn(node, 'sha256');
+      const ref = path => declared ? { path, sha256: node.sha256 } : path;
+      assertNoProtected(ref(node.path));
+      if (historicalRoot) assertNoProtected(ref(historicalRoot + '/' + node.path));
     }
     for (const child of Object.values(node)) visit(child, depth + 1);
   }
@@ -433,7 +440,8 @@ function preset(root, task, purpose, audio, maximumBytes) {
   }
   assertNoProtected(audio.state);
   const stateRef = persistedIdentity(root, audio.state, JSON_LIMIT, singleLink);
-  const state = media.load({ root, stateFile: stateRef.path, singleLink: true });
+  const lifecycle = { root, stateFile: stateRef, singleLink: true, guardMetadata: assertNoProtected, guardReference: assertNoProtected };
+  const state = media.load(lifecycle);
   if (state.asset.domain !== 'VOICE') fail('The selected state is not a VOICE asset.');
   // Existing validators traverse cloning reference files. Keep those bytes
   // private until a narrow cloned-output admission is available.
@@ -445,7 +453,7 @@ function preset(root, task, purpose, audio, maximumBytes) {
   const references = grantFor(root, task, purpose, audio, assertNoProtected);
   const brief = selectedMetadata(state.asset.brief);
   if (brief.kind !== state.asset.modality) fail('The selected VOICE brief differs from the state modality.');
-  const status = media.status({ root, stateFile: state.stateFile, singleLink: true });
+  const status = media.status(lifecycle);
   if (status.stale.length) fail('The selected VOICE take has stale evidence.');
   const latest = (kind, select = () => true) => [...state.events].reverse().find(event => event.kind === kind && select(event.data))?.data;
   const candidate = latest('candidate');

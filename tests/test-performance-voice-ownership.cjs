@@ -405,6 +405,26 @@ test('a domain-reviewed preset take hands off exact audio, language and sample c
   assert.deepEqual(snapshot(), before);
 });
 
+test('preset handoff leaves a protected transcript unopened when final review evidence lacks a digest', async t => {
+  const f = fixture(t);
+  const clone = await f.makeCandidate('consented-cloning', 'malformed-review-source', .375);
+  const transcript = clone.reference.transcript;
+  const preset = await f.makeCandidate('preset-speech', 'malformed-final-review', .25, { native: true, reviewable: true });
+  await f.acceptPreset(preset);
+  const state = f.lifecycle.load({ root: f.root, stateFile: preset.stateFile });
+  const request = f.selection('VOICE', preset.output, state.identity);
+  assert.deepEqual(admit(f.root, performance, purpose, request).output, preset.output);
+  const review = state.events.at(-1);
+  assert.equal(review.kind, 'review');
+  const reviewPath = state.directory + '/events/' + String(review.sequence).padStart(6, '0') + '.json';
+  const opened = monitorProtectedReads(t, f.root, [transcript]);
+  for (const [ref, error] of [[transcript.path, /stale evidence/], [{ path: transcript.path }, protectedVoice]]) {
+    f.save(reviewPath, { ...review, data: { ...review.data, evidence: ref } });
+    assert.throws(() => admit(f.root, performance, purpose, request), error);
+    assert.deepEqual(opened, []);
+  }
+});
+
 test('case-distinct managed output paths both protect their current bytes on a case-sensitive filesystem', async t => {
   const f = fixture(t);
   f.save('case-probe/Upper', 'case sensitivity');
@@ -454,6 +474,23 @@ test('the ownership scan rejects protected VOICE aliases at metadata paths befor
       assert.deepEqual(opened, []);
     });
   }
+});
+
+test('ownership discovery leaves a genuine single-link lifecycle event declared as a clone transcript unopened', async t => {
+  const f = fixture(t);
+  const preset = await f.makeCandidate('preset-speech', 'earlier-lifecycle-event', .25);
+  const state = f.lifecycle.load({ root: f.root, stateFile: preset.stateFile });
+  const eventPath = state.directory + '/events/000001.json';
+  assert.equal(state.events[0].schemaVersion, 'hephaera-media-event/v1');
+  assert.equal(state.events[0].kind, 'candidate');
+  const event = f.lifecycle.identity(f.root, eventPath);
+  const clone = await f.makeCandidate('consented-cloning', 'event-transcript', .375, { transcript: event });
+  assert.deepEqual(clone.reference.transcript, event);
+  assert.equal(fs.statSync(path.join(f.root, eventPath)).nlink, 1);
+  const request = f.selection('recording', f.save('recordings/standalone.wav', wav(.125)));
+  const opened = monitorProtectedReads(t, f.root, [event]);
+  assert.throws(() => admit(f.root, performance, purpose, request), /malformed or incomplete managed state/);
+  assert.deepEqual(opened, []);
 });
 
 test('preset handoff rejects output and nested VOICE provenance shared with a clone before reading them', async t => {
