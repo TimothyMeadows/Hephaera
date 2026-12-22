@@ -279,6 +279,80 @@ test('capture preparation stays unopened after either grant changes during the f
   });
 });
 
+test('initial GNM capture checks both grants during its separate source and preparation JSON decode', async t => {
+  for (const packet of ['source', 'preparation']) {
+    const cases = [{ label: 'current grants' }];
+    for (const role of ['authorization', 'terms']) for (const change of ['expiry', 'revocation'])
+      for (const boundary of ['descriptor open', 'first byte', 'before EOF'])
+        cases.push({ label: `${role} ${change} at ${boundary}`, role, change, boundary });
+    for (const { label, role, change, boundary } of cases) await t.test(`${packet} ${label}`, sub => {
+      const f = fixture(sub, 'capture');
+      const source = f.file(f.source.path), preparation = f.file(f.capturePreparation.path);
+      const target = packet === 'source' ? source : preparation;
+      const size = fs.statSync(target).size;
+      const protectedFiles = new Set([f.source, f.capturePreparation, f.original, f.prep.rgb, f.prep.timeline, f.prep.evidence]
+        .map(ref => f.file(ref.path)));
+      const expiresAt = '2044-01-01T00:00:00Z', expiry = Date.parse(expiresAt);
+      const grant = { ...(role === 'terms' ? f.termsValue : f.grant), expiresAt };
+      const ref = role && f.save(`inputs/decode-${role}.json`, grant);
+      let invalidated = false;
+      if (role) sub.mock.method(Date, 'now', () => invalidated && change === 'expiry' ? expiry : expiry - 1);
+      function invalidate() {
+        invalidated = true;
+        if (change === 'revocation') fs.writeFileSync(f.file(ref.path), JSON.stringify({ ...grant, authorized: false }));
+      }
+      const observed = monitorCaptureResultReads(sub, protectedFiles, target, () => true, () => invalidated);
+      const { openSync, readSync, closeSync } = fs;
+      const passes = [];
+      let opened;
+      sub.mock.method(fs, 'openSync', (file, ...args) => {
+        const fd = openSync(file, ...args);
+        if (file === target) {
+          opened = { fd, reads: [], closed: false };
+          passes.push(opened);
+          if (passes.length === 2 && boundary === 'descriptor open') invalidate();
+        }
+        return fd;
+      });
+      sub.mock.method(fs, 'readSync', (fd, ...args) => {
+        const pass = opened?.fd === fd ? opened : undefined;
+        const interruptedDecode = pass && passes.length === 2 && boundary !== 'descriptor open' && role && !invalidated;
+        if (interruptedDecode && boundary === 'first byte') args[2] = 1;
+        const bytes = readSync(fd, ...args);
+        if (pass) pass.reads.push(bytes);
+        if (interruptedDecode && bytes > 0) invalidate();
+        return bytes;
+      });
+      sub.mock.method(fs, 'closeSync', fd => {
+        closeSync(fd);
+        if (opened?.fd === fd) {
+          opened.closed = true;
+          opened = undefined;
+        }
+      });
+      if (role) {
+        const reason = change === 'expiry' ? 'expired' : 'changed';
+        assert.throws(() => f.admit({ [role]: ref }), new RegExp(`source authorization ${reason}.*decode-${role}`));
+        assert.ok(invalidated, 'the actual second descriptor reached the requested loss of authority');
+        assert.deepEqual([...observed.openedWhileCurrent], packet === 'source' ? [source] : [source, preparation]);
+        assert.deepEqual(observed.reopenedAfterExpiry, [], 'no capture input is opened following authority loss');
+        assert.deepEqual(observed.attemptsAfterExpiry, [], 'no protected read or EOF probe is attempted following authority loss');
+        assert.deepEqual(observed.readsAfterExpiry, [], 'no further protected bytes are read following authority loss');
+      } else {
+        const admitted = f.admit();
+        assert.deepEqual(admitted.gnm.source, f.source);
+        assert.deepEqual(admitted.preparation, f.capturePreparation);
+        assert.deepEqual(observed.openedWhileCurrent, protectedFiles);
+      }
+      assert.equal(passes.length, 2, 'the verified hash is followed by a separate JSON decode descriptor');
+      assert.deepEqual(passes[0].reads, [size, 0], 'the first descriptor hashes the complete file through EOF with current grants');
+      const expectedDecodeReads = !role ? [size, 0] : { 'descriptor open': [], 'first byte': [1], 'before EOF': [size] }[boundary];
+      assert.deepEqual(passes[1].reads, expectedDecodeReads, 'the JSON decode reads only while both grants are current');
+      assert.ok(passes.every(pass => pass.closed), 'both physical descriptors are closed');
+    });
+  }
+});
+
 test('capture checks current consent and terms before protected launch hashing', { skip: process.platform !== 'win32' }, async t => {
   for (const role of ['authorization', 'terms']) await t.test(role, async phase => {
     const expiresAt = '2044-01-01T00:00:00Z', expiry = Date.parse(expiresAt);
