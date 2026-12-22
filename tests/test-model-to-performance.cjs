@@ -99,7 +99,7 @@ function fixtureBake(root, request, stage, save, bind) {
   const blend = save(stage + '/editable.blend', 'synthetic fixture only');
   const pkg = save(portable + '/package.json', { schemaVersion: 'hephaera-performance-package/v1',
     rigFingerprint: '3'.repeat(64), clip: 'PerformanceFace', clock: { rate: 24000, length: '96000' },
-    channels: [], glb: portableRef(glb), bindings: portableRef(bindings) });
+    channels: [], glb: portableRef(glb), bindings: portableRef(bindings), audio: request.audio });
   const verification = save(stage + '/verification.json', { valid: true });
   const curves = fs.existsSync(path.join(root, curvesPath)) ? bind(curvesPath)
     : save(curvesPath, { schemaVersion: 'bubo-face-curves/v1' });
@@ -2707,11 +2707,11 @@ test('publication verifies the staged candidate, source deadlines and policy fil
   });
 });
 
-function approvedRecordingFixture(f) {
-  const output = f.save('inputs/approved-recording.wav', fixtureWav());
+function approvedRecordingFixture(f, { outputPath = 'inputs/approved-recording.wav', expiry, authoring } = {}) {
+  const output = f.save(outputPath, fixtureWav());
   const take = { output, language: 'english', playable: clock };
   const use = f.save('inputs/approved-recording-use.json', { schemaVersion: 'hephaera-performance-dialogue-use/v1',
-    task, purpose, take, allowed: true, evidence: f.evidence });
+    task, purpose, take, allowed: true, evidence: f.evidence, expiresAt: expiry });
   const track = f.save('inputs/recording-speech.json', { ...f.trackValue, kind: 'speech' });
   const authorization = f.save('inputs/recording-speech-use.json', { schemaVersion: 'bubo-performance-input-authorization/v1',
     task, purpose: 'model-to-performance', scope: 'speech-animation', source: track, expiresAt: '2099-01-01T00:00:00Z', authorized: true });
@@ -2724,9 +2724,133 @@ function approvedRecordingFixture(f) {
     summary: 'Synthetic recording timeline.', findings: [], reviewer, workers: [{ id: 'fixture-worker', model: 'fixture', effort: 'medium' }]
   } });
   f.save(f.brief.path, { ...f.briefValue, mode: 'generated', recipe, audio: { kind: 'recording', ...take, authorization: use },
-    speechAncestry: [reviewed] });
+    speechAncestry: [reviewed], authoring });
   return output;
 }
+
+test('the real host routes keep voiced runtime evidence guarded through review and promotion', async t => {
+  for (const boundary of ['retained package verification', 'runtime observation', 'publication revalidation', 'current grant']) {
+    await t.test(boundary, async phase => {
+      let active, invalid = false, armed = false;
+      const f = fixture(phase, {}, true, operation => {
+        if (operation === 'verify-package') active = 'retained package verification';
+      });
+      const expiry = '2044-01-01T00:00:00Z', deadline = Date.parse(expiry);
+      phase.mock.method(Date, 'now', () => deadline + (invalid ? 1 : -1));
+      const source = f.save('models/voiced-release.blend', 'Original synthetic authoring source');
+      const tool = f.save('tools/voiced-release-blender', 'Synthetic fixture executable identity');
+      const authorization = f.save('models/voiced-authoring-grant.json', {
+        schemaVersion:'bubo-performance-input-authorization/v1', task, purpose:'model-to-performance',
+        authorized:true, scope:'rig-authoring', source, expiresAt:'2099-01-01T00:00:00Z'
+      });
+      const audio = { assetId:'forge-line', playableStart:'0', playableEnd:clock.length };
+      const output = approvedRecordingFixture(f, { outputPath:'assets/dialogue/forge-line.wav', expiry,
+        authoring:{ source, authorization, blender:{ path:f.file(tool.path), sha256:tool.sha256 },
+          correspondence:fixtureCorrespondence(f, source), audio } });
+      const { manifest } = await f.init();
+      const cli = (operation, ...args) => run([operation, '--root', f.root, '--manifest', manifest.path, ...args], f.native);
+      const rig = await cli('prepare-rig');
+      const reviewer = { id:'fixture-reviewer', model:'fixture', effort:'high', mode:'higher-effort' };
+      function approval(kind, fingerprint, subject, reviewedRuntimePath) {
+        return f.save(scope.taskRoot + '/voiced-' + kind + '-review.json', { kind, fingerprint, reviewedRuntimePath,
+          human:false, decision:'approved', reason:'Synthetic evidence with exact playback clock and WAV.', reviewer:reviewer.id,
+          modelReview:{ schemaVersion:'hephaera-model-review/v1', subject, reviewer, verdict:'pass', summary:'Synthetic evidence.',
+            findings:[], workers:[{ id:'fixture-worker', model:'fixture', effort:'medium' }] } });
+      }
+      const rigReview = approval('rig', rig.inspection.sha256, rig.review.subject);
+      const baked = await cli('bake', '--rig-review', rigReview.path);
+      assert.deepEqual(read(f.root, baked.package).audio, audio);
+      const { effectiveEngine:id, contractSha256, definitionSha256, registrySha256 } = read(f.root, scope.host + '/state.json').policy.engine;
+      const observation = f.save(scope.taskRoot + '/voiced-runtime.json', { schemaVersion:'hephaera-performance-runtime/v1',
+        qualification:'production', manifest, package:baked.package, clip:'PerformanceFace', clock, audio, audioFile:output,
+        engine:{ id, contractSha256, definitionSha256, registrySha256 },
+        build:f.save(scope.taskRoot + '/voiced-build.json', {}), device:'synthetic host publication fixture',
+        artifacts:Object.fromEntries(['closeUp','gameplay','playbackLog','profile'].map(name =>
+          [name, f.save(scope.taskRoot + '/voiced-' + name + '.json', { name })])),
+        checks:{ actualEngine:true, normalSpeed:true, closeUp:true, gameplayCamera:true, bodyOwnership:true,
+          pause:true, seek:true, interrupt:true, cleanup:true, twoActors:true, audioSync:true },
+        timing:{ maxDriftSamples:0, displayFramesPerSecond:60, observedFrames:240 } });
+      const destination = 'assets/models/voiced-release', target = f.file(destination);
+      const review = () => cli('review', '--runtime-evidence', observation.path);
+      let grant;
+      if (boundary === 'publication revalidation' || boundary === 'current grant') {
+        const accepted = await review();
+        const decision = approval('final-model', accepted.fingerprint, accepted.subject, accepted.reviewedRuntimePath);
+        const record = await cli('record', '--kind', 'final-model', '--reviewer', reviewer.id, '--evidence', decision.path);
+        grant = f.save(scope.taskRoot + '/voiced-promotion.json', {
+          schemaVersion:'hephaera-performance-promotion-authorization/v1', task, manifest, package:baked.package,
+          decision:record.decision, destination, authorized:true, expiresAt:'2099-01-01T00:00:00Z',
+          evidence:f.save(scope.taskRoot + '/voiced-promotion-evidence.json', { destination }),
+          audioDistribution:{ assetId:audio.assetId, publishedFile:output,
+            rights:f.save(scope.taskRoot + '/voiced-distribution.json', { allowed:true, output }) }
+        });
+      }
+      const nativeRun = f.native.run;
+      phase.mock.method(f.native, 'run', async (...args) => {
+        try {
+          const result = await nativeRun(...args);
+          active = args[0] === 'verify-package' ? 'runtime observation' : undefined;
+          return result;
+        } catch (error) {
+          active = undefined;
+          throw error;
+        }
+      });
+      const revalidate = f.native.revalidatePublication;
+      phase.mock.method(f.native, 'revalidatePublication', (...args) => {
+        const previous = active;
+        if (fs.existsSync(target)) active = 'publication revalidation';
+        try { return revalidate(...args); }
+        finally { active = previous; }
+      });
+
+      const wav = f.file(output.path), physical = fs.statSync(wav, { bigint:true });
+      const attempted = [], reads = new Map();
+      const afterExpiry = file => { if (invalid && file === wav) attempted.push('path'); };
+      monitorPathReads(phase, afterExpiry);
+      const isWav = fd => {
+        const state = fs.fstatSync(fd, { bigint:true });
+        return state.dev === physical.dev && state.ino === physical.ino;
+      };
+      monitorDescriptorReads(phase, fd => {
+        if (invalid && isWav(fd)) attempted.push('descriptor');
+      }, afterExpiry);
+      const monitoredRead = fs.readSync;
+      phase.mock.method(fs, 'readSync', (fd, ...args) => {
+        const count = monitoredRead(fd, ...args);
+        if (armed && count > 0 && isWav(fd) && active) {
+          reads.set(active, (reads.get(active) ?? 0) + count);
+          if (active === boundary && count >= 65536) invalid = true;
+        }
+        return count;
+      });
+
+      const previousCalls = f.calls.length;
+      const publication = f.file(scope.host + '/promotion'), reviews = f.file(scope.host + '/runtime-review');
+      const records = folder => fs.existsSync(folder) ? fs.readdirSync(folder) : [];
+      const previousReviews = records(reviews);
+      armed = true;
+      const command = grant ? cli('promote', '--destination', destination, '--authorization', grant.path) : review();
+      if (boundary === 'current grant') {
+        const result = await command;
+        assert.equal(result.promoted, true);
+        assert.ok(records(publication).some(name => name.endsWith('-complete.json')));
+        for (const inspected of ['retained package verification', 'runtime observation', 'publication revalidation'])
+          assert.ok(reads.get(inspected) >= Number(physical.size), 'positive current WAV through ' + inspected);
+      } else {
+        await assert.rejects(command, /Dialogue-use grant expired/);
+        assert.ok(invalid && reads.get(boundary) >= 65536, 'the selected verified descriptor yielded an actual first WAV chunk');
+        assert.deepEqual(attempted, [], 'zero physical or optimized WAV read attempts after expiry');
+        assert.deepEqual(records(reviews), previousReviews);
+        assert.ok(!records(publication).some(name => /-(?:published|complete)\.json$/.test(name)));
+        assert.equal(fs.existsSync(target), false);
+        const ran = f.calls.slice(previousCalls);
+        assert.equal(ran.some(call => call.operation === 'verify-package'), boundary !== 'retained package verification');
+        assert.equal(ran.some(call => call.request.directoryMove?.action === 'publish'), boundary === 'publication revalidation');
+      }
+    });
+  }
+});
 
 test('publication rechecks recording ownership after final guarded policy reads', async t => {
   const f = fixture(t);
