@@ -1365,6 +1365,9 @@ test('exact GNM ownership rules out unrelated equal-size private tracks without 
   assert.deepEqual(accesses, [], 'an unproven equal-size attempt forces rejection without opening native bodies');
   fs.unlinkSync(f.file(attempt + '/track.json'));
   f.save(attempt + '/worker-evidence.json', { workerTrackSha256: worker.sha256 });
+  assert.throws(admitIndependent, /Private GNM producer data cannot supply performance metadata/,
+    'the observation cannot clear the missing canonical track named by damaged pending custody');
+  fs.unlinkSync(f.file(attempt + '/receipt.pending.json'));
   assert.doesNotThrow(admitIndependent, 'a retained observation identifies the only remaining private worker body');
   assert.throws(artBrief(f, 'poses', copies[1]), /original GNM track with its committed native provenance/);
   assert.deepEqual(accesses, []);
