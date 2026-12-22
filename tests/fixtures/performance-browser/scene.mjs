@@ -136,6 +136,14 @@ window.exerciseBakedActor = async packageSha256 => {
     camera.lookAt(...lookAt);
     renderer.render(scene, camera);
   }
+  const drawCloseUp = () => draw([0.2, 1.51, 1.32], [0, 1.51, 0]);
+  const gl = renderer.getContext();
+  function readFrame() {
+    const pixels = new Uint8Array(gl.drawingBufferWidth * gl.drawingBufferHeight * 4);
+    gl.readPixels(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+    check(renderer.info.render.calls > 0, 'The Blender actor did not draw');
+    return pixels;
+  }
   const {rate, length} = bindings.clock;
   const context = openAudioContext(rate);
   const output = context.createGain();
@@ -155,37 +163,111 @@ window.exerciseBakedActor = async packageSha256 => {
     THREE, actor:imported.scene, performance, clip, rigFingerprint:bindings.rigFingerprint, resolveNode, audio:transport
   });
   await controller.prepare();
-  await controller.play();
-  const wink = bindings.channels.find(channel => channel.name === 'BlinkLeft');
-  const opposite = bindings.channels.find(channel => channel.name === 'BlinkRight');
+  const eyelids = bindings.channels.filter(channel => ['BlinkLeft', 'BlinkRight'].includes(channel.name)).map(channel => {
+    const mesh = resolveNode(channel.node, channel.primitive);
+    const track = clip.tracks.find(entry => entry.name === (mesh.name || mesh.uuid) + '.morphTargetInfluences');
+    check(track && mesh.morphTargetDictionary[channel.name] === channel.targetIndex,
+      'The Blender eyelid track does not match its primitive binding');
+    return {channel, mesh, expected:track.createInterpolant()};
+  });
+  const leftLids = eyelids.filter(lid => lid.channel.name === 'BlinkLeft');
+  const rightLid = eyelids.find(lid => lid.channel.name === 'BlinkRight');
+  check(leftLids.length > 0 && rightLid, 'The Blender fixture must have separate left and right eyelids');
+  const weight = ({channel, mesh}) => mesh.morphTargetInfluences[channel.targetIndex];
   const jaw = bindings.channels.find(channel => channel.kind === 'boneRotation');
-  const winkMesh = resolveNode(wink.node, wink.primitive), oppositeMesh = resolveNode(opposite.node, opposite.primitive);
   const jawBone = resolveNode(jaw.node);
   const restJaw = new THREE.Quaternion().fromArray(jaw.neutralQuaternion).normalize();
   const middleTick = Math.floor(Number(length) / 2);
-  await controller.seek(Math.max(0, middleTick - Math.floor(rate / 100)));
-  const until = globalThis.performance.now() + 3000;
-  while (controller.inspect().tick < middleTick && globalThis.performance.now() < until) {
+  const phaseEndTick = Math.min(Number(length) - 1, middleTick + Math.floor(rate / 10));
+  const frameRate = typeof bindings.frameRate === 'number' ? bindings.frameRate
+    : bindings.frameRate.numerator / bindings.frameRate.denominator;
+  const frameTicks = Math.ceil(rate / frameRate);
+  const nextFrame = () => new Promise(resolve => requestAnimationFrame(resolve));
+
+  function presentOnAudio(state) {
+    const before = transport.read();
     controller.present();
-    await new Promise(resolve => setTimeout(resolve, 8));
+    const after = transport.read();
+    if (before.state !== state || after.state !== state) return null;
+    const sample = controller.inspect();
+    check(sample.state === state && sample.tick >= before.tick && sample.tick <= after.tick,
+      'The baked actor pose falls outside the actual audio sample interval');
+    for (const lid of eyelids) {
+      const expected = lid.expected.evaluate(sample.tick / rate)[lid.channel.targetIndex];
+      check(Math.abs(weight(lid) - expected) < 0.00001, 'A rendered eyelid disagreed with the imported GLB curve at the audio sample');
+    }
+    return sample;
   }
-  check(controller.inspect().tick >= middleTick, 'Baked actor did not advance with the actual Web Audio clock');
+  async function waitForPlayingFrame(minimum, observe = sample => sample) {
+    const deadline = globalThis.performance.now() + 4000;
+    while (globalThis.performance.now() < deadline) {
+      await nextFrame();
+      const sample = presentOnAudio('playing');
+      if (!sample || sample.tick < minimum) continue;
+      const frame = observe(sample);
+      if (frame) return frame;
+    }
+    throw new Error('The baked actor did not present the required phase on the actual Web Audio clock');
+  }
+  await controller.play();
+  const pauseNear = middleTick - Math.floor(rate / 2);
+  await controller.seek(Math.max(0, pauseNear - Math.floor(rate / 20)));
+  await waitForPlayingFrame(pauseNear);
   await controller.pause();
-  controller.present();
-  const presentedTick = controller.inspect().tick;
-  const pausedAudio = transport.read();
-  check(pausedAudio.state === 'paused' && presentedTick === pausedAudio.tick,
-    'The baked actor and paused audio position differ');
-  const peakWink = winkMesh.morphTargetInfluences[wink.targetIndex];
-  const oppositeWink = oppositeMesh.morphTargetInfluences[opposite.targetIndex];
-  const jawTravel = restJaw.angleTo(jawBone.quaternion);
+  const pausedTick = transport.read().tick;
+  check(pausedTick < middleTick - frameTicks, 'The audio did not pause before the expected wink peak');
+  const pausedFrames = [];
+  let pausedPixels, pausedDriftSamples = 0;
+  do {
+    const time = await nextFrame();
+    const sample = presentOnAudio('paused');
+    check(sample, 'The audio did not remain paused across rendered frames');
+    drawCloseUp();
+    const pixels = readFrame();
+    if (pausedPixels) check(!pixels.some((value, offset) => value !== pausedPixels[offset]), 'The visible baked pose changed while paused');
+    else pausedPixels = pixels;
+    const audio = transport.read();
+    check(audio.state === 'paused', 'Audio resumed during the paused render checks');
+    pausedDriftSamples = Math.max(pausedDriftSamples, Math.abs(sample.tick - pausedTick), Math.abs(audio.tick - pausedTick));
+    pausedFrames.push({time, poseTick:sample.tick, audioTick:audio.tick});
+  } while (pausedFrames.length < 5 || pausedFrames.at(-1).time - pausedFrames[0].time < 40);
+  const pausedPose = weight(leftLids[0]);
+  check(pausedDriftSamples === 0, 'The baked actor or audio position did not stay paused over multiple animation frames');
   check(worldPoseError(hand, initialHand) < 0.00001, 'Facial presentation changed the current ForgeIdle world pose');
   bodyMixer.setTime(0.75);
-  controller.present();
+  await controller.resume();
+  const resumed = await waitForPlayingFrame(middleTick, sample => {
+    check(sample.tick <= phaseEndTick, 'The resumed render missed the expected wink phase');
+    drawCloseUp();
+    const pixels = readFrame();
+    const outputSample = transport.read();
+    if (outputSample.state !== 'playing' || outputSample.tick < sample.tick || outputSample.tick > phaseEndTick
+        || outputSample.tick - sample.tick > frameTicks) return null;
+    return {pixels, tick:sample.tick, outputTick:outputSample.tick};
+  });
+  const peakWink = weight(leftLids[0]);
+  const oppositeWink = weight(rightLid);
+  const jawTravel = restJaw.angleTo(jawBone.quaternion);
   const bodyPoseError = worldPoseError(hand, laterHand);
-  check(peakWink - oppositeWink > 0.3 && jawTravel > 0.15 && bodyPoseError < 0.00001,
-    'Baked actor lost asymmetric wink, jaw or preserved body');
-  draw([0.2, 1.51, 1.32], [0, 1.51, 0]);
+  const peakExpected = leftLids[0].expected.evaluate(middleTick / rate)[leftLids[0].channel.targetIndex];
+  const resumedExpected = leftLids[0].expected.evaluate(resumed.tick / rate)[leftLids[0].channel.targetIndex];
+  check(resumed.tick > pausedTick && peakExpected - peakWink < 0.1 && peakWink - pausedPose > 0.15
+    && peakWink - oppositeWink > 0.3 && jawTravel > 0.15 && bodyPoseError < 0.00001,
+    'Resumed audio did not present the expected wink phase, jaw or preserved ForgeIdle pose');
+  await controller.pause();
+
+  const winkWeights = leftLids.map(weight);
+  leftLids.forEach(({mesh, channel}) => { mesh.morphTargetInfluences[channel.targetIndex] = channel.neutral; });
+  drawCloseUp();
+  const withoutWink = readFrame();
+  let visibleWinkPixels = 0;
+  for (let offset = 0; offset < resumed.pixels.length; offset += 4) {
+    if (resumed.pixels[offset] !== withoutWink[offset] || resumed.pixels[offset + 1] !== withoutWink[offset + 1]
+        || resumed.pixels[offset + 2] !== withoutWink[offset + 2]) visibleWinkPixels++;
+  }
+  leftLids.forEach(({mesh, channel}, index) => { mesh.morphTargetInfluences[channel.targetIndex] = winkWeights[index]; });
+  check(visibleWinkPixels > 16, 'The resumed wink did not change the rendered Blender actor');
+  drawCloseUp();
   window.useBakedGameplayCamera = () => draw([2.9, 2.4, 4.1], [0, 0.9, 0]);
   window.addEventListener('pagehide', () => {
     void controller.dispose();
@@ -204,8 +286,9 @@ window.exerciseBakedActor = async packageSha256 => {
     void context.close();
   }, {once:true});
   return {fixtureOnly:true, actualWebAudio:true, acousticCapture:false, audioOutput, bodyClip:body.name,
-    peakWink, oppositeWink, jawTravel, bodyPoseError, sampleTick:presentedTick,
-    pausedDriftSamples:Math.abs(pausedAudio.tick - presentedTick)};
+    peakWink, oppositeWink, jawTravel, bodyPoseError, sampleTick:resumed.tick,
+    pausedTick, pausedWink:pausedPose, pausedDriftSamples, pausedFrames,
+    resumed:{phaseStartTick:middleTick, phaseEndTick, outputTick:resumed.outputTick, expectedWink:resumedExpected, visibleWinkPixels}};
 };
 
 async function main() {
