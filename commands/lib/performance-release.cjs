@@ -202,8 +202,46 @@ function decision(root, selected, options, subject) {
 
 const decisionName = /^[0-9]{6}\.json$/;
 const decisionPendingName = new RegExp('^([0-9]{6}\\.json)\\.' + uuid + '\\.pending$');
+const abandonedDecisionBinding = new RegExp('^[a-f0-9]{64}\\.abandoned\\.' + uuid + '$');
 
-function decisions(root, selected, kind, recover = false) {
+function decisionBinding(root, folder, name, expected) {
+  const directory = folder + '-bindings/' + name.slice(0, -5);
+  const file = projectFile(root, directory);
+  const entries = fs.existsSync(file) ? fs.readdirSync(file, { withFileTypes: true }) : [];
+  const digestName = value => value.length === 64 && SHA.test(value);
+  if (entries.length > 512 || entries.some(entry => !entry.isDirectory()
+      || !digestName(entry.name) && !abandonedDecisionBinding.test(entry.name)))
+    fail('Retained performance decision bindings changed.');
+  const active = entries.filter(entry => digestName(entry.name));
+  if (active.length > 1) fail('A performance review record has conflicting decision bindings.');
+  let digest = active[0]?.name;
+  if (expected !== undefined && expected !== digest) {
+    if (fileStat(projectFile(root, folder + '/' + name))) fail('The existing decision cannot acquire a new content binding.');
+    if (digest) {
+      const abandoned = projectFile(root, directory + '/' + digest);
+      if (fs.readdirSync(abandoned).length) fail('Retained performance decision bindings changed.');
+      fs.renameSync(abandoned, projectFile(root, directory + '/' + digest + '.abandoned.' + crypto.randomUUID()));
+    }
+    fs.mkdirSync(file, { recursive: true, mode: 0o700 });
+    fs.mkdirSync(projectFile(root, directory + '/' + expected), { mode: 0o700 });
+    digest = expected;
+  }
+  if (!digest) return null;
+  const nameOfBinding = directory + '/' + digest;
+  const bound = projectFile(root, nameOfBinding);
+  const snapshot = fileStat(bound);
+  if (!snapshot?.isDirectory() || fs.readdirSync(bound).length) fail('Retained performance decision bindings changed.');
+  return { sha256: digest, recheck() {
+    if (!sameChangeState(fileStat(projectFile(root, nameOfBinding)), snapshot)) fail('Retained performance decision bindings changed.');
+  } };
+}
+
+function retireDecisions(recovery) {
+  for (const record of recovery.values()) record.recheck();
+  for (const record of recovery.values()) record.retire();
+}
+
+function decisions(root, selected, kind, recovery) {
   const folder = selected.host + '/decisions/' + kind;
   const directory = projectFile(root, folder);
   const entries = fs.existsSync(directory) ? fs.readdirSync(directory).sort() : [];
@@ -217,11 +255,11 @@ function decisions(root, selected, kind, recover = false) {
     if (!pending.has(canonical)) pending.set(canonical, []);
     pending.get(canonical).push(name);
   }
-  const linked = [];
   let previous = null;
-  const history = names.map((item, index) => {
+  return names.map((item, index) => {
     if (item !== String(index + 1).padStart(6, '0') + '.json') fail('Performance review history has a gap or unknown entry.');
-    const record = readReleaseRecord(root, folder, item, pending, 'review record');
+    const binding = decisionBinding(root, folder, item);
+    const record = readReleaseRecord(root, folder, item, pending, 'review record', undefined, binding);
     const { ref } = record;
     const value = fields(record.value, ['previous', 'evidence', 'subject', 'reviewer', 'verdict'], [], 'retained performance review');
     const digest = typeof value.subject === 'string' ? value.subject.slice(kind.length + 1) : '';
@@ -233,16 +271,13 @@ function decisions(root, selected, kind, recover = false) {
     fields(value.evidence, ['path', 'sha256'], [], 'retained performance evidence identity');
     const { value: recorded } = decision(root, selected, { reviewer: value.reviewer, evidence: value.evidence }, subject);
     verifyRetainedDecision({ value }, subject, recorded);
-    if (record.retire) linked.push(record);
+    if (record.retire) {
+      record.recheck();
+      recovery?.set(ref.path, record);
+    }
     previous = ref;
     return { ref, value, subject, packet };
   });
-  // Only a caller holding the per-asset release lock can retire an interrupted writer's verified link.
-  for (const record of linked) {
-    if (recover) record.retire();
-    else record.recheck();
-  }
-  return history;
 }
 
 function initializedManifest(root, selected) {
@@ -268,7 +303,7 @@ function* reviewAncestors(root, selected) {
   }
 }
 
-function requireRevisedContent(root, selected, subject, history, recover = false) {
+function requireRevisedContent(root, selected, subject, history, recovery) {
   function requireChange(scope, entries) {
     for (const item of entries) {
       if (item.value.verdict !== 'revise') continue;
@@ -282,7 +317,7 @@ function requireRevisedContent(root, selected, subject, history, recover = false
   requireChange(selected, history);
   const checked = new Set([selected.version]);
   for (const scope of reviewAncestors(root, selected)) {
-    requireChange(scope, decisions(root, scope, subject.kind, recover));
+    requireChange(scope, decisions(root, scope, subject.kind, recovery));
     checked.add(scope.version);
   }
   const siblings = fs.readdirSync(projectFile(root, path.posix.dirname(selected.host)), { withFileTypes: true });
@@ -294,7 +329,7 @@ function requireRevisedContent(root, selected, subject, history, recover = false
       const init = taskFile(root, scope, scope.host + '/init-result.json');
       const initialized = retainedTaskFile(root, scope, read(root, init, undefined, singleLink).manifest);
       if (initialized.path !== scope.manifest) fail('A reviewed performance version lost its exact initialization.');
-      requireChange(scope, decisions(root, scope, subject.kind, recover));
+      requireChange(scope, decisions(root, scope, subject.kind, recovery));
     }
   }
 }
@@ -303,31 +338,36 @@ const releaseLockName = /^[0-9]{8}(?:\.done)?\.json$/;
 const releaseLockPendingName = new RegExp('^([0-9]{8}(?:\\.done)?\\.json)\\.' + uuid + '\\.pending$');
 const releaseLockSlot = index => String(index).padStart(8, '0');
 
-function readReleaseRecord(root, folder, name, pending, label, expected) {
+function readReleaseRecord(root, folder, name, pending, label, expected, binding) {
   const record = folder + '/' + name;
   const file = projectFile(root, record);
   const entry = fileStat(file);
   const changed = () => fail('Performance ' + label + ' changed: ' + name);
   if (!entry?.isFile()) changed();
   if (entry.nlink === 1n) {
-    const ref = evidenceIdentity(root, record, undefined, true);
+    binding?.recheck();
+    const ref = evidenceIdentity(root, binding ? { path: record, sha256: binding.sha256 } : record, undefined, true);
     const value = read(root, ref);
+    binding?.recheck();
     if (!sameChangeState(fileStat(file), entry)) changed();
     return { ref, value };
   }
   if (entry.nlink !== 2n) changed();
+  if (binding === null) fail('An interrupted performance review record needs its original expected content binding.');
   const aliases = (pending.get(name) ?? []).map(candidate => folder + '/' + candidate)
     .filter(candidate => sameChangeState(fileStat(path.join(root, candidate)), entry));
   if (aliases.length !== 1) changed();
   const alias = aliases[0], aliasFile = projectFile(root, alias);
   const current = () => sameChangeState(fileStat(file), entry) && sameChangeState(fileStat(aliasFile), entry);
   const guard = digest => {
+    binding?.recheck();
     voiceHandoff.assertNoProtectedVoiceIdentity(root, digest ? { path: record, sha256: digest } : record);
     voiceHandoff.assertNoProtectedVoiceIdentity(root, digest ? { path: alias, sha256: digest } : alias);
   };
   const serialized = value => Buffer.from(JSON.stringify(value, null, 2) + '\n');
   const digest = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
-  guard(expected ? digest(serialized(expected)) : undefined);
+  const expectedDigest = binding?.sha256 ?? (expected ? digest(serialized(expected)) : undefined);
+  guard(expectedDigest);
   if (!current() || entry.size < 1n || entry.size > BigInt(JSON_LIMIT)) changed();
   const bytes = runtime.regularFile(file, (fd, size) => {
     const currentDescriptor = () => sameChangeState(fs.fstatSync(fd, { bigint: true }), entry) && current();
@@ -342,6 +382,7 @@ function readReleaseRecord(root, folder, name, pending, label, expected) {
     return bytes;
   }, { maximumBytes: JSON_LIMIT });
   const sha256 = digest(bytes);
+  if (expectedDigest && sha256 !== expectedDigest) changed();
   guard(sha256);
   const value = JSON.parse(bytes.toString('utf8'));
   if (!bytes.equals(serialized(expected ?? value)) || !current()) changed();
@@ -461,11 +502,13 @@ async function record(root, selected, options, native) {
   const { evidence, value } = decision(root, selected, options, subject);
   if (options.kind === 'final-model' && value.decision === 'approved' && !subject.observedChecksPassed)
     fail('A final pass requires successful runtime checks.');
-  const history = decisions(root, selected, options.kind, true);
-  if (value.decision === 'approved') requireRevisedContent(root, selected, subject, history, true);
+  const recovery = new Map();
+  const history = decisions(root, selected, options.kind, recovery);
+  if (value.decision === 'approved') requireRevisedContent(root, selected, subject, history, recovery);
   const retained = history.find(item => equal(item.value.evidence, evidence));
   if (retained) {
     verifyRetainedDecision(retained, subject, value);
+    retireDecisions(recovery);
     return { decision: retained.ref, subject: subject.subject, verdict: value.modelReview.verdict };
   }
   if (history.length >= 512) fail('This version reached its retained review bound.');
@@ -473,9 +516,16 @@ async function record(root, selected, options, native) {
     fail('An independent revision verdict requires review of a changed exact subject.');
   if (history.some(item => item.value.reviewer === value.reviewer)) fail('Each review update requires a new independent invocation.');
   const name = String(history.length + 1).padStart(6, '0') + '.json';
-  const ref = write(root, selected.host + '/decisions/' + options.kind + '/' + name,
-    { previous: history.at(-1)?.ref ?? null, evidence, subject: subject.subject, reviewer: value.reviewer, verdict: value.modelReview.verdict },
-    () => {});
+  const folder = selected.host + '/decisions/' + options.kind;
+  const retainedValue = { previous: history.at(-1)?.ref ?? null, evidence, subject: subject.subject,
+    reviewer: value.reviewer, verdict: value.modelReview.verdict };
+  const expected = crypto.createHash('sha256').update(JSON.stringify(retainedValue, null, 2) + '\n').digest('hex');
+  retireDecisions(recovery);
+  const binding = decisionBinding(root, folder, name, expected);
+  const ref = write(root, folder + '/' + name, retainedValue, () => {
+    binding.recheck();
+    return binding.recheck;
+  });
   return { decision: ref, subject: subject.subject, verdict: value.modelReview.verdict };
 }
 
@@ -1078,7 +1128,7 @@ async function publish(root, selected, options, nativeAdapter, retainRecovery) {
   if (!fileStat(projectFile(root, selected.host + '/init-result.json')))
     fail('Initialize the performance version before recording or publishing its evidence.');
   initializedManifest(root, selected);
-  const last = latestRetainedDecision(root, selected, 'final-model', true);
+  const last = latestRetainedDecision(root, selected, 'final-model');
   if (last?.value.verdict !== 'pass') fail('Promotion requires the current passing final model review.');
   const evidence = read(root, retainedTaskFile(root, selected, last.value.evidence), undefined, singleLink);
   const { ref: reviewed, packet } = runtimeReviewPacket(root, selected, evidence.reviewedRuntimePath);
@@ -1091,10 +1141,14 @@ async function publish(root, selected, options, nativeAdapter, retainRecovery) {
   verifyRetainedDecision(last, subject, accepted.value);
   if (accepted.value.decision !== 'approved' || accepted.value.modelReview.verdict !== 'pass')
     fail('Promotion requires an approved decision from a passing independent model review.');
-  requireRevisedContent(root, selected, subject, decisions(root, selected, 'final-model'));
+  const decisionRecovery = new Map();
+  const approvalHistory = decisions(root, selected, 'final-model', decisionRecovery);
+  if (!equal(approvalHistory.at(-1)?.ref, last.ref)) fail('The current passing final model review changed.');
+  requireRevisedContent(root, selected, subject, approvalHistory, decisionRecovery);
   const { ref: grant } = promotionGrant(root, selected, options.authorization, destination, current, last);
   const target = projectFile(root, destination);
   checkLibraryOverlap(target, current.state.policy);
+  retireDecisions(decisionRecovery);
   const output = current.candidate.items.map(file => ({ path: destination + '/' + path.posix.basename(file.path), sha256: file.sha256 }));
   const publicationFields = { destination, authorization: grant, decision: last.ref, manifest: current.native.manifest, output };
   const modern = publicationTransaction({ ...publicationFields, ownershipVersion: 2 });
@@ -1291,19 +1345,19 @@ async function run(operation, options, native) {
   });
 }
 
-function latestRetainedDecision(root, selected, kind, recover) {
-  const history = decisions(root, selected, kind, recover);
+function latestRetainedDecision(root, selected, kind) {
+  const history = decisions(root, selected, kind);
   const last = history.at(-1);
   if (last?.value.verdict === 'pass') {
     const observationsFingerprint = last.packet ? priorObservationFingerprint(root, selected, last.packet)
       : rigObservationFingerprint(root, selected, last.subject.fingerprint);
-    requireRevisedContent(root, selected, { ...last.subject, observationsFingerprint }, history, recover);
+    requireRevisedContent(root, selected, { ...last.subject, observationsFingerprint }, history);
   }
   return last && { ref: last.ref, value: last.value };
 }
 
 function latest(root, selected, kind) {
-  return latestRetainedDecision(root, selected, kind, false);
+  return latestRetainedDecision(root, selected, kind);
 }
 
 function assertRigRevision(root, selected, fingerprint) {

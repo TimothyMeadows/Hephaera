@@ -2801,7 +2801,7 @@ test('review decisions recover before and after a killed writer links its record
   }
 });
 
-test('an interrupted decision pair cannot retire its alias when the retained verdict contradicts independent evidence', async t => {
+test('a linked legacy decision with no pre-link content binding remains unopened', async t => {
   const f = fixture(t);
   const reviewer = 'reviewer-one';
   const evidence = f.evidence('revise', reviewer);
@@ -2809,7 +2809,82 @@ test('an interrupted decision pair cannot retire its alias when the retained ver
   const ref = f.save(name, { previous: null, evidence, subject: f.revision, reviewer, verdict: 'pass' });
   const canonical = path.join(f.root, ref.path), pending = canonical + '.' + randomUUID() + '.pending';
   fs.linkSync(canonical, pending);
-  await assert.rejects(f.call('record', { kind: 'rig', reviewer, evidence: evidence.path }), /retained performance review disagrees/);
+  const open = fs.openSync;
+  t.mock.method(fs, 'openSync', (file, ...args) => {
+    assert.ok(file !== canonical && file !== pending, 'legacy recovery cannot read an unbound decision pair');
+    return open(file, ...args);
+  });
+  await assert.rejects(f.call('record', { kind: 'rig', reviewer, evidence: evidence.path }), /original expected content binding/);
   assert.equal(fs.statSync(canonical).nlink, 2);
   assert.equal(fs.statSync(pending).nlink, 2);
+});
+
+test('an interrupted passing decision retains both links when revision ancestry changes', async t => {
+  const parent = fixture(t);
+  const child = fixture(t, {sharedRoot:parent.root, parentManifest:parent.manifest, version:'line-v2'});
+  const reviewer = 'line-v2-reviewer';
+  const evidence = child.evidence('pass', reviewer);
+  const options = {kind:'rig', reviewer, evidence:evidence.path};
+  const {decision} = await child.call('record', options);
+  const canonical = path.join(child.root, decision.path), pending = canonical + '.' + randomUUID() + '.pending';
+  fs.linkSync(canonical, pending);
+  fs.appendFileSync(path.join(parent.root, parent.manifest.path), '\n');
+  await assert.rejects(child.call('record', options), /Performance input changed/);
+  assert.equal(fs.statSync(canonical).nlink, 2);
+  assert.equal(fs.statSync(pending).nlink, 2);
+});
+
+test('an interrupted decision cannot read a protected VOICE transcript under a different path and inode', async t => {
+  const f = fixture(t);
+  const reviewer = 'reviewer-one';
+  const evidence = f.evidence('revise', reviewer);
+  const options = {kind:'rig', reviewer, evidence:evidence.path};
+  const {decision} = await f.call('record', options);
+  const canonical = path.join(f.root, decision.path), pending = canonical + '.' + randomUUID() + '.pending';
+  fs.linkSync(canonical, pending);
+  const copied = 'private/decision-shaped-transcript.json';
+  const transcript = path.join(f.root, copied);
+  fs.mkdirSync(path.dirname(transcript), {recursive:true});
+  fs.copyFileSync(canonical, transcript, fs.constants.COPYFILE_EXCL);
+  assert.notEqual(fs.statSync(canonical, {bigint:true}).ino, fs.statSync(transcript, {bigint:true}).ino);
+  assert.equal(identity(f.root, copied).sha256, decision.sha256);
+  assert.equal(declareReleaseTranscript(f, copied), transcript);
+  let opens = 0;
+  const open = fs.openSync;
+  t.mock.method(fs, 'openSync', (file, ...args) => {
+    if (file === canonical || file === pending || file === transcript) opens++;
+    return open(file, ...args);
+  });
+  await assert.rejects(f.call('record', options), /protected VOICE cloning reference/);
+  assert.equal(opens, 0);
+  assert.equal(fs.statSync(canonical).nlink, 2);
+  assert.equal(fs.statSync(pending).nlink, 2);
+});
+
+test('a different decision can follow an interruption before any canonical decision was linked', async t => {
+  const f = fixture(t);
+  const abandoned = f.evidence('revise', 'interrupted-reviewer');
+  const accepted = f.evidence('pass', 'current-reviewer');
+  const canonical = path.join(f.root, f.scope.host, 'decisions/rig/000001.json');
+  const bindings = path.join(f.root, f.scope.host, 'decisions/rig-bindings/000001');
+  const link = fs.linkSync;
+  let interrupt = true;
+  t.mock.method(fs, 'linkSync', (from, to) => {
+    if (to === canonical && interrupt) {
+      interrupt = false;
+      throw new Error('Synthetic interruption before the decision link.');
+    }
+    return link(from, to);
+  });
+  await assert.rejects(f.call('record', { kind: 'rig', reviewer: 'interrupted-reviewer', evidence: abandoned.path }),
+    /interruption before the decision link/);
+  assert.equal(fs.existsSync(canonical), false);
+  const [original] = fs.readdirSync(bindings);
+  assert.match(original, /^[a-f0-9]{64}$/);
+  const result = await f.call('record', { kind: 'rig', reviewer: 'current-reviewer', evidence: accepted.path });
+  assert.equal(result.verdict, 'pass');
+  const names = fs.readdirSync(bindings);
+  assert.ok(names.includes(result.decision.sha256));
+  assert.ok(names.some(name => name.startsWith(original + '.abandoned.')));
+  assert.equal(names.length, 2);
 });
