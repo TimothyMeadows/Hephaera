@@ -6,7 +6,7 @@ const runtime = require('./bubo-runtime.cjs');
 const { CACHE, SHA, JSON_LIMIT, TRACK_LIMIT, collect, collectPolicy, budgets, fields, equal, evidenceIdentity, projectFile, currentExpiry,
   read, fail, admitDialogue, dialogueMetadataGuard, protectProducerMetadata, protectProducerInventory,
   observeAuthorizations, settleProducerControl } = require('./performance-pipeline.cjs');
-const { assertNoProtectedVoiceReferences, assertDialogueMetadata } = require('./performance-voice-handoff.cjs');
+const { assertNoProtectedVoiceReferences, assertDialogueMetadata, validatePlayableClock } = require('./performance-voice-handoff.cjs');
 
 const SPEECH_BACKEND = 'audio2face-3d-regression';
 const MEDIA_STATE = CACHE + '/local-media/shared-state';
@@ -74,12 +74,27 @@ function installedSpeech(root, installation, selected, supplied, add, { offline 
   return { terms, expiresAt: grant.expiresAt, install: value, tool, toolRoot: value.toolRoot };
 }
 
+function requireLiveSpeech(value) {
+  const sources = ['wav', 'authorization', 'installation', 'terms', 'map'];
+  fields(value, [...sources, 'clock', 'playableStart', 'playableEnd'], [], 'authorized live speech');
+  for (const role of sources) {
+    const ref = fields(value[role], ['path', 'sha256'], [], 'authorized live speech ' + role + ' identity');
+    if (typeof ref.path !== 'string' || !ref.path || typeof ref.sha256 !== 'string' || !SHA.test(ref.sha256))
+      fail('Incremental Audio2Face requires exact authorized speech input identities.');
+  }
+  const clock = validatePlayableClock(value.clock);
+  if (value.playableStart !== '0' || value.playableEnd !== clock.length)
+    fail('Incremental Audio2Face requires the exact authorized mono take and playable interval.');
+  return value;
+}
+
 function admitSpeech(root, selected, options) {
   if (typeof options.purpose !== 'string' || !options.purpose.trim() || options.purpose.length > 256 || options.purpose.includes('\0'))
     fail('Speech inference requires the approved bounded dialogue use purpose.');
   options.assertLiveAuthority?.();
   const references = new Map(), add = collect(root, references);
-  const expected = options.expectedLiveSpeech;
+  const expected = options.assertLiveAuthority || Object.hasOwn(options, 'expectedLiveSpeech')
+    ? requireLiveSpeech(options.expectedLiveSpeech) : undefined;
   const liveAuthority = { assertReadAuthority: options.assertLiveAuthority };
   protectProducerMetadata(root, options.selection, expected?.wav);
   const selection = add(options.selection, 'input', JSON_LIMIT, true, liveAuthority);
@@ -89,8 +104,7 @@ function admitSpeech(root, selected, options) {
   if (supplied.schemaVersion !== 'hephaera-performance-speech-selection/v1' || supplied.backend !== SPEECH_BACKEND)
     fail('Explicitly select the versioned Audio2Face regression speech route.');
   if (expected) {
-    fields(expected, ['wav', 'authorization', 'installation', 'terms', 'map', 'clock', 'playableStart', 'playableEnd'], [], 'authorized live speech');
-    if (!equal(expected.wav, supplied.audio?.output) || expected.playableStart !== '0' || expected.playableEnd !== expected.clock?.length
+    if (!equal(expected.wav, supplied.audio?.output)
         || !['authorization', 'installation', 'terms', 'map'].every(role => equal(expected[role], supplied[role])))
       fail('Incremental Audio2Face requires the exact authorized mono take and playable interval.');
   }
@@ -446,6 +460,6 @@ function rejectPrivateProducerInventory(root, refs, allowedInstallation) {
     fail('A private native Audio2Face artifact cannot serve as a provider inventory file.');
 }
 
-module.exports = { MEDIA_STATE, SPEECH_BACKEND, locations, overlaps, installedSpeech, verifyInferenceTool, admitSpeech, checkSpeechResult,
+module.exports = { MEDIA_STATE, SPEECH_BACKEND, locations, overlaps, installedSpeech, verifyInferenceTool, requireLiveSpeech, admitSpeech, checkSpeechResult,
   retainSpeech, readVerifiedSpeechReceipt, isNativeSpeechReceiptPath, isNativeSpeechTrackPath, isNativeTrack,
   rejectPrivateProducerMetadata, rejectPrivateProducerInventory };

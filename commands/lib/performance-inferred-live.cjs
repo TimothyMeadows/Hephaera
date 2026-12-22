@@ -7,7 +7,7 @@ const speech = require('./performance-inference.cjs');
 const { SHA, collect, currentExpiry, equal, evidenceIdentity, fail, fields, observeAuthorizations, projectFile,
   protectProducerMetadata, readEvidence } =
   require('./performance-pipeline.cjs');
-const { assertNoProtectedVoiceReference } = require('./performance-voice-handoff.cjs');
+const { assertDialogueMetadata, assertNoProtectedVoiceReference } = require('./performance-voice-handoff.cjs');
 
 const PROFILE = speech.SPEECH_BACKEND;
 const PURPOSE = 'model-to-performance-audio2face-live';
@@ -21,6 +21,11 @@ const CLAIM_LIMIT = 65_536;
 const LEDGER_SCAN_LIMIT = 128;
 const physical = file => fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
 const sameFile = (first, second) => !!first?.ino && first.ino === second?.ino && first.dev === second.dev;
+const sameAllocation = (first, second) => sameFile(first, second) && first.birthtimeNs === second.birthtimeNs;
+const sameSnapshot = (first, second) => sameAllocation(first, second)
+  && ['mode', 'nlink', 'size', 'mtimeNs', 'ctimeNs'].every(key => first[key] === second[key]);
+const boundedClaim = snapshot => snapshot?.isFile() && snapshot.ino && snapshot.nlink === 1n
+  && snapshot.size >= 2n && snapshot.size <= BigInt(CLAIM_LIMIT);
 
 function reservationInventory(root, directory) {
   const entries = new Map();
@@ -70,21 +75,22 @@ function admit(root, selected, selection, provider) {
   if (value.schemaVersion !== OPEN || value.optIn !== true || !UUID.test(ticket.session ?? '')
       || ticket.session === '00000000-0000-0000-0000-000000000000' || !Number.isSafeInteger(ticket.generation) || ticket.generation < 1)
     fail('Use a fresh opted-in Audio2Face actor session.');
-  const admission = addMetadata(value.admission, value.speech?.wav, 'rights');
+  const openingSpeech = speech.requireLiveSpeech(value.speech);
+  const admission = addMetadata(value.admission, openingSpeech.wav, 'rights');
   const grant = fields(readEvidence(root, admission, undefined, authority),
     ['schemaVersion', 'task', 'purpose', 'authorized', 'expiresAt', 'speech', 'rig'], [], 'Audio2Face live grant');
   if (grant.schemaVersion !== ADMISSION || grant.task !== selected.task || grant.purpose !== PURPOSE || grant.authorized !== true
-      || !currentExpiry(grant.expiresAt) || !equal(grant.speech, value.speech) || !equal(grant.rig, value.rig))
+      || !currentExpiry(grant.expiresAt) || !equal(grant.speech, openingSpeech) || !equal(grant.rig, value.rig))
     fail('Incremental Audio2Face requires a current grant binding the exact speech selection and rig.');
   rights.deadline(admission, grant.expiresAt);
-  protectProducerMetadata(root, value.rig, grant.speech?.wav);
+  protectProducerMetadata(root, value.rig, openingSpeech.wav);
   rights.verify();
 
-  if (value.limits?.rate !== grant.speech?.clock?.rate || value.limits?.audioChannels !== 1)
+  if (value.limits?.rate !== openingSpeech.clock.rate || value.limits?.audioChannels !== 1)
     fail('Incremental Audio2Face requires the exact authorized mono take and a bounded live session.');
   const admitted = speech.admitSpeech(root, selected, { selection: supplied.speechSelection, purpose: PURPOSE,
-    assertLiveAuthority: rights.verify, expectedLiveSpeech: grant.speech });
-  addMetadata(value.rig, grant.speech.wav);
+    assertLiveAuthority: rights.verify, expectedLiveSpeech: openingSpeech });
+  addMetadata(value.rig, openingSpeech.wav);
   for (const ref of scope.values()) {
     if ([selected.output, selected.host, selected.staging, speech.MEDIA_STATE, admitted.toolRoot]
       .some(folder => speech.overlaps(root, folder, ref.path))) fail('Live inputs overlap mutable execution or installation roots.');
@@ -123,42 +129,54 @@ function admit(root, selected, selection, provider) {
 function readReservation(root, stream, reference, expectedFile, observe) {
   const assertReadAuthority = () => {
     stream.revalidateRights();
-    assertNoProtectedVoiceReference(root, reference.sha256 ? reference : reference.path);
+    const metadata = reference.sha256 ? reference : reference.path;
+    assertDialogueMetadata(metadata, stream.speech.wav);
+    assertNoProtectedVoiceReference(root, metadata);
     if (sameFile(expectedFile, stream.sourceIdentity) || sameFile(expectedFile, physical(stream.sourceFile)))
       fail('Incremental Audio2Face reservation aliases its selected WAV.');
+    // A discovered file has no verified digest. Match its extent before
+    // reading so a distinct copy of the selected dialogue stays unopened.
+    if (!reference.sha256 && expectedFile?.size === stream.sourceIdentity.size)
+      fail('Selected dialogue audio cannot supply discovered Audio2Face reservation metadata.');
   };
   assertReadAuthority();
-  if (!expectedFile?.isFile() || !expectedFile.ino || expectedFile.nlink !== 1n
-      || expectedFile.size < 2n || expectedFile.size > BigInt(CLAIM_LIMIT))
+  if (!boundedClaim(expectedFile))
     fail('Incremental Audio2Face reservation requires its bounded single-link document.');
   observe?.(reference);
   const file = projectFile(root, reference.path);
   const snapshot = runtime.jsonWithIdentity(file, CLAIM_LIMIT, { singleLink: true, expectedFile, assertReadAuthority, maximumBytes: CLAIM_LIMIT });
   assertReadAuthority();
   if (reference.sha256 && snapshot.sha256 !== reference.sha256) fail('Incremental Audio2Face reservation changed after native closure.');
-  if (!reference.sha256) assertNoProtectedVoiceReference(root, { path: reference.path, sha256: snapshot.sha256 });
+  if (!reference.sha256) {
+    const identity = { path: reference.path, sha256: snapshot.sha256 };
+    assertDialogueMetadata(identity, stream.speech.wav);
+    assertNoProtectedVoiceReference(root, identity);
+  }
   return fields(snapshot.value, ['task', 'attempt', 'requestId', 'wav', 'installation', 'terms', 'runtimeBuildSha256', 'reservedAt'],
     [], 'incremental Audio2Face reservation');
 }
 
-function verifyUncharged(root, stream, outcome, requestId) {
+function verifyUncharged(root, stream, outcome, attempt, requestId, observe) {
   const terminal = outcome.terminal === 'canceled' ? 'cancellation' : 'disconnection';
   const charged = () => fail('Charged incremental Audio2Face ' + terminal + ' requires its original reservation.');
   if (outcome.progress.handedToPlayback !== '0') charged();
   stream.revalidateRights();
+  observe?.(stream.reservationDirectory);
   const current = reservationInventory(root, stream.reservationDirectory);
+  if (attempt !== undefined && current.has('claim-' + attempt + '.json')) charged();
   for (const [name, previous] of stream.priorReservations) {
     const observed = current.get(name);
     // A different request can finish writing its already allocated claim
     // while this session starts. Its physical allocation must stay present.
-    if (!sameFile(previous, observed) || previous.birthtimeNs !== observed.birthtimeNs)
+    if (!sameAllocation(previous, observed))
       fail('The previous Audio2Face reservation inventory changed during live execution.');
   }
   // Bubo assigns a worker ID after the pipe opens. The shared take ledger
   // binds that ID to the exact protected request even if the outcome omits it.
   for (const [name, snapshot] of current) {
-    if (stream.priorReservations.has(name)) continue;
     const reference = { path: stream.reservationDirectory + '/' + name };
+    observe?.(reference.path);
+    if (boundedClaim(snapshot) && sameSnapshot(stream.priorReservations.get(name), snapshot)) continue;
     const value = readReservation(root, stream, reference, snapshot);
     if (value.requestId === requestId) charged();
     const id = CLAIM.exec(name)[1];
@@ -166,6 +184,9 @@ function verifyUncharged(root, stream, outcome, requestId) {
         || typeof value.requestId !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}$/.test(value.requestId))
       fail('A concurrent Audio2Face reservation differs from its take ledger identity.');
   }
+  const confirmed = reservationInventory(root, stream.reservationDirectory);
+  if (confirmed.size !== current.size || [...current].some(([name, prior]) => !sameSnapshot(prior, confirmed.get(name))))
+    fail('The Audio2Face reservation inventory changed during live closure verification.');
   stream.revalidateRights();
 }
 
@@ -175,7 +196,7 @@ function verifyClaim(root, selected, stream, outcome, attempt, buildSha256, requ
   if (!Object.hasOwn(outcome, 'claim')) {
     if (stream.terminalClaim) {
       if (outcome.terminal === 'closed') fail('Incremental Audio2Face closure requires its original reservation.');
-      verifyUncharged(root, stream, outcome, requestId);
+      verifyUncharged(root, stream, outcome, attempt, requestId, observe);
     }
     return;
   }

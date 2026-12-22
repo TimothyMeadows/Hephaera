@@ -538,7 +538,7 @@ function assertDialogueMetadata(ref, output) {
     fail('Dialogue audio cannot supply authorization or supporting metadata.');
 }
 
-function playable(value) {
+function validatePlayableClock(value) {
   fields(value, ['rate', 'length'], [], 'playable sample clock');
   if (!Number.isInteger(value.rate) || value.rate < 8000 || value.rate > 192000
       || typeof value.length !== 'string' || !/^[1-9][0-9]{0,18}$/.test(value.length)
@@ -614,7 +614,7 @@ function recorded(root, task, purpose, audio, maximumBytes, verifyScope, guardMe
     unmanaged(ref);
   }, verifyScope);
   if (!audio.output.path.endsWith('.wav')) fail('Recorded dialogue must point to an exact approved WAV.');
-  const clock = playable(audio.playable);
+  const clock = validatePlayableClock(audio.playable);
   verifyExpectedClock(clock, expectedClock);
   const take = observeFiles(root, 'Approved recording changed during dialogue admission.');
   take.observe(audio.output);
@@ -763,7 +763,7 @@ function preset(root, task, purpose, audio, maximumBytes, verifyScope, guardMeta
     const hits = Array.isArray(measurements) ? measurements.filter(item => item?.path === audio.output.path && item.sha256 === audio.output.sha256) : [];
     if (hits.length !== 1) fail('The selected VOICE output lacks a unique reviewed measurement.');
     const measurement = hits[0];
-    return { measurement, clock: playable({ rate: measurement.sampleRate, length: String(measurement.frames) }) };
+    return { measurement, clock: validatePlayableClock({ rate: measurement.sampleRate, length: String(measurement.frames) }) };
   }
   const liveMeasurement = expectedClock === undefined ? undefined : reviewedMeasurement();
   if (liveMeasurement) verifyExpectedClock(liveMeasurement.clock, expectedClock);
@@ -809,4 +809,4 @@ function admit(root, task, purpose, audio, maximumBytes, guardMetadata) {
 
 module.exports = { admit, admitSnapshot, assertNoProtectedVoiceIdentity, assertNoProtectedVoiceReference, assertNoManagedVoiceMetadata,
   assertNoManagedVoiceInventory, assertNoProtectedVoiceReferences, assertNoProtectedVoiceDigest, assertDialogueMetadata,
-  observeVoiceCustody, observePlaybackVoiceCustody };
+  observeVoiceCustody, observePlaybackVoiceCustody, validatePlayableClock };

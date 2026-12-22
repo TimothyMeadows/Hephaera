@@ -254,6 +254,32 @@ test('exact live authority, installation terms, speech rights and the admitted t
   assert.equal(f.calls.length, 0);
 });
 
+test('matching malformed live speech and clock leave the selected WAV unopened', { skip: fixtureUnavailable }, async t => {
+  const cases = [
+    ['boolean speech', () => false, /authorized live speech fields/],
+    ['missing clock', ({ clock, ...speech }) => speech, /authorized live speech fields/],
+    ['missing clock rate', speech => ({ ...speech, clock: { length: speech.clock.length } }), /playable sample clock fields/],
+    ['invalid clock', speech => ({ ...speech, clock: { rate: 0, length: speech.clock.length } }), /playable sample clock is invalid/],
+    ['missing WAV identity', ({ wav: output, ...speech }) => speech, /authorized live speech fields/]
+  ];
+  for (const [name, change, expected] of cases) await t.test(name, async sub => {
+    asSyntheticX64(sub);
+    const f = fixture(sub), control = f.selection({ folder: 'control' });
+    const selected = f.selection({
+      editGrant: grant => ({ ...grant, speech: change(grant.speech) }),
+      editOpen: open => ({ ...open, speech: change(open.speech), limits: { ...open.limits, rate: undefined } })
+    });
+    const watched = new Set([f.file(control.output.path), f.file(selected.output.path)]), opens = [];
+    monitorPathReads(sub, file => { if (watched.has(file)) opens.push(file); });
+    assert.equal((await f.invoke(control.select, { nativeSupported: true })).terminal, 'closed');
+    assert.ok(opens.includes(f.file(control.output.path)), 'a valid bound clock actually reaches waveform intake');
+    opens.length = 0;
+    await assert.rejects(f.invoke(selected.select, { nativeSupported: true }), expected);
+    assert.deepEqual(opens, []);
+    assert.equal(f.calls.length, 1, 'the malformed matched declarations never dispatch a worker');
+  });
+});
+
 test('live grant and terms are checked again before native spawn and before accepting its reply', { skip: fixtureUnavailable }, async t => {
   for (const phase of ['beforeLaunch', 'afterReply']) {
     await t.test(phase, async sub => {
@@ -519,6 +545,99 @@ test('an uncharged pre-worker disconnect distinguishes a new reservation for a c
   assert.equal(result.progress.queued, '0');
   assert.equal(read(f.root, concurrent).requestId, otherRequest);
   assert.notEqual(f.calls.at(-1).request.requestId, otherRequest);
+});
+
+test('claimless live closure checks a rewritten or completed prior claim without opening stable predecessors', { skip: fixtureUnavailable }, async t => {
+  for (const state of ['completed document rewritten in place', 'partial document completed in place', 'unrelated claim completed in place']) await t.test(state, async sub => {
+    asSyntheticX64(sub);
+    const f = fixture(sub), selected = f.selection();
+    const { wav: output, installation, terms } = selected.speech;
+    const ledger = MEDIA_STATE + '/model-to-performance/audio2face/' + output.sha256;
+    const oldRequest = 'perf-18415d29-4c8c-4460-a88a-54d830650009';
+    const claim = (id, requestId) => ({ task, attempt: scope.output + '/audio2face/attempts/' + id, requestId,
+      wav: output, installation, terms, runtimeBuildSha256: build.cliSha256, reservedAt: '2040-01-01T00:00:00Z' });
+    const keep = 'a'.repeat(32), rewrite = 'b'.repeat(32);
+    const stable = f.save(ledger + '/claim-' + keep + '.json', claim(keep, oldRequest));
+    const changed = f.save(ledger + '/claim-' + rewrite + '.json', state.startsWith('completed') ? claim(rewrite, oldRequest) : '{');
+    const file = f.file(changed.path), stablePath = f.file(stable.path);
+    const before = fs.lstatSync(file, { bigint: true });
+    const reads = [];
+    watchDescriptorReads(sub, () => {}, name => { if (name === file || name === stablePath) reads.push(name); });
+    assert.ok(fs.readFileSync(stablePath).length > 0);
+    const fd = fs.openSync(stablePath, 'r');
+    try { assert.equal(fs.readSync(fd, Buffer.alloc(1), 0, 1, 0), 1); } finally { fs.closeSync(fd); }
+    assert.deepEqual(new Set(reads), new Set([stablePath]));
+    reads.length = 0;
+    const unrelated = state.startsWith('unrelated');
+    const run = f.invoke(selected.select, { nativeSupported: true, terminal: 'disconnected', opened: false, charged: false,
+      afterReply() {
+        const request = unrelated ? oldRequest : f.calls.at(-1).request.requestId;
+        fs.writeFileSync(file, JSON.stringify(claim(rewrite, request)));
+        fs.utimesSync(file, new Date('2040-01-01T00:00:03Z'), new Date('2040-01-01T00:00:03Z'));
+        const after = fs.lstatSync(file, { bigint: true });
+        assert.deepEqual([after.dev, after.ino, after.birthtimeNs], [before.dev, before.ino, before.birthtimeNs]);
+        if (state.startsWith('completed')) assert.equal(after.size, before.size, 'the rewrite cannot be detected by extent alone');
+      } });
+    if (unrelated) assert.equal((await run).terminal, 'disconnected');
+    else await assert.rejects(run, /disconnection requires its original reservation/);
+    assert.ok(reads.length > 0 && reads.every(name => name === file), 'only the changed claim is read to identify its current request');
+  });
+});
+
+test('a claim for the exact worker attempt cannot be omitted even when it names a concurrent request', { skip: fixtureUnavailable }, async t => {
+  asSyntheticX64(t);
+  const f = fixture(t), selected = f.selection();
+  let claimPath, accesses = 0;
+  monitorPathReads(t, file => { if (file === claimPath) accesses++; });
+  await assert.rejects(f.invoke(selected.select, { nativeSupported: true, terminal: 'disconnected', charged: false,
+    afterReply({ evidence }) {
+      const { workerAttempt } = read(f.root, evidence);
+      const { wav: output, installation, terms } = selected.speech;
+      const id = path.posix.basename(workerAttempt);
+      const conflicting = f.save(MEDIA_STATE + '/model-to-performance/audio2face/' + output.sha256 + '/claim-' + id + '.json', {
+        task, attempt: workerAttempt, requestId: 'perf-54d41529-4c8c-4460-a88a-54d830650004', wav: output,
+        installation, terms, runtimeBuildSha256: build.cliSha256, reservedAt: '2040-01-01T00:00:00Z'
+      });
+      claimPath = f.file(conflicting.path);
+    } }), /disconnection requires its original reservation/);
+  assert.ok(claimPath);
+  assert.equal(accesses, 0, 'a conflicting exact attempt is discovered without parsing its contents');
+});
+
+test('claimless closure excludes a physical copy of unmanaged dialogue before reading discovered metadata', { skip: fixtureUnavailable }, async t => {
+  asSyntheticX64(t);
+  const f = fixture(t), selected = f.selection();
+  const source = f.file(selected.output.path), id = 'd'.repeat(32);
+  const claim = MEDIA_STATE + '/model-to-performance/audio2face/' + selected.output.sha256 + '/claim-' + id + '.json';
+  const destination = f.file(claim);
+  let watched, descriptorReads = 0, pathReads = 0;
+  monitorDescriptorReads(t, fd => {
+    if (!watched) return;
+    const actual = fs.fstatSync(fd, { bigint: true });
+    if (actual.ino === watched.ino && actual.dev === watched.dev) descriptorReads++;
+  });
+  monitorPathReads(t, file => { if (watched && file === destination) pathReads++; });
+  const invoke = afterReply => f.invoke(selected.select, { nativeSupported: true, terminal: 'disconnected',
+    opened: false, charged: false, afterReply });
+  assert.equal((await invoke(() => {
+    const { wav: output, installation, terms } = selected.speech;
+    f.save(claim, { task, attempt: scope.output + '/audio2face/attempts/' + id,
+      requestId: 'perf-54d41529-4c8c-4460-a88a-54d830650004', wav: output, installation, terms,
+      runtimeBuildSha256: build.cliSha256, reservedAt: '2040-01-01T00:00:00Z' });
+    watched = fs.lstatSync(destination, { bigint: true });
+  })).terminal, 'disconnected');
+  assert.ok(pathReads > 0 && descriptorReads > 0, 'the monitor detects an ordinary discovered claim read');
+  fs.unlinkSync(destination);
+  pathReads = descriptorReads = 0;
+  await assert.rejects(invoke(() => {
+    fs.copyFileSync(source, destination);
+    watched = fs.lstatSync(destination, { bigint: true });
+    const original = fs.lstatSync(source, { bigint: true });
+    assert.ok(watched.dev !== original.dev || watched.ino !== original.ino);
+    assert.equal(watched.nlink, 1n);
+    assert.equal(watched.size, original.size);
+  }), /Selected dialogue audio cannot supply discovered Audio2Face reservation metadata/);
+  assert.deepEqual([pathReads, descriptorReads], [0, 0]);
 });
 
 test('inferred closure rejects invalid, aliased and unauthorized reservation files before reading them', { skip: fixtureUnavailable }, async t => {
