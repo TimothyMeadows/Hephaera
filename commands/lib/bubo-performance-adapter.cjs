@@ -875,15 +875,12 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
       const capability = requireCapability(info, operation);
       if (options.profile !== undefined && options.profile !== inferredLive.PROFILE) fail('Select a declared performance stream profile.');
       const nativeProvider = options.profile === inferredLive.PROFILE;
-      const admitted = nativeProvider ? inferredLive.admit(root, selected, options.selection, capability.audio2FaceLive)
+      const inputs = info.folder && runtime.within(root, info.folder)
+        ? [path.relative(root, info.folder).split(path.sep).join('/')] : [];
+      const admitted = nativeProvider ? inferredLive.admit(root, selected, options.selection, capability.audio2FaceLive, inputs)
         : bufferedPlayback.admit(root, selected, options.selection, capability.bufferedPlayback);
       const scope = new Map(admitted.scope);
       const requestId = 'perf-' + crypto.randomUUID(), stateRoot = selected.host + '/dispatch/' + requestId;
-      const inputs = info.folder && runtime.within(root, info.folder)
-        ? [path.relative(root, info.folder).split(path.sep).join('/')] : [];
-      const inferenceRoots = nativeProvider ? [selected.output, selected.staging, localInference.MEDIA_STATE, admitted.toolRoot] : [];
-      if (inputs.some(folder => inferenceRoots.some(name => localInference.overlaps(root, folder, name))))
-        fail('The inferred stream roots overlap the verified Bubo dependency.');
       const requestRef = write(root, stateRoot + '/request.json', { schemaVersion: REQUEST, requestId, operation, stream: admitted.request });
       pipeline.collect(root, scope)(requestRef);
       const context = { schemaVersion: 'bubo-host-context/v1', projectRoot: root, task: selected.task,

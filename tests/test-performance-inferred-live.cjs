@@ -99,7 +99,7 @@ function fixture(t) {
   }
   function adapter({ oldPin, terminalClaim = true, terminal = 'closed', opened = true, charged = true, played = charged,
     nativeSupported = realArch === 'x64' && !fixtureUnavailable,
-    beforeLaunch, afterReply, editResult, editStarted, editOutcome, editClaim } = {}) {
+    beforeLaunch, afterReply, editResult, editStarted, editOutcome, editClaim, runtimeFolder } = {}) {
     const capability = { apiVersions: [2], build, performance: {
       schemaVersions: { request: 'bubo-performance-request/v1', audio2FaceLiveOpen: 'bubo-audio2face-live-open/v1',
         audio2FaceLiveAdmission: 'bubo-audio2face-live-admission/v1' },
@@ -108,7 +108,7 @@ function fixture(t) {
         input: 'authorized-completed-mono-wav', platformSupported: nativeSupported, supportedTargets: ['win-x64', 'linux-x64'],
         ...(terminalClaim && { terminalClaim: true }), requiresStreamingWorkerBuild: true, liveSynthesis: false, qualified: false } })
     } };
-    return createAdapter({ metadata: { verified: () => ({ pinned, capability }) }, lease: (_root, work) => work(),
+    return createAdapter({ metadata: { verified: () => ({ pinned, capability, folder: runtimeFolder }) }, lease: (_root, work) => work(),
       execute: async (workflow, operation, options, prepared, _info, emit, hooks) => {
         assert.equal(emit, false);
         const request = read(root, options.get('request'));
@@ -176,6 +176,40 @@ test('old Bubo pin and the actual unsupported host reject before private selecti
   assert.deepEqual(privateReads, []);
   assert.equal(f.calls.length, 0);
   assert.equal(fs.existsSync(f.file(scope.host)), false);
+});
+
+test('inferred admission finishes rig identity and scope checks before opening dialogue audio', { skip: fixtureUnavailable }, async t => {
+  for (const boundary of ['valid', 'stale rig', 'rig in mutable state', 'conflicting dialogue evidence', 'overlapping dependency']) {
+    await t.test(boundary, async sub => {
+      asSyntheticX64(sub);
+      const f = fixture(sub);
+      const withRig = rig => ({ editGrant: grant => ({ ...grant, rig }), editOpen: open => ({ ...open, rig }) });
+      const options = boundary === 'stale rig' ? withRig({ ...f.rig, sha256: 'f'.repeat(64) })
+        : boundary === 'rig in mutable state' ? withRig(f.save(scope.output + '/rig.json', read(f.root, f.rig)))
+        : boundary === 'conflicting dialogue evidence' ? { editDialogue: dialogue => ({ ...dialogue, evidence: f.rig }) } : {};
+      const selected = f.selection(options), file = f.file(selected.output.path);
+      const source = fs.lstatSync(file, { bigint: true });
+      let opens = 0, reads = 0;
+      monitorPathReads(sub, candidate => { if (candidate === file) opens++; });
+      monitorDescriptorReads(sub, fd => {
+        const actual = fs.fstatSync(fd, { bigint: true });
+        if (actual.dev === source.dev && actual.ino === source.ino) reads++;
+      });
+      const launch = f.invoke(selected.select, { nativeSupported: true,
+        ...(boundary === 'overlapping dependency' && { runtimeFolder: f.file(f.toolRoot) }) });
+      if (boundary === 'valid') {
+        assert.equal((await launch).terminal, 'closed');
+        assert.ok(opens > 0 && reads > 0);
+        assert.equal(f.calls.length, 1);
+      } else {
+        const diagnostic = boundary === 'stale rig' ? /changed|digest|identity/i
+          : boundary === 'rig in mutable state' ? /overlap.*mutable/
+          : boundary === 'overlapping dependency' ? /overlap.*verified Bubo dependency/ : /conflicting performance input identity/i;
+        await assert.rejects(launch, diagnostic);
+        assert.deepEqual([opens, reads, f.calls.length], [0, 0, 0]);
+      }
+    });
+  }
 });
 
 test('incremental stream reuses an exact reviewed local VOICE take through protected command dispatch', { skip: fixtureUnavailable }, async t => {
@@ -556,8 +590,11 @@ test('claimless live closure checks a rewritten or completed prior claim without
     const oldRequest = 'perf-18415d29-4c8c-4460-a88a-54d830650009';
     const claim = (id, requestId) => ({ task, attempt: scope.output + '/audio2face/attempts/' + id, requestId,
       wav: output, installation, terms, runtimeBuildSha256: build.cliSha256, reservedAt: '2040-01-01T00:00:00Z' });
-    const keep = 'a'.repeat(32), rewrite = 'b'.repeat(32);
-    const stable = f.save(ledger + '/claim-' + keep + '.json', claim(keep, oldRequest));
+    const rewrite = 'b'.repeat(32);
+    let stable;
+    assert.equal((await f.invoke(selected.select, { nativeSupported: true,
+      afterReply(refs) { stable = refs.claim; } })).terminal, 'closed');
+    assert.ok(stable, 'the initial verified closure authenticates the known predecessor');
     const changed = f.save(ledger + '/claim-' + rewrite + '.json', state.startsWith('completed') ? claim(rewrite, oldRequest) : '{');
     const file = f.file(changed.path), stablePath = f.file(stable.path);
     const before = fs.lstatSync(file, { bigint: true });
@@ -584,6 +621,25 @@ test('claimless live closure checks a rewritten or completed prior claim without
   });
 });
 
+test('claimless live closure cannot accept an unchanged incomplete predecessor', { skip: fixtureUnavailable }, async t => {
+  asSyntheticX64(t);
+  const f = fixture(t), selected = f.selection();
+  const claim = MEDIA_STATE + '/model-to-performance/audio2face/' + selected.output.sha256 + '/claim-' + 'e'.repeat(32) + '.json';
+  const incomplete = '{"task":';
+  const ref = f.save(claim, incomplete), file = f.file(ref.path);
+  const before = fs.lstatSync(file, { bigint: true });
+  let reads = 0;
+  watchDescriptorReads(t, () => {}, name => { if (name === file) reads++; });
+  await assert.rejects(f.invoke(selected.select, { nativeSupported: true, terminal: 'disconnected', opened: false, charged: false }),
+    /reservation is incomplete or invalid/);
+  const after = fs.lstatSync(file, { bigint: true });
+  assert.equal(before.size, BigInt(incomplete.length));
+  assert.deepEqual([after.size, after.dev, after.ino, after.ctimeNs, after.mtimeNs],
+    [before.size, before.dev, before.ino, before.ctimeNs, before.mtimeNs]);
+  assert.ok(reads > 0, 'physical stability never substitutes for observing a complete reservation');
+  assert.equal(f.calls.length, 1);
+});
+
 test('a claim for the exact worker attempt cannot be omitted even when it names a concurrent request', { skip: fixtureUnavailable }, async t => {
   asSyntheticX64(t);
   const f = fixture(t), selected = f.selection();
@@ -602,6 +658,37 @@ test('a claim for the exact worker attempt cannot be omitted even when it names 
     } }), /disconnection requires its original reservation/);
   assert.ok(claimPath);
   assert.equal(accesses, 0, 'a conflicting exact attempt is discovered without parsing its contents');
+});
+
+test('Windows resolves an exact worker reservation independently of the directory entry case', { skip: platform !== 'win32' }, async t => {
+  asSyntheticX64(t);
+  const f = fixture(t), selected = f.selection();
+  let watched, reads = 0, opens = 0;
+  monitorPathReads(t, file => { if (file.toLowerCase() === watched?.path) opens++; });
+  monitorDescriptorReads(t, fd => {
+    if (!watched) return;
+    const stat = fs.fstatSync(fd, { bigint: true });
+    if (stat.dev === watched.dev && stat.ino === watched.ino) reads++;
+  });
+  await assert.rejects(f.invoke(selected.select, { nativeSupported: true, terminal: 'disconnected', charged: false,
+    afterReply({ evidence }) {
+      const { workerAttempt } = read(f.root, evidence);
+      const { wav: output, installation, terms } = selected.speech;
+      const id = path.posix.basename(workerAttempt);
+      const folder = MEDIA_STATE + '/model-to-performance/audio2face/' + output.sha256;
+      const variant = f.save(folder + '/CLAIM-' + id.toUpperCase() + '.JSON', {
+        task, attempt: workerAttempt, requestId: 'another-request', wav: output, installation, terms,
+        runtimeBuildSha256: build.cliSha256, reservedAt: '2040-01-01T00:00:00Z'
+      });
+      const canonical = f.file(folder + '/claim-' + id + '.json');
+      const actual = fs.lstatSync(canonical, { bigint: true });
+      const alternate = fs.lstatSync(f.file(variant.path), { bigint: true });
+      assert.deepEqual([actual.dev, actual.ino], [alternate.dev, alternate.ino]);
+      assert.ok(fs.readdirSync(f.file(folder)).includes(path.posix.basename(variant.path)));
+      watched = { path: canonical.toLowerCase(), dev: actual.dev, ino: actual.ino };
+    } }), /disconnection requires its original reservation/);
+  assert.ok(watched, 'the alternate spelling resolves to the exact worker reservation');
+  assert.deepEqual([opens, reads], [0, 0]);
 });
 
 test('claimless closure excludes a physical copy of unmanaged dialogue before reading discovered metadata', { skip: fixtureUnavailable }, async t => {
@@ -636,12 +723,12 @@ test('claimless closure excludes a physical copy of unmanaged dialogue before re
     assert.ok(watched.dev !== original.dev || watched.ino !== original.ino);
     assert.equal(watched.nlink, 1n);
     assert.equal(watched.size, original.size);
-  }), /Selected dialogue audio cannot supply discovered Audio2Face reservation metadata/);
+  }), /Selected dialogue audio cannot supply Audio2Face reservation metadata/);
   assert.deepEqual([pathReads, descriptorReads], [0, 0]);
 });
 
 test('inferred closure rejects invalid, aliased and unauthorized reservation files before reading them', { skip: fixtureUnavailable }, async t => {
-  for (const substitution of ['foreign path', 'hard link', 'opened WAV descriptor', 'oversized file', 'revoked at open']) {
+  for (const substitution of ['foreign path', 'hard link', 'copied WAV with stale digest', 'opened WAV descriptor', 'oversized file', 'revoked at open']) {
     await t.test(substitution, async sub => {
       asSyntheticX64(sub);
       const f = fixture(sub), selected = f.selection(), source = f.file(selected.output.path);
@@ -658,6 +745,12 @@ test('inferred closure rejects invalid, aliased and unauthorized reservation fil
             fs.unlinkSync(claimFile);
             fs.linkSync(source, claimFile);
           }
+          if (substitution === 'copied WAV with stale digest') {
+            fs.copyFileSync(source, claimFile);
+            const original = fs.lstatSync(source, { bigint: true }), copy = fs.lstatSync(claimFile, { bigint: true });
+            assert.ok(copy.dev !== original.dev || copy.ino !== original.ino);
+            assert.equal(copy.size, original.size);
+          }
           if (substitution === 'oversized file') fs.truncateSync(claimFile, 65_537);
           protectedFiles = [source, claimFile].map(file => fs.lstatSync(file, { bigint: true }));
           armed = true;
@@ -666,6 +759,7 @@ test('inferred closure rejects invalid, aliased and unauthorized reservation fil
           observedOpens++;
           return open.call(this, source, ...args);
         }
+        if (armed && substitution === 'copied WAV with stale digest' && name === claimFile) observedOpens++;
         const descriptor = open.call(this, name, ...args);
         if (armed && substitution === 'revoked at open' && name === claimFile) {
           observedOpens++;
@@ -684,12 +778,13 @@ test('inferred closure rejects invalid, aliased and unauthorized reservation fil
       try {
         const diagnostic = substitution === 'hard link'
           ? /Approved recording changed during dialogue admission|single-link|aliases/i
-          : /exact reserved attempt|bounded|single-link|aliases|changed before|source authorization changed/i;
+          : /exact reserved attempt|bounded|single-link|aliases|changed before|source authorization changed|audio cannot supply Audio2Face reservation metadata/i;
         await assert.rejects(f.invoke(selected.select, alias), diagnostic);
       } finally { fs.openSync = open; }
       assert.ok(armed, 'the authorized receiver reached the exact native attempt start');
       assert.equal(reads, 0, 'the substituted ledger file and protected WAV stay unopened for body reads');
       if (substitution === 'opened WAV descriptor' || substitution === 'revoked at open') assert.equal(observedOpens, 1);
+      if (substitution === 'copied WAV with stale digest') assert.equal(observedOpens, 0);
     });
   }
 });

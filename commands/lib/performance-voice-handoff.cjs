@@ -605,7 +605,7 @@ function verifyExpectedClock(clock, expectedClock) {
     fail('Incremental Audio2Face requires the exact authorized mono take and playable interval.');
 }
 
-function recorded(root, task, purpose, audio, maximumBytes, verifyScope, guardMetadata, expectedClock) {
+function recorded(root, task, purpose, audio, maximumBytes, verifyScope, guardMetadata, expectedClock, verifyReferences) {
   fields(audio, ['kind', 'output', 'language', 'playable', 'authorization'], [], 'recorded dialogue');
   const { assertUnmanaged: unmanaged } = voiceOwnership(root, audio.output, undefined, { scanAudio: false });
   unmanaged(audio.output);
@@ -616,6 +616,8 @@ function recorded(root, task, purpose, audio, maximumBytes, verifyScope, guardMe
   if (!audio.output.path.endsWith('.wav')) fail('Recorded dialogue must point to an exact approved WAV.');
   const clock = validatePlayableClock(audio.playable);
   verifyExpectedClock(clock, expectedClock);
+  const handoffReferences = [...references, { file: audio.output, kind: 'input', limit: maximumBytes }];
+  verifyReferences?.(handoffReferences);
   const take = observeFiles(root, 'Approved recording changed during dialogue admission.');
   take.observe(audio.output);
   function assertReadAuthority() {
@@ -634,13 +636,11 @@ function recorded(root, task, purpose, audio, maximumBytes, verifyScope, guardMe
   const output = verifyWavClock(root, audio.output, clock, maximumBytes, assertReadAuthority);
   verifyUnmanaged();
   const handoff = { schemaVersion: 'hephaera-performance-voice-handoff/v1', kind: 'recording', output,
-    language: ident(audio.language, 'language'), playable: clock, references: [
-      ...references, { file: output, kind: 'input', limit: maximumBytes }
-    ] };
+    language: ident(audio.language, 'language'), playable: clock, references: handoffReferences };
   return { handoff, eventHeadSha256: null, verify: assertReadAuthority, assertReadAuthority };
 }
 
-function preset(root, task, purpose, audio, maximumBytes, verifyScope, guardMetadata, expectedClock) {
+function preset(root, task, purpose, audio, maximumBytes, verifyScope, guardMetadata, expectedClock, verifyReferences) {
   fields(audio, ['kind', 'state', 'output', 'authorization'], [], 'VOICE take selection');
   if (!VOICE_STATE.test(audio.state?.path || '')) fail('Select the exact task-owned VOICE asset state.');
   const { assertNoProtected: denyDeclared, assertMetadata: denyManagedMetadata } = voiceOwnership(root);
@@ -767,6 +767,10 @@ function preset(root, task, purpose, audio, maximumBytes, verifyScope, guardMeta
   }
   const liveMeasurement = expectedClock === undefined ? undefined : reviewedMeasurement();
   if (liveMeasurement) verifyExpectedClock(liveMeasurement.clock, expectedClock);
+  const mediaRefs = [stateRef, state.asset.brief, technicalEvent.evidence, contentEvent.evidence, content.sourceEvidence];
+  const handoffReferences = [...references, ...mediaRefs.map(file => ({ file, kind: 'review', limit: JSON_LIMIT })),
+    { file: audio.output, kind: 'input', limit: maximumBytes }];
+  verifyReferences?.(handoffReferences);
   assertReadAuthority();
   const selectedVoiceOutput = audio.output;
   const status = media.statusFromState(state, { ...lifecycle, assertReadAuthority, selectedVoiceOutput, selectedVoiceMaximumBytes,
@@ -779,7 +783,6 @@ function preset(root, task, purpose, audio, maximumBytes, verifyScope, guardMeta
   voice.validateTechnicalReport(technical, context);
   voice.validateReview(content, context);
   const { measurement, clock } = liveMeasurement ?? reviewedMeasurement();
-  const mediaRefs = [stateRef, state.asset.brief, technicalEvent.evidence, contentEvent.evidence, content.sourceEvidence];
   const output = verifyWavClock(root, audio.output, clock, maximumBytes, assertReadAuthority);
   function verify() {
     assertReadAuthority();
@@ -790,16 +793,15 @@ function preset(root, task, purpose, audio, maximumBytes, verifyScope, guardMeta
   verify();
   const handoff = { schemaVersion: 'hephaera-performance-voice-handoff/v1', kind: 'VOICE', state: stateRef,
     asset: state.asset.asset, version: state.asset.version, output, language: ident(measurement.voice?.language, 'language'),
-    playable: clock, references: [...references, ...mediaRefs.map(file => ({ file, kind: 'review', limit: JSON_LIMIT })),
-      { file: output, kind: 'input', limit: maximumBytes }] };
+    playable: clock, references: handoffReferences };
   return { handoff, eventHeadSha256: state.eventHeadSha256, verify, assertReadAuthority };
 }
 
-function admitSnapshot(root, task, purpose, audio, maximumBytes = BINARY_LIMIT, verifyScope, guardMetadata, expectedClock) {
+function admitSnapshot(root, task, purpose, audio, maximumBytes = BINARY_LIMIT, verifyScope, guardMetadata, expectedClock, verifyReferences) {
   verifyScope?.();
   if (audio?.kind === 'recording')
-    return recorded(root, task, purpose, audio, maximumBytes, verifyScope, guardMetadata, expectedClock);
-  if (audio?.kind === 'VOICE') return preset(root, task, purpose, audio, maximumBytes, verifyScope, guardMetadata, expectedClock);
+    return recorded(root, task, purpose, audio, maximumBytes, verifyScope, guardMetadata, expectedClock, verifyReferences);
+  if (audio?.kind === 'VOICE') return preset(root, task, purpose, audio, maximumBytes, verifyScope, guardMetadata, expectedClock, verifyReferences);
   fail('Select an explicitly approved recording or an exact reviewed VOICE output.');
 }
 

@@ -92,7 +92,7 @@ function admitSpeech(root, selected, options) {
   if (typeof options.purpose !== 'string' || !options.purpose.trim() || options.purpose.length > 256 || options.purpose.includes('\0'))
     fail('Speech inference requires the approved bounded dialogue use purpose.');
   options.assertLiveAuthority?.();
-  const references = new Map(), add = collect(root, references);
+  const references = options.liveScope ?? new Map(), add = collect(root, references);
   const expected = options.assertLiveAuthority || Object.hasOwn(options, 'expectedLiveSpeech')
     ? requireLiveSpeech(options.expectedLiveSpeech) : undefined;
   const liveAuthority = { assertReadAuthority: options.assertLiveAuthority };
@@ -142,15 +142,34 @@ function admitSpeech(root, selected, options) {
     options.assertLiveAuthority?.();
     rights.verify();
   }
+  const protectedRoots = [selected.output, selected.host, selected.staging, MEDIA_STATE, toolRoot];
+  function verifyContainedInput(file) {
+    if (protectedRoots.some(scope => overlaps(root, scope, file)))
+      fail('Inference inputs overlap mutable execution state or the immutable installation.');
+  }
+  if (options.runtimeRoots?.some(folder => [selected.output, selected.staging, MEDIA_STATE, toolRoot]
+    .some(name => overlaps(root, folder, name))))
+    fail('The inferred stream roots overlap the verified Bubo dependency.');
+  function preflightDialogue(incoming) {
+    const declared = new Map(references);
+    for (const { file, kind } of incoming) {
+      verifyContainedInput(file.path);
+      const key = process.platform === 'win32' ? file.path.toLowerCase() : file.path;
+      const prior = declared.get(key);
+      if (prior && (prior.path !== file.path || prior.sha256 !== file.sha256 || prior.kind !== kind))
+        fail('Conflicting performance input identity: ' + file.path);
+      declared.set(key, { ...file, kind });
+    }
+  }
+  if (options.liveScope) {
+    for (const ref of references.values()) verifyContainedInput(ref.path);
+  }
   const dialogue = admitDialogue(root, selected.task, options.purpose, supplied.audio, WAV_LIMIT, verifyAuthority,
-    dialogueMetadataGuard(root, supplied.audio.output), expected?.clock);
+    dialogueMetadataGuard(root, supplied.audio.output), expected?.clock, options.liveScope ? preflightDialogue : undefined);
   const { handoff, revalidateVoice } = dialogue;
   dialogue.registerReferences(add);
   const revalidateRights = options.assertLiveAuthority ? dialogue.assertReadAuthority : rights.verify;
-  for (const item of references.values()) {
-    if ([selected.output, selected.host, selected.staging, MEDIA_STATE, toolRoot].some(scope => overlaps(root, scope, item.path)))
-      fail('Inference inputs overlap mutable execution state or the immutable installation.');
-  }
+  for (const item of references.values()) verifyContainedInput(item.path);
   const { output: wav, playable: clock } = handoff;
   return { scope: references, policy, bounds, tool, toolRoot, inventoryFiles: install.files, revalidateVoice, revalidateRights,
     speech: { wav, authorization, installation, terms, map, clock, playableStart: '0', playableEnd: clock.length } };
