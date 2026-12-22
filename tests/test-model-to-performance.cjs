@@ -3114,7 +3114,13 @@ test('unrelated retained native speech tracks are identified without opening the
   const evidence = f.save(nativeReceipt, { schemaVersion: 'bubo-performance-speech/v1', track });
   const protectedPaths = [trackPath, nativeReceipt, wav.path, installation.path, map.path, authorization.path, terms.path]
     .map(file => f.file(file));
-  const signatures = protectedPaths.map(file => fs.statSync(file, { bigint: true }));
+  const signatures = protectedPaths.map(file => {
+    // Keep the original fixture inode allocated after unlink so a later
+    // unrelated receipt cannot be mistaken for a read of the removed track.
+    const fd = fs.openSync(file, 'r');
+    t.after(() => fs.closeSync(fd));
+    return fs.fstatSync(fd, { bigint: true });
+  });
   const opened = [], descriptorReads = [], directReads = [];
   let permitBoundInstallation = false;
   const observePath = file => protectedPaths.includes(file) && (!permitBoundInstallation || file !== f.file(installation.path));
