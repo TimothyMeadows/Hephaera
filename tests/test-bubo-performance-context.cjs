@@ -1059,6 +1059,36 @@ test('pre-init speech registers exact takes and tools under shared state without
       assert.ok(wavOpens.length > 0);
     } finally { stop(); }
   });
+  await t.test('conditioner inventory rejects a retained private track copy before opening it', async sub => {
+    const original = projectFile(root, accepted.track.path);
+    const copied = projectFile(root, modelConfig.path);
+    const priorConfig = fs.readFileSync(copied);
+    const priorInstallation = read(root, conditioningInstallation);
+    const events = observeProtectedReads(sub, new Set([original, copied, waveFile]));
+    const priorLaunches = launches;
+    try {
+      const privateBytes = fs.readFileSync(original);
+      const copy = save(modelConfig.path, privateBytes);
+      assert.equal(copy.sha256, accepted.track.sha256);
+      assert.deepEqual(fs.readFileSync(copied), privateBytes);
+      const source = fs.statSync(original, { bigint: true }), target = fs.statSync(copied, { bigint: true });
+      assert.equal(target.nlink, 1n);
+      assert.notDeepEqual([source.dev, source.ino], [target.dev, target.ino]);
+      assert.ok(events.some(event => event.file === copied), 'the monitor observes a normal read of the exact copy');
+      events.length = 0;
+      const rejectedInstallation = save('inputs/conditioner-private-track-installation.json', {
+        ...priorInstallation, files: priorInstallation.files.map(ref => ref.path === modelConfig.path ? copy : ref)
+      });
+      const rejectedTerms = save('inputs/conditioner-private-track-terms.json', {
+        ...conditioningGrant, conditioningInstallation: rejectedInstallation
+      });
+      await assert.rejects(speech({ backend: diffusion, conditioning: {
+        ...conditioning, installation: rejectedInstallation, terms: rejectedTerms
+      } }), /private native Audio2Face artifact cannot serve as a provider inventory file/);
+      assert.deepEqual(events, [], 'the original, copy and selected WAV stay unopened');
+      assert.equal(launches, priorLaunches);
+    } finally { fs.writeFileSync(copied, priorConfig); }
+  });
   const selectedResult = await speech({ backend: diffusion, conditioning });
   const selectedDispatch = calls.at(-1);
   assert.deepEqual(calls.at(-1).request.speech.conditioning, conditioning);

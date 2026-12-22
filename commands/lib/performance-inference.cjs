@@ -129,9 +129,11 @@ function admitConditioning(root, selected, input, candidate, face, add, rights, 
     }
     if (count !== inventory.size) fail('Audio2Emotion conditioning is missing an exact required file.');
   } finally { directory.closeSync(); }
-  for (const entry of inventory.values()) {
-    assertDialogueMetadata(entry, input.wav);
-    rights.observe(entry);
+  for (const entry of model.files) rights.observe(entry);
+  rights.verify();
+  protectProducerInventory(root, model.files, { dialogue: input.wav });
+  rights.verify();
+  for (const entry of model.files) {
     const limit = entry.path === model.model.path ? CONDITIONING_DESCRIPTOR_LIMIT : CONDITIONING_FILE_LIMIT;
     evidenceIdentity(root, entry, limit, false, options);
   }
