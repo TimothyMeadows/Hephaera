@@ -474,9 +474,11 @@ function verifyMoveEvidence(root, selected, intent, owner, launch) {
 
 function publicationOwner(root, ref) {
   const value = fields(read(root, ref),
-    ['schemaVersion', 'intent', 'directory', 'stagePath', 'stageOwner', 'files'], ['initialization', 'rigApproval'], 'performance publication ownership');
+    ['schemaVersion', 'intent', 'directory', 'stagePath', 'stageOwner', 'files'],
+    ['initialization', 'rigApproval', 'dispatchBound'], 'performance publication ownership');
   if (!['hephaera-performance-publication-ownership/v1', 'hephaera-performance-publication-ownership/v2'].includes(value.schemaVersion))
     fail('Unsupported publication ownership record.');
+  if (value.dispatchBound !== undefined && value.dispatchBound !== true) fail('Invalid publication dispatch binding.');
   return { ...value, ref };
 }
 
@@ -635,6 +637,7 @@ function hasPublicationReceipt(root, expected) {
 
 function admittedMoveEvidence(root, selected, intent, owner, retained) {
   const file = moveEvidencePath(owner);
+  if (owner.dispatchBound && !retained) fail('The original publication dispatch binding is missing.');
   if (retained && retained.path !== file) fail('The original publication dispatch evidence names another ownership allocation.');
   const attempt = retained ? retainedTaskFile(root, selected, retained) : taskFile(root, selected, file);
   verifyMoveEvidence(root, selected, intent, owner, read(root, attempt));
@@ -675,10 +678,14 @@ function readRecoveryIndex(root, file) {
 
 function originalPublicationMove(root, selected, intent, owner) {
   const file = destinationHistory(selected, intent.destination) + '/' + path.posix.basename(owner.ref.path);
-  if (!fileStat(projectFile(root, file))) return undefined;
+  if (!fileStat(projectFile(root, file))) {
+    if (owner.dispatchBound) fail('The original publication dispatch binding is missing.');
+    return undefined;
+  }
   const entry = readRecoveryIndex(root, file);
   if (!equal(entry.intent, owner.intent) || !equal(entry.ownership, owner.ref))
     fail('The retained publication index differs from its exact physical owner.');
+  if (owner.dispatchBound && !entry.moveEvidence) fail('The original publication dispatch binding is missing.');
   return entry.moveEvidence;
 }
 
@@ -912,7 +919,7 @@ async function publish(root, selected, options, nativeAdapter, retainRecovery) {
     function checkLedger() {
       retainedTaskFile(root, selected, intentRef);
       retainedTaskFile(root, selected, owner.ref);
-      retainedTaskFile(root, selected, moveEvidence);
+      admittedMoveEvidence(root, selected, intent, owner, moveEvidence);
     }
     const receipt = publishedReceipt(root, selected, intent, owner, { isCompleted: () => isCompleted(owner), checkCommit, checkLedger });
     // A durable publication receipt makes the owned output recoverable even if writing its completion marker fails.
@@ -970,7 +977,7 @@ async function publish(root, selected, options, nativeAdapter, retainRecovery) {
     const stagedOutput = output.map(file => ({ path: stagePath + '/' + path.posix.basename(file.path), sha256: file.sha256 }));
     const owner = { schemaVersion: 'hephaera-performance-publication-ownership/v2', intent: intentRef,
       directory: stageOwner, stagePath, stageOwner, files, initialization: current.initialization,
-      ...(current.native.rigApproval && { rigApproval: current.native.rigApproval }) };
+      ...(current.native.rigApproval && { rigApproval: current.native.rigApproval }), dispatchBound: true };
     fs.mkdirSync(projectFile(root, ownershipFolder), { recursive: true });
     if (fs.readdirSync(projectFile(root, ownershipFolder)).filter(name => ownerEntryName.test(name)).length >= 512)
       fail('The performance publication ownership history exceeded its bound.');

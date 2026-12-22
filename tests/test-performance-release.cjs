@@ -1039,7 +1039,21 @@ test('revoked authority withdraws an interrupted pre-index publication', async t
   const { f, grant, destination, directory, receiptRef } = await interruptCompletion(t);
   fs.unlinkSync(path.join(f.root, receiptRef.path));
   const index = path.join(f.root, f.scope.host, 'promotion-destinations', path.posix.basename(destination));
-  for (const entry of fs.readdirSync(index)) fs.unlinkSync(path.join(index, entry));
+  const [entry] = fs.readdirSync(index), indexFile = path.join(index, entry);
+  const { ownership, moveEvidence } = JSON.parse(fs.readFileSync(indexFile, 'utf8'));
+  const ownerFile = path.join(f.root, ownership.path), moveFile = path.join(f.root, moveEvidence.path);
+  const owner = JSON.parse(fs.readFileSync(ownerFile, 'utf8'));
+  delete owner.dispatchBound;
+  fs.writeFileSync(ownerFile, JSON.stringify(owner));
+  const legacyOwner = identity(f.root, ownership.path);
+  const launch = JSON.parse(fs.readFileSync(moveFile, 'utf8'));
+  const contextFile = path.join(f.root, launch.context.path);
+  const context = JSON.parse(fs.readFileSync(contextFile, 'utf8'));
+  const ownerReference = context.references.find(item => item.path === legacyOwner.path);
+  ownerReference.sha256 = legacyOwner.sha256;
+  fs.writeFileSync(contextFile, JSON.stringify(context));
+  fs.writeFileSync(moveFile, JSON.stringify({ ...launch, ownership: legacyOwner, context: identity(f.root, launch.context.path) }));
+  fs.unlinkSync(indexFile);
   fs.rmdirSync(index);
   const authority = path.join(f.root, grant.path);
   fs.writeFileSync(authority, JSON.stringify({ ...JSON.parse(fs.readFileSync(authority, 'utf8')), authorized:false }));
@@ -1560,6 +1574,70 @@ test('an altered original dispatch record cannot authorize commitment or withdra
   assert.equal((await f.promote(destination, grant)).promoted, true);
   assert.equal(fs.statSync(target, { bigint: true }).ino, inode);
   assert.equal(denyMove.mock.callCount(), 0);
+});
+
+test('restart rejects replacement move evidence if its current recovery index binding is lost', async t => {
+  for (const loss of ['missing index', 'missing move evidence reference']) {
+    await t.test(loss, async t => {
+      const { f, grant, destination, directory, receiptRef, inode } = await interruptCompletion(t);
+      fs.unlinkSync(path.join(f.root, receiptRef.path));
+      const index = path.join(f.root, f.scope.host, 'promotion-destinations', path.posix.basename(destination));
+      const indexFile = path.join(index, fs.readdirSync(index)[0]);
+      const record = JSON.parse(fs.readFileSync(indexFile, 'utf8'));
+      fs.appendFileSync(path.join(f.root, record.moveEvidence.path), '\n');
+      if (loss === 'missing index') fs.unlinkSync(indexFile);
+      else {
+        delete record.moveEvidence;
+        fs.writeFileSync(indexFile, JSON.stringify(record));
+      }
+      const move = t.mock.method(f.adapter, 'moveDirectory', () => { throw new Error('No move is authorized without the original dispatch binding.'); });
+      await assert.rejects(f.promote(destination, grant), /original publication dispatch binding is missing/);
+      assert.equal(move.mock.callCount(), 0);
+      assert.equal(fs.statSync(directory, { bigint: true }).ino, inode);
+      assert.equal(fs.existsSync(path.join(f.root, receiptRef.path)), false);
+    });
+  }
+});
+
+test('receipt commitment rechecks the original dispatch request and context after inventory reads', async t => {
+  for (const field of ['request', 'context']) {
+    for (const timing of ['before link', 'after link']) {
+      await t.test(field + ' ' + timing, async t => {
+        const f = releaseFixture(t);
+        const accepted = await f.review('reviewer-one'), destination = 'assets/models/smith';
+        const grant = f.grantFor(destination, (await accepted.record()).decision);
+        const target = path.join(f.root, destination);
+        const move = f.adapter.moveDirectory, link = fs.linkSync, normalHash = runtimeFiles.hash;
+        let proof, linked = false, changed = false, hashes = 0;
+        t.mock.method(f.adapter, 'moveDirectory', async (...args) => {
+          const [root, , request, , , publication] = args;
+          const result = await move(...args);
+          if (request.action === 'publish') {
+            const evidence = publication.ownership.path.replace(/\.json$/, '.move.json');
+            proof = JSON.parse(fs.readFileSync(path.join(root, evidence), 'utf8'))[field];
+          }
+          return result;
+        });
+        t.mock.method(fs, 'linkSync', (from, to) => {
+          link(from, to);
+          if (to.endsWith('-published.json')) { linked = true; hashes = 0; }
+        });
+        t.mock.method(runtimeFiles, 'hash', (file, ...options) => {
+          const digest = normalHash(file, ...options);
+          if (proof && file === path.join(target, 'performance.glb') && linked === (timing === 'after link') && ++hashes === 2) {
+            fs.appendFileSync(path.join(f.root, proof.path), '\n');
+            changed = true;
+          }
+          return digest;
+        });
+        await assert.rejects(f.promote(destination, grant), /Performance input changed/);
+        assert.ok(changed);
+        assert.equal(linked, timing === 'after link');
+        assert.ok(!fs.readdirSync(path.join(f.root, f.scope.host, 'promotion')).some(name => /-(published|complete)\.json$/.test(name)));
+        assert.ok(fs.existsSync(target), 'an unverifiable dispatch must not authorize withdrawal');
+      });
+    }
+  }
 });
 
 function declareReleaseTranscript(f, name) {
