@@ -639,7 +639,7 @@ function checkedResult(prepared, selected, operation, result, launched) {
   }
   if (prepared.inference) {
     if (operation === 'speech') return localInference.checkSpeechResult(root, selected, result.data, prepared.inference.speech,
-      { observe, ...sourceReadOptions, install: prepared.inference.install });
+      { observe, ...sourceReadOptions, install: prepared.inference.install, conditioning: prepared.inference.conditioning });
     const { workerTrack } = gnmInference.gnmResultEvidence(root, selected, operation, result.data, prepared.inference, prepared.backend, { observe });
     prepared.gnmWorkerTrack = workerTrack;
     return result.data;
@@ -760,15 +760,17 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
     const result = await execute(WORKFLOW, operation, prepared.options, prepared, info, false, {
       beforeLaunch(ownership) {
         const verifyRigAuthority = prepared.rigCopy?.admitted.revalidateRights;
+        const verifyConditioning = prepared.inference?.conditioning ? prepared.inference.revalidateRights : undefined;
         const verifySourceAuthority = prepared.inference?.gnm ? prepared.inference.revalidateRights
-          : prepared.stream?.revalidateRights ?? prepared.verifyCapturedInputs;
+          : prepared.stream?.revalidateRights ?? prepared.verifyCapturedInputs ?? verifyConditioning;
         prepared.bindCaptureDispatch?.(ownership);
         verifySourceAuthority?.();
         for (const ref of prepared.scope.values()) {
           verifyRigAuthority?.();
           if (ref.protectedEvidence) {
             verifySourceAuthority?.();
-            evidenceIdentity(root, plain(ref), ref.limit, false, { assertReadAuthority: prepared.verifyCapturedInputs ?? ref.assertReadAuthority });
+            evidenceIdentity(root, plain(ref), ref.limit, false,
+              { assertReadAuthority: prepared.verifyCapturedInputs ?? verifyConditioning ?? ref.assertReadAuthority });
           }
         }
         verifyRigAuthority?.();
@@ -820,22 +822,25 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
       const capability = requireCapability(info, operation, provider);
       const backend = speech ? undefined : advertisedBackend(capability, operation, provider);
       if (!speech && process.platform !== 'win32') fail('GNM requires its registered Windows x64 Python and owned memory profile.');
-      const admit = controls => speech ? localInference.admitSpeech(root, selected, options, selectedBackend =>
-        requireCapability(info, operation, selectedBackend))
+      const admit = controls => speech ? localInference.admitSpeech(root, selected, options, (selectedBackend, conditioning) => {
+        const advertised = requireCapability(info, operation, selectedBackend);
+        if (conditioning !== undefined) localInference.requireConditioningCapability(advertised);
+      })
         : gnmInference.admitGnm(root, selected, options, operation, backend, diagnosticIdentity(info), controls);
       const admitted = admit();
       const { tool, toolRoot } = admitted, scope = new Map(admitted.scope);
+      const toolRoots = admitted.toolRoots ?? [toolRoot];
       const key = speech ? 'speech' : 'gnm';
       const requestId = 'perf-' + crypto.randomUUID(), stateRoot = selected.host + '/dispatch/' + requestId;
       const inputs = info.folder && runtime.within(root, info.folder)
         ? [path.relative(root, info.folder).split(path.sep).join('/')] : [];
-      if (inputs.some(folder => [selected.output, selected.staging, localInference.MEDIA_STATE, toolRoot].some(candidate =>
+      if (inputs.some(folder => [selected.output, selected.staging, localInference.MEDIA_STATE, ...toolRoots].some(candidate =>
         runtime.within(projectFile(root, folder), projectFile(root, candidate)) || runtime.within(projectFile(root, candidate), projectFile(root, folder)))))
         fail('The local inference roots overlap the verified Bubo dependency.');
       const requestRef = write(root, stateRoot + '/request.json', { schemaVersion: REQUEST, requestId, operation, [key]: admitted[key] });
       pipeline.collect(root, scope)(requestRef);
       const context = { schemaVersion: 'bubo-host-context/v1', projectRoot: root, task: selected.task,
-        roots: { state: selected.output, staging: selected.staging, tools: [toolRoot], inputs, outputs: [], mediaState: localInference.MEDIA_STATE },
+        roots: { state: selected.output, staging: selected.staging, tools: toolRoots, inputs, outputs: [], mediaState: localInference.MEDIA_STATE },
         policy: admitted.policy, references: [...scope.values()].map(({ path, sha256, kind }) => ({ path, sha256, kind })), tools: [tool],
         budgets: admitted.bounds, permissions: { provisioning: false, promotion: false } };
       const nativeOptions = new Map([['root', root], ['request', requestRef.path]]);

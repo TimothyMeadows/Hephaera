@@ -233,6 +233,24 @@ test('incremental playback refuses offline diffusion before opening the take or 
   assert.equal(fs.existsSync(f.file(scope.host)), false);
 });
 
+test('incremental playback refuses offline conditioning in either selected record before opening the take', { skip: fixtureUnavailable }, async t => {
+  asSyntheticX64(t);
+  const f = fixture(t), conditioningFile = f.save('private/conditioner.json', { fixture: 'must stay unopened' });
+  const conditioning = { profile: 'audio2emotion-v2.2', installation: conditioningFile, terms: conditioningFile };
+  for (const changes of [{ editSpeech: speech => ({ ...speech, conditioning }) },
+    { editOpen: open => ({ ...open, speech: { ...open.speech, conditioning } }) }]) {
+    const selected = f.selection(changes), opened = [];
+    const watched = new Set([f.file(conditioningFile.path), f.file(selected.output.path), f.file(f.worker.path)]);
+    const monitor = monitorPathReads(t, file => { if (watched.has(file)) opened.push(file); });
+    try {
+      await assert.rejects(f.invoke(selected.select, { nativeSupported: true }), /only available for offline speech/);
+      assert.deepEqual(opened, []);
+    } finally { monitor(); }
+  }
+  assert.equal(f.calls.length, 0);
+  assert.equal(fs.existsSync(f.file(scope.host)), false);
+});
+
 test('incremental stream reuses an exact reviewed local VOICE take through protected command dispatch', { skip: fixtureUnavailable }, async t => {
   asSyntheticX64(t);
   const f = fixture(t), voice = await reviewedLocalPreset(f.root, f.save);

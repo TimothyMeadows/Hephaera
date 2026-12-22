@@ -10,6 +10,12 @@ const { assertNoProtectedVoiceReferences, assertDialogueMetadata, validatePlayab
 
 const SPEECH_BACKEND = 'audio2face-3d-regression';
 const DIFFUSION_BACKEND = 'audio2face-3d-diffusion';
+const CONDITIONING_PROFILE = 'audio2emotion-v2.2';
+const CONDITIONING_RELEASE = 'ce1358310179ed7f6b6ea63fe4fa9de5694c1b87';
+const CONDITIONING_SOURCE = '92eab06c234b78ee3d5efe4762d0ac198cf39e085f942fe8e1065120e3d411b7';
+const CONDITIONING_SDK = '1ca0f02535ed774f5dbcd724a31cd486368dc783';
+const CONDITIONING_INSTALLATION = 'bubo-audio2emotion-installation/v1';
+const CONDITIONING_TERMS = 'bubo-audio2emotion-terms/v1';
 const speechProfiles = new Map([[SPEECH_BACKEND, 'regression'], [DIFFUSION_BACKEND, 'diffusion']]);
 const MEDIA_STATE = CACHE + '/local-media/shared-state';
 const WORKER_LIMIT = 256 * 1024 * 1024;
@@ -45,6 +51,77 @@ function supportedCadence(cadence) {
 
 function diffusionIdentity(identityIndex) {
   return Number.isInteger(identityIndex) && identityIndex >= 0 && identityIndex <= 2;
+}
+
+function requireConditioningCapability(capability) {
+  const declared = capability?.audio2FaceConditioning, schemas = capability?.schemaVersions;
+  if (declared?.profile !== CONDITIONING_PROFILE || declared.operation !== 'speech' || declared.optIn !== true
+      || declared.releaseRevision !== CONDITIONING_RELEASE || schemas?.audio2EmotionInstallation !== CONDITIONING_INSTALLATION
+      || schemas?.audio2EmotionTerms !== CONDITIONING_TERMS)
+    fail('The verified runtime does not advertise the exact optional offline Audio2Emotion v2.2 conditioning capability.');
+}
+
+function admitConditioning(root, selected, input, candidate, face, add, rights, historicalContext) {
+  fields(candidate, ['profile', 'installation', 'terms'], [], 'offline Audio2Emotion selection');
+  if (candidate.profile !== CONDITIONING_PROFILE) fail('Select the exact offline Audio2Emotion v2.2 profile.');
+  fields(input.wav, ['path', 'sha256'], [], 'Audio2Emotion approved WAV identity');
+  const validEnd = value => typeof value === 'string' && /^[1-9][0-9]{0,18}$/.test(value) && BigInt(value) <= 9223372036854775807n;
+  if (!SHA.test(input.wav.sha256 || '') || input.playableStart !== '0' || input.playableEnd !== undefined && !validEnd(input.playableEnd))
+    fail('Audio2Emotion requires the exact selected WAV and bounded playable sample interval.');
+  const options = { assertReadAuthority: rights.verify };
+  for (const [ref, kind] of [[candidate.installation, 'input'], [candidate.terms, 'rights']]) {
+    fields(ref, ['path', 'sha256'], [], 'Audio2Emotion ' + kind + ' reference');
+    assertDialogueMetadata(ref, input.wav);
+    if (historicalContext) {
+      const matches = historicalContext.references.filter(item => item?.path === ref.path);
+      if (matches.length !== 1 || !equal(matches[0], { ...ref, kind }))
+        fail('Conditioning ancestry differs from its original protected ' + kind + ' reference.');
+    }
+    rights.observe(ref);
+  }
+  const terms = add(candidate.terms, 'rights', 65_536, false, options);
+  const grant = fields(read(root, terms, 65_536, options), ['schemaVersion', 'task', 'purpose', 'releaseRevision', 'installation',
+    'conditioningInstallation', 'model', 'sourceNetwork', 'license', 'wav', 'playableStart', 'playableEnd', 'expiresAt', 'authorized'],
+  [], 'Audio2Emotion terms');
+  if (grant.schemaVersion !== CONDITIONING_TERMS || grant.task !== selected.task || grant.purpose !== 'offline-audio2face-internal-conditioning'
+      || grant.releaseRevision !== CONDITIONING_RELEASE || !equal(grant.installation, input.installation)
+      || !equal(grant.conditioningInstallation, candidate.installation) || !equal(grant.wav, input.wav)
+      || grant.playableStart !== input.playableStart || !validEnd(grant.playableEnd)
+      || input.playableEnd !== undefined && grant.playableEnd !== input.playableEnd
+      || grant.authorized !== true || !currentExpiry(grant.expiresAt))
+    fail('Current Audio2Emotion terms must bind the exact installations, WAV and playable interval for offline facial animation.');
+  rights.deadline(terms, grant.expiresAt);
+  const installation = add(candidate.installation, 'input', JSON_LIMIT, false, options);
+  const model = fields(read(root, installation, JSON_LIMIT, options), ['schemaVersion', 'releaseRevision', 'sdkRevision',
+    'target', 'toolRoot', 'model', 'sourceNetwork', 'license', 'files'], [], 'Audio2Emotion installation');
+  if (model.schemaVersion !== CONDITIONING_INSTALLATION || model.releaseRevision !== CONDITIONING_RELEASE
+      || model.sdkRevision !== CONDITIONING_SDK || model.sdkRevision !== face.sdkRevision
+      || model.target !== face.target || !['win-x64', 'linux-x64'].includes(model.target) || typeof model.toolRoot !== 'string'
+      || [face.toolRoot, selected.taskRoot, MEDIA_STATE, input.wav.path].some(folder => overlaps(root, folder, model.toolRoot))
+      || historicalContext && !historicalContext.roots?.tools?.includes(model.toolRoot)
+      || !equal(model.model, grant.model) || !equal(model.sourceNetwork, grant.sourceNetwork) || !equal(model.license, grant.license))
+    fail('Audio2Emotion v2.2 requires its own exact closed model, installation and license.');
+  const names = new Set(['LICENSE', 'model.json', 'model_config.json', 'network_info.json', 'network.onnx', 'network.trt']
+    .map(name => model.toolRoot + '/' + name));
+  if (!Array.isArray(model.files) || model.files.length !== names.size) fail('Audio2Emotion requires its exact six-file installation.');
+  const inventory = new Map();
+  for (const entry of model.files) {
+    fields(entry, ['path', 'sha256'], [], 'Audio2Emotion installed file');
+    if (!names.delete(entry.path) || !SHA.test(entry.sha256 || '')) fail('Audio2Emotion requires its exact six-file installation.');
+    inventory.set(entry.path, entry);
+  }
+  if (!equal(model.model, inventory.get(model.toolRoot + '/model.json'))
+      || !equal(model.license, inventory.get(model.toolRoot + '/LICENSE'))
+      || !equal(model.sourceNetwork, inventory.get(model.toolRoot + '/network.onnx')) || model.sourceNetwork.sha256 !== CONDITIONING_SOURCE)
+    fail('Audio2Emotion requires the exact v2.2 source network, local model and license.');
+  if (!historicalContext) {
+    rights.verify();
+    assertNoProtectedVoiceReferences(root, model.files);
+  }
+  rights.verify();
+  const selection = { profile: CONDITIONING_PROFILE, installation, terms };
+  return { selection, model, playableEnd: grant.playableEnd, receipt: { ...selection, releaseRevision: CONDITIONING_RELEASE,
+    model: model.model, sourceNetwork: model.sourceNetwork } };
 }
 
 function installedSpeech(root, installation, selected, supplied, add, { offline = false } = {}) {
@@ -126,12 +203,14 @@ function admitSpeech(root, selected, options, validateBackend) {
   const selection = add(options.selection, 'input', JSON_LIMIT, true, liveAuthority);
   const supplied = fields(read(root, selection, JSON_LIMIT, liveAuthority),
     ['schemaVersion', 'audio', 'authorization', 'installation', 'terms', 'map', 'budgets'],
-    ['backend', 'localSelection', 'engine'], 'speech inference selection');
+    ['backend', 'conditioning', 'localSelection', 'engine'], 'speech inference selection');
   const backend = supplied.backend === undefined ? SPEECH_BACKEND : supplied.backend;
   if (supplied.schemaVersion !== 'hephaera-performance-speech-selection/v1' || !isSpeechBackend(backend))
     fail('Select a supported versioned Audio2Face speech route.');
   if (expected && backend !== SPEECH_BACKEND) fail('Incremental Audio2Face requires the regression backend.');
-  validateBackend?.(backend);
+  if (expected && supplied.conditioning !== undefined)
+    fail('Internal Audio2Emotion conditioning is only available for offline speech.');
+  validateBackend?.(backend, supplied.conditioning);
   if (expected) {
     if (!equal(expected.wav, supplied.audio?.output)
         || !['authorization', 'installation', 'terms', 'map'].every(role => equal(expected[role], supplied[role])))
@@ -160,9 +239,14 @@ function admitSpeech(root, selected, options, validateBackend) {
     fail('Speech analysis requires a current grant for the exact authorized WAV take.');
   rights.deadline(authorization, grant.expiresAt);
   rights.observe(supplied.terms);
+  rights.observe(supplied.installation);
   const installation = add(supplied.installation);
   const { terms, tool, toolRoot, install, expiresAt } = installedSpeech(root, installation, selected, supplied, add);
   rights.deadline(terms, expiresAt);
+  const conditioningInput = { installation, wav: supplied.audio.output, playableStart: '0',
+    playableEnd: supplied.audio.kind === 'VOICE' ? undefined : supplied.audio.playable?.length ?? null };
+  const conditioning = supplied.conditioning !== undefined
+    ? admitConditioning(root, selected, conditioningInput, supplied.conditioning, install, add, rights) : undefined;
   const map = add(supplied.map);
   const mapping = fields(read(root, map), ['schemaVersion', 'bindings'], [], 'Audio2Face channel mapping');
   if (mapping.schemaVersion !== 'bubo-audio2face-map/v1' || !Array.isArray(mapping.bindings) || !mapping.bindings.length || mapping.bindings.length > 512)
@@ -171,7 +255,8 @@ function admitSpeech(root, selected, options, validateBackend) {
     options.assertLiveAuthority?.();
     rights.verify();
   }
-  const protectedRoots = [selected.output, selected.host, selected.staging, MEDIA_STATE, toolRoot];
+  const toolRoots = [toolRoot, ...(conditioning ? [conditioning.model.toolRoot] : [])];
+  const protectedRoots = [selected.output, selected.host, selected.staging, MEDIA_STATE, ...toolRoots];
   function verifyContainedInput(file) {
     if (protectedRoots.some(scope => overlaps(root, scope, file)))
       fail('Inference inputs overlap mutable execution state or the immutable installation.');
@@ -193,16 +278,22 @@ function admitSpeech(root, selected, options, validateBackend) {
   if (options.liveScope) {
     for (const ref of references.values()) verifyContainedInput(ref.path);
   }
+  const verifyClock = expected ? clock => {
+    if (!equal(clock, expected.clock)) fail('Incremental Audio2Face requires the exact authorized mono take and playable interval.');
+  } : conditioning && (clock => {
+    if (clock.length !== conditioning.playableEnd) fail('The selected dialogue differs from the authorized Audio2Emotion playable take.');
+  });
   const dialogue = admitDialogue(root, selected.task, options.purpose, supplied.audio, WAV_LIMIT, verifyAuthority,
-    dialogueMetadataGuard(root, supplied.audio.output), expected?.clock, options.liveScope ? preflightDialogue : undefined);
+    dialogueMetadataGuard(root, supplied.audio.output), verifyClock, options.liveScope ? preflightDialogue : undefined);
   const { handoff, revalidateVoice } = dialogue;
   dialogue.registerReferences(add);
-  const revalidateRights = options.assertLiveAuthority ? dialogue.assertReadAuthority : rights.verify;
+  const revalidateRights = options.assertLiveAuthority || conditioning ? dialogue.assertReadAuthority : rights.verify;
   for (const item of references.values()) verifyContainedInput(item.path);
   const { output: wav, playable: clock } = handoff;
-  return { scope: references, policy, bounds, tool, toolRoot, install, inventoryFiles: install.files, revalidateVoice, revalidateRights,
+  return { scope: references, policy, bounds, tool, toolRoot, toolRoots, install, conditioning,
+    inventoryFiles: [...install.files, ...(conditioning?.model.files ?? [])], revalidateVoice, revalidateRights,
     speech: { wav, authorization, installation, terms, map, clock, playableStart: '0', playableEnd: clock.length,
-      ...(backend === DIFFUSION_BACKEND && { backend }) } };
+      ...(backend === DIFFUSION_BACKEND && { backend }), ...(conditioning && { conditioning: conditioning.selection }) } };
 }
 
 function isUnqualifiedSpeechResult(data) {
@@ -217,7 +308,7 @@ function matchesSpeechReceipt(receipt, input, track) {
     && receipt.playableStart === input?.playableStart && receipt.playableEnd === input?.playableEnd;
 }
 
-function checkSpeechResult(root, selected, data, input, { observe, assertReadAuthority, install } = {}) {
+function checkSpeechResult(root, selected, data, input, { observe, assertReadAuthority, install, conditioning } = {}) {
   fields(data, ['operation', 'stage', 'track', 'evidence', 'qualified'], [], 'Audio2Face result');
   const prefix = selected.output + '/audio2face/attempts/';
   const attempt = typeof data.track?.path === 'string' ? path.posix.dirname(data.track.path) : '';
@@ -235,6 +326,7 @@ function checkSpeechResult(root, selected, data, input, { observe, assertReadAut
       || !matchesSpeechReceipt(receipt, input, trackRef))
     fail('The inferred track and receipt do not bind the approved take and complete selection.');
   if (backend === DIFFUSION_BACKEND) checkDiffusionReceipt(receipt, install);
+  checkConditioningReceipt(receipt, conditioning, install);
   return data;
 }
 
@@ -244,6 +336,12 @@ function checkDiffusionReceipt(receipt, install) {
       || !equal(receipt.model, install?.model) || !supportedCadence(cadence) || !supportedCadence(expected)
       || cadence.numerator * expected.denominator !== expected.numerator * cadence.denominator)
     fail('The diffusion speech receipt differs from the selected identity, model, terms or provider cadence.');
+}
+
+function checkConditioningReceipt(receipt, conditioning, install) {
+  if (!equal(receipt.conditioning, conditioning?.receipt) || conditioning
+      && (!equal(receipt.model, install.model) || receipt.sdkRevision !== install.sdkRevision))
+    fail('The speech receipt differs from its exact offline Audio2Emotion conditioning selection.');
 }
 
 const nativeReceiptPath = /^\.hephaera\/\.cache\/tasks\/([a-z0-9][a-z0-9_-]{0,63})\/performance-inference\/audio2face\/attempts\/([a-f0-9]{32})\/receipt\.json$/;
@@ -292,7 +390,7 @@ function verifySpeechDispatch(root, receiptRef, track, value, readOriginal, obse
   const request = readOriginal(proof.request, 'review');
   const protectedContext = readOriginal(proof.context, 'review');
   const output = readOriginal(proof.result, 'review');
-  const backend = request.speech?.backend ?? SPEECH_BACKEND;
+  const backend = request.speech?.backend === undefined ? SPEECH_BACKEND : request.speech.backend;
   if (request.schemaVersion !== 'bubo-performance-request/v1' || request.operation !== 'speech' || request.requestId !== proof.requestId
       || !isSpeechBackend(backend)
       || protectedContext.schemaVersion !== 'bubo-host-context/v1' || protectedContext.projectRoot !== root
@@ -303,7 +401,8 @@ function verifySpeechDispatch(root, receiptRef, track, value, readOriginal, obse
       || !Array.isArray(protectedContext.references))
     fail('Native speech ancestry differs from the verified take, request or protected context.');
   const { wav, installation, map, authorization, terms } = fields(request.speech,
-    ['wav', 'installation', 'map', 'authorization', 'terms', 'clock', 'playableStart', 'playableEnd'], ['backend'], 'original protected speech selection');
+    ['wav', 'installation', 'map', 'authorization', 'terms', 'clock', 'playableStart', 'playableEnd'], ['backend', 'conditioning'],
+    'original protected speech selection');
   for (const ref of [installation, map, authorization, terms]) assertDialogueMetadata(ref, wav);
   for (const [kind, refs] of [['input', [proof.request, wav, installation, map]], ['rights', [authorization, terms]]]) {
     for (const file of refs) {
@@ -313,7 +412,7 @@ function verifySpeechDispatch(root, receiptRef, track, value, readOriginal, obse
         fail('Native speech ancestry differs from its original protected ' + kind + ' reference.');
     }
   }
-  return { producer, speech: request.speech };
+  return { producer, speech: request.speech, context };
 }
 
 function verifySpeechProducer(root, add, receiptRef, track, rights) {
@@ -331,8 +430,9 @@ function verifySpeechProducer(root, add, receiptRef, track, rights) {
     fail('Native speech ancestry has no retained verified speech dispatch.');
   }
   const proof = read(root, proofRef, JSON_LIMIT, readOptions);
-  const { producer, speech } = verifySpeechDispatch(root, receiptRef, track, proof, readOriginal, rights.observe);
-  const { wav, installation, authorization, terms } = speech;
+  const { producer, speech, context } = verifySpeechDispatch(root, receiptRef, track, proof, readOriginal, rights.observe);
+  const { wav, installation, authorization, terms, conditioning: choice } = speech;
+  const backend = speech.backend ?? SPEECH_BACKEND;
   for (const ref of [authorization, terms, installation]) rights.observe(ref);
   const grant = fields(readOriginal(authorization, 'rights', 65536),
     ['schemaVersion', 'task', 'purpose', 'scope', 'source', 'expiresAt', 'authorized'], [], 'original speech-analysis grant');
@@ -351,12 +451,13 @@ function verifySpeechProducer(root, add, receiptRef, track, rights) {
   const install = readOriginal(installation, 'input', 1048576);
   if (install.schemaVersion !== 'bubo-audio2face-installation/v1' || install.profile !== speechProfiles.get(backend) || install.modelId !== policy.modelId)
     fail('Current Audio2Face producer terms must cover the exact installed model.');
+  const conditioning = choice === undefined ? undefined : admitConditioning(root, producer, speech, choice, install, add, rights, context);
   rights.verify();
-  return { speech, install };
+  return { speech, install, conditioning };
 }
 
 function readVerifiedSpeechReceipt(root, add, receiptRef, track, rights) {
-  const { speech, install } = verifySpeechProducer(root, add, receiptRef, track, rights);
+  const { speech, install, conditioning } = verifySpeechProducer(root, add, receiptRef, track, rights);
   const readOptions = { assertReadAuthority: rights.verify };
   rights.observe(receiptRef);
   const verified = add(receiptRef, 'review', JSON_LIMIT, false, readOptions);
@@ -364,6 +465,7 @@ function readVerifiedSpeechReceipt(root, add, receiptRef, track, rights) {
   if (!matchesSpeechReceipt(receipt, speech, track))
     fail('Native speech ancestry differs from the verified take, request or protected context.');
   if (speech.backend === DIFFUSION_BACKEND) checkDiffusionReceipt(receipt, install);
+  checkConditioningReceipt(receipt, conditioning, install);
   rights.verify();
   return receipt;
 }
@@ -522,6 +624,7 @@ function rejectPrivateProducerInventory(root, refs, allowedInstallation) {
     fail('A private native Audio2Face artifact cannot serve as a provider inventory file.');
 }
 
-module.exports = { MEDIA_STATE, SPEECH_BACKEND, isSpeechBackend, locations, overlaps, installedSpeech, verifyInferenceTool, requireLiveSpeech, admitSpeech, checkSpeechResult,
+module.exports = { MEDIA_STATE, SPEECH_BACKEND, isSpeechBackend, requireConditioningCapability, locations, overlaps,
+  installedSpeech, verifyInferenceTool, requireLiveSpeech, admitSpeech, checkSpeechResult,
   retainSpeech, readVerifiedSpeechReceipt, isNativeSpeechReceiptPath, isNativeSpeechTrackPath, isNativeTrack,
   rejectPrivateProducerMetadata, rejectPrivateProducerInventory };

@@ -15,6 +15,7 @@ const { assertCommandRoot, parse, run } = require('../commands/lib/model-to-perf
 const providerRegistration = require('../commands/lib/performance-registration.cjs');
 const bufferedPlayback = require('../commands/lib/performance-stream.cjs');
 const { monitorPathReads } = require('./lib/path-read-monitor.cjs');
+const { reviewedLocalPreset } = require('./lib/performance-inferred-live-voice-fixture.cjs');
 
 const task = 'context-test', asset = 'actor';
 const clock = { rate: 24000, length: '24000' };
@@ -535,10 +536,13 @@ test('pre-init speech registers exact takes and tools under shared state without
   const calls = [];
   let advertised = ['audio2face-3d-regression'];
   let atLaunch, afterLaunch, afterResult, resultSubstitution, launches = 0;
+  let conditioningCapability;
   const adapter = createAdapter({ lease: (_root, run) => run(), metadata: { verified: () => ({
     pinned: { apiVersion: 2, revision: '1'.repeat(40), resourceCatalogSha256: '2'.repeat(64) }, capability: { apiVersions: [2], performance: {
-      schemaVersions: { request: 'bubo-performance-request/v1' }, operations: ['speech'],
-      backends: advertised
+      schemaVersions: { request: 'bubo-performance-request/v1', ...(conditioningCapability && {
+        audio2EmotionInstallation: 'bubo-audio2emotion-installation/v1', audio2EmotionTerms: 'bubo-audio2emotion-terms/v1'
+      }) }, operations: ['speech'],
+      backends: advertised, audio2FaceConditioning: conditioningCapability
     } } }) }, execute: async (workflow, operation, flags, prepared, _info, _emit, hooks) => {
     const request = read(root, flags.get('request')), context = prepared.context;
     const protectedContext = save(prepared.stateRoot + '/bubo-host/12345678-1234-4234-a234-123456789abc/host-context.json', context);
@@ -548,14 +552,20 @@ test('pre-init speech registers exact takes and tools under shared state without
     launches++;
     afterLaunch?.();
     const attempt = context.roots.state + '/audio2face/attempts/' + request.requestId.slice(5).replaceAll('-', '');
-    const track = save(attempt + '/speech-track.json', { schemaVersion: 'bubo-face-track/v1', kind: 'speech', clock, channels: [] });
+    const sampleClock = request.speech.clock;
+    const track = save(attempt + '/speech-track.json', { schemaVersion: 'bubo-face-track/v1', kind: 'speech', clock: sampleClock, channels: [] });
     const backend = request.speech.backend ?? regression;
     const profile = read(root, request.speech.installation);
+    const selection = request.speech.conditioning;
+    const conditioned = selection && read(root, selection.installation);
     const evidence = save(attempt + '/receipt.json', { schemaVersion: 'bubo-performance-speech/v1',
       backend: resultSubstitution?.backend ?? backend,
-      track, original: output, clock, installation: request.speech.installation, map,
-      authorization: request.speech.authorization, terms: request.speech.terms, playableStart: '0', playableEnd: clock.length,
+      track, original: request.speech.wav, clock: sampleClock, installation: request.speech.installation, map,
+      authorization: request.speech.authorization, terms: request.speech.terms, playableStart: '0', playableEnd: sampleClock.length,
       ...(backend === diffusion && { model: profile.model, identityIndex: profile.identityIndex, frameRate: profile.cadence }),
+      ...(conditioned && { model: profile.model, sdkRevision: profile.sdkRevision, conditioning: {
+        ...selection, releaseRevision: conditioned.releaseRevision, model: conditioned.model, sourceNetwork: conditioned.sourceNetwork
+      } }),
       ...receiptOverrides });
     afterResult?.({ track, evidence, dispatch: prepared.stateRoot });
     const data = { operation: 'speech', stage: 'inferred-track', qualified: false, track, evidence };
@@ -620,13 +630,16 @@ test('pre-init speech registers exact takes and tools under shared state without
     });
   });
 
-  await t.test('a retained speech track rechecks its complete producer proof through actual reads', async sub => {
-    const track = result.track;
+  function receivingBrief({ track, evidence }) {
     const grant = save('inputs/reuse-speech.json', { ...authorizationValue, scope: 'speech-animation', source: track });
     const recipe = save('inputs/reuse-recipe.json', { schemaVersion: 'bubo-performance-recipe/v1', mode: 'generated', clock,
       frameRate: { numerator: 60, denominator: 1 }, rig: identity(root, 'inputs/rig.json'), sources: [{ track, authorization: grant }] });
-    const brief = putBrief({ mode: 'generated', recipe, audio: { kind: 'recording', ...take, authorization: dialogueUse },
-      speechAncestry: [result.evidence] });
+    return putBrief({ mode: 'generated', recipe, audio: { kind: 'recording', ...take, authorization: dialogueUse },
+      speechAncestry: [evidence] });
+  }
+
+  await t.test('a retained speech track rechecks its complete producer proof through actual reads', async sub => {
+    const track = result.track, brief = receivingBrief(result);
     const dispatch = calls[0].dispatch;
     const verified = dispatch.split('/dispatch/')[0] + '/verified-speech/' + path.posix.basename(path.posix.dirname(track.path)) + '.json';
     const trackPath = projectFile(root, track.path);
@@ -889,6 +902,10 @@ test('pre-init speech registers exact takes and tools under shared state without
   assert.ok(calls.at(-1).context.references.some(ref => ref.path === terms.path && ref.sha256 === terms.sha256 && ref.kind === 'rights'));
   assert.equal(acceptedReceipt.identityIndex, 1);
   assert.deepEqual(verifiedReceipt(accepted), acceptedReceipt);
+  const changedCadence = save(accepted.evidence.path, { ...acceptedReceipt, frameRate: { numerator: 30, denominator: 1 } });
+  assert.throws(() => verifiedReceipt({ ...accepted, evidence: changedCadence }), /retained verified speech dispatch/);
+  assert.deepEqual(save(accepted.evidence.path, acceptedReceipt), accepted.evidence);
+  assert.equal(admit(receivingBrief(accepted)).brief.mode, 'generated');
 
   for (const [override, pattern] of [
     [{ backend: regression }, /do not bind the approved take/],
@@ -898,6 +915,196 @@ test('pre-init speech registers exact takes and tools under shared state without
     receiptOverrides = override;
     await assert.rejects(speech({ backend: diffusion }), pattern);
   }
+
+  receiptOverrides = undefined;
+  const a2eProfile = 'audio2emotion-v2.2';
+  const releaseRevision = 'ce1358310179ed7f6b6ea63fe4fa9de5694c1b87', sdkRevision = '1ca0f02535ed774f5dbcd724a31cd486368dc783';
+  install({ ...diffusionInstallation, sdkRevision });
+  const conditioningRoot = 'tools/voice-conditioning';
+  const conditioningModel = save(conditioningRoot + '/model.json', { fixture: 'mock local model, never loaded' });
+  const sourceNetwork = { path: conditioningRoot + '/network.onnx',
+    sha256: '92eab06c234b78ee3d5efe4762d0ac198cf39e085f942fe8e1065120e3d411b7' };
+  const license = save(conditioningRoot + '/LICENSE', 'Synthetic test-only license fixture.');
+  const conditioningInstallation = save('inputs/conditioning-installation.json', {
+    schemaVersion: 'bubo-audio2emotion-installation/v1', releaseRevision, sdkRevision, target: diffusionInstallation.target,
+    toolRoot: conditioningRoot, model: conditioningModel, sourceNetwork, license,
+    files: [conditioningModel, sourceNetwork, license,
+      ...['network_info.json', 'model_config.json', 'network.trt'].map(name => ({ path: conditioningRoot + '/' + name, sha256: '4'.repeat(64) }))]
+  });
+  const conditioningGrant = { schemaVersion: 'bubo-audio2emotion-terms/v1', task, purpose: 'offline-audio2face-internal-conditioning',
+    releaseRevision, installation, conditioningInstallation, model: conditioningModel, sourceNetwork, license, wav: output,
+    playableStart: '0', playableEnd: clock.length, expiresAt: '2099-01-01T00:00:00Z', authorized: true };
+  const conditioningTerms = save('inputs/conditioning-terms.json', conditioningGrant);
+  const conditioning = { profile: a2eProfile, installation: conditioningInstallation, terms: conditioningTerms };
+  const beforeConditioning = calls.length;
+  const renamedWav = save('inputs/conditioning-audio-copy.json', wav);
+  const protectedFiles = new Set([output, renamedWav, conditioningInstallation, conditioningTerms, conditioningModel].map(ref => projectFile(root, ref.path)));
+  let reads = [];
+  const monitorConditioning = monitorPathReads(t, filename => {
+    if (protectedFiles.has(filename)) reads.push(filename);
+  });
+  try {
+    await assert.rejects(speech({ backend: diffusion, conditioning }), /does not advertise the exact optional offline Audio2Emotion/);
+    assert.equal(calls.length, beforeConditioning);
+    assert.deepEqual(reads, [], 'an older pin cannot open any conditioned source or terms');
+    conditioningCapability = { operation: 'speech', profile: a2eProfile, releaseRevision, optIn: true, qualified: false };
+    for (const role of ['installation', 'terms']) for (const alias of [output, renamedWav]) {
+      await assert.rejects(speech({ backend: diffusion, conditioning: { ...conditioning, [role]: alias } }), /Dialogue audio cannot supply/);
+    }
+    assert.deepEqual(reads, [], 'optional metadata aliases cannot open the selected WAV or its byte-identical copy');
+    for (const changed of [{ authorized: false }, { expiresAt: '2000-01-01T00:00:00Z' }, { playableEnd: '1' }]) {
+      reads = [];
+      const rejected = save('inputs/conditioning-rejected.json', { ...conditioningGrant, ...changed });
+      await assert.rejects(speech({ backend: diffusion, conditioning: { ...conditioning, terms: rejected } }), /Current Audio2Emotion terms/);
+      assert.ok(!reads.includes(projectFile(root, output.path)), 'ineligible conditioning does not open the approved WAV');
+    }
+  } finally { monitorConditioning(); }
+
+  const selectedResult = await speech({ backend: diffusion, conditioning });
+  const selectedDispatch = calls.at(-1);
+  assert.deepEqual(calls.at(-1).request.speech.conditioning, conditioning);
+  assert.deepEqual(calls.at(-1).context.roots.tools, [toolRoot, conditioningRoot]);
+  assert.ok(calls.at(-1).context.references.some(ref => ref.path === conditioningTerms.path && ref.sha256 === conditioningTerms.sha256
+    && ref.kind === 'rights'));
+  assert.ok(calls.at(-1).context.references.some(ref => ref.path === conditioningInstallation.path && ref.sha256 === conditioningInstallation.sha256
+    && ref.kind === 'input'));
+  assert.ok(!calls.at(-1).context.references.some(ref => ref.path === conditioningModel.path || ref.path === sourceNetwork.path));
+  const conditionedReceipt = read(root, selectedResult.evidence);
+  const ancestry = new Map();
+  assert.deepEqual(readVerifiedSpeechReceipt(root, collect(root, ancestry), selectedResult.evidence,
+    selectedResult.track, observeAuthorizations(root)), conditionedReceipt);
+  assert.equal(typeof ancestry.get(conditioningTerms.path).assertReadAuthority, 'function');
+  fs.writeFileSync(projectFile(root, conditioningTerms.path), JSON.stringify({ ...conditioningGrant, authorized: false }));
+  assert.throws(ancestry.get(conditioningTerms.path).assertReadAuthority, /source authorization changed/);
+  assert.throws(() => verifiedReceipt(selectedResult), /Performance input changed/);
+  assert.deepEqual(save(conditioningTerms.path, conditioningGrant), conditioningTerms);
+
+  await t.test('retained optional terms require the original protected rights role', sub => {
+    const brief = receivingBrief(selectedResult);
+    assert.equal(admit(brief).brief.mode, 'generated');
+    const { protectedContext, dispatch, context } = selectedDispatch;
+    const attempt = path.posix.basename(path.posix.dirname(selectedResult.evidence.path));
+    const verified = dispatch.split('/dispatch/')[0] + '/verified-speech/' + attempt + '.json';
+    const proof = read(root, verified);
+    sub.after(() => { save(protectedContext.path, context); save(verified, proof); });
+    const wrongRole = save(protectedContext.path, { ...context, references: context.references.map(ref =>
+      ref.path === conditioningTerms.path ? { ...ref, kind: 'input' } : ref) });
+    save(verified, { ...proof, context: wrongRole });
+    const watched = new Set([conditioningTerms, selectedResult.track].map(ref => projectFile(root, ref.path)));
+    const events = observeProtectedReads(sub, watched);
+    assert.throws(() => admit(brief), /Conditioning ancestry differs from its original protected rights reference/);
+    assert.deepEqual(events, [], 'a non-rights role does not open the optional terms or private track');
+  });
+
+  await t.test('conditioned reviewed VOICE uses the technical clock before reading samples', async sub => {
+    const voice = await reviewedLocalPreset(root, save);
+    const voiceTake = { state: voice.state, output: voice.output };
+    const voiceUse = save('inputs/conditioning-voice-use.json', { schemaVersion: 'hephaera-performance-dialogue-use/v1',
+      task, purpose, take: voiceTake, allowed: true, evidence: rights });
+    const audio = { kind: 'VOICE', ...voiceTake, authorization: voiceUse };
+    const voiceAnalysis = save('inputs/conditioning-voice-analysis.json', { ...authorizationValue, source: voice.output });
+    const voiceTerms = playableEnd => save('inputs/conditioning-voice-terms-' + playableEnd + '.json',
+      { ...conditioningGrant, wav: voice.output, playableEnd });
+    const invalid = voiceTerms('1'), valid = voiceTerms(voice.clock.length);
+    const file = projectFile(root, voice.output.path);
+    const events = observeProtectedReads(sub, new Set([file]));
+    await assert.rejects(speech({ backend: diffusion, audio, authorization: voiceAnalysis, conditioning: { ...conditioning, terms: invalid } }),
+      /selected dialogue differs from the authorized Audio2Emotion playable take/);
+    assert.deepEqual(events, [], 'a mismatched optional interval never opens the reviewed VOICE WAV');
+    const accepted = await speech({ backend: diffusion, audio, authorization: voiceAnalysis, conditioning: { ...conditioning, terms: valid } });
+    assert.ok(events.some(event => event.count > 0));
+    assert.deepEqual(calls.at(-1).request.speech.clock, voice.clock);
+    const receipt = read(root, accepted.evidence);
+    assert.deepEqual(receipt.original, voice.output);
+    assert.deepEqual(receipt.conditioning.terms, valid);
+    assert.deepEqual(verifiedReceipt(accepted), receipt);
+  });
+
+  for (const badConditioning of [undefined, { ...conditionedReceipt.conditioning, releaseRevision: '9'.repeat(40) },
+    { ...conditionedReceipt.conditioning, unexpected: 'unregistered output' }]) {
+    receiptOverrides = { conditioning: badConditioning };
+    await assert.rejects(speech({ backend: diffusion, conditioning }), /differs from its exact offline Audio2Emotion conditioning selection/);
+  }
+  receiptOverrides = { conditioning: conditionedReceipt.conditioning };
+  await assert.rejects(speech({ backend: diffusion }), /differs from its exact offline Audio2Emotion conditioning selection/);
+
+  receiptOverrides = undefined;
+  const expiry = Date.parse('2044-01-01T00:00:00Z');
+  const expiringTerms = save('inputs/expiring-conditioner-terms.json', { ...conditioningGrant, expiresAt: new Date(expiry).toISOString() });
+  const expiresDuringRead = { backend: diffusion, conditioning: { ...conditioning, terms: expiringTerms } };
+  await t.test('optional producer expiry stops a partly read retained track', async sub => {
+    const result = await speech(expiresDuringRead);
+    const brief = receivingBrief(result), file = projectFile(root, result.track.path);
+    let armed = false, interruption;
+    sub.mock.method(Date, 'now', () => interruption ? expiry : expiry - 1);
+    const events = observeProtectedReads(sub, new Set([file]), event => {
+      if (armed && event.count > 0 && !interruption) interruption = event;
+    }, () => 32);
+    assert.equal(admit(brief).brief.mode, 'generated');
+    assert.ok(events.some(event => event.count === 32));
+    events.length = 0;
+    armed = true;
+    assert.throws(() => admit(brief), /source authorization expired.*expiring-conditioner-terms\.json/);
+    assert.deepEqual(events.map(event => event.kind), ['open', 'readSync']);
+    assert.equal(events.at(-1), interruption);
+    assert.equal(interruption.count, 32);
+  });
+  await t.test('optional producer expiry interrupts the fresh native receipt body', async sub => {
+    const watch = new Set();
+    let target, dispatch, opens, armed = false, interruption;
+    afterResult = result => {
+      watch.clear();
+      watch.add(projectFile(root, result.track.path));
+      target = projectFile(root, result.evidence.path);
+      watch.add(target);
+      dispatch = result.dispatch;
+      opens = 0;
+    };
+    sub.after(() => { afterResult = undefined; });
+    sub.mock.method(Date, 'now', () => interruption ? expiry : expiry - 1);
+    const events = observeProtectedReads(sub, watch, event => {
+      if (event.file !== target) return;
+      if (event.kind === 'open') opens++;
+      if (armed && opens === 2 && event.count > 0 && !interruption) interruption = event;
+    }, () => 32);
+    assert.equal((await speech(expiresDuringRead)).stage, 'inferred-track');
+    assert.ok(opens >= 2 && events.some(event => event.file === target && event.count === 32));
+    events.length = 0;
+    armed = true;
+    await assert.rejects(speech(expiresDuringRead), /source authorization expired.*expiring-conditioner-terms\.json/);
+    assert.equal(events.at(-1), interruption);
+    assert.equal(interruption.count, 32);
+    assert.equal(fs.existsSync(projectFile(root, dispatch + '/speech-result.json')), false);
+  });
+  let reply, reachedWav = false, wavBytes = 0;
+  const descriptors = new Set(), nativeOpens = [];
+  const filename = projectFile(root, output.path);
+  const { openSync, readSync, closeSync } = fs;
+  afterResult = refs => { reply = refs; };
+  t.mock.method(Date, 'now', () => reachedWav ? expiry : expiry - 1);
+  t.mock.method(fs, 'openSync', (file, ...args) => {
+    const descriptor = openSync(file, ...args);
+    if (reply && file === filename) {
+      reachedWav = true;
+      descriptors.add(descriptor);
+    }
+    if (reply && [reply.track, reply.evidence].some(ref => file === projectFile(root, ref.path))) nativeOpens.push(file);
+    return descriptor;
+  });
+  t.mock.method(fs, 'readSync', (descriptor, ...args) => {
+    const count = readSync(descriptor, ...args);
+    if (descriptors.has(descriptor)) wavBytes += count;
+    return count;
+  });
+  t.mock.method(fs, 'closeSync', descriptor => {
+    closeSync(descriptor);
+    descriptors.delete(descriptor);
+  });
+  await assert.rejects(speech({ backend: diffusion, conditioning: { ...conditioning, terms: expiringTerms } }),
+    /source authorization expired.*expiring-conditioner-terms/);
+  assert.ok(reply && reachedWav, 'the original WAV descriptor really opened during protected result revalidation');
+  assert.equal(wavBytes, 0, 'the expired conditioning grant stops the WAV read on the already opened descriptor');
+  assert.deepEqual(nativeOpens, [], 'the derived candidate and receipt remain unopened after authority expires');
 });
 
 test('buffered metadata rejects selected WAV and face aliases before reading either protected body', t => {
