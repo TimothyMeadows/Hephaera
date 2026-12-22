@@ -205,11 +205,10 @@ function reconcileInterruptedWrite(root, name, witness, value, revalidate) {
     assertNoProtectedVoiceIdentity(root, { path: pending, sha256 });
     if (!unchanged()) invalid();
   };
-  guard(current);
-  runtime.regularFile(file, (fd, size) => {
-    const unchanged = () => sameWrittenState(fs.fstatSync(fd, { bigint: true }), original) && current();
+  const verifyBytes = (expected, unchangedPath, beforeRead) => runtime.regularFile(file, (fd, size) => {
+    const unchanged = () => sameWrittenState(fs.fstatSync(fd, { bigint: true }), expected) && unchangedPath();
     if (!unchanged() || size !== serialized.length) invalid();
-    guard(current);
+    beforeRead?.();
     const bytes = Buffer.alloc(size);
     for (let offset = 0; offset < size;) {
       const count = fs.readSync(fd, bytes, offset, size - offset, null);
@@ -217,7 +216,9 @@ function reconcileInterruptedWrite(root, name, witness, value, revalidate) {
       offset += count;
     }
     if (!unchanged() || !bytes.equals(serialized)) invalid();
-  }, { maximumBytes: JSON_LIMIT });
+  }, { maximumBytes: JSON_LIMIT, singleLink: expected.nlink === 1n });
+  guard(current);
+  verifyBytes(original, current, () => guard(current));
   witness.arm();
   guard(current);
   revalidate();
@@ -229,6 +230,7 @@ function reconcileInterruptedWrite(root, name, witness, value, revalidate) {
   guard(settled);
   revalidate();
   if (!settled()) invalid();
+  verifyBytes(committed, settled);
 }
 
 function writeWithCommitCheck(root, name, file, pending, bytes, beforeCommit) {
