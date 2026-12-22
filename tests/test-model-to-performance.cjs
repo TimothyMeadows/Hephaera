@@ -1174,7 +1174,7 @@ adapter.run('prepare-rig', ${JSON.stringify(options)}).catch(error => { console.
   assert.equal(fs.readFileSync(nativeLog, 'utf8').trim(), 'prepare-rig');
 });
 
-test('interrupted bake retries verify the exact completed native bake without authoring again', async t => {
+async function interruptedBakeFixture(t, firstPublisherCase) {
   const f = fixture(t);
   const source = f.save('models/bake-rig.blend', 'synthetic reviewed Blender source');
   const authorization = f.save('models/bake-rig-use.json', { schemaVersion: 'bubo-performance-input-authorization/v1', task,
@@ -1325,6 +1325,57 @@ adapter.run('bake', ${JSON.stringify(stageOptions)}).catch(error => { console.er
     await host.closed;
     return { ...JSON.parse(fs.readFileSync(f.file(closed.path))), recordPath: closed.path, pending: closed.pending };
   }
+  function publisherWitness() {
+    return fs.readdirSync(f.file(operationFolder), { withFileTypes:true })
+      .filter(entry => entry.isDirectory()).map(entry => f.file(operationFolder + '/' + entry.name + '/stage-result-publication.json'))
+      .find(file => fs.existsSync(file) && JSON.parse(fs.readFileSync(file, 'utf8')).envelope.operation === 'bake');
+  }
+  if (firstPublisherCase) {
+    const first = await interruptedBake('first-author-publisher', { ...options, 'rig-review': review.path }, 'bake-result');
+    const canonical = f.file(hostReceipt), native = f.file(nativeReceipt), publisher = publisherWitness();
+    const close = path.join(path.dirname(publisher), 'closed.json');
+    const before = fs.statSync(canonical, { bigint:true }), nativeBefore = fs.statSync(native, { bigint:true });
+    const closeBytes = fs.readFileSync(close);
+    const savedClose = f.file('first-authoring-close.json'), savedPublication = f.file('first-authoring-publication.json');
+    const savedHost = f.file('first-host-receipt.json'), savedNative = f.file('first-native-receipt.json');
+    assert.equal(before.nlink, 1n);
+    fs.renameSync(close, savedClose);
+    if (firstPublisherCase === 'missing receipts') {
+      fs.renameSync(canonical, savedHost);
+      fs.renameSync(native, savedNative);
+      await assert.rejects(adapter.run('bake', { ...options, 'rig-review': review.path }), /no exact retired successful result/);
+      assert.ok(!fs.existsSync(canonical) && !fs.existsSync(native));
+      fs.renameSync(savedHost, canonical);
+      fs.renameSync(savedNative, native);
+    } else {
+      fs.renameSync(publisher, savedPublication);
+      const open = fs.openSync;
+      const unopened = t.mock.method(fs, 'openSync', (file, ...args) => {
+        assert.notEqual(file, canonical, 'Unproved first-publication evidence must stay unopened.');
+        return open(file, ...args);
+      });
+      const blocked = async () => {
+        const status = await adapter.run('status', options);
+        assert.equal(status.stage, 'stale');
+        assert.match(status.reason, /bake receipt is incomplete/);
+        await assert.rejects(adapter.run('verify-package', options), /bake receipt is incomplete/);
+        await assert.rejects(adapter.run('bake', options), /no exact retired publication witness/);
+      };
+      await blocked();
+      fs.writeFileSync(close, JSON.stringify({ ...JSON.parse(closeBytes), status:1 }), { flag:'wx' });
+      await blocked();
+      fs.unlinkSync(close);
+      unopened.mock.restore();
+      fs.renameSync(savedPublication, publisher);
+    }
+    fs.renameSync(savedClose, close);
+    const adopted = await adapter.run('bake', options);
+    assert.deepEqual(adopted.bakeReceipt, first.receipt);
+    assert.equal(fs.statSync(canonical, { bigint:true }).ino, before.ino);
+    assert.equal(fs.statSync(native, { bigint:true }).ino, nativeBefore.ino);
+    assert.equal(fs.readFileSync(f.file('bake-native-log'), 'utf8').trim(), 'author');
+    return;
+  }
   const first = await interruptedBake('first', { ...options, 'rig-review': review.path }, 'closed-link');
   const original = identity(f.root, nativeReceipt);
   assert.equal(first.status, 0);
@@ -1355,6 +1406,10 @@ adapter.run('bake', ${JSON.stringify(stageOptions)}).catch(error => { console.er
   fs.writeFileSync(firstClose, JSON.stringify(unprovenClose));
   await assert.rejects(adapter.run('bake', { ...options, 'rig-review': review.path }), /no exact retired successful result/);
   delete unprovenClose.pid;
+  fs.writeFileSync(firstClose, JSON.stringify(unprovenClose));
+  await assert.rejects(adapter.run('bake', { ...options, 'rig-review': review.path }), /no exact launch and close evidence/);
+  unprovenClose.pid = JSON.parse(originalClose).pid;
+  delete unprovenClose.signal;
   fs.writeFileSync(firstClose, JSON.stringify(unprovenClose));
   await assert.rejects(adapter.run('bake', { ...options, 'rig-review': review.path }), /no exact launch and close evidence/);
   const displacedClose = f.file('original-closed-event.json');
@@ -1422,9 +1477,7 @@ adapter.run('bake', ${JSON.stringify(stageOptions)}).catch(error => { console.er
   const canonical = f.file(hostReceipt), saved = f.file('original-stage-receipt.json');
   const stat = fs.statSync(canonical, { bigint: true });
   assert.equal(stat.nlink, 1n);
-  const witnessFile = fs.readdirSync(f.file(operationFolder), { withFileTypes:true })
-    .filter(entry => entry.isDirectory()).map(entry => f.file(operationFolder + '/' + entry.name + '/stage-result-publication.json'))
-    .find(file => fs.existsSync(file) && JSON.parse(fs.readFileSync(file, 'utf8')).envelope.operation === 'bake');
+  const witnessFile = publisherWitness();
   const originalWitness = fs.readFileSync(witnessFile);
   const publisherPid = JSON.parse(fs.readFileSync(path.join(path.dirname(witnessFile), 'owner.json'), 'utf8')).pid;
 
@@ -1534,7 +1587,13 @@ adapter.run('bake', ${JSON.stringify(stageOptions)}).catch(error => { console.er
   await assert.rejects(adapter.run('verify-package', options), /settled performance stage result does not match/);
   noSettledOpen();
   assert.deepEqual(fs.readFileSync(nativeLog, 'utf8').trim().split('\n'), nativeOperations);
-});
+}
+
+test('interrupted bake retries verify the exact completed native bake without authoring again', t => interruptedBakeFixture(t));
+test('interrupted bake retries fence a first publisher without close or publication evidence',
+  t => interruptedBakeFixture(t, 'missing proofs'));
+test('interrupted bake retries fence missing first receipts while the publisher witness survives',
+  t => interruptedBakeFixture(t, 'missing receipts'));
 
 test('a terminated performance host leaves a live native owner protected and admits retry after it exits', async t => {
   const f = fixture(t);

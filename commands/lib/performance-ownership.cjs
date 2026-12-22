@@ -196,14 +196,18 @@ function* retirementHistory(root, history, operation, successor) {
 
 function stageClose(root, owner, retired) {
   const launch = event(root, owner, 'launch'), closed = event(root, owner, 'closed');
-  if (retired.observation === 'observed-close'
-      && (!launch || !closed || !equal(closed.context, launch.context)
-        || !(closed.state === 'started' && closed.spawned === true && validPid(closed.pid)
-          || closed.state === 'spawn-failed' && closed.spawned === false && closed.pid === null)))
-    fail('The retired performance stage has no exact launch and close evidence.');
+  if (retired.observation === 'observed-close') {
+    const exited = Number.isInteger(closed?.status) && closed.signal === null;
+    const signaled = closed?.status === null && typeof closed.signal === 'string' && /^SIG[A-Z0-9]+$/.test(closed.signal);
+    const started = closed?.state === 'started' && closed.spawned === true && validPid(closed.pid) && (exited || signaled);
+    const spawnFailed = closed?.state === 'spawn-failed' && closed.spawned === false && closed.pid === null
+      && closed.status === null && closed.signal === null;
+    if (!launch || !(started || spawnFailed) || !equal(closed.context, launch.context))
+      fail('The retired performance stage has no exact launch and close evidence.');
+  }
   const successful = closed?.state === 'started' && closed.spawned === true
     && closed.status === 0 && closed.signal === null;
-  return { launch, closed, successful, unaccounted: retired.observation === 'native-process-exited' && !closed };
+  return { launch, closed, successful };
 }
 
 function* initializationHistory(root, selected, history) {
@@ -315,12 +319,11 @@ function requireSettledStage(root, selected, stage) {
       recovery ??= event(root, owner, 'stage-result-recovery');
     }
     const published = event(root, owner, 'stage-result-publication');
-    if (completed && !published) continue;
-    const { launch, successful, unaccounted } = completed ? {} : stageClose(root, owner, retired);
     if (!published) {
-      if (successful || unaccounted) unproven = true;
+      if (!completed && retired.observation) unproven = true;
       continue;
     }
+    const { launch } = completed ? {} : stageClose(root, owner, retired);
     if (recovery && (!equal(recovery.origin, owner.ref) || recovery.resultSha256 !== published.publication?.sha256)) incomplete();
     if (recovery && !completed && !retiredNativePublication(root, owner, retired, launch)) incomplete();
     if (completed || recovery) return readPublishedStage(root, name, published.publication, published.result);
@@ -419,12 +422,12 @@ function acquire(root, selected, operation, initializationSha256, recoverInitRes
         for (const { owner: previous, retired } of retirementHistory(root, history, operation, owner)) {
           if (previous.value.manifest !== selected.manifest) invalid();
           if (retired.state === 'completed') return null;
-          const { launch: dispatch, successful, unaccounted } = stageClose(root, previous, retired);
           const published = event(root, previous, 'stage-result-publication');
           if (!published) {
-            if (successful || unaccounted) unproven = true;
+            unproven = true;
             continue;
           }
+          const { launch: dispatch } = stageClose(root, previous, retired);
           const closed = retiredNativePublication(root, previous, retired, dispatch);
           if (!closed || !published.publication || !published.result || !published.envelope || !SHA.test(published.build || ''))
             fail('The linked performance stage result has no exact retired publication witness.');
@@ -468,7 +471,8 @@ function acquire(root, selected, operation, initializationSha256, recoverInitRes
           const { launch: dispatch, closed, successful } = stageClose(root, previous, retired);
           const envelope = closed?.bakeEnvelope;
           if (!envelope) {
-            if (retired.state === 'completed' || successful) completedWithoutWitness = true;
+            if (retired.state === 'completed' || successful || event(root, previous, 'stage-result-publication'))
+              completedWithoutWitness = true;
             continue;
           }
           const receipt = envelope.data?.bakeReceipt, requestId = envelope.requestId;
