@@ -1544,7 +1544,8 @@ test('incomplete or malformed managed ownership fails closed for a direct record
 });
 
 test('buffered playback revalidates dialogue before launch and after admitting its result', async t => {
-  for (const timing of ['before launch', 'before checking the result', 'during receipt admission', 'recording enters VOICE staging']) {
+  for (const timing of ['before launch', 'before checking the result', 'during receipt admission', 'recording enters VOICE staging',
+    'during launch grant admission', 'during result grant admission', 'grant expires during final dialogue admission']) {
     await t.test(timing, async t => {
       const f = fixture(t), stream = require('../commands/lib/performance-stream.cjs').locations(performance);
       const pending = timing === 'recording enters VOICE staging'
@@ -1558,8 +1559,13 @@ test('buffered playback revalidates dialogue before launch and after admitting i
       f.save('STYLE.md', fs.readFileSync(path.join(__dirname, '..', 'STYLE.md')));
       f.save(stream.taskRoot + '/TASK.md', '# Buffered VOICE handoff fixture');
       const playableStart = '0', playableEnd = pending ? clock.length : '3840';
+      const expiresDuringDialogue = timing === 'grant expires during final dialogue admission';
+      const realNow = Date.now, expires = realNow() + 300_000;
+      let forcedExpiry = false;
+      if (expiresDuringDialogue) t.mock.method(Date, 'now', () => forcedExpiry ? expires + 1 : realNow());
       const admission = f.save('recordings/stream-permission.json', { schemaVersion: 'bubo-buffered-live-admission/v1',
-        task: performance, purpose, wav: wavRef, face, playableStart, playableEnd, authorized: true, expiresAt: '2099-01-01T00:00:00Z' });
+        task: performance, purpose, wav: wavRef, face, playableStart, playableEnd, authorized: true,
+        expiresAt: expiresDuringDialogue ? new Date(expires).toISOString() : '2099-01-01T00:00:00Z' });
       const ticket = { session: '7d68baa9-1263-4030-ba58-121703508ddb', generation: 1 };
       const open = f.save('recordings/stream-open.json', { schemaVersion: 'bubo-buffered-live-open/v1',
         optIn: true, ticket, wav: wavRef, face, admission, playableStart, playableEnd, limits: { audioChannels: 1 } });
@@ -1572,11 +1578,40 @@ test('buffered playback revalidates dialogue before launch and after admitting i
         schemaVersions: { request: 'bubo-performance-request/v1' }, operations: ['stream'], backends: [],
         bufferedPlayback: { transport: 'local-named-pipe', endpointPrefix: 'bubo-face-' }
       } } };
-      let launched = 0, receiptOpened = false;
+      let launched = 0, receiptOpened = false, changedDuringGrant = false;
       const adapter = createAdapter({ metadata: { verified: () => info }, lease: (_root, work) => work(),
         async execute(workflow, operation, _options, prepared, _info, _provisioning, hooks) {
           const context = f.save(prepared.stateRoot + '/context.json', prepared.context);
           const attempt = stream.output + '/buffered-live/' + 'a'.repeat(32);
+          if (timing.endsWith('grant admission') || expiresDuringDialogue) {
+            const grantPath = path.join(f.root, admission.path), outcome = path.join(f.root, attempt, 'outcome.json');
+            const dialoguePath = path.join(f.root, wavRef.path), originalOpen = fs.openSync;
+            const revalidate = prepared.revalidateVoice;
+            let insideAdmission = false, finalGrantRead = false;
+            prepared.revalidateVoice = () => {
+              insideAdmission = true;
+              try { return revalidate(); }
+              finally { insideAdmission = false; }
+            };
+            t.mock.method(fs, 'openSync', (file, flags, ...args) => {
+              const reading = typeof flags === 'number'
+                ? (flags & (fs.constants.O_WRONLY | fs.constants.O_RDWR)) === 0 : flags?.startsWith('r');
+              if (reading && typeof file === 'string') {
+                const absolute = path.resolve(file);
+                if (absolute === outcome) receiptOpened = true;
+                if (insideAdmission && absolute === grantPath) {
+                  if (receiptOpened) finalGrantRead = true;
+                  if (!changedDuringGrant && (timing === 'during launch grant admission' && launched === 0
+                      || timing === 'during result grant admission' && receiptOpened)) {
+                    changedDuringGrant = true;
+                    f.review(candidate, 'content', 'rejected');
+                  }
+                }
+                if (insideAdmission && finalGrantRead && absolute === dialoguePath && expiresDuringDialogue) forcedExpiry = true;
+              }
+              return originalOpen(file, flags, ...args);
+            });
+          }
           if (timing === 'before launch') f.review(candidate, 'content', 'rejected');
           if (pending) f.save(pending.staging + '/claimed.wav', fs.readFileSync(path.join(f.root, wavRef.path)));
           hooks.beforeLaunch({ contextFile: context.path, hostContextSha256: context.sha256 });
@@ -1603,10 +1638,13 @@ test('buffered playback revalidates dialogue before launch and after admitting i
               terminal: 'closed', ticket, progress, evidence } };
         } });
       await assert.rejects(adapter.run('stream', { root: f.root, task: performance, selection: selection.path }),
-        pending ? managed : /Current VOICE technical and independent content decisions/);
-      assert.equal(launched, timing === 'before launch' || pending ? 0 : 1);
-      if (timing === 'during receipt admission') assert.ok(receiptOpened);
-      if (!pending) assert.equal(f.lifecycle.status({ root: f.root, stateFile: candidate.stateFile }).contentReview, 'rejected');
+        pending ? managed : expiresDuringDialogue ? /needs a current grant/ : /Current VOICE technical and independent content decisions/);
+      assert.equal(launched, timing === 'before launch' || timing === 'during launch grant admission' || pending ? 0 : 1);
+      if (timing === 'during receipt admission' || timing === 'during result grant admission' || expiresDuringDialogue) assert.ok(receiptOpened);
+      if (timing.endsWith('grant admission')) assert.ok(changedDuringGrant);
+      if (expiresDuringDialogue) assert.ok(forcedExpiry);
+      if (!pending) assert.equal(f.lifecycle.status({ root: f.root, stateFile: candidate.stateFile }).contentReview,
+        expiresDuringDialogue ? 'accepted' : 'rejected');
     });
   }
 });
