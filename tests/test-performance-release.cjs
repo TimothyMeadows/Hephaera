@@ -3385,6 +3385,169 @@ test('a linked legacy decision with no pre-link content binding remains unopened
   assert.equal(fs.statSync(pending).nlink, 2);
 });
 
+function witnessedDecisionPair(f, decision, { committed = false } = {}) {
+  const canonical = path.join(f.root, decision.path);
+  const folder = path.dirname(canonical), name = path.basename(canonical, '.json');
+  const binding = path.join(folder + '-bindings', name, decision.sha256);
+  const [witness] = fs.readdirSync(binding).filter(entry => entry.startsWith('pending.'));
+  const [, id, device, inode, birth] = witness.split('.');
+  const entry = fs.statSync(canonical, { bigint: true });
+  assert.deepEqual([device, inode, birth], [entry.dev, entry.ino, entry.birthtimeNs].map(String));
+  const pending = canonical + '.' + id + '.pending';
+  if (!committed) fs.rmdirSync(path.join(binding, 'committed'));
+  fs.linkSync(canonical, pending);
+  return { canonical, pending, entry, witness: path.join(binding, witness) };
+}
+
+test('decision recovery reads and removes only an original uncommitted pending pair', async t => {
+  for (const variant of ['committed witness', 'digest-only binding', 'unwitnessed name', 'same-byte replacement']) await t.test(variant, async sub => {
+    const f = fixture(sub);
+    const reviewer = 'decision-owner';
+    const options = { kind: 'rig', reviewer, evidence: f.evidence('revise', reviewer).path };
+    const { decision } = await f.call('record', options);
+    const committed = variant === 'committed witness';
+    const { canonical, pending, entry, witness } = witnessedDecisionPair(f, decision, { committed });
+    const heldWitness = path.join(f.root, 'held-decision-witness');
+    let alias = pending, original = [];
+    if (variant === 'digest-only binding') fs.renameSync(witness, heldWitness);
+    if (variant === 'unwitnessed name') {
+      alias = canonical + '.' + randomUUID() + '.pending';
+      fs.renameSync(pending, alias);
+    }
+    if (variant === 'same-byte replacement') {
+      original = [path.join(f.root, 'original-decision.json'), path.join(f.root, 'original-decision.pending')];
+      fs.renameSync(canonical, original[0]);
+      fs.renameSync(pending, original[1]);
+      fs.copyFileSync(original[0], canonical, fs.constants.COPYFILE_EXCL);
+      fs.linkSync(canonical, alias);
+      assert.notEqual(fs.statSync(canonical, { bigint: true }).ino, entry.ino);
+      assert.deepEqual(fs.readFileSync(canonical), fs.readFileSync(original[0]));
+    }
+    const untouched = [...new Set([canonical, pending, alias, ...original])].filter(file => fs.existsSync(file));
+    const protectedNames = new Set([canonical, pending, alias, ...original]);
+    const before = untouched.map(file => fs.statSync(file, { bigint: true }));
+    const opened = [], descriptorReads = [], directReads = [], removed = [], descriptors = new Map();
+    let monitoring = true;
+    const { openSync, closeSync, unlinkSync } = fs;
+    sub.mock.method(fs, 'openSync', (file, ...args) => {
+      const tracked = monitoring && protectedNames.has(file);
+      if (tracked) opened.push(file);
+      const fd = openSync(file, ...args);
+      if (tracked) descriptors.set(fd, file);
+      return fd;
+    });
+    sub.mock.method(fs, 'closeSync', fd => {
+      descriptors.delete(fd);
+      return closeSync(fd);
+    });
+    monitorDescriptorReads(sub, fd => {
+      if (monitoring && descriptors.has(fd)) descriptorReads.push(descriptors.get(fd));
+    }, file => { if (monitoring && protectedNames.has(file)) directReads.push(file); });
+    sub.mock.method(fs, 'unlinkSync', (file, ...args) => {
+      if (monitoring && protectedNames.has(file)) removed.push(file);
+      return unlinkSync(file, ...args);
+    });
+    try {
+      const reason = variant === 'unwitnessed name' ? /Performance review record changed: 000001.json/
+        : /original uncommitted pending witness: 000001.json/;
+      assert.throws(() => latest(f.root, f.scope, 'rig'), reason);
+      await assert.rejects(f.call('record', options), reason);
+      assert.deepEqual(opened, [], 'neither wrong owner name is opened');
+      assert.deepEqual(descriptorReads, [], 'neither wrong owner descriptor is read');
+      assert.deepEqual(directReads, [], 'neither wrong owner path is read directly');
+      assert.deepEqual(removed, [], 'neither wrong owner name is removed');
+      for (const [index, file] of untouched.entries()) {
+        const current = fs.statSync(file, { bigint: true });
+        for (const field of ['dev', 'ino', 'birthtimeNs', 'nlink', 'size', 'mtimeNs'])
+          assert.equal(current[field], before[index][field], file);
+      }
+    } finally {
+      monitoring = false;
+    }
+    if (committed) fs.unlinkSync(pending);
+    if (variant === 'digest-only binding') fs.renameSync(heldWitness, witness);
+    if (variant === 'unwitnessed name') fs.renameSync(alias, pending);
+    if (variant === 'same-byte replacement') {
+      fs.unlinkSync(alias);
+      fs.unlinkSync(canonical);
+      fs.renameSync(original[0], canonical);
+      fs.renameSync(original[1], pending);
+    }
+    monitoring = true;
+    assert.deepEqual(latest(f.root, f.scope, 'rig').ref, decision);
+    assert.deepEqual((await f.call('record', options)).decision, decision);
+    assert.ok(opened.includes(canonical) && descriptorReads.includes(canonical), 'the real recovery opens and reads the witnessed record');
+    assert.ok(!opened.includes(pending), 'recovery never reads the original pending path');
+    assert.ok(fs.readFileSync(canonical).length > 0);
+    assert.ok(directReads.includes(canonical), 'the direct read monitor sees a positive control');
+    assert.deepEqual(removed, committed ? [] : [pending], 'recovery removes just its own pending link');
+    assert.equal(fs.statSync(canonical, { bigint: true }).ino, entry.ino);
+    assert.equal(fs.statSync(canonical).nlink, 1);
+    assert.equal(fs.existsSync(pending), false);
+  });
+});
+
+test('decision recovery stops reading when the witnessed alias changes on an open descriptor', async t => {
+  for (const boundary of ['open', 'first byte']) await t.test(boundary, async sub => {
+    const f = fixture(sub);
+    const reviewer = 'decision-owner';
+    const options = { kind: 'rig', reviewer, evidence: f.evidence('revise', reviewer).path };
+    const { decision } = await f.call('record', options);
+    const { canonical, pending, entry } = witnessedDecisionPair(f, decision);
+    const bytes = fs.readFileSync(canonical);
+    const held = path.join(f.root, 'original-pending-decision');
+    let descriptor, replaced = false, previousBytes = 0, laterReads = 0, pendingUnlinks = 0;
+    function replaceAlias() {
+      fs.renameSync(pending, held);
+      fs.writeFileSync(pending, bytes, { flag: 'wx' });
+      replaced = true;
+    }
+    const { openSync, closeSync, readSync, unlinkSync } = fs;
+    sub.mock.method(fs, 'openSync', (file, ...args) => {
+      const fd = openSync(file, ...args);
+      if (file === canonical) {
+        descriptor = fd;
+        if (!replaced && boundary === 'open') replaceAlias();
+      }
+      return fd;
+    });
+    sub.mock.method(fs, 'closeSync', fd => {
+      if (fd === descriptor) descriptor = undefined;
+      return closeSync(fd);
+    });
+    sub.mock.method(fs, 'readSync', (fd, ...args) => {
+      if (fd !== descriptor) return readSync(fd, ...args);
+      if (replaced) {
+        laterReads++;
+        return readSync(fd, ...args);
+      }
+      args[2] = 1;
+      previousBytes = readSync(fd, ...args);
+      if (previousBytes > 0) replaceAlias();
+      return previousBytes;
+    });
+    sub.mock.method(fs, 'unlinkSync', (file, ...args) => {
+      if (file === pending) pendingUnlinks++;
+      return unlinkSync(file, ...args);
+    });
+    const changed = boundary === 'open' ? /File changed before it could be read|Performance review record changed: 000001.json/
+      : /Performance review record changed: 000001.json/;
+    await assert.rejects(f.call('record', options), changed);
+    assert.ok(replaced);
+    assert.equal(previousBytes, boundary === 'open' ? 0 : 1);
+    assert.equal(laterReads, 0);
+    assert.equal(pendingUnlinks, 0);
+    assert.notEqual(fs.statSync(pending, { bigint: true }).ino, entry.ino);
+    assert.equal(fs.statSync(held, { bigint: true }).ino, entry.ino);
+    sub.mock.restoreAll();
+    fs.unlinkSync(pending);
+    fs.renameSync(held, pending);
+    assert.deepEqual((await f.call('record', options)).decision, decision);
+    assert.equal(fs.statSync(canonical, { bigint: true }).ino, entry.ino);
+    assert.equal(fs.existsSync(pending), false);
+  });
+});
+
 test('an interrupted passing decision with stale ancestry retains both links during its own retry and a sibling review', async t => {
   const parent = fixture(t);
   const child = fixture(t, {sharedRoot:parent.root, parentManifest:parent.manifest, version:'line-v2'});
@@ -3392,8 +3555,7 @@ test('an interrupted passing decision with stale ancestry retains both links dur
   const evidence = child.evidence('pass', reviewer);
   const options = {kind:'rig', reviewer, evidence:evidence.path};
   const {decision} = await child.call('record', options);
-  const canonical = path.join(child.root, decision.path), pending = canonical + '.' + randomUUID() + '.pending';
-  fs.linkSync(canonical, pending);
+  const {canonical, pending} = witnessedDecisionPair(child, decision);
   fs.appendFileSync(path.join(parent.root, parent.manifest.path), '\n');
   await assert.rejects(child.call('record', options), /Performance input changed/);
   assert.equal(fs.statSync(canonical).nlink, 2);
@@ -3414,8 +3576,7 @@ test('an interrupted decision cannot read a protected VOICE transcript under a d
   const evidence = f.evidence('revise', reviewer);
   const options = {kind:'rig', reviewer, evidence:evidence.path};
   const {decision} = await f.call('record', options);
-  const canonical = path.join(f.root, decision.path), pending = canonical + '.' + randomUUID() + '.pending';
-  fs.linkSync(canonical, pending);
+  const {canonical, pending} = witnessedDecisionPair(f, decision);
   const copied = 'private/decision-shaped-transcript.json';
   const transcript = path.join(f.root, copied);
   fs.mkdirSync(path.dirname(transcript), {recursive:true});

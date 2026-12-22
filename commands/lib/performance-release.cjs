@@ -222,6 +222,8 @@ function activeDecisionBinding(root, folder, name, directory, digest) {
   const witnesses = entries.filter(entry => decisionWitnessName.test(entry.name));
   if (witnesses.length > 1 || markers.has('committed') && markers.has('aborted')) changed();
   const witness = witnesses.length ? decisionWitnessName.exec(witnesses[0].name) : undefined;
+  const pendingWitness = witness && { path: folder + '/' + name + '.' + witness[1] + '.pending',
+    owner: { dev: witness[2], ino: witness[3], birthtimeNs: witness[4] } };
 
   function recheck() {
     if (!sameChangeState(fileStat(projectFile(root, relative)), snapshot)) changed();
@@ -239,11 +241,10 @@ function activeDecisionBinding(root, folder, name, directory, digest) {
     recheck();
     if (!markers.has('committed')) {
       if (markers.has('aborted')) return;
-      if (witness) {
+      if (pendingWitness) {
         // The pending name is only a recovery witness. Its bytes are never read here.
-        const pending = fileStat(projectFile(root, folder + '/' + name + '.' + witness[1] + '.pending'));
-        const owner = { dev: witness[2], ino: witness[3], birthtimeNs: witness[4] };
-        if (pending?.isFile() && pending.nlink === 1n && owns(pending, owner)) return;
+        const pending = fileStat(projectFile(root, pendingWitness.path));
+        if (pending?.isFile() && pending.nlink === 1n && owns(pending, pendingWitness.owner)) return;
       }
     }
     fail('Performance review history is missing a committed or unwitnessed decision: ' + name);
@@ -252,6 +253,12 @@ function activeDecisionBinding(root, folder, name, directory, digest) {
     assertReadable() {
       recheck();
       if (markers.has('aborted')) changed();
+    },
+    recoveryAlias(entry) {
+      recheck();
+      if (!pendingWitness || markers.has('committed') || markers.has('aborted') || !owns(entry, pendingWitness.owner))
+        fail('An interrupted performance review record needs its original uncommitted pending witness: ' + name);
+      return pendingWitness.path;
     },
     witness(staged) {
       const match = decisionPendingName.exec(staged.pending.slice(folder.length + 1));
@@ -416,11 +423,14 @@ function readReleaseRecord(root, folder, name, pending, label, expected, binding
   }
   if (entry.nlink !== 2n) changed();
   if (binding === null) fail('An interrupted performance review record needs its original expected content binding.');
-  const aliases = (pending.get(name) ?? []).map(candidate => folder + '/' + candidate)
+  const aliases = binding ? [binding.recoveryAlias(entry)] : (pending.get(name) ?? []).map(candidate => folder + '/' + candidate)
     .filter(candidate => sameChangeState(fileStat(path.join(root, candidate)), entry));
   if (aliases.length !== 1) changed();
   const alias = aliases[0], aliasFile = projectFile(root, alias);
-  const current = () => sameChangeState(fileStat(file), entry) && sameChangeState(fileStat(aliasFile), entry);
+  const current = () => {
+    binding?.recheck();
+    return sameChangeState(fileStat(file), entry) && sameChangeState(fileStat(aliasFile), entry);
+  };
   const guard = digest => {
     binding?.recheck();
     voiceHandoff.assertNoProtectedVoiceIdentity(root, digest ? { path: record, sha256: digest } : record);
@@ -433,9 +443,9 @@ function readReleaseRecord(root, folder, name, pending, label, expected, binding
   if (!current() || entry.size < 1n || entry.size > BigInt(JSON_LIMIT)) changed();
   const bytes = runtime.regularFile(file, (fd, size) => {
     const currentDescriptor = () => sameChangeState(fs.fstatSync(fd, { bigint: true }), entry) && current();
-    if (!currentDescriptor()) changed();
     const bytes = Buffer.alloc(size);
     for (let offset = 0; offset < size;) {
+      if (!currentDescriptor()) changed();
       const count = fs.readSync(fd, bytes, offset, size - offset, null);
       if (!count) changed();
       offset += count;
@@ -454,6 +464,7 @@ function readReleaseRecord(root, folder, name, pending, label, expected, binding
   }, retire() {
     guard(sha256);
     if (current()) fs.unlinkSync(aliasFile);
+    else if (binding) changed();
     const committed = fileStat(file);
     if (!sameEntry(committed, entry) || committed.nlink !== 1n || committed.size !== entry.size
         || committed.mtimeNs !== entry.mtimeNs || committed.mode !== entry.mode) changed();
