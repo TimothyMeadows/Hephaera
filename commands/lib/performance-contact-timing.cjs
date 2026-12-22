@@ -170,7 +170,9 @@ function verifyTimingRanges(metrics, events, rate, limits) {
     && maximum[rank] * 1000n <= BigInt(limits.p95LimitMs) * BigInt(rate);
 }
 
-function admit(root, selected, mode, candidate, options, add, info, pinned, expectedContext) {
+function admit(root, selected, mode, candidate, options, add, info, pinned, expectedContext, protectMetadata) {
+  protectMetadata(options.measurement);
+  protectMetadata(options.annotations);
   const prefix = selected.host + '/dispatch/';
   const name = options.measurement;
   if (!name?.startsWith(prefix) || path.posix.basename(name) !== 'contact-qa-result.json')
@@ -197,11 +199,13 @@ function admit(root, selected, mode, candidate, options, add, info, pinned, expe
   const { references: expectedReferences, ...expectedBindings } = expectedContext;
   const contactReferences = new Map(expectedReferences.map(ref => [ref.path, ref]));
   function addContactReference(value, kind = 'input', ...options) {
+    protectMetadata(value);
     const ref = add(value, kind, ...options);
     contactReferences.set(ref.path, { ...ref, kind });
     return ref;
   }
   const originalRequest = addContactReference(measurement.request, 'input', JSON_LIMIT, false, { protectedEvidence: true });
+  protectMetadata(measurement.context);
   const originalContext = add(measurement.context, 'input', JSON_LIMIT, false, { protectedEvidence: true });
   const request = fields(readEvidence(root, originalRequest), ['schemaVersion', 'requestId', 'operation', 'manifest', 'bakeReceipt', 'contactProbes'],
     [], 'original contact measurement request');
@@ -224,6 +228,7 @@ function admit(root, selected, mode, candidate, options, add, info, pinned, expe
   if (!equal(ordered(references), ordered(contactReferences.values())))
     fail('The original contact context does not bind the complete measurement references.');
   if (!equal(measurement.calibration, admitted.calibration)) fail('The contact measurement used a different calibrated rig or review.');
+  protectMetadata(measurement.evidence);
   const checked = contactQa.checkedResult(root, selected, admitted, measurement);
   if (measurement.passCount !== checked.passCount) fail('The retained contact measurement counts differ from the raw observations.');
   const contactReport = add(checked.evidence, 'input', REPORT_LIMIT, false, { protectedEvidence: true });
@@ -235,7 +240,7 @@ function admit(root, selected, mode, candidate, options, add, info, pinned, expe
       || !Array.isArray(plan.events) || plan.events.length < 1 || plan.events.length > 48)
     fail('Timing annotations must bind the exact package, probes, clip and master clock.');
   timingWindows(plan, readEvidence(root, admitted.probes), timingTick(admitted.clock.length));
-  return { ...admitted, retained, contactReport, annotations, plan, build };
+  return { ...admitted, retained, contactReport, annotations, plan, build, protectMetadata };
 }
 
 function checkedResult(root, selected, admitted, data, observe) {
@@ -246,6 +251,7 @@ function checkedResult(root, selected, admitted, data, observe) {
   if (typeof data.evidence?.path !== 'string' || !data.evidence.path.startsWith(prefix)
       || !/^[a-f0-9]{32}\/completed\.json$/.test(data.evidence.path.slice(prefix.length)))
     fail('Native contact timing evidence escaped its allocated private path.');
+  for (const ref of [data.evidence, admitted.contactReport, admitted.probes]) admitted.protectMetadata?.(ref);
   observe?.(data.evidence);
   const report = fields(readEvidence(root, data.evidence, TIMING_LIMIT), ['schemaVersion', ...identities, 'clip', 'clock', 'limits', 'metrics'],
     [], 'native contact timing report');

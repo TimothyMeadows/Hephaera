@@ -5171,6 +5171,29 @@ isolatedTest('bake', 'bake requires the exact independently reviewed rig and kee
   const annotations = f.save(scope.taskRoot + '/probes/independent-timing.json', annotationValue);
   const time = (measurement = measured.receipt, annotation = annotations) =>
     cli('contact-timing', '--measurement', measurement.path, '--annotations', annotation.path);
+  await t.test('contact timing refuses private VOICE bytes as either timing input before reading', async sub => {
+    require('../commands/lib/media-pipeline-contract.cjs').generate({ root: f.root, domain: 'VOICE', inline: true });
+    const waveform = fixtureWav();
+    waveform.writeInt16LE(4096, 44);
+    const original = f.save('private/timing-source.txt', waveform);
+    const copiedMeasurement = f.save(scope.host + '/dispatch/perf-00000000-0000-4000-8000-000000000000/contact-qa-result.json', waveform);
+    const copiedAnnotations = f.save(scope.taskRoot + '/probes/copied-timing.json', waveform);
+    const { stateFile } = cloneDeclarationFixture(f, original)();
+    const declaration = path.dirname(f.file(stateFile));
+    const watched = [original, copiedMeasurement, copiedAnnotations].map(ref => f.file(ref.path));
+    const reads = [];
+    monitorPathReads(sub, file => { if (watched.includes(file)) reads.push(file); });
+    const calls = f.calls.length;
+    try {
+      await assert.rejects(time(copiedMeasurement), /protected VOICE cloning reference/);
+      await assert.rejects(time(measured.receipt, copiedAnnotations), /protected VOICE cloning reference/);
+      assert.equal(f.calls.length, calls);
+      assert.deepEqual(reads, []);
+    } finally {
+      fs.renameSync(declaration, f.file('private/retained-timing-control-custody'));
+      fs.rmdirSync(path.dirname(declaration));
+    }
+  });
   const timed = await time();
   assert.equal(timed.stage, 'contact-timing-scored');
   assert.equal(timed.passed, false);
