@@ -6,8 +6,9 @@ const { createHash } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { test } = require('node:test');
-const { monitorPathReads, monitorDescriptorReads } = require('./lib/path-read-monitor.cjs');
-const { admit, admitSnapshot, assertNoProtectedVoiceIdentity, assertNoProtectedVoiceReference } = require('../commands/lib/performance-voice-handoff.cjs');
+const { monitorPathReads, monitorDescriptorReads, observeMethod } = require('./lib/path-read-monitor.cjs');
+const { admit, admitSnapshot, assertNoManagedVoiceMetadata, assertNoProtectedVoiceIdentity, assertNoProtectedVoiceReference } =
+  require('../commands/lib/performance-voice-handoff.cjs');
 const { admitBrief, admitDialogue, collect, collectPolicy, dialogueMetadataGuard, identity, importedSpeechSubject, locations,
   protectProducerMetadata, write: writePerformance } =
   require('../commands/lib/performance-pipeline.cjs');
@@ -147,17 +148,18 @@ function fixture(t) {
     }) };
   }
   function cloneReferences(shared) {
+    const folder = shared.referenceFolder ?? 'sealed';
     function saveReference(name, value) {
       if (!shared.historicalRoot) return save(name, value);
       const { sha256 } = save(shared.historicalRoot + '/' + name, value);
       return { path: name, sha256 };
     }
-    const audio = shared.audio ?? saveReference('sealed/reference.wav', wav(.75));
-    const transcript = shared.transcript ?? saveReference('sealed/transcript.txt', 'Fictional reference transcript.');
-    const sourceEvidence = shared.consentSource ?? saveReference('sealed/source-evidence.json', { synthetic: true });
-    const recordingRights = saveReference('sealed/rights.json', { schemaVersion: 'bubo-voice-reference-rights/v1', task,
+    const audio = shared.audio ?? saveReference(folder + '/reference.wav', wav(.75));
+    const transcript = shared.transcript ?? saveReference(folder + '/transcript.txt', 'Fictional reference transcript.');
+    const sourceEvidence = shared.consentSource ?? saveReference(folder + '/source-evidence.json', { synthetic: true });
+    const recordingRights = saveReference(folder + '/rights.json', { schemaVersion: 'bubo-voice-reference-rights/v1', task,
       owner: 'Fixture voice', audio, transcript, recordingRightsConfirmed: true });
-    const consent = saveReference('sealed/consent.json', { schemaVersion: 'bubo-voice-consent/v1', task,
+    const consent = saveReference(folder + '/consent.json', { schemaVersion: 'bubo-voice-consent/v1', task,
       speaker: 'Fixture voice', audio, transcript, speakerRightsConfirmed: true, consentGranted: true,
       scope: 'local-voice-cloning', ...(!shared.anonymousConsent && { sourceEvidence }) });
     return { audio, transcript, rights: recordingRights, consent };
@@ -191,7 +193,7 @@ function fixture(t) {
     const item = { id: 'line', prompt: 'Fictional synthetic fixture.', voice: speech,
       ...(local ? { negativePrompt: '', seed: 4, loopCandidate: false } : {}) };
     const items = outputCount === 1 ? [item] : [item, { ...item, id: 'other-line', prompt: 'Independent synthetic line.', seed: 5 }];
-    const localUse = cloned ? save('voice-admin/local-use.json', { schemaVersion: 'hephaera-voice-local-use/v1',
+    const localUse = cloned ? save(shared.localUsePath ?? 'voice-admin/local-use.json', { schemaVersion: 'hephaera-voice-local-use/v1',
       task, purpose, scope: 'local-voice-cloning', references: [{ itemId: item.id, ...reference }],
       generationAllowed: false, sourceEvidence: evidence }) : undefined;
     const selectedRights = shared.native ? save('voice-admin/native-fixture-rights.json', { schemaVersion: 'bubo-media-rights/v1',
@@ -1922,27 +1924,85 @@ test('a VOICE revision restores verified sizes for a touched legacy cloning decl
   const { cloningReferenceSizes, ...legacy } = f.lifecycle.loadHeader({ root: f.root, stateFile: clone.stateFile }).asset;
   assert.ok(cloningReferenceSizes.some(item => item.path === original.path));
   const originalState = f.save(clone.stateFile, legacy);
-  const stamp = new Date(Date.parse(legacy.createdAt) + 2000);
-  fs.utimesSync(path.join(f.root, original.path), stamp, stamp);
+  const originalFile = path.join(f.root, original.path);
+  const expectedBytes = fs.statSync(originalFile).size;
   f.save('.hephaera/.cache/tasks/' + performance + '/TASK.md', '# Authorized revision fixture with an independent task contract\n');
   const command = require(path.join(f.root, '.hephaera/commands/lib/model-to-performance-command.cjs'));
   const receive = name => command.run(['admit-voice', '--root', f.root, '--task', performance, '--purpose', purpose, '--selection', name]);
 
   await t.test('an ambiguous legacy extent requires no private body read', async sub => {
     const reads = monitorProtectedReads(sub, f.root, [original, archived]);
+    const openStat = fs.lstatSync;
+    const writtenWithinRecordedTick = BigInt(Date.parse(legacy.createdAt)) * 1_000_000n + 200_000n;
+    observeMethod(sub, fs, 'lstatSync', (name, options) => {
+      const stat = openStat(name, options);
+      if (name === originalFile && options?.bigint && stat?.isFile()) {
+        stat.mtimeNs = writtenWithinRecordedTick;
+        stat.ctimeNs = writtenWithinRecordedTick;
+      }
+      return stat;
+    });
+    await assert.rejects(() => receive(safe.path), /Verify the legacy reference sizes through an authorized VOICE revision/);
     await assert.rejects(() => receive(archived.path), protectedVoice);
     assert.deepEqual(reads, []);
   });
+  const touched = new Date(Date.parse(legacy.createdAt) + 2000);
+  fs.utimesSync(originalFile, touched, touched);
   const revised = await f.revise(clone);
   assert.equal(revised.generation, false);
   assert.deepEqual(f.lifecycle.identity(f.root, clone.stateFile), originalState);
   const revisedState = f.lifecycle.loadHeader({ root: f.root, stateFile: revised.stateFile }).asset;
-  assert.ok(revisedState.cloningReferenceSizes.some(item => item.path === original.path && item.sha256 === original.sha256));
+  assert.deepEqual(revisedState.cloningReferenceSizes.find(item => item.path === original.path), { ...original, bytes: expectedBytes });
 
   const reads = monitorProtectedReads(t, f.root, [original, archived]);
   assert.deepEqual((await receive(safe.path)).output, output);
   await assert.rejects(() => receive(archived.path), protectedVoice);
   assert.deepEqual(reads, []);
+});
+
+test('verified VOICE extents apply across cloned paths in either declaration order', async t => {
+  const f = fixture(t);
+  const audio = f.save('recordings/ordinary-sidecar.json', { description: 'An independent metadata document.' });
+  const original = f.save('sealed/archived-source.txt', 'A fixed private source used in two synthetic declarations.');
+  const verified = f.save('other-source/reference.txt', fs.readFileSync(path.join(f.root, original.path)));
+  const prior = await f.makeCandidate('consented-cloning', 'legacy-copied-source', .375, { transcript: original, pending: true });
+  const { asset: priorAsset } = f.lifecycle.loadHeader({ root: f.root, stateFile: prior.stateFile });
+  f.save(prior.stateFile, { ...priorAsset,
+    cloningReferenceSizes: priorAsset.cloningReferenceSizes.filter(item => item.path !== original.path) });
+  const stamp = new Date(Date.parse(priorAsset.createdAt) + 2000);
+  fs.utimesSync(path.join(f.root, original.path), stamp, stamp);
+  const current = await f.makeCandidate('consented-cloning', 'verified-copied-source', .375, {
+    transcript: verified, pending: true, referenceFolder: 'other-source', localUsePath: 'voice-admin/other-local-use.json'
+  });
+  const copied = f.save('recordings/declared-copy.txt', fs.readFileSync(path.join(f.root, original.path)));
+  const assetFolder = state => path.posix.basename(path.posix.dirname(path.posix.dirname(state.stateFile)));
+  const voiceFolder = path.resolve(f.root, path.posix.dirname(path.posix.dirname(path.posix.dirname(prior.stateFile))));
+  for (const order of [[prior, current], [current, prior]]) await t.test(order[0] === prior ? 'legacy first' : 'verified first', sub => {
+    const names = order.map(assetFolder);
+    const visited = [];
+    const open = fs.opendirSync;
+    observeMethod(sub, fs, 'opendirSync', (name, opts) => {
+      const handle = open(name, opts);
+      if (path.resolve(name) !== voiceFolder) return handle;
+      const entries = new Map();
+      try {
+        for (let entry = handle.readSync(); entry; entry = handle.readSync()) entries.set(entry.name, entry);
+      } finally { handle.closeSync(); }
+      assert.deepEqual(new Set(entries.keys()), new Set(names));
+      let index = 0;
+      return { readSync() {
+        const next = names[index++];
+        if (!next) return null;
+        visited.push(next);
+        return entries.get(next);
+      }, closeSync() {} };
+    });
+    const reads = monitorProtectedReads(sub, f.root, [original, verified, copied]);
+    assert.doesNotThrow(() => assertNoManagedVoiceMetadata(f.root, audio.path));
+    assert.throws(() => assertNoManagedVoiceMetadata(f.root, copied.path), protectedVoice);
+    assert.deepEqual(visited, [...names, ...names]);
+    assert.deepEqual(reads, []);
+  });
 });
 
 test('the protected VOICE hook rejects an actual hard link under a task-local observation name', async t => {
