@@ -340,14 +340,15 @@ function checkedResult(prepared, selected, operation, result, launched) {
   return result.data;
 }
 
-function retainStage(root, selected, name, result) {
+function retainStage(root, selected, name, result, beforeCommit) {
   const destination = selected.host + '/' + name + '-result.json';
   const prior = stageReceipt(root, selected, name);
-  if (!prior) write(root, destination, result);
+  if (!prior) write(root, destination, result, beforeCommit);
   else {
     const retained = name === 'bake' && prior.verification === undefined
       ? { ...prior, verification: bakedInventory(root, selected, prior).verification } : prior;
     if (!equal(retained, result)) fail('The immutable ' + name + ' identities changed.');
+    beforeCommit?.();
   }
 }
 
@@ -416,8 +417,9 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
       if (!equal(fresh[key], admitted[key]) || !equal(fresh.policy, admitted.policy) || !equal(fresh.tool, tool)
           || !equal([...fresh.scope.values()], [...admitted.scope.values()])) fail('The inference selection changed during execution.');
       const pinned = diagnosticIdentity(info);
-      const outcome = write(root, stateRoot + '/' + operation + '-result.json', { ...data, pinned, requestId });
-      if (speech) localInference.retainSpeech(write, root, data, prepared, launched, pinned, outcome);
+      const writeResult = (resultRoot, name, value) => write(resultRoot, name, value, prepared.revalidateVoice);
+      const outcome = writeResult(root, stateRoot + '/' + operation + '-result.json', { ...data, pinned, requestId });
+      if (speech) localInference.retainSpeech(writeResult, root, data, prepared, launched, pinned, outcome);
       else write(root, stateRoot + '/gnm-provenance.json', { schemaVersion: 'hephaera-performance-verified-gnm/v1', requestId, pinned,
         request: requestRef, context: { path: launched.contextFile, sha256: launched.hostContextSha256 }, result: outcome,
         capturePreparation: admitted.preparation, track: data.track, evidence: data.evidence });
@@ -643,21 +645,25 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
               || !equal(data.manifest, resumed.manifest))) fail('Native validation did not accept the exact initialized manifest.');
           initialization.boundRecipe(root, selected, admitted.recipe, reservation.reference, data.manifest);
           write(root, selected.host + '/init-result.json', { manifest: data.manifest, requestId: prepared.requestId, reservation: reservation.reference,
-            ...(resumed && { recoveredFrom: resumed.launch }) });
-          if (resumed) return { manifest: data.manifest, mode: data.mode, stage: data.stage };
+            ...(resumed && { recoveredFrom: resumed.launch }) }, prepared.revalidateVoice);
+          return resumed ? { manifest: data.manifest, mode: data.mode, stage: data.stage } : data;
         }
-        if (operation === 'compose') retainStage(root, selected, 'composition', { curves: data.curves, composition: data.composition });
-        if (operation === 'prepare-rig') retainStage(root, selected, 'rig', { inspection: data.inspection, receipt: data.rigReceipt });
-        if (operation === 'bake') retainStage(root, selected, 'bake', {
-          rigReview: prepared.rigApproval.review, blend: data.blend, package: data.package, verification: data.verification, receipt: data.bakeReceipt
-        });
-        if (prepared.diagnostic) {
+        if (operation === 'compose') {
+          retainStage(root, selected, 'composition', { curves: data.curves, composition: data.composition }, prepared.revalidateVoice);
+        } else if (operation === 'prepare-rig') {
+          retainStage(root, selected, 'rig', { inspection: data.inspection, receipt: data.rigReceipt }, prepared.revalidateVoice);
+        } else if (operation === 'bake') {
+          retainStage(root, selected, 'bake', {
+            rigReview: prepared.rigApproval.review, blend: data.blend, package: data.package, verification: data.verification, receipt: data.bakeReceipt
+          }, prepared.revalidateVoice);
+        } else if (prepared.diagnostic) {
           const receipt = calibration.retain(root, prepared, launched, diagnosticIdentity(info), data);
           return { ...data, receipt };
-        }
-        if (prepared.contact) {
+        } else if (prepared.contact) {
           const receipt = contactQa.retain(root, prepared, launched, diagnosticIdentity(info), data);
           return { ...data, receipt };
+        } else {
+          prepared.revalidateVoice?.();
         }
         if (operation === 'verify-package' && options.forPublication === true)
           return { ...data, rigApproval: { ...prepared.rigApproval, bakeReceipt: prepared.bakeReceipt } };

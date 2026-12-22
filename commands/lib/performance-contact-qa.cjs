@@ -77,7 +77,7 @@ function retain(root, prepared, launched, pinned, data) {
     schemaVersion: 'hephaera-performance-contact-measurement/v1', requestId: prepared.requestId, pinned,
     request: prepared.requestRef, context: { path: launched.contextFile, sha256: launched.hostContextSha256 },
     calibration: prepared.contact.calibration, ...data
-  });
+  }, prepared.revalidateVoice);
 }
 
 module.exports = { admit, checkedResult, retain };

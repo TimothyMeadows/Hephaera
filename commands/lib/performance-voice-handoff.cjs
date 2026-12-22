@@ -366,7 +366,12 @@ function grantFor(root, task, purpose, audio, unmanaged = () => {}) {
     fail('Dialogue-use grant must be current and name the exact performance task, purpose and take.');
   }
   unmanaged(grant.evidence);
-  return [ref, persistedIdentity(root, grant.evidence, JSON_LIMIT, singleLink)].map(file => ({ file, kind: 'rights', limit: JSON_LIMIT }));
+  const references = [ref, persistedIdentity(root, grant.evidence, JSON_LIMIT, singleLink)]
+    .map(file => ({ file, kind: 'rights', limit: JSON_LIMIT }));
+  function requireCurrentGrant() {
+    if (grant.expiresAt !== undefined && !currentExpiry(grant.expiresAt)) fail('Dialogue-use grant expired during handoff.');
+  }
+  return { references, requireCurrentGrant };
 }
 
 function playable(value) {
@@ -432,13 +437,14 @@ function recorded(root, task, purpose, audio, maximumBytes) {
   fields(audio, ['kind', 'output', 'language', 'playable', 'authorization'], [], 'recorded dialogue');
   const { assertUnmanaged: unmanaged } = voiceOwnership(root, audio.output);
   unmanaged(audio.output);
-  const references = grantFor(root, task, purpose, audio, unmanaged);
+  const { references, requireCurrentGrant } = grantFor(root, task, purpose, audio, unmanaged);
   if (!audio.output.path.endsWith('.wav')) fail('Recorded dialogue must point to an exact approved WAV.');
   const clock = playable(audio.playable);
   const output = verifyWavClock(root, audio.output, clock, maximumBytes);
   const { assertUnmanaged: stillUnmanaged } = voiceOwnership(root, output);
   stillUnmanaged(output);
   for (const { file } of references) stillUnmanaged(file);
+  requireCurrentGrant();
   return { schemaVersion: 'hephaera-performance-voice-handoff/v1', kind: 'recording', output,
     language: ident(audio.language, 'language'), playable: clock, references: [
       ...references, { file: output, kind: 'input', limit: maximumBytes }
@@ -470,7 +476,7 @@ function preset(root, task, purpose, audio, maximumBytes) {
     state.asset.selection?.media ?? 'MEDIA.md']) assertNoProtected(ref);
   guardPresetReferences(assertNoProtected, state.asset);
   for (const event of state.events) guardPresetReferences(assertNoProtected, event);
-  const references = grantFor(root, task, purpose, audio, assertNoProtected);
+  const { references, requireCurrentGrant } = grantFor(root, task, purpose, audio, assertNoProtected);
   const brief = selectedMetadata(state.asset.brief);
   if (brief.kind !== state.asset.modality) fail('The selected VOICE brief differs from the state modality.');
   const status = media.statusFromState(state, lifecycle);
@@ -502,6 +508,7 @@ function preset(root, task, purpose, audio, maximumBytes) {
   const current = media.load(lifecycle);
   if (current.eventHeadSha256 !== state.eventHeadSha256 || current.events.length !== state.events.length)
     fail('The VOICE lifecycle changed during handoff. Verify the current technical and content decisions.');
+  requireCurrentGrant();
   const handoff = { schemaVersion: 'hephaera-performance-voice-handoff/v1', kind: 'VOICE', state: stateRef,
     asset: state.asset.asset, version: state.asset.version, output, language: ident(measurement.voice?.language, 'language'),
     playable: clock, references: [...references, ...mediaRefs.map(file => ({ file, kind: 'review', limit: JSON_LIMIT })),

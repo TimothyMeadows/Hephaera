@@ -825,7 +825,7 @@ test('status and recovery leave both names of a protected native operation claim
   });
 });
 
-test('VOICE rejection during durable launch bookkeeping prevents a spawn and retires the operation claim', async t => {
+async function ownedDialogueFixture(t) {
   const f = fixture(t);
   const candidate = await f.makeCandidate('preset-speech', 'owned-launch-dialogue', .25, { native: true, reviewable: true });
   await f.acceptPreset(candidate);
@@ -840,6 +840,12 @@ test('VOICE rejection during durable launch bookkeeping prevents a spawn and ret
   const info = { pinned, capability: { apiVersions: [2], build: { cliSha256: 'e'.repeat(64) }, performance: {
     schemaVersions: { request: 'bubo-performance-request/v1' }, operations: ['init'], backends: []
   } } };
+  const options = { root: f.root, task: performance, asset, version, actor: 'actor', brief: input.path };
+  return { f, candidate, info, selected, options };
+}
+
+test('VOICE rejection during durable launch bookkeeping prevents a spawn and retires the operation claim', async t => {
+  const { f, candidate, info, selected, options } = await ownedDialogueFixture(t);
   let launched = false, rejectedDuringWrite = false;
   const adapter = createAdapter({ metadata: { verified: () => info }, lease: (_root, work) => work(),
     async execute(_workflow, _operation, _options, prepared, _info, _provisioning, hooks) {
@@ -856,8 +862,7 @@ test('VOICE rejection during durable launch bookkeeping prevents a spawn and ret
       launched = true;
       assert.fail('The protected operation reached spawn after VOICE rejection.');
     } });
-  await assert.rejects(adapter.run('init', { root: f.root, task: performance, asset, version, actor: 'actor',
-    brief: input.path }), /Current VOICE technical and independent content decisions/);
+  await assert.rejects(adapter.run('init', options), /Current VOICE technical and independent content decisions/);
   assert.equal(rejectedDuringWrite, true);
   assert.equal(launched, false);
   assert.equal(f.lifecycle.status({ root: f.root, stateFile: candidate.stateFile }).contentReview, 'rejected');
@@ -870,6 +875,47 @@ test('VOICE rejection during durable launch bookkeeping prevents a spawn and ret
   assert.equal(closed.pid, null);
   assert.equal(fs.existsSync(path.join(attempt, 'child.json')), false);
   assert.equal(await nativeOwnership.run(f.root, selected, 'compose', async owner => owner.predecessor.observation), 'failed');
+});
+
+test('a VOICE rejection after post-dispatch dialogue admission blocks the native initialization receipt', async t => {
+  for (const timing of ['fresh policy admission', 'pending result fsync']) await t.test(timing, async sub => {
+    const { f, candidate, info, selected, options } = await ownedDialogueFixture(sub);
+    let rejected = false;
+    const rejectTake = () => {
+      rejected = true;
+      f.review(candidate, 'content', 'rejected');
+    };
+    const adapter = createAdapter({ metadata: { verified: () => info }, lease: (_root, work) => work(),
+      async execute(workflow, operation, _options, prepared, _info, _provisioning, hooks) {
+        const context = f.save(prepared.stateRoot + '/context.json', prepared.context);
+        hooks.beforeLaunch({ contextFile: context.path, hostContextSha256: context.sha256 });
+        const request = JSON.parse(fs.readFileSync(path.join(f.root, prepared.requestRef.path), 'utf8'));
+        const manifest = f.save(selected.manifest, { schemaVersion: 'bubo-performance-manifest/v1', recipe: request.recipe });
+        const open = fs.openSync, sync = fs.fsyncSync, style = path.join(f.root, 'STYLE.md');
+        let pending;
+        sub.mock.method(fs, 'openSync', (file, flags, ...args) => {
+          const fd = open(file, flags, ...args);
+          if (timing === 'fresh policy admission' && !rejected && path.resolve(file) === style) rejectTake();
+          if (timing === 'pending result fsync' && typeof file === 'string' && flags === 'wx'
+              && path.basename(file).startsWith('init-result.json.') && file.endsWith('.pending')) pending = fd;
+          return fd;
+        });
+        if (timing === 'pending result fsync') sub.mock.method(fs, 'fsyncSync', fd => {
+          sync(fd);
+          if (!rejected && fd === pending) rejectTake();
+        });
+        return { schemaVersion: 'bubo-execution-result/v1', apiVersion: 2, status: 'succeeded', workflow, operation,
+          requestId: prepared.requestId, requestSha256: prepared.requestRef.sha256, hostContextSha256: context.sha256,
+          data: { stage: 'initialized', mode: 'generated', manifest } };
+      } });
+    await assert.rejects(adapter.run('init', options), /Current VOICE technical and independent content decisions/);
+    assert.equal(rejected, true);
+    assert.equal(f.lifecycle.status({ root: f.root, stateFile: candidate.stateFile }).contentReview, 'rejected');
+    const host = path.join(f.root, selected.host);
+    assert.ok(!fs.readdirSync(host).some(name => name.startsWith('init-result.json')));
+    assert.ok(fs.existsSync(path.join(f.root, selected.manifest)));
+    assert.equal((await adapter.run('status', { root: f.root, manifest: selected.manifest })).nativeOperation.state, 'failed');
+  });
 });
 
 test('admit-voice, diagnostic and retained brief metadata never open a protected selection or its hard-link alias', async t => {
@@ -1096,6 +1142,79 @@ test('Audio2Face rechecks the worker after dispatch without opening a substitute
   } });
   await assert.rejects(adapter.run('setup', { root: f.root, task: performance, selection: selection.path }), /single-link file/);
   assert.deepEqual(opened, []);
+});
+
+test('a VOICE rejection before speech receipt commitment prevents result and ancestry receipts', async t => {
+  const f = fixture(t);
+  const candidate = await f.makeCandidate('preset-speech', 'late-inference-take', .25, { native: true, reviewable: true });
+  await f.acceptPreset(candidate);
+  // This host-only fixture substitutes the native worker, including on ARM test hosts.
+  const arch = Object.getOwnPropertyDescriptor(process, 'arch');
+  Object.defineProperty(process, 'arch', { ...arch, value: 'x64' });
+  t.after(() => Object.defineProperty(process, 'arch', arch));
+  const target = process.platform === 'win32' ? 'win-x64' : 'linux-x64', toolRoot = 'tools/fixture-speech';
+  const worker = f.save(toolRoot + (target === 'win-x64' ? '/bubo-audio2face.exe' : '/bubo-audio2face'), 'Synthetic worker.');
+  const model = f.save(toolRoot + '/model.json', { fixture: true });
+  const solver = f.save(toolRoot + '/solver.bin', 'Synthetic solver.');
+  const notice = f.save(toolRoot + '/NOTICE', 'Synthetic SDK notice.');
+  const installation = f.save('speech-admin/fixture-install.json', { schemaVersion: 'bubo-audio2face-installation/v1',
+    sdkRevision: 'b'.repeat(40), target, profile: 'regression', modelId: 'fixture', toolRoot, worker, model,
+    samplingRate: 16000, files: [worker, model, solver, notice] });
+  const expiresAt = '2099-01-01T00:00:00Z';
+  const terms = f.save('speech-admin/terms.json', { schemaVersion: 'bubo-audio2face-terms/v1', task: performance,
+    purpose: 'local-audio2face-inference', installation, modelId: 'fixture', authorized: true, maximumAttempts: 1, expiresAt });
+  const authorization = f.save('speech-admin/analysis.json', { schemaVersion: 'bubo-performance-input-authorization/v1',
+    task: performance, purpose: 'model-to-performance', scope: 'speech-analysis', source: candidate.output, authorized: true, expiresAt });
+  const style = f.save('STYLE.md', fs.readFileSync(path.join(__dirname, '..', 'STYLE.md')));
+  const scope = inferenceLocations(performance);
+  f.save(scope.taskRoot + '/TASK.md', '# Synthetic speech dispatch fixture');
+  const localSelection = f.save(scope.taskRoot + '/local-selection.json', { schemaVersion: 1, pipeline: 'LOCAL',
+    fallbackPolicy: 'stop', styleContract: 'STYLE.md', styleSha256: style.sha256, selectionSource: 'prompt' });
+  const map = f.save('speech-admin/map.json', { schemaVersion: 'bubo-audio2face-map/v1', bindings: [{ fixture: true }] });
+  const audio = f.selection('VOICE', candidate.output, candidate.state);
+  const selection = f.save('speech-admin/input.json', { schemaVersion: 'hephaera-performance-speech-selection/v1',
+    backend: SPEECH_BACKEND, audio, authorization, installation,
+    terms, map, localSelection, budgets: { timeoutSeconds: 30, maxLogBytes: 16384 } });
+  let dispatchFolder, nativeEvidence, rejected = false;
+  const adapter = createAdapter({ lease: (_root, work) => work(), metadata: { verified: () => ({
+    pinned: { revision: 'c'.repeat(40), apiVersion: 2, resourceCatalogSha256: 'd'.repeat(64) },
+    capability: { apiVersions: [2], build: {}, performance: { schemaVersions: { request: 'bubo-performance-request/v1' },
+      operations: ['speech'], backends: [{ id: SPEECH_BACKEND, operation: 'speech' }] } }
+  }) }, async execute(workflow, operation, _options, prepared, _info, _emit, hooks) {
+    dispatchFolder = prepared.stateRoot;
+    const context = f.save(dispatchFolder + '/context.json', prepared.context);
+    hooks.beforeLaunch({ hostContextSha256: context.sha256, contextFile: context.path });
+    const attempt = scope.output + '/audio2face/attempts/' + 'c'.repeat(32);
+    const input = prepared.inference.speech;
+    const track = f.save(attempt + '/speech-track.json', { schemaVersion: 'bubo-face-track/v1', kind: 'speech', clock: input.clock });
+    nativeEvidence = f.save(attempt + '/receipt.json', { schemaVersion: 'bubo-performance-speech/v1', backend: SPEECH_BACKEND,
+      track, original: input.wav, clock: input.clock, installation: input.installation, map: input.map,
+      playableStart: input.playableStart, playableEnd: input.playableEnd });
+    const open = fs.openSync, sync = fs.fsyncSync;
+    let pending;
+    t.mock.method(fs, 'openSync', (file, flags, ...args) => {
+      const fd = open(file, flags, ...args);
+      if (typeof file === 'string' && flags === 'wx'
+          && path.basename(file).startsWith('speech-result.json.') && file.endsWith('.pending')) pending = fd;
+      return fd;
+    });
+    t.mock.method(fs, 'fsyncSync', fd => {
+      sync(fd);
+      if (!rejected && fd === pending) {
+        rejected = true;
+        f.review(candidate, 'content', 'rejected');
+      }
+    });
+    return { schemaVersion: 'bubo-execution-result/v1', apiVersion: 2, status: 'succeeded', workflow, operation,
+      requestId: prepared.requestId, requestSha256: prepared.requestRef.sha256, hostContextSha256: context.sha256,
+      data: { operation, stage: 'inferred-track', track, evidence: nativeEvidence, qualified: false } };
+  } });
+  await assert.rejects(adapter.run('speech', { root: f.root, task: performance, purpose, selection: selection.path }),
+    /Current VOICE technical and independent content decisions/);
+  assert.equal(rejected, true);
+  assert.ok(fs.existsSync(path.join(f.root, nativeEvidence.path)));
+  assert.ok(!fs.readdirSync(path.join(f.root, dispatchFolder)).some(name => name.startsWith('speech-result.json')));
+  assert.equal(fs.existsSync(path.join(f.root, scope.host, 'verified-speech')), false);
 });
 
 function gnmTools(f) {
@@ -1545,35 +1664,40 @@ test('incomplete or malformed managed ownership fails closed for a direct record
 
 test('buffered playback revalidates dialogue before launch and after admitting its result', async t => {
   for (const timing of ['before launch', 'before checking the result', 'during receipt admission', 'recording enters VOICE staging',
-    'during launch grant admission', 'during result grant admission', 'grant expires during final dialogue admission']) {
+    'during launch grant admission', 'during result grant admission', 'session grant expires during final WAV read',
+    'preset dialogue grant expires during final WAV read', 'recording dialogue grant expires during final WAV read']) {
     await t.test(timing, async t => {
       const f = fixture(t), stream = require('../commands/lib/performance-stream.cjs').locations(performance);
       const pending = timing === 'recording enters VOICE staging'
         ? await f.makeCandidate('preset-speech', 'late-voice-take', .25, { native: true, pending: true }) : null;
-      const candidate = pending ? { output: f.save('recordings/plain-buffered.wav', wav(.25)) }
+      const recording = pending || timing === 'recording dialogue grant expires during final WAV read';
+      const candidate = recording ? { output: f.save('recordings/plain-buffered.wav', wav(.25)) }
         : await f.makeCandidate('preset-speech', 'stream-dialogue', .25, { native: true, reviewable: true });
-      if (!pending) await f.acceptPreset(candidate);
+      if (!recording) await f.acceptPreset(candidate);
       const purpose = 'model-to-performance-buffered-live';
       const { output: wavRef, state } = candidate;
       const face = f.save('recordings/stream-face.json', { schemaVersion: 'bubo-buffered-face-take/v1', fixture: true });
       f.save('STYLE.md', fs.readFileSync(path.join(__dirname, '..', 'STYLE.md')));
       f.save(stream.taskRoot + '/TASK.md', '# Buffered VOICE handoff fixture');
-      const playableStart = '0', playableEnd = pending ? clock.length : '3840';
-      const expiresDuringDialogue = timing === 'grant expires during final dialogue admission';
+      const playableStart = '0', playableEnd = recording ? clock.length : '3840';
+      const sessionExpires = timing === 'session grant expires during final WAV read';
+      const dialogueExpires = timing.includes('dialogue grant expires');
+      const expiresDuringDialogue = sessionExpires || dialogueExpires;
       const realNow = Date.now, expires = realNow() + 300_000;
       let forcedExpiry = false;
       if (expiresDuringDialogue) t.mock.method(Date, 'now', () => forcedExpiry ? expires + 1 : realNow());
       const admission = f.save('recordings/stream-permission.json', { schemaVersion: 'bubo-buffered-live-admission/v1',
         task: performance, purpose, wav: wavRef, face, playableStart, playableEnd, authorized: true,
-        expiresAt: expiresDuringDialogue ? new Date(expires).toISOString() : '2099-01-01T00:00:00Z' });
+        expiresAt: sessionExpires ? new Date(expires).toISOString() : '2099-01-01T00:00:00Z' });
       const ticket = { session: '7d68baa9-1263-4030-ba58-121703508ddb', generation: 1 };
       const open = f.save('recordings/stream-open.json', { schemaVersion: 'bubo-buffered-live-open/v1',
         optIn: true, ticket, wav: wavRef, face, admission, playableStart, playableEnd, limits: { audioChannels: 1 } });
-      const take = pending ? { output: wavRef, playable: clock, language: 'english' } : { state, output: wavRef };
+      const take = recording ? { output: wavRef, playable: clock, language: 'english' } : { state, output: wavRef };
       const authorization = f.save('recordings/stream-voice-authorization.json', { schemaVersion: 'hephaera-performance-dialogue-use/v1',
-        task: performance, purpose, take, allowed: true, evidence: f.evidence });
+        task: performance, purpose, take, allowed: true, evidence: f.evidence,
+        ...(dialogueExpires && { expiresAt: new Date(expires).toISOString() }) });
       const selection = f.save('recordings/stream-selection.json', { schemaVersion: 'hephaera-performance-buffered-selection/v1',
-        open, audio: { kind: pending ? 'recording' : 'VOICE', ...take, authorization }, budgets: { timeoutSeconds: 30, maxLogBytes: 16384 } });
+        open, audio: { kind: recording ? 'recording' : 'VOICE', ...take, authorization }, budgets: { timeoutSeconds: 30, maxLogBytes: 16384 } });
       const info = { pinned: { apiVersion: 2 }, capability: { apiVersions: [2], performance: {
         schemaVersions: { request: 'bubo-performance-request/v1' }, operations: ['stream'], backends: [],
         bufferedPlayback: { transport: 'local-named-pipe', endpointPrefix: 'bubo-face-' }
@@ -1587,7 +1711,7 @@ test('buffered playback revalidates dialogue before launch and after admitting i
             const grantPath = path.join(f.root, admission.path), outcome = path.join(f.root, attempt, 'outcome.json');
             const dialoguePath = path.join(f.root, wavRef.path), originalOpen = fs.openSync;
             const revalidate = prepared.revalidateVoice;
-            let insideAdmission = false, finalGrantRead = false;
+            let insideAdmission = false, finalGrantRead = false, wavDescriptor;
             prepared.revalidateVoice = () => {
               insideAdmission = true;
               try { return revalidate(); }
@@ -1607,10 +1731,22 @@ test('buffered playback revalidates dialogue before launch and after admitting i
                     f.review(candidate, 'content', 'rejected');
                   }
                 }
-                if (insideAdmission && finalGrantRead && absolute === dialoguePath && expiresDuringDialogue) forcedExpiry = true;
               }
-              return originalOpen(file, flags, ...args);
+              const fd = originalOpen(file, flags, ...args);
+              if (reading && insideAdmission && finalGrantRead && typeof file === 'string'
+                  && path.resolve(file) === dialoguePath && expiresDuringDialogue)
+                wavDescriptor = fd;
+              return fd;
             });
+            if (expiresDuringDialogue) {
+              const originalRead = fs.readSync;
+              t.mock.method(fs, 'readSync', (fd, bytes, offset, length, position) => {
+                const count = originalRead(fd, bytes, offset, length, position);
+                if (insideAdmission && fd === wavDescriptor && length === 12 && position === 0
+                    && bytes.toString('ascii', 0, 4) === 'RIFF') forcedExpiry = true;
+                return count;
+              });
+            }
           }
           if (timing === 'before launch') f.review(candidate, 'content', 'rejected');
           if (pending) f.save(pending.staging + '/claimed.wav', fs.readFileSync(path.join(f.root, wavRef.path)));
@@ -1638,12 +1774,13 @@ test('buffered playback revalidates dialogue before launch and after admitting i
               terminal: 'closed', ticket, progress, evidence } };
         } });
       await assert.rejects(adapter.run('stream', { root: f.root, task: performance, selection: selection.path }),
-        pending ? managed : expiresDuringDialogue ? /needs a current grant/ : /Current VOICE technical and independent content decisions/);
+        pending ? managed : sessionExpires ? /needs a current grant/ : dialogueExpires ? /Dialogue-use grant expired during handoff/
+          : /Current VOICE technical and independent content decisions/);
       assert.equal(launched, timing === 'before launch' || timing === 'during launch grant admission' || pending ? 0 : 1);
       if (timing === 'during receipt admission' || timing === 'during result grant admission' || expiresDuringDialogue) assert.ok(receiptOpened);
       if (timing.endsWith('grant admission')) assert.ok(changedDuringGrant);
       if (expiresDuringDialogue) assert.ok(forcedExpiry);
-      if (!pending) assert.equal(f.lifecycle.status({ root: f.root, stateFile: candidate.stateFile }).contentReview,
+      if (!recording) assert.equal(f.lifecycle.status({ root: f.root, stateFile: candidate.stateFile }).contentReview,
         expiresDuringDialogue ? 'accepted' : 'rejected');
     });
   }

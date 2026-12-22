@@ -126,7 +126,7 @@ function locationFromManifest(manifest) {
   return { task, asset, version, ...locations(task, asset, version) };
 }
 
-function write(root, name, value) {
+function write(root, name, value, beforeCommit) {
   const file = projectFile(root, name), bytes = JSON.stringify(value, null, 2) + '\n';
   if (Buffer.byteLength(bytes) > JSON_LIMIT) fail('Performance metadata exceeds its byte bound.');
   fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -135,6 +135,7 @@ function write(root, name, value) {
   try {
     const fd = fs.openSync(pending, 'wx', 0o600);
     try { fs.writeFileSync(fd, bytes); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+    beforeCommit?.();
     fs.linkSync(pending, file);
   } finally {
     if (fs.existsSync(pending)) fs.unlinkSync(pending);
