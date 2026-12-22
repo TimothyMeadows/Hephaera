@@ -830,6 +830,7 @@ function publishedReceipt(root, selected, intent, owner, { recoverExistingOnly =
     const inventory = checkInventory(root, intent.destination, intent.output, failure, owner, true);
     const evidence = checkCommit();
     const ledger = checkLedger();
+    voiceHandoff.assertNoProtectedVoiceIdentity(root, expected);
     evidence?.();
     inventory();
     ledger?.();

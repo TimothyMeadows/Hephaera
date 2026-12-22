@@ -2508,3 +2508,38 @@ test('oversized owned receipt pairs recover by metadata without opening protecte
     });
   }
 });
+
+test('receipt acceptance rechecks an unchanged receipt registered as VOICE during the linked grant hash', async t => {
+  const f = releaseFixture(t);
+  const approved = await f.review('reviewer-one');
+  const destination = 'assets/models/smith';
+  const grant = f.grantFor(destination, (await approved.record()).decision);
+  const target = path.join(f.root, destination);
+  const grantFile = path.join(f.root, grant.path);
+  const link = fs.linkSync, open = fs.openSync, hash = runtimeFiles.hash;
+  let receipt, protectedNow = false, snapshot;
+  t.mock.method(fs, 'linkSync', (from, to) => {
+    link(from, to);
+    if (to.endsWith('-published.json')) receipt = to;
+  });
+  t.mock.method(runtimeFiles, 'hash', (file, ...args) => {
+    const digest = hash(file, ...args);
+    if (file === grantFile && receipt && !protectedNow) {
+      assert.equal(fs.statSync(receipt).nlink, 1);
+      snapshot = fs.statSync(receipt, { bigint: true });
+      declareReleaseTranscript(f, path.relative(f.root, receipt).split(path.sep).join('/'));
+      protectedNow = true;
+    }
+    return digest;
+  });
+  t.mock.method(fs, 'openSync', (file, ...args) => {
+    assert.ok(!protectedNow || file !== receipt, 'a newly protected receipt must stay unopened');
+    return open(file, ...args);
+  });
+  await assert.rejects(f.promote(destination, grant), /protected VOICE cloning reference/);
+  assert.ok(protectedNow);
+  assert.ok(fs.existsSync(path.join(target, 'package.json')));
+  assert.ok(!fs.existsSync(receipt.replace(/-published\.json$/, '-complete.json')));
+  const retained = fs.statSync(receipt, { bigint: true });
+  for (const field of ['ino', 'size', 'mtimeNs', 'ctimeNs', 'nlink']) assert.equal(retained[field], snapshot[field]);
+});
