@@ -599,13 +599,17 @@ test('pre-init speech registers exact takes and tools under shared state without
   });
 
   await t.test('fresh audio-to-face results enforce the analysis grant and model terms during physical reads', async sub => {
-    for (const [kind, stage] of [['analysis', 'track opener'], ['terms', 'receipt JSON body']]) await sub.test(stage, async trial => {
+    const boundaries = [
+      ['analysis', 'track', 'open', 1], ['analysis', 'receipt', 'readSync', 1],
+      ['terms', 'track', 'readSync', 2], ['terms', 'receipt', 'readSync', 2]
+    ];
+    for (const [kind, member, edge, opening] of boundaries) await sub.test(`${member} ${edge} at descriptor ${opening}`, async trial => {
       const originalTerms = terms, expiry = '2098-01-01T00:00:00Z';
       const policy = kind === 'terms' ? terms : authorization;
       const grant = projectFile(root, policy.path), originalGrant = fs.readFileSync(grant);
       const watch = new Set();
       let armed = false, interrupted;
-      let target, dispatch, targetOpens = 0;
+      let target, dispatch, proof, targetOpens = 0;
       const now = Date.now;
       if (kind === 'terms') {
         terms = save(terms.path, { ...termsValue, expiresAt: expiry });
@@ -614,8 +618,10 @@ test('pre-init speech registers exact takes and tools under shared state without
       afterResult = ({ track, evidence, dispatch: state }) => {
         const trackFile = projectFile(root, track.path), receiptFile = projectFile(root, evidence.path);
         watch.clear(); watch.add(trackFile); watch.add(receiptFile);
-        target = kind === 'terms' ? receiptFile : trackFile;
+        target = member === 'receipt' ? receiptFile : trackFile;
         dispatch = state;
+        const attemptId = path.posix.basename(path.posix.dirname(track.path));
+        proof = path.posix.dirname(path.posix.dirname(dispatch)) + '/verified-speech/' + attemptId + '.json';
         targetOpens = 0;
       };
       trial.after(() => {
@@ -627,13 +633,14 @@ test('pre-init speech registers exact takes and tools under shared state without
         if (event.file !== target) return;
         if (event.kind === 'open') targetOpens++;
         if (!armed || interrupted) return;
-        if (kind === 'analysis' && event.kind === 'open'
-            || kind === 'terms' && targetOpens === 2 && event.kind === 'readSync' && event.count > 0) {
+        if (targetOpens === opening && event.kind === edge && (edge === 'open' || event.count > 0)) {
           interrupted = event;
           if (kind === 'analysis') fs.appendFileSync(grant, ' ');
         }
       }, file => file === target ? 64 : undefined);
       assert.equal((await speech()).stage, 'inferred-track');
+      assert.equal(fs.existsSync(projectFile(root, dispatch + '/speech-result.json')), true);
+      assert.equal(fs.existsSync(projectFile(root, proof)), true);
       assert.ok(events.some(event => event.file === target && event.count === 64));
       assert.ok(targetOpens >= 2, 'the current result is hashed and parsed');
       events.length = 0;
@@ -645,9 +652,10 @@ test('pre-init speech registers exact takes and tools under shared state without
       });
       assert.ok(interrupted);
       assert.equal(events.at(-1), interrupted, 'no result body or reopen follows authorization loss');
-      if (kind === 'analysis') assert.deepEqual(events.map(event => event.kind), ['open']);
-      else assert.equal(interrupted.count, 64, 'expiry follows a positive partial receipt JSON read');
+      if (edge === 'open') assert.deepEqual(events.map(event => event.kind), ['open']);
+      else assert.equal(interrupted.count, 64, 'withdrawal follows a positive partial read of the selected descriptor');
       assert.equal(fs.existsSync(projectFile(root, dispatch + '/speech-result.json')), false);
+      assert.equal(fs.existsSync(projectFile(root, proof)), false);
     });
   });
 

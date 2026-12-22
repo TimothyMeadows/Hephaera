@@ -158,7 +158,7 @@ function fixture(t) {
       owner: 'Fixture voice', audio, transcript, recordingRightsConfirmed: true });
     const consent = saveReference('sealed/consent.json', { schemaVersion: 'bubo-voice-consent/v1', task,
       speaker: 'Fixture voice', audio, transcript, speakerRightsConfirmed: true, consentGranted: true,
-      scope: 'local-voice-cloning', sourceEvidence });
+      scope: 'local-voice-cloning', ...(!shared.anonymousConsent && { sourceEvidence }) });
     return { audio, transcript, rights: recordingRights, consent };
   }
   async function makeCandidate(kind, name, sample, shared = {}) {
@@ -513,21 +513,31 @@ test('unindexed consent blocks reads of lifecycle events and promotion claims in
 });
 
 test('anonymous, stale and linked legacy consent sources never open during receiving', async t => {
-  for (const condition of ['anonymous source', 'stale source identity', 'changed consent document', 'hard-linked source']) {
+  for (const condition of ['anonymous source', 'missing source', 'stale source identity', 'changed consent document', 'hard-linked source']) {
     await t.test(condition, async sub => {
       const f = fixture(sub);
       const source = f.save('private/legacy-source.json', { synthetic: 'consent evidence' });
       const candidate = await f.makeCandidate('consented-cloning', 'legacy-consent', .375,
-        { consentSource: source, legacyDeclaration: true });
+        { consentSource: source, legacyDeclaration: true, anonymousConsent: condition === 'anonymous source' });
       const independent = f.save('recordings/independent.wav', wav(.125));
       const fullPath = ref => path.join(f.root, ref.path);
       const consent = candidate.reference.consent;
       const monitored = [source, independent, ...Object.values(candidate.reference)];
-      if (condition === 'anonymous source' || condition === 'changed consent document') {
+      if (condition === 'anonymous source') {
+        const physical = fs.readFileSync(fullPath(consent));
+        const asset = f.lifecycle.load({ root: f.root, stateFile: candidate.stateFile }).asset;
+        assert.equal(asset.references.find(ref => ref.path === consent.path).sha256, consent.sha256);
+        assert.equal(createHash('sha256').update(physical).digest('hex'), consent.sha256);
+        assert.equal(JSON.parse(physical).sourceEvidence, undefined);
+      }
+      if (condition === 'changed consent document') {
         const current = JSON.parse(fs.readFileSync(fullPath(consent), 'utf8'));
-        if (condition === 'anonymous source') delete current.sourceEvidence;
-        else current.scope = 'unrelated';
+        current.scope = 'unrelated';
         fs.writeFileSync(fullPath(consent), JSON.stringify(current));
+      }
+      if (condition === 'missing source') {
+        fs.unlinkSync(fullPath(source));
+        assert.equal(fs.existsSync(fullPath(source)), false);
       }
       if (condition === 'stale source identity') fs.appendFileSync(fullPath(source), ' ');
       if (condition === 'hard-linked source') {
@@ -1208,6 +1218,33 @@ function generatedBrief(f, { audio, evidence, playable = clock, copiedTrack }) {
     acceptance: { model: acceptance }, budgets: { timeoutSeconds: 30, maxLogBytes: 16384 } };
   return { asset, brief, ancestry };
 }
+
+test('audio cannot serve as direction, model rights, a recipe or source-track authority', t => {
+  const f = fixture(t), output = f.save('recordings/brief-dialogue.wav', wav(.125));
+  const copy = f.save('recordings/brief-dialogue-copy.json', wav(.125));
+  assert.equal(output.sha256, copy.sha256);
+  const evidence = f.save('test-performance/speech-timing-evidence.json', { fixture: true });
+  const { asset, brief, ancestry } = generatedBrief(f, { audio: f.selection('recording', output), evidence });
+  const selected = { task: performance, asset, version: 'v1' };
+  const recipe = JSON.parse(fs.readFileSync(path.join(f.root, brief.recipe.path), 'utf8'));
+  const opened = monitorProtectedReads(t, f.root, [output, copy]);
+  for (const ref of [output, copy]) {
+    for (const role of ['direction', 'rights', 'recipe']) {
+      const modified = f.save('test-performance/brief-with-dialogue-as-' + role + '.json', { ...brief, [role]: ref, speechAncestry: [ancestry] });
+      assert.throws(() => admitBrief(f.root, modified, selected, 'init'), /Dialogue audio cannot supply/);
+    }
+    for (const field of ['track', 'authorization']) {
+      const recast = f.save('test-performance/recast-recipe.json', { ...recipe, sources: [{ ...recipe.sources[0], [field]: ref }] });
+      const modified = f.save('test-performance/recast-brief.json', { ...brief, recipe: recast, speechAncestry: [ancestry] });
+      assert.throws(() => admitBrief(f.root, modified, selected, 'init'), /Dialogue audio cannot supply/);
+    }
+  }
+  assert.deepEqual(opened, []);
+  t.mock.restoreAll();
+  const directed = f.save('test-performance/normal-direction.json', { notes: 'Synthetic intended expression.' });
+  const authorized = f.save('test-performance/normal-brief.json', { ...brief, direction: directed, speechAncestry: [ancestry] });
+  assert.deepEqual(admitBrief(f.root, authorized, selected, 'init').references.get(output.path).sha256, output.sha256);
+});
 
 test('imported speech cannot open protected VOICE cloning metadata as either ancestry or reviewed evidence', async t => {
   const f = fixture(t);

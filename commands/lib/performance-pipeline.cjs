@@ -440,11 +440,12 @@ function collectPolicy(root, task, brief, provider, add, observe, { readDiscover
   return policy;
 }
 
-function registerTrack(root, selected, source, add, rights, ancestry) {
+function registerTrack(root, selected, source, add, rights, ancestry, protectDialogue) {
   fields(source, ['track'], ['timeMap', 'authorization'], 'track source');
   const gnm = require('./performance-gnm-inference.cjs');
   const speech = require('./performance-inference.cjs');
   const sourceRef = fields(source.track, ['path', 'sha256'], [], 'source track identity');
+  protectDialogue(sourceRef);
   gnm.rejectWorkerTrack(sourceRef);
   const nativeSpeech = speech.isNativeSpeechTrackPath(sourceRef.path);
   const nativeGnm = gnm.isNativeGnmTrackPath(sourceRef.path);
@@ -453,6 +454,7 @@ function registerTrack(root, selected, source, add, rights, ancestry) {
   let expectedKind = 'authored';
   if (source.authorization) {
     const authorization = fields(source.authorization, ['path', 'sha256'], [], 'track-use authorization identity');
+    protectDialogue(authorization);
     if (authorization.sha256 === sourceRef.sha256 || speech.isNativeSpeechTrackPath(authorization.path) || gnm.isNativeGnmTrackPath(authorization.path))
       fail('A private native track cannot serve as a track-use grant.');
     rights.observe(authorization);
@@ -470,7 +472,7 @@ function registerTrack(root, selected, source, add, rights, ancestry) {
     fail('A native GNM track requires its original producer authority and a matching track-use grant.');
   if (nativeSpeech && expectedKind !== 'speech')
     fail('An Audio2Face attempt track requires a current speech-animation grant.');
-  const provenanceOptions = expectedKind !== 'speech' ? gnm.requireGnmProvenance(root, sourceRef, expectedKind, add, rights) : undefined;
+  const provenanceOptions = nativeSpeech ? undefined : gnm.requireGnmProvenance(root, sourceRef, expectedKind, add, rights);
   const readOptions = provenanceOptions ?? (source.authorization ? { assertReadAuthority: rights.verify } : undefined);
   if (nativeSpeech) {
     const expectedReceipt = path.posix.dirname(sourceRef.path) + '/receipt.json';
@@ -542,14 +544,25 @@ function speechAncestry(root, add, sources, receipts, audio, rights) {
 function admitBrief(root, name, selected, operation, observe) {
   const references = new Map(), collectReference = collect(root, references);
   const rights = observeAuthorizations(root);
-  function add(value, ...options) {
+  const { assertDialogueMetadata } = require('./performance-voice-handoff.cjs');
+  let dialogueRef;
+  function protectDialogue(value) {
+    if (dialogueRef) assertDialogueMetadata(value, dialogueRef);
+  }
+  function addAuthorized(value, ...options) {
     observe?.(value);
     return collectReference(value, ...options);
   }
+  function add(value, ...options) {
+    protectDialogue(value);
+    return addAuthorized(value, ...options);
+  }
+  assertDialogueMetadata(name);
   const briefRef = add(name, 'input', JSON_LIMIT, typeof name === 'string');
   const brief = fields(read(root, briefRef),
     ['schemaVersion', 'mode', 'recipe', 'model', 'rights', 'purpose', 'budgets', 'acceptance'],
     ['body', 'audio', 'capture', 'selection', 'engine', 'providers', 'direction', 'authoring', 'speechAncestry'], 'brief');
+  dialogueRef = brief.audio?.output;
   if (brief.schemaVersion !== 'hephaera-performance-brief/v1' || !MODES.has(brief.mode)) fail('Expected a versioned performance brief and explicit mode.');
   if (typeof brief.purpose !== 'string' || !brief.purpose.trim() || brief.purpose.length > 256 || brief.purpose.includes('\0')) fail('An explicit bounded performance purpose is required.');
   if (brief.providers) {
@@ -583,7 +596,7 @@ function admitBrief(root, name, selected, operation, observe) {
   if (data.schemaVersion !== 'bubo-performance-recipe/v1' || data.mode !== brief.mode) fail('Native recipe mode must bind the brief.');
   const rig = add(data.rig);
   if (!Array.isArray(data.sources) || data.sources.length > 16) fail('Performance recipe requires a bounded source-track list.');
-  const sources = data.sources.map(source => registerTrack(root, selected, source, add, rights, brief.speechAncestry));
+  const sources = data.sources.map(source => registerTrack(root, selected, source, add, rights, brief.speechAncestry, protectDialogue));
   const kinds = sources.map(source => source.kind);
   const required = { directed: ['authored'], generated: ['speech'], captured: ['capture'], hybrid: ['speech', 'capture'] }[brief.mode];
   if (required.some(kind => !kinds.includes(kind)) || kinds.some(kind => kind !== 'authored' && !required.includes(kind)))
@@ -595,7 +608,7 @@ function admitBrief(root, name, selected, operation, observe) {
   if (brief.audio) {
     const dialogue = admitDialogue(root, selected.task, brief.purpose, brief.audio, undefined, rights.verify);
     ({ handoff: audio, revalidateVoice } = dialogue);
-    dialogue.registerReferences(add);
+    dialogue.registerReferences((ref, ...options) => (equal(ref, audio.output) ? addAuthorized : add)(ref, ...options));
     if (data.clock?.rate !== audio.playable.rate || data.clock?.length !== audio.playable.length) fail('Recipe clock differs from the admitted playable audio interval.');
   }
   speechAncestry(root, add, sources, brief.speechAncestry, audio, rights);

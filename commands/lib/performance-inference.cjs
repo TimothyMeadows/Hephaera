@@ -116,11 +116,23 @@ function admitSpeech(root, selected, options) {
     speech: { wav, authorization, installation, terms, map, clock, playableStart: '0', playableEnd: clock.length } };
 }
 
+function isUnqualifiedSpeechResult(data) {
+  return data.operation === 'speech' && data.stage === 'inferred-track' && data.qualified === false;
+}
+
+function matchesSpeechReceipt(receipt, input, track) {
+  return receipt.schemaVersion === 'bubo-performance-speech/v1' && receipt.backend === SPEECH_BACKEND
+    && equal(receipt.track, track) && equal(receipt.original, input?.wav) && equal(receipt.clock, input?.clock)
+    && equal(receipt.authorization, input?.authorization) && equal(receipt.terms, input?.terms)
+    && equal(receipt.installation, input?.installation) && equal(receipt.map, input?.map)
+    && receipt.playableStart === input?.playableStart && receipt.playableEnd === input?.playableEnd;
+}
+
 function checkSpeechResult(root, selected, data, input, { observe, assertReadAuthority } = {}) {
   fields(data, ['operation', 'stage', 'track', 'evidence', 'qualified'], [], 'Audio2Face result');
   const prefix = selected.output + '/audio2face/attempts/';
   const attempt = typeof data.track?.path === 'string' ? path.posix.dirname(data.track.path) : '';
-  if (data.operation !== 'speech' || data.stage !== 'inferred-track' || data.qualified !== false || !attempt.startsWith(prefix)
+  if (!isUnqualifiedSpeechResult(data) || !attempt.startsWith(prefix)
       || !/^[a-f0-9]{32}$/.test(attempt.slice(prefix.length)) || data.track.path !== attempt + '/speech-track.json'
       || data.evidence?.path !== attempt + '/receipt.json') fail('The Audio2Face result differs from its private attempt allocation.');
   observe?.(data.track);
@@ -130,11 +142,7 @@ function checkSpeechResult(root, selected, data, input, { observe, assertReadAut
   const evidence = evidenceIdentity(root, data.evidence, JSON_LIMIT, false, readOptions);
   const track = read(root, trackRef, TRACK_LIMIT, readOptions), receipt = read(root, evidence, JSON_LIMIT, readOptions);
   if (track.schemaVersion !== 'bubo-face-track/v1' || track.kind !== 'speech' || !equal(track.clock, input.clock)
-      || receipt.schemaVersion !== 'bubo-performance-speech/v1' || receipt.backend !== SPEECH_BACKEND
-      || !equal(receipt.track, trackRef) || !equal(receipt.original, input.wav) || !equal(receipt.clock, input.clock)
-      || !equal(receipt.authorization, input.authorization) || !equal(receipt.terms, input.terms)
-      || !equal(receipt.installation, input.installation) || !equal(receipt.map, input.map)
-      || receipt.playableStart !== input.playableStart || receipt.playableEnd !== input.playableEnd)
+      || !matchesSpeechReceipt(receipt, input, trackRef))
     fail('The inferred track and receipt do not bind the approved take and complete selection.');
   return data;
 }
@@ -193,11 +201,8 @@ function verifySpeechProof(root, add, receiptRef, receipt, rights = observeAutho
   if (request.schemaVersion !== 'bubo-performance-request/v1' || request.operation !== 'speech' || request.requestId !== proof.requestId
       || context.schemaVersion !== 'bubo-host-context/v1' || context.projectRoot !== root || context.task !== producer.task || context.roots?.state !== producer.output
       || context.roots?.mediaState !== MEDIA_STATE || context.policy?.pipeline !== 'LOCAL'
-      || !equal(request.speech?.wav, receipt.original) || !equal(request.speech?.installation, receipt.installation)
-      || !equal(request.speech?.authorization, receipt.authorization) || !equal(request.speech?.terms, receipt.terms)
-      || !equal(request.speech?.map, receipt.map) || !equal(request.speech?.clock, receipt.clock)
-      || request.speech?.playableStart !== receipt.playableStart || request.speech?.playableEnd !== receipt.playableEnd
-      || output.operation !== 'speech' || output.stage !== 'inferred-track' || output.requestId !== proof.requestId
+      || !matchesSpeechReceipt(receipt, request.speech, proof.track)
+      || !isUnqualifiedSpeechResult(output) || output.requestId !== proof.requestId
       || !equal(output.evidence, receiptRef) || !equal(output.track, receipt.track) || !equal(output.pinned, proof.pinned)
       || !Array.isArray(context.references))
     fail('Native speech ancestry differs from the verified take, request or protected context.');

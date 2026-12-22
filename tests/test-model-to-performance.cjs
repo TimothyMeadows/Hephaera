@@ -2371,7 +2371,7 @@ test('a canonical Audio2Face track stays unopened until its grant and original s
   const speech = { wav: output, installation, map: f.save('tools/native-fixture-map.json', {}),
     authorization: analysisGrant, terms: producerTerms, clock, playableStart: '0', playableEnd: clock.length };
   const receipt = f.save(attempt + '/receipt.json', { schemaVersion: 'bubo-performance-speech/v1',
-    track, original: output, installation, map: speech.map, authorization: analysisGrant, terms: producerTerms,
+    backend: 'audio2face-3d-regression', track, original: output, installation, map: speech.map, authorization: analysisGrant, terms: producerTerms,
     clock, playableStart: '0', playableEnd: clock.length });
   const pinned = { apiVersion: 2, revision, resourceCatalogSha256 };
   const requestId = 'perf-76449251-c47e-4578-a2e3-e769d11917d0';
@@ -2383,7 +2383,7 @@ test('a canonical Audio2Face track stays unopened until its grant and original s
     references: [...[request, output, installation, speech.map].map(ref => ({ ...ref, kind: 'input' })),
       ...[analysisGrant, producerTerms].map(ref => ({ ...ref, kind: 'rights' }))] });
   const result = f.save(directory + '/speech-result.json', { requestId, operation: 'speech',
-    stage: 'inferred-track', evidence: receipt, track, pinned });
+    stage: 'inferred-track', evidence: receipt, track, pinned, qualified: false });
   const originalBytes = new Map([receipt, request, context, result].map(ref => [ref.path, fs.readFileSync(f.file(ref.path))]));
   function retainEvidence(nativeReceipt, nativeRequest, nativeContext, nativeResult) {
     speechInference.retainSpeech((_root, name, value) => f.save(name, value), f.root,
@@ -2462,6 +2462,15 @@ test('a canonical Audio2Face track stays unopened until its grant and original s
     for (const member of [receipt, request, result]) fs.writeFileSync(f.file(member.path), originalBytes.get(member.path));
     retainEvidence(receipt, request, nextContext, result);
     await rejectUnread(authorization, /differs from its original protected (rights|input) reference/);
+  }
+  for (const [file, bytes] of originalBytes) fs.writeFileSync(f.file(file), bytes);
+  retainEvidence(receipt, request, context, result);
+  for (const change of [{ backend: 'audio2face-3d-diffusion' }, { qualified: true }, { qualified: undefined }]) {
+    const nativeReceipt = f.save(receipt.path, { ...JSON.parse(originalBytes.get(receipt.path)), ...(change.backend ? change : {}) });
+    const nativeResult = f.save(result.path, { ...JSON.parse(originalBytes.get(result.path)), evidence: nativeReceipt,
+      ...(!change.backend ? change : {}) });
+    retainEvidence(nativeReceipt, request, context, nativeResult);
+    await rejectUnread(authorization, /differs from the verified take, request or protected context/, [nativeReceipt]);
   }
   for (const [file, bytes] of originalBytes) fs.writeFileSync(f.file(file), bytes);
   retainEvidence(receipt, request, context, result);

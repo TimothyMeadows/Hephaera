@@ -64,7 +64,7 @@ function admit(root, selected, selection, profile) {
     sessionFiles.verify();
     if (!currentExpiry(initialExpiry)) rejectAdmission();
   }
-  add(value.face, 'input', FACE_LIMIT);
+  add(value.face, 'input', FACE_LIMIT, false, { assertReadAuthority: assertSessionAuthority });
   const dialogue = admitDialogue(root, selected.task, PURPOSE, supplied.audio, VOICE_LIMIT, assertSessionAuthority);
   const { handoff } = dialogue;
   if (!equal(handoff.output, value.wav) || BigInt(value.playableEnd) > BigInt(handoff.playable.length))

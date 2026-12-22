@@ -106,7 +106,7 @@ function fixture(t, operation, { omitWorkerIdentity = false, beforeLaunch, befor
     admit: (changes = {}) => admitGnm(root, selected, config(changes), operation, backend), run: changes => adapter.run(operation, config(changes)) };
 }
 
-function artBrief(f, operation, track) {
+function artBrief(f, operation, track, trackScope) {
   const asset = 'actor', purpose = 'Animate the synthetic character.';
   const model = f.save('inputs/actor.glb', 'Synthetic accepted actor.');
   const evidence = f.save('inputs/actor-rights-evidence.json', { syntheticOnly: true });
@@ -119,9 +119,9 @@ function artBrief(f, operation, track) {
   const rig = f.save('inputs/actor-rig.json', { schemaVersion: 'bubo-face-rig/v1', channels: [] });
   const mode = operation === 'poses' ? 'directed' : 'captured';
   const grant = f.save('inputs/retarget.json', { schemaVersion: 'bubo-performance-input-authorization/v1',
-    task, purpose: 'model-to-performance', scope: 'capture-retarget', source: track, expiresAt: '2099-01-01T00:00:00Z', authorized: true });
+    task, purpose: 'model-to-performance', scope: trackScope ?? 'capture-retarget', source: track, expiresAt: '2099-01-01T00:00:00Z', authorized: true });
   const recipe = f.save('inputs/performance-recipe.json', { schemaVersion: 'bubo-performance-recipe/v1', mode, rig, clock,
-    frameRate: { numerator: 60, denominator: 1 }, sources: [{ track, ...(operation === 'capture' && { authorization: grant }) }] });
+    frameRate: { numerator: 60, denominator: 1 }, sources: [{ track, ...((trackScope || operation === 'capture') && { authorization: grant }) }] });
   const brief = f.save('inputs/performance-brief.json', { schemaVersion: 'hephaera-performance-brief/v1', mode,
     recipe, model, rights, purpose, acceptance: { model: accepted }, budgets: { timeoutSeconds: 30, maxLogBytes: 16384 } });
   return () => admitBrief(f.root, brief, { task, asset }, 'init');
@@ -1136,11 +1136,13 @@ test('surviving pending native digests reserve the canonical and worker copies a
   for (const file of originals) fs.unlinkSync(file);
   assert.deepEqual(fs.readdirSync(f.file(folder)), ['receipt.pending.json']);
   const accesses = [];
-  monitorPathReads(t, file => { if (originals.has(file)) accesses.push(file); });
+  const watched = new Set([...originals, ...[canonical, raw].map(ref => f.file(ref.path))]);
+  const stopWatching = monitorPathReads(t, file => { if (watched.has(file)) accesses.push(file); });
   const copiedCanonical = () => artBrief(f, 'poses', canonical)();
   const copiedWorker = () => artBrief(f, 'poses', raw)();
   assert.throws(copiedCanonical, rejectCopy);
   assert.throws(copiedWorker, rejectCopy);
+  for (const copy of [canonical, raw]) assert.throws(artBrief(f, 'poses', copy, 'speech-animation'), rejectCopy);
 
   const damaged = { ...pending, workerRequest: { ...pending.workerRequest, path: 'inputs/unrelated.json' } };
   f.save(pendingPath, damaged);
@@ -1151,7 +1153,8 @@ test('surviving pending native digests reserve the canonical and worker copies a
   f.save(pendingPath, { ...damaged, track: undefined, workerTrack: { sha256: raw.sha256 } });
   assert.throws(copiedWorker, rejectCopy, 'the worker digest has independent custody');
   assert.doesNotThrow(artBrief(f, 'poses', independent));
-  assert.deepEqual(accesses, [], 'reserving the digest does not need any original track or observation body');
+  assert.deepEqual(accesses, [], 'the retained GNM identities and their copies stay unread for all offered track roles');
+  stopWatching();
 
   fs.unlinkSync(f.file(pendingPath));
   assert.doesNotThrow(copiedCanonical, 'the synthetic canonical copy had no other custody source');
