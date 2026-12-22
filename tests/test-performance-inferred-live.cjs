@@ -212,6 +212,27 @@ test('inferred admission finishes rig identity and scope checks before opening d
   }
 });
 
+test('incremental playback refuses offline diffusion before opening the take or worker', { skip: fixtureUnavailable }, async t => {
+  asSyntheticX64(t);
+  const f = fixture(t), backend = 'audio2face-3d-diffusion';
+  for (const [changes, options, pattern] of [
+    [{}, { chosen: backend }, /Select a declared performance stream profile/],
+    [{ editSpeech: speech => ({ ...speech, backend }) }, {}, /requires the regression backend/],
+    [{ editOpen: open => ({ ...open, speech: { ...open.speech, backend } }) }, {}, /requires the regression backend/]
+  ]) {
+    const selected = f.selection(changes);
+    const opened = [];
+    const watched = new Set([f.file(selected.output.path), f.file(f.worker.path)]);
+    const monitor = monitorPathReads(t, file => { if (watched.has(file)) opened.push(file); });
+    try {
+      await assert.rejects(f.invoke(selected.select, { nativeSupported: true, ...options }), pattern);
+      assert.deepEqual(opened, []);
+    } finally { monitor(); }
+  }
+  assert.equal(f.calls.length, 0);
+  assert.equal(fs.existsSync(f.file(scope.host)), false);
+});
+
 test('incremental stream reuses an exact reviewed local VOICE take through protected command dispatch', { skip: fixtureUnavailable }, async t => {
   asSyntheticX64(t);
   const f = fixture(t), voice = await reviewedLocalPreset(f.root, f.save);

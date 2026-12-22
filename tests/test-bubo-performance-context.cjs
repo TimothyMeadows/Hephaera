@@ -14,6 +14,7 @@ const { MEDIA_STATE, readVerifiedSpeechReceipt } = require('../commands/lib/perf
 const { assertCommandRoot, parse, run } = require('../commands/lib/model-to-performance-command.cjs');
 const providerRegistration = require('../commands/lib/performance-registration.cjs');
 const bufferedPlayback = require('../commands/lib/performance-stream.cjs');
+const { monitorPathReads } = require('./lib/path-read-monitor.cjs');
 
 const task = 'context-test', asset = 'actor';
 const clock = { rate: 24000, length: '24000' };
@@ -184,7 +185,8 @@ function registrationFixture(t, kind = 'gnm-head',
   save(selected.taskRoot + '/TASK.md', '# Synthetic provider registration');
   save('MEDIA.md', media);
   const localSelection = save(selected.taskRoot + '/local.json', selectLocal);
-  const audio = kind === 'audio2face-3d-regression';
+  const diffusion = kind === 'audio2face-3d-diffusion';
+  const audio = diffusion || kind === 'audio2face-3d-regression';
   const modelId = 'fixture-package', toolRoot = 'tools/' + kind;
   const revision = audio ? '1ca0f02535ed774f5dbcd724a31cd486368dc783' : 'c665e65c75c016c48e118fa160d2d3db5fcf3de4';
   const workerContents = workerBytes ?? 'Fixture executable identity. Registration must never start this file.';
@@ -203,8 +205,10 @@ function registrationFixture(t, kind = 'gnm-head',
     const modelNotice = copyModelAsNotice ? descriptor : identicalNotices ? sdkNotice : 'Synthetic model notice.';
     notices = [save(toolRoot + '/notices/sdk-license.txt', sdkNotice),
       modelAsNotice ? model : save(modelNoticePath, modelNotice)];
-    install = { schemaVersion:'bubo-audio2face-installation/v1', sdkRevision:revision, target:'linux-x64', profile:'regression',
-      toolRoot, modelId, worker, model, files:[worker, sdk, ...notices, weight, ...(modelAsNotice ? [] : [model])], samplingRate:16000 };
+    install = { schemaVersion:'bubo-audio2face-installation/v1', sdkRevision:revision, target:'linux-x64',
+      profile:diffusion ? 'diffusion' : 'regression', toolRoot, modelId, worker, model,
+      files:[worker, sdk, ...notices, weight, ...(modelAsNotice ? [] : [model])], samplingRate:16000,
+      ...(diffusion && { identityIndex: 2, cadence: { numerator: 30000, denominator: 1001 } }) };
   } else {
     notices = [save(toolRoot + '/NOTICE', 'Synthetic notices for this fixture.')];
     const home = toolRoot + '/runtime', sitePackages = home + '/Lib/site-packages';
@@ -416,6 +420,26 @@ test('canonical notice paths cannot assign identical contents to both Audio2Face
   assert.equal(f.calls.length, 0);
 });
 
+test('protected offline registration requires an advertised diffusion inventory and exact setup grant', async t => {
+  const backend = 'audio2face-3d-diffusion';
+  const f = registrationFixture(t, backend);
+  const selection = f.selection({ authorization: f.authorization });
+  const advertised = f.capability.performance.backends;
+  f.capability.performance.backends = [{ id: 'audio2face-3d-regression', operation: 'speech' }];
+  await assert.rejects(f.invoke('setup', selection), /advertised offline performance registration backend/);
+  assert.equal(f.calls.length, 0);
+  f.capability.performance.backends = advertised;
+
+  const plan = await f.invoke('setup', selection);
+  const registered = await f.invoke('provision', selection, '--execute');
+  assert.equal(plan.inventory.backend, backend);
+  assert.equal(registered.inventory.backend, backend);
+  assert.equal(registered.inventory.qualified, false);
+  assert.match(registered.receipt.path, /provider-registrations\/audio2face-3d-diffusion\//);
+  for (const { request } of f.calls)
+    assert.deepEqual(request.registration, { backend, installation: f.installation, terms: f.terms, notices: f.notices });
+});
+
 function registrationWorkerSentinel(t) {
   if (process.platform !== 'win32') return Buffer.from('#!/bin/sh\nprintf launched > "$0.launched"\n');
 
@@ -494,17 +518,20 @@ test('pre-init speech registers exact takes and tools under shared state without
   const model = save(toolRoot + '/model.json', { fixture: true });
   const sdk = save(toolRoot + (windows ? '/audio2x.dll' : '/libaudio2x.so'), 'fixture sdk');
   const notices = save(toolRoot + '/NOTICE', 'fixture notice');
-  const installation = save('inputs/installation.json', { schemaVersion: 'bubo-audio2face-installation/v1',
+  const regressionInstallation = { schemaVersion: 'bubo-audio2face-installation/v1',
     sdkRevision: '1'.repeat(40), target: windows ? 'win-x64' : 'linux-x64',
-    profile: 'regression', modelId: 'fixture', toolRoot, worker, model, files: [worker, model, sdk, notices], samplingRate: 16000 });
+    profile: 'regression', modelId: 'fixture', toolRoot, worker, model, files: [worker, model, sdk, notices], samplingRate: 16000 };
+  let installation = save('inputs/installation.json', regressionInstallation);
   const termsValue = { schemaVersion: 'bubo-audio2face-terms/v1', task, purpose: 'local-audio2face-inference',
     installation, modelId: 'fixture', expiresAt: '2000-01-01T00:00:00Z', authorized: true, maximumAttempts: 2 };
   let terms = save('inputs/terms.json', termsValue);
   const map = save('inputs/a2f-map.json', { schemaVersion: 'bubo-audio2face-map/v1',
     bindings: [{ group: 'skin', name: 'jaw', channel: 'jaw', neutral: 0 }] });
-  const config = changes => save('inputs/speech.json', { schemaVersion: 'hephaera-performance-speech-selection/v1', backend: 'audio2face-3d-regression',
+  const regression = 'audio2face-3d-regression', diffusion = 'audio2face-3d-diffusion';
+  const config = changes => save('inputs/speech.json', { schemaVersion: 'hephaera-performance-speech-selection/v1', backend: regression,
     audio: { kind: 'recording', ...take, authorization: dialogueUse }, authorization, installation, terms, map, localSelection,
     budgets: { timeoutSeconds: 30, maxLogBytes: 32768 }, ...changes });
+  let receiptOverrides;
   const calls = [];
   let advertised = ['audio2face-3d-regression'];
   let atLaunch, afterLaunch, afterResult, resultSubstitution, launches = 0;
@@ -522,10 +549,14 @@ test('pre-init speech registers exact takes and tools under shared state without
     afterLaunch?.();
     const attempt = context.roots.state + '/audio2face/attempts/' + request.requestId.slice(5).replaceAll('-', '');
     const track = save(attempt + '/speech-track.json', { schemaVersion: 'bubo-face-track/v1', kind: 'speech', clock, channels: [] });
+    const backend = request.speech.backend ?? regression;
+    const profile = read(root, request.speech.installation);
     const evidence = save(attempt + '/receipt.json', { schemaVersion: 'bubo-performance-speech/v1',
-      backend: resultSubstitution?.backend ?? 'audio2face-3d-regression',
-      track, original: output, clock, installation, map, authorization: request.speech.authorization, terms: request.speech.terms,
-      playableStart: '0', playableEnd: clock.length });
+      backend: resultSubstitution?.backend ?? backend,
+      track, original: output, clock, installation: request.speech.installation, map,
+      authorization: request.speech.authorization, terms: request.speech.terms, playableStart: '0', playableEnd: clock.length,
+      ...(backend === diffusion && { model: profile.model, identityIndex: profile.identityIndex, frameRate: profile.cadence }),
+      ...receiptOverrides });
     afterResult?.({ track, evidence, dispatch: prepared.stateRoot });
     const data = { operation: 'speech', stage: 'inferred-track', qualified: false, track, evidence };
     if (resultSubstitution && Object.hasOwn(resultSubstitution, 'qualified')) {
@@ -563,8 +594,9 @@ test('pre-init speech registers exact takes and tools under shared state without
   assert.deepEqual(calls[0].request.speech.authorization, authorization);
   assert.equal(calls[0].request.manifest, undefined);
   assert.equal(calls[0].context.tools[0].sha256, worker.sha256);
-  const verifyReceipt = ref => readVerifiedSpeechReceipt(root, collect(root, new Map()), ref, result.track, observeAuthorizations(root));
-  const original = verifyReceipt(result.evidence);
+  const verifiedReceipt = ({ evidence, track }) =>
+    readVerifiedSpeechReceipt(root, collect(root, new Map()), evidence, track, observeAuthorizations(root));
+  const original = verifiedReceipt(result);
   assert.deepEqual(original.track, result.track);
 
   await t.test('fresh speech dispatch cannot retain a different backend or claim qualification', async sub => {
@@ -689,7 +721,7 @@ test('pre-init speech registers exact takes and tools under shared state without
   });
 
   const replacement = save(result.evidence.path, { ...original, forged: true });
-  assert.throws(() => verifyReceipt(replacement), /retained verified speech dispatch/);
+  assert.throws(() => verifiedReceipt({ ...result, evidence: replacement }), /retained verified speech dispatch/);
 
   await t.test('speech admission refuses selected audio as metadata before a WAV or copy open', async sub => {
     const copy = save('inputs/wave-copy.json', wav);
@@ -808,6 +840,63 @@ test('pre-init speech registers exact takes and tools under shared state without
       assert.equal(readEvents.length, wanted.length);
       assert.equal(launches - priorLaunches, phase === 'result' ? 1 : 0);
     });
+  }
+
+  const defaulted = await speech({ backend: undefined });
+  assert.equal(calls.at(-1).request.speech.backend, undefined);
+  assert.equal(read(root, defaulted.evidence).backend, regression);
+  const previousCalls = calls.length;
+  const privateReads = [];
+  const watched = new Set([output, installation, terms, worker].map(ref => projectFile(root, ref.path)));
+  const monitor = monitorPathReads(t, file => {
+    if (watched.has(file)) privateReads.push(file);
+  });
+  try {
+    await assert.rejects(speech({ backend: diffusion }), /provider is unavailable: audio2face-3d-diffusion/);
+    advertised.push({ id: diffusion, operation: 'stream' });
+    await assert.rejects(speech({ backend: diffusion }), /provider is unavailable: audio2face-3d-diffusion/);
+    assert.deepEqual(privateReads, []);
+  } finally { monitor(); }
+  advertised = [{ id: regression, operation: 'speech' }, { id: diffusion, operation: 'speech' }];
+  await assert.rejects(speech({ backend: diffusion }), /pinned Audio2Face diffusion worker/);
+
+  const diffusionInstallation = { ...regressionInstallation, profile: 'diffusion',
+    identityIndex: 1, cadence: { numerator: 30000, denominator: 1001 } };
+  const install = (value, bindTerms = true) => {
+    installation = save('inputs/diffusion-installation.json', value);
+    if (bindTerms) terms = save('inputs/diffusion-terms.json', { ...termsValue, installation, expiresAt: '2099-01-01T00:00:00Z' });
+  };
+  install(diffusionInstallation);
+  await assert.rejects(speech({ backend: undefined }), /pinned Audio2Face regression worker/);
+  await assert.rejects(speech(), /pinned Audio2Face regression worker/);
+  await assert.rejects(speech({ backend: null }), /supported versioned Audio2Face speech route/);
+  install({ ...diffusionInstallation, identityIndex: 3 });
+  await assert.rejects(speech({ backend: diffusion }), /selected identity and exact provider cadence/);
+  install({ ...diffusionInstallation, cadence: { numerator: 61, denominator: 1 } });
+  await assert.rejects(speech({ backend: diffusion }), /selected identity and exact provider cadence/);
+  install({ ...diffusionInstallation, cadence: undefined });
+  await assert.rejects(speech({ backend: diffusion }), /selected identity and exact provider cadence/);
+  install(diffusionInstallation);
+  install({ ...diffusionInstallation, identityIndex: 2 }, false);
+  await assert.rejects(speech({ backend: diffusion }), /terms must authorize .*exact installation/);
+  assert.equal(calls.length, previousCalls);
+
+  install(diffusionInstallation);
+  const accepted = await speech({ backend: diffusion });
+  const acceptedReceipt = read(root, accepted.evidence);
+  assert.deepEqual(calls.at(-1).request.speech, { wav: output, authorization, installation, terms, map, clock,
+    playableStart: '0', playableEnd: clock.length, backend: diffusion });
+  assert.ok(calls.at(-1).context.references.some(ref => ref.path === terms.path && ref.sha256 === terms.sha256 && ref.kind === 'rights'));
+  assert.equal(acceptedReceipt.identityIndex, 1);
+  assert.deepEqual(verifiedReceipt(accepted), acceptedReceipt);
+
+  for (const [override, pattern] of [
+    [{ backend: regression }, /do not bind the approved take/],
+    [{ identityIndex: 0 }, /differs from the selected identity/],
+    [{ frameRate: { numerator: 30, denominator: 1 } }, /differs from the selected identity/]
+  ]) {
+    receiptOverrides = override;
+    await assert.rejects(speech({ backend: diffusion }), pattern);
   }
 });
 

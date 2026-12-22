@@ -639,7 +639,7 @@ function checkedResult(prepared, selected, operation, result, launched) {
   }
   if (prepared.inference) {
     if (operation === 'speech') return localInference.checkSpeechResult(root, selected, result.data, prepared.inference.speech,
-      { observe, ...sourceReadOptions });
+      { observe, ...sourceReadOptions, install: prepared.inference.install });
     const { workerTrack } = gnmInference.gnmResultEvidence(root, selected, operation, result.data, prepared.inference, prepared.backend, { observe });
     prepared.gnmWorkerTrack = workerTrack;
     return result.data;
@@ -816,11 +816,12 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
       transition.assertProductionAllowed(root, WORKFLOW + ' ' + operation);
       const info = metadata.verified();
       const speech = operation === 'speech';
-      const provider = speech ? localInference.SPEECH_BACKEND : gnmInference.backends[operation];
+      const provider = gnmInference.backends[operation];
       const capability = requireCapability(info, operation, provider);
-      const backend = advertisedBackend(capability, operation, provider);
+      const backend = speech ? undefined : advertisedBackend(capability, operation, provider);
       if (!speech && process.platform !== 'win32') fail('GNM requires its registered Windows x64 Python and owned memory profile.');
-      const admit = controls => speech ? localInference.admitSpeech(root, selected, options)
+      const admit = controls => speech ? localInference.admitSpeech(root, selected, options, selectedBackend =>
+        requireCapability(info, operation, selectedBackend))
         : gnmInference.admitGnm(root, selected, options, operation, backend, diagnosticIdentity(info), controls);
       const admitted = admit();
       const { tool, toolRoot } = admitted, scope = new Map(admitted.scope);
