@@ -17,6 +17,9 @@ const checkNames = ['actualEngine', 'normalSpeed', 'closeUp', 'gameplayCamera', 
   'interrupt', 'cleanup', 'twoActors', 'audioSync'];
 const artifactNames = ['closeUp', 'gameplay', 'playbackLog', 'profile'];
 const singleLink = { singleLink: true };
+const uuid = '[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}';
+const ownerEntryName = new RegExp('^' + uuid + '\\.json$');
+const moveEntryName = new RegExp('^' + uuid + '\\.move\\.json$');
 
 function taskFile(root, selected, value, limit) {
   const name = typeof value === 'string' ? value : value?.path;
@@ -143,6 +146,7 @@ function retainedBrief(root, state) {
 async function runtimeSubject(root, selected, nativeAdapter, evidence) {
   const native = await nativeAdapter.run('verify-package', { root, manifest: selected.manifest });
   if (native.valid !== true) fail('Native verification must pass before runtime review.');
+  const verification = stagingFile(root, selected, native.verification);
   const candidate = portable(root, selected, native);
   const state = read(root, selected.host + '/state.json');
   const brief = retainedBrief(root, state);
@@ -151,7 +155,7 @@ async function runtimeSubject(root, selected, nativeAdapter, evidence) {
     fail('The exported audio binding differs from the exact approved dialogue interval.');
   const observed = observedRuntime(root, selected, evidence, candidate, native, state, brief);
   const packet = { schemaVersion: 'hephaera-performance-runtime-review/v1', manifest: native.manifest, package: candidate.ref,
-    verification: native.verification, evidence: observed.ref, qualification: observed.value.qualification, observedChecksPassed: observed.passed };
+    verification, evidence: observed.ref, qualification: observed.value.qualification, observedChecksPassed: observed.passed };
   return { native, candidate, observed, packet, state };
 }
 
@@ -435,15 +439,47 @@ function cleanOwned(root, folder, directoryOwner, fileOwners, output) {
   if (owns(fileStat(directory), directoryOwner) && !fs.readdirSync(directory).length) fs.rmdirSync(directory);
 }
 
-function retainedPublicationOwner(root, ownershipFolder, intentRef, intent, target) {
+function moveRequest(action, source, destination, owner) {
+  const { dev:device, ino:inode, birthtimeNs:birthtimeUnixNanoseconds } = owner;
+  return { action, source, destination, identity: { device, inode, birthtimeUnixNanoseconds } };
+}
+
+function moveEvidencePath(owner) {
+  return owner.ref.path.replace(/\.json$/, '.move.json');
+}
+
+function verifyMoveEvidence(root, selected, intent, owner, launch) {
+  fields(launch, ['ownership', 'request', 'context'], [], 'publication dispatch evidence');
+  if (!equal(launch.ownership, owner.ref)) fail('The native publication evidence names another physical owner.');
+  const request = retainedTaskFile(root, selected, launch.request);
+  const prefix = selected.host + '/promotion-native/';
+  const relative = request.path.startsWith(prefix) ? request.path.slice(prefix.length) : '';
+  if (!new RegExp('^perf-' + uuid + '/request\\.json$').test(relative)
+      || !launch.context?.path?.startsWith(path.posix.dirname(request.path) + '/'))
+    fail('Native publication evidence must bind its exact protected dispatch directory.');
+  const context = read(root, retainedTaskFile(root, selected, launch.context));
+  const payload = read(root, request);
+  const expected = moveRequest('publish', owner.stagePath, intent.destination, owner.directory);
+  if (payload.schemaVersion !== 'bubo-performance-request/v1' || payload.operation !== 'move-directory'
+      || payload.requestId !== path.posix.basename(path.posix.dirname(request.path)) || !equal(payload.directoryMove, expected)
+      || context.schemaVersion !== 'bubo-host-context/v1' || context.projectRoot !== root || context.task !== selected.task
+      || context.roots?.state !== path.posix.dirname(request.path) || !equal(context.roots?.outputs, ['assets/models'])
+      || context.permissions?.promotion !== true || !Array.isArray(context.references)
+      || ![[request, 'input'], [owner.ref, 'input'], [intent.authorization, 'rights']].every(([ref, kind]) =>
+        context.references.some(item => equal(item, { ...ref, kind }))))
+    fail('Native publication evidence differs from the exact owned move.');
+}
+
+function retainedPublicationOwner(root, selected, ownershipFolder, intentRef, intent, target) {
   const folder = projectFile(root, ownershipFolder);
   let requiresPhysicalOwner = intent.ownershipVersion === 2;
   if (!fileStat(folder)) return { owner: null, requiresPhysicalOwner };
   const entries = fs.readdirSync(folder);
-  if (entries.length > 512) fail('The performance publication ownership history exceeded its bound.');
+  if (entries.length > 1024) fail('The performance publication ownership history exceeded its bound.');
   const matches = [];
   for (const name of entries) {
-    if (!/^[a-f0-9-]{36}\.json$/.test(name)) fail('Unexpected performance publication ownership entry.');
+    if (moveEntryName.test(name)) continue;
+    if (!ownerEntryName.test(name)) fail('Unexpected performance publication ownership entry.');
     const ref = identity(root, ownershipFolder + '/' + name, undefined, singleLink);
     const value = fields(read(root, ref, undefined, singleLink),
       ['schemaVersion', 'intent', 'directory', 'stagePath', 'stageOwner', 'files'], [], 'performance publication ownership');
@@ -453,8 +489,16 @@ function retainedPublicationOwner(root, ownershipFolder, intentRef, intent, targ
         || !/^\.performance-[a-f0-9-]{36}$/.test(path.posix.basename(value.stagePath)))
       fail('Retained performance publication ownership changed.');
     fields(value.files, portableNames, [], 'performance publication file ownership');
-    if (value.schemaVersion === 'hephaera-performance-publication-ownership/v2') requiresPhysicalOwner = true;
-    if (owns(target, value.directory)) matches.push({ ...value, ref });
+    const modern = value.schemaVersion === 'hephaera-performance-publication-ownership/v2';
+    if (modern) {
+      requiresPhysicalOwner = true;
+      if (!equal(value.directory, value.stageOwner)) fail('The retained publication directory differs from its staged physical owner.');
+    }
+    if (owns(target, value.directory)) {
+      const owner = { ...value, ref };
+      if (modern) verifyMoveEvidence(root, selected, intent, owner, read(root, moveEvidencePath(owner)));
+      matches.push(owner);
+    }
   }
   const eligible = requiresPhysicalOwner
     ? matches.filter(value => value.schemaVersion === 'hephaera-performance-publication-ownership/v2') : matches;
@@ -520,6 +564,82 @@ function publicationCompletion(root, file, intentRef) {
   return completion;
 }
 
+function publicationTransaction(value) {
+  return { ...value, transaction: crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex') };
+}
+
+function checkLibraryOverlap(file, policy) {
+  for (const library of policy.libraries ?? []) {
+    const libraryRoot = runtime.native(library.root);
+    if (runtime.within(file, libraryRoot) || runtime.within(libraryRoot, file))
+      fail('Performance publication must stay outside configured read-only asset libraries.');
+  }
+}
+
+function hasPublicationReceipt(root, expected) {
+  const receipt = projectFile(root, expected.path);
+  const snapshot = fileStat(receipt);
+  if (!snapshot) return false;
+  if (snapshot.isFile() && snapshot.nlink === 2n) {
+    // An observed private pending link can survive an interrupted receipt write.
+    const prefix = path.basename(receipt) + '-';
+    const folder = path.dirname(receipt);
+    if (fs.readdirSync(folder).some(name => name.startsWith(prefix)
+      && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\.pending$/.test(name.slice(prefix.length))
+      && sameChangeState(fileStat(path.join(folder, name)), snapshot))) return true;
+  }
+  try {
+    persistedIdentity(root, expected, undefined, singleLink);
+    return true;
+  } catch (error) {
+    if (error.code && error.code !== 'ENOENT') throw error;
+    return false;
+  }
+}
+
+async function withdrawIncomplete(root, selected, intent, owner, native) {
+  const target = projectFile(root, intent.destination);
+  if (!owns(fileStat(target), owner.directory)) return;
+  const receipt = expectedPublicationReceipt(selected, intent);
+  const complete = publicationCompletion(root, receipt.path.replace(/-published\.json$/, '-complete.json'), owner.intent);
+  if (complete && equal(complete.ownership, owner.ref) && equal(complete.receipt, receipt)) return;
+  if (hasPublicationReceipt(root, receipt)) return;
+  verifyMoveEvidence(root, selected, intent, owner, read(root, moveEvidencePath(owner)));
+  const policy = native.publicationPolicy(root, selected);
+  checkLibraryOverlap(target, policy);
+  await withdrawOwned(root, intent, owner, file => checkLibraryOverlap(file, policy),
+    (action, source, destination, physical) => native.moveDirectory(root, selected,
+      moveRequest(action, source, destination, physical), policy, owner.ref));
+}
+
+async function reconcilePublication(root, selected, destination, native) {
+  const target = fileStat(projectFile(root, destination));
+  const history = selected.host + '/promotion';
+  const directory = projectFile(root, history);
+  if (!target?.isDirectory() || !fileStat(directory)) return;
+  const entries = fs.readdirSync(directory);
+  if (entries.length > 4096) fail('Performance publication history exceeds its recovery bound.');
+  const matches = [];
+  for (const name of entries.filter(item => /^[a-f0-9]{64}-intent\.json$/.test(item))) {
+    const ref = taskFile(root, selected, history + '/' + name);
+    const intent = read(root, ref);
+    if (intent.ownershipVersion !== 2 || intent.destination !== destination) continue;
+    const {transaction, ...fields} = intent;
+    if (transaction !== name.slice(0, 64) || transaction !== publicationTransaction(fields).transaction
+        || intent.manifest?.path !== selected.manifest || !Array.isArray(intent.output)
+        || !equal(intent.output.map(item => item.path).sort(), portableNames.map(item => destination + '/' + item))
+        || intent.output.some(item => !SHA.test(item.sha256 || '')))
+      fail('Retained publication history is inconsistent with the owned destination.');
+    const retained = retainedPublicationOwner(root, selected, history + '/' + transaction + '-ownership', ref, intent, target);
+    if (retained.owner) matches.push({ intent, owner: retained.owner });
+  }
+  if (matches.length > 1) fail('Multiple publication transactions claim the destination.');
+  if (matches.length === 1) {
+    const { intent, owner } = matches[0];
+    await withdrawIncomplete(root, selected, intent, owner, native);
+  }
+}
+
 function publishedReceipt(root, selected, intent, owner, { recoverExistingOnly = false,
   isCompleted = () => false, checkCommit = () => {} } = {}) {
   const failure = 'Published performance inventory changed.';
@@ -580,6 +700,16 @@ async function promote(root, selected, options, nativeAdapter) {
   const destination = options.destination;
   if (!/^assets\/models\/[a-z0-9][a-z0-9_-]{0,63}$/.test(destination || ''))
     fail('Select a fresh destination in assets/models with a stable lowercase name.');
+  try {
+    return await publish(root, selected, options, nativeAdapter);
+  } catch (error) {
+    await reconcilePublication(root, selected, destination, nativeAdapter);
+    throw error;
+  }
+}
+
+async function publish(root, selected, options, nativeAdapter) {
+  const destination = options.destination;
   const last = latest(root, selected, 'final-model');
   if (last?.value.verdict !== 'pass') fail('Promotion requires the current passing final model review.');
   const evidence = read(root, retainedTaskFile(root, selected, last.value.evidence), undefined, singleLink);
@@ -596,21 +726,11 @@ async function promote(root, selected, options, nativeAdapter) {
   requireRevisedContent(root, selected, subject, decisions(root, selected, 'final-model'));
   const grant = promotionGrant(root, selected, options.authorization, destination, current, last);
   const target = projectFile(root, destination);
-  function checkLibraryOverlap(file, state) {
-    for (const library of state.policy.libraries ?? []) {
-      const libraryRoot = runtime.native(library.root);
-      if (runtime.samePath(file, libraryRoot) || runtime.within(file, libraryRoot) || runtime.within(libraryRoot, file))
-        fail('Performance publication must stay outside configured read-only asset libraries.');
-    }
-  }
-  checkLibraryOverlap(target, current.state);
+  checkLibraryOverlap(target, current.state.policy);
   const output = current.candidate.items.map(file => ({ path: destination + '/' + path.posix.basename(file.path), sha256: file.sha256 }));
-  function withTransaction(value) {
-    return { ...value, transaction: crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex') };
-  }
   const publicationFields = { destination, authorization: grant, decision: last.ref, manifest: current.native.manifest, output };
-  const modern = withTransaction({ ...publicationFields, ownershipVersion: 2 });
-  const legacy = withTransaction(publicationFields);
+  const modern = publicationTransaction({ ...publicationFields, ownershipVersion: 2 });
+  const legacy = publicationTransaction(publicationFields);
   const history = selected.host + '/promotion/';
   const inHistory = (transaction, suffix) => fileStat(projectFile(root, history + transaction + suffix));
   const hasModernHistory = ['-intent.json', '-ownership', '-published.json', '-complete.json']
@@ -633,13 +753,6 @@ async function promote(root, selected, options, nativeAdapter) {
   if (intentRef && !equal(read(root, intentRef, undefined, singleLink), intent)) fail('Retained performance publication intent changed.');
   const completion = publicationCompletion(root, completionPath, intentRef);
 
-  function moveFor(state, authority = grant) {
-    if (typeof nativeAdapter.moveDirectory !== 'function') fail('An atomic no-replace directory mover is required for performance publication.');
-    return (action, source, destination, owner) => nativeAdapter.moveDirectory(root, selected, {
-      action, source, destination, identity: { device: owner.dev, inode: owner.ino, birthtimeUnixNanoseconds: owner.birthtimeNs }
-    }, state.policy, authority);
-  }
-
   function isCompleted(owner) {
     try {
       const live = publicationCompletion(root, completionPath, intentRef);
@@ -653,59 +766,26 @@ async function promote(root, selected, options, nativeAdapter) {
     return false;
   }
 
-  async function withdrawIncomplete(owner, state) {
-    if (isCompleted(owner) || !owns(fileStat(target), owner.directory)) return;
-    // A matching durable receipt is itself recoverable if the completion write
-    // was interrupted. A conflicting receipt cannot protect a new exposure.
-    const receipt = projectFile(root, expectedReceipt.path);
-    const snapshot = fileStat(receipt);
-    if (snapshot?.isFile() && snapshot.nlink === 2n) {
-      // The only deliberate second link is a transaction-owned pending receipt.
-      // Leave an interrupted receipt with that observed alias for recovery.
-      const prefix = path.basename(receipt) + '-';
-      const folder = path.dirname(receipt);
-      const hasPendingAlias = fs.readdirSync(folder).some(name => name.startsWith(prefix)
-        && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\.pending$/.test(name.slice(prefix.length))
-        && sameChangeState(fileStat(projectFile(root, history + name)), snapshot));
-      if (hasPendingAlias) return;
-    }
-    if (snapshot) {
-      try {
-        persistedIdentity(root, expectedReceipt, undefined, singleLink);
-        return;
-      } catch (error) {
-        if (error.code && error.code !== 'ENOENT') throw error;
-      }
-    }
-    await withdrawOwned(root, intent, owner, file => checkLibraryOverlap(file, state), moveFor(state, owner.ref));
-  }
-
   async function finish(owner, state) {
-    let receipt;
-    try {
-      if (owner) {
-        checkLibraryOverlap(projectFile(root, owner.stagePath), state);
-        cleanOwned(root, owner.stagePath, owner.stageOwner, owner.files, output);
-      }
-      const reverified = await runtimeSubject(root, selected, nativeAdapter, packet.evidence);
-      if (!equal(packet, reverified.packet) || !equal(current.candidate.items, reverified.candidate.items)
-          || !equal(state.policy, reverified.state.policy)) fail('Candidate or policy changed while publishing performance.');
-      function checkCommit() {
-        const latestDecision = latest(root, selected, 'final-model');
-        if (!equal(last.ref, latestDecision?.ref)) fail('Model review changed while publishing performance.');
-        runtimeReviewPacket(root, selected, reviewed.path);
-        const stateAtCommit = read(root, selected.host + '/state.json');
-        const brief = retainedBrief(root, stateAtCommit);
-        if (!equal(stateAtCommit, reverified.state)) fail('Host performance state changed while publishing performance.');
-        const observed = observedRuntime(root, selected, packet.evidence, reverified.candidate, reverified.native,
-          reverified.state, brief);
-        promotionGrant(root, selected, grant, destination, { ...reverified, observed }, last);
-      }
-      receipt = publishedReceipt(root, selected, intent, owner, { isCompleted: () => isCompleted(owner), checkCommit });
-    } catch (error) {
-      await withdrawIncomplete(owner, state);
-      throw error;
+    checkLibraryOverlap(projectFile(root, owner.stagePath), state.policy);
+    cleanOwned(root, owner.stagePath, owner.stageOwner, owner.files, output);
+    const reverified = await runtimeSubject(root, selected, nativeAdapter, packet.evidence);
+    if (!equal(packet, reverified.packet) || !equal(current.candidate.items, reverified.candidate.items)
+        || !equal(state.policy, reverified.state.policy)) fail('Candidate or policy changed while publishing performance.');
+    function checkCommit() {
+      const latestDecision = latest(root, selected, 'final-model');
+      if (!equal(last.ref, latestDecision?.ref)) fail('Model review changed while publishing performance.');
+      runtimeReviewPacket(root, selected, reviewed.path);
+      stagingFile(root, selected, packet.verification);
+      const stateAtCommit = read(root, selected.host + '/state.json');
+      const brief = retainedBrief(root, stateAtCommit);
+      if (!equal(stateAtCommit, reverified.state)) fail('Host performance state changed while publishing performance.');
+      const observed = observedRuntime(root, selected, packet.evidence, reverified.candidate, reverified.native,
+        reverified.state, brief);
+      nativeAdapter.revalidatePublication(root, selected, stateAtCommit);
+      promotionGrant(root, selected, grant, destination, { ...reverified, observed }, last);
     }
+    const receipt = publishedReceipt(root, selected, intent, owner, { isCompleted: () => isCompleted(owner), checkCommit });
     // A durable publication receipt makes the owned output recoverable even if writing its completion marker fails.
     write(root, completionPath, { schemaVersion: 'hephaera-performance-publication-completion/v1',
       intent: intentRef, ownership: owner.ref, receipt });
@@ -714,7 +794,7 @@ async function promote(root, selected, options, nativeAdapter) {
 
   if (targetStat) {
     if (!intentRef) fail('The runtime destination already exists.');
-    const { owner: retained, requiresPhysicalOwner } = retainedPublicationOwner(root, ownershipFolder, intentRef, intent, targetStat);
+    const { owner: retained, requiresPhysicalOwner } = retainedPublicationOwner(root, selected, ownershipFolder, intentRef, intent, targetStat);
     if (!retained && requiresPhysicalOwner) fail('The runtime destination differs from its retained physical publication ownership.');
     if (completion || !retained || retained.schemaVersion === 'hephaera-performance-publication-ownership/v1'
         && previouslyReceipted) {
@@ -731,7 +811,7 @@ async function promote(root, selected, options, nativeAdapter) {
     fail('The retained publication receipt requires its original runtime destination to be restored.');
   const stagePath = path.posix.dirname(destination) + '/.performance-' + crypto.randomUUID();
   const stage = projectFile(root, stagePath);
-  checkLibraryOverlap(stage, current.state);
+  checkLibraryOverlap(stage, current.state.policy);
   fs.mkdirSync(path.dirname(target), { recursive: true });
   fs.mkdirSync(projectFile(root, stagePath), { mode: 0o700 });
   const stageOwner = fileOwner(fileStat(stage));
@@ -750,26 +830,27 @@ async function promote(root, selected, options, nativeAdapter) {
     if (!equal(last.ref, latest(root, selected, 'final-model')?.ref)) fail('Model review changed while staging promotion.');
     retainedTaskFile(root, selected, last.value.evidence);
     runtimeReviewPacket(root, selected, reviewed.path);
-    checkLibraryOverlap(projectFile(root, destination), renewed.state);
-    checkLibraryOverlap(projectFile(root, stagePath), renewed.state);
+    checkLibraryOverlap(projectFile(root, destination), renewed.state.policy);
+    checkLibraryOverlap(projectFile(root, stagePath), renewed.state.policy);
     if (!intentRef) intentRef = write(root, intentPath, intent);
     const stagedOutput = output.map(file => ({ path: stagePath + '/' + path.posix.basename(file.path), sha256: file.sha256 }));
     const owner = { schemaVersion: 'hephaera-performance-publication-ownership/v2', intent: intentRef,
       directory: stageOwner, stagePath, stageOwner, files };
     fs.mkdirSync(projectFile(root, ownershipFolder), { recursive: true });
-    if (fs.readdirSync(projectFile(root, ownershipFolder)).length >= 512)
+    if (fs.readdirSync(projectFile(root, ownershipFolder)).filter(name => ownerEntryName.test(name)).length >= 512)
       fail('The performance publication ownership history exceeded its bound.');
     owner.ref = write(root, ownershipFolder + '/' + crypto.randomUUID() + '.json', owner);
     checkInventory(root, stagePath, stagedOutput, 'Staged performance inventory changed before publication.', owner, true);
     setRuntimeDirectoryMode(root, stagePath, stageOwner);
-    try {
-      if (await moveFor(renewed.state)('publish', stagePath, destination, stageOwner) === 'destination-exists')
-        fail('The runtime destination appeared during promotion.');
-    } catch (error) {
-      // Native ownership can commit the rename before the host verifies its response.
-      await withdrawIncomplete(owner, renewed.state);
-      throw error;
-    }
+    if (typeof nativeAdapter.moveDirectory !== 'function') fail('An atomic no-replace directory mover is required for performance publication.');
+    const moved = await nativeAdapter.moveDirectory(root, selected, moveRequest('publish', stagePath, destination, stageOwner),
+      renewed.state.policy, grant, { ownership: owner.ref, record(launch) {
+        const evidence = { ownership: owner.ref, ...launch };
+        verifyMoveEvidence(root, selected, intent, owner, evidence);
+        write(root, moveEvidencePath(owner), evidence);
+      } });
+    if (moved === 'destination-exists') fail('The runtime destination appeared during promotion.');
+    verifyMoveEvidence(root, selected, intent, owner, read(root, moveEvidencePath(owner)));
     return finish(owner, renewed.state);
   } finally {
     cleanOwned(root, stagePath, stageOwner, files, output);

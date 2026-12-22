@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const { spawn, spawnSync } = require('node:child_process');
 const { once } = require('node:events');
 const fs = require('node:fs');
-const { createHash } = require('node:crypto');
+const { createHash, randomUUID } = require('node:crypto');
 const os = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
@@ -12,6 +12,7 @@ const runtimeFiles = require('../commands/lib/bubo-runtime.cjs');
 const voiceHandoff = require('../commands/lib/performance-voice-handoff.cjs');
 const { collect, collectPolicy, identity, locationFromManifest, locations, write } = require('../commands/lib/performance-pipeline.cjs');
 const { createAdapter } = require('../commands/lib/bubo-performance-adapter.cjs');
+const { execute } = require('../commands/lib/bubo-host-adapter.cjs');
 const { generate } = require('../commands/lib/engine-contract.cjs');
 const { assertRigRevision, latest, run, runReviewLoop } = require('../commands/lib/performance-release.cjs');
 
@@ -231,19 +232,32 @@ function releaseFixture(t, options = {}) {
     schemaVersion:'hephaera-performance-package/v1', clip:'PerformanceFace', rigFingerprint:'f'.repeat(64),
     clock, channels:[], glb:ref('performance.glb'), bindings:ref('bindings.json'), audio
   });
-  const brief = f.save(f.scope.host + '/brief.json', audio ? {audio:{output:audioFile}, authoring:{audio}} : {});
+  const rights = f.save(f.scope.host + '/model-rights.json', {fixtureOnly:true, allowed:true});
+  const brief = f.save(f.scope.host + '/brief.json', {rights, ...(audio && {audio:{output:audioFile}, authoring:{audio}})});
+  const policy = {engine:{...engine, effectiveEngine:'THREEJS'}, libraries:[{id:'private', root:library}]};
   f.save(f.scope.host + '/state.json', {brief,
-    policy:{engine:{...engine, effectiveEngine:'THREEJS'}, libraries:[{id:'private', root:library}]}});
+    policy});
   const verified = f.save(f.scope.staging + '/verification.json', {fixtureOnly:true});
   const adapter = {
     async run(operation) {
       assert.equal(operation, 'verify-package');
       return {valid:true, manifest:f.manifest, package:packageRef, verification:verified};
     },
-    async moveDirectory(root, _selected, move) {
+    revalidatePublication(root) { identity(root, rights); },
+    publicationPolicy() { return policy; },
+    async moveDirectory(root, selected, move, _policy, grant, publication) {
       const source = path.join(root, move.source), destination = path.join(root, move.destination);
       const owner = fs.lstatSync(source, {bigint:true});
       assert.deepEqual(move.identity, {device:String(owner.dev), inode:String(owner.ino), birthtimeUnixNanoseconds:String(owner.birthtimeNs)});
+      if (publication) {
+        const requestId = 'perf-' + randomUUID(), state = selected.host + '/promotion-native/' + requestId;
+        const request = f.save(state + '/request.json',
+          {schemaVersion:'bubo-performance-request/v1', requestId, operation:'move-directory', directoryMove:move});
+        const context = f.save(state + '/context.json', {schemaVersion:'bubo-host-context/v1', projectRoot:root, task:selected.task,
+          roots:{state, outputs:['assets/models']}, permissions:{promotion:true},
+          references:[{...request, kind:'input'}, {...publication.ownership, kind:'input'}, {...grant, kind:'rights'}]});
+        publication.record({request, context});
+      }
       if (fs.existsSync(destination)) return 'destination-exists';
       fs.renameSync(source, destination);
       return 'moved';
@@ -282,9 +296,9 @@ function releaseFixture(t, options = {}) {
   });
   function promote(destination, grant, native = adapter) {
     return f.call('promote', {destination, authorization:grant.path}, native === adapter ? adapter
-      : { ...native, moveDirectory: native.moveDirectory ?? adapter.moveDirectory });
+      : { ...adapter, ...native });
   }
-  return {...f, adapter, library, observations, review, grantFor, promote};
+  return {...f, adapter, library, observations, review, grantFor, promote, rights, verified};
 }
 
 test('approved portable fixtures publish only the runtime inventory and preserve configured libraries', async t => {
@@ -806,8 +820,8 @@ test('publication receipt commit rehashes the actual engine build and all observ
   }
 });
 
-test('receipt linking revalidates exact observations, audio and distribution rights', async t => {
-  for (const name of ['observation', 'audio', 'distribution rights', 'promotion authorization']) {
+test('receipt linking revalidates exact observations, native proof and rights', async t => {
+  for (const name of ['observation', 'audio', 'distribution rights', 'promotion authorization', 'native verification', 'model-use rights']) {
     await t.test(name, async t => {
       const f = releaseFixture(t, {voiced:true, publishedAudio:true});
       const approved = await f.review('reviewer-one');
@@ -815,7 +829,8 @@ test('receipt linking revalidates exact observations, audio and distribution rig
       const grant = f.grantFor(destination, (await approved.record()).decision);
       const authority = JSON.parse(fs.readFileSync(path.join(f.root, grant.path), 'utf8'));
       const paths = { observation:f.scope.host + '/device.json', audio:f.observations.audioFile.path,
-        'distribution rights':authority.audioDistribution.rights.path, 'promotion authorization':grant.path };
+        'distribution rights':authority.audioDistribution.rights.path, 'promotion authorization':grant.path,
+        'native verification':f.verified.path, 'model-use rights':f.rights.path };
       const file = path.join(f.root, paths[name]);
       const link = fs.linkSync;
       let linked = false;
@@ -867,8 +882,9 @@ test('real native directory move binds the Node source identity and preserves co
   const result = spawnSync(testDirectoryMover, ['capabilities', '--api-version', '2'], {encoding:'utf8'});
   assert.equal(result.status, 0, result.stderr);
   const capability = JSON.parse(result.stdout);
-  const adapter = createAdapter({ metadata:{verified:() => ({capability, executable:testDirectoryMover,
-    pinned:{apiVersion:2, revision:'a'.repeat(40), resourceCatalogSha256:capability.build.resourceCatalogSha256}})} });
+  const metadata = {verified:() => ({capability, executable:testDirectoryMover,
+    pinned:{apiVersion:2, revision:'a'.repeat(40), resourceCatalogSha256:capability.build.resourceCatalogSha256}})};
+  const adapter = createAdapter({ metadata });
   const source = 'assets/models/.performance-3a2ed311-1519-4905-9056-e792223bb33f', destination = 'assets/models/smith';
   fs.mkdirSync(path.join(f.root, source), {recursive:true});
   fs.mkdirSync(path.join(f.root, destination));
@@ -880,9 +896,21 @@ test('real native directory move binds the Node source identity and preserves co
   assert.equal(await adapter.moveDirectory(f.root, f.scope, move, policy, grant), 'destination-exists');
   assert.equal(fs.statSync(path.join(f.root, destination), {bigint:true}).ino, occupant);
   fs.rmdirSync(path.join(f.root, destination));
-  assert.equal(await adapter.moveDirectory(f.root, f.scope, move, policy, grant), 'moved');
+  const afterRename = createAdapter({ metadata, async execute(...args) {
+    const result = await execute(...args);
+    if (result.data?.action === 'publish' && result.data.status === 'moved')
+      fs.appendFileSync(path.join(f.root, 'STYLE.md'), '\nApproved fixture policy revision.\n');
+    return result;
+  } });
+  await assert.rejects(afterRename.moveDirectory(f.root, f.scope, move, policy, grant), /Performance input changed.*STYLE\.md/);
   assert.equal(fs.statSync(path.join(f.root, destination), {bigint:true}).ino, stat.ino);
   assert.equal(fs.readFileSync(path.join(f.root, destination, 'bundle'), 'utf8'), 'fixture content');
+  const recovery = 'assets/models/.performance-recovery-' + randomUUID();
+  fs.mkdirSync(path.join(f.root, recovery));
+  assert.equal(await adapter.moveDirectory(f.root, f.scope,
+    {action:'withdraw', source:destination, destination:recovery + '/output', identity:move.identity}, policy, grant), 'moved');
+  assert.equal(fs.existsSync(path.join(f.root, destination)), false);
+  assert.equal(fs.statSync(path.join(f.root, recovery, 'output'), {bigint:true}).ino, stat.ino);
 });
 
 test('retry binds retained physical ownership after an interrupted withdrawal', async t => {
@@ -921,6 +949,28 @@ test('retry binds retained physical ownership after an interrupted withdrawal', 
   assert.ok(!fs.existsSync(target));
   assert.ok(!fs.readdirSync(publication).some(name => name.endsWith('-published.json') || name.endsWith('-complete.json')));
   assert.equal(fs.readFileSync(path.join(recoveryOutput(target), 'interrupted-output.txt'), 'utf8'), 'retain after the failed retry');
+});
+
+test('revoked publication authority still withdraws a verified interrupted move on retry', async t => {
+  const f = releaseFixture(t);
+  const accepted = await f.review('reviewer-one');
+  const destination = 'assets/models/smith';
+  const grant = f.grantFor(destination, (await accepted.record()).decision);
+  const target = path.join(f.root, destination);
+  const persistedGrant = path.join(f.root, grant.path);
+  const move = f.adapter.moveDirectory;
+  const interrupted = t.mock.method(f.adapter, 'moveDirectory', async (...args) => {
+    if (args[2].action === 'withdraw') throw new Error('Fixture storage temporarily unavailable.');
+    await move(...args);
+    throw new Error('Fixture host stopped after native exposure.');
+  });
+  await assert.rejects(f.promote(destination, grant), /storage temporarily unavailable/);
+  assert.ok(fs.existsSync(target));
+  interrupted.mock.restore();
+  const expired = JSON.parse(fs.readFileSync(persistedGrant, 'utf8'));
+  fs.writeFileSync(persistedGrant, JSON.stringify({ ...expired, expiresAt:'2001-01-01T00:00:00Z' }));
+  await assert.rejects(f.promote(destination, grant), /Promotion authorization is stale/);
+  assert.equal(fs.existsSync(target), false);
 });
 
 test('a retry that detects drift never withdraws a completed publication or replaces its receipt', async t => {
@@ -992,6 +1042,27 @@ test('retry withdraws an owned incomplete destination when an unrelated receipt 
   assert.equal(fs.existsSync(directory), false);
   assert.equal(fs.readFileSync(receipt, 'utf8'), 'unrelated receipt retained as evidence');
   assert.ok(!fs.readdirSync(publication).some(name => name.endsWith('-complete.json')));
+});
+
+test('retained recovery refuses a different stage identity or missing native move proof', async t => {
+  for (const invalid of ['stage identity', 'missing native dispatch']) {
+    await t.test(invalid, async t => {
+      const { f, grant, destination, directory, receiptRef, publication } = await interruptCompletion(t);
+      fs.unlinkSync(path.join(f.root, receiptRef.path));
+      const history = path.join(publication, fs.readdirSync(publication).find(name => name.endsWith('-ownership')));
+      const owner = path.join(history, fs.readdirSync(history).find(name => !name.endsWith('.move.json')));
+      if (invalid === 'stage identity') {
+        const record = JSON.parse(fs.readFileSync(owner, 'utf8'));
+        record.stageOwner.ino = '0';
+        fs.writeFileSync(owner, JSON.stringify(record));
+      } else fs.unlinkSync(owner.replace(/\.json$/, '.move.json'));
+      const move = t.mock.method(f.adapter, 'moveDirectory', () => { throw new Error('Cannot move an unproven directory.'); });
+      await assert.rejects(f.promote(destination, grant),
+        invalid === 'stage identity' ? /differs from its staged physical owner/ : /ENOENT|move\.json/);
+      assert.equal(move.mock.callCount(), 0);
+      assert.ok(fs.existsSync(directory));
+    });
+  }
 });
 
 test('recovery preserves an owned output when a crash leaves its published receipt with a pending link', async t => {

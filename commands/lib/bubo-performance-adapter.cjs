@@ -327,6 +327,8 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
         for (const ref of prepared.scope.values())
           if (ref.protectedEvidence) evidenceIdentity(root, plain(ref), ref.limit);
         verifyProtectedTool(root, prepared.tool);
+        prepared.auditLaunch?.({ request: prepared.requestRef,
+          context: { path: ownership.contextFile, sha256: ownership.hostContextSha256 } });
         owner?.beforeLaunch(ownership, prepared.requestRef, prepared.stateRoot);
         launched = ownership;
       },
@@ -476,7 +478,7 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
       dependency, capability, blocker, scope: 'verified runtime metadata', installation: false, gpuProbed: false };
   }
 
-  async function moveDirectory(root, selected, move, policy, grant) {
+  async function moveDirectory(root, selected, move, policy, grant, publication) {
     const operation = 'move-directory';
     const info = metadata.verified();
     const capability = requireCapability(info, operation).directoryMove;
@@ -484,9 +486,18 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
         || capability.scope !== 'performance-publication' || capability.platformSupported !== true)
       fail('The pinned runtime lacks a native atomic no-replace move for this host.');
     const scope = new Map(), add = pipeline.collect(root, scope);
-    const current = pipeline.collectPolicy(root, selected.task, {engine:policy.engine.effectiveEngine}, null, add);
-    if (!equal(current, policy)) fail('The protected publication policy changed before the directory move.');
+    const publishing = move.action === 'publish';
+    const current = pipeline.collectPolicy(root, selected.task, publishing ? {engine:policy.engine.effectiveEngine} : {}, null, add);
+    if (publishing && !equal(current, policy)) fail('The protected publication policy changed before the directory move.');
+    for (const relative of [move.source, move.destination]) {
+      const file = projectFile(root, relative);
+      if (current.libraries.some(item => {
+        const library = runtime.native(item.root);
+        return runtime.within(file, library) || runtime.within(library, file);
+      })) fail('Performance directory moves must stay outside current read-only asset libraries.');
+    }
     add(grant, 'rights');
+    if (publication) add(publication.ownership, 'input');
     const requestId = 'perf-' + crypto.randomUUID(), stateRoot = selected.host + '/promotion-native/' + requestId;
     const requestRef = write(root, stateRoot + '/request.json', { schemaVersion: REQUEST, requestId, operation, directoryMove: move });
     add(requestRef);
@@ -495,12 +506,20 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
       roots: { state: stateRoot, staging: selected.staging, tools: [], inputs: [], outputs: ['assets/models'] },
       policy: current, references: [...scope.values()].map(({ path, sha256, kind }) => ({ path, sha256, kind })), tools: [],
       budgets: { timeoutSeconds: 30, maxLogBytes: 8192 }, permissions: { provisioning: false, promotion: true } };
-    const prepared = { root, task: selected.task, stateRoot, context, options, scope, requestRef, requestId };
+    const prepared = { root, task: selected.task, stateRoot, context, options, scope, requestRef, requestId,
+      auditLaunch: publication?.record };
     const { data } = await dispatch(root, selected, operation, prepared, info);
     const { status, ...observed } = data;
     if (!['moved', 'destination-exists'].includes(status) || !equal(observed, move))
       fail('Native directory move returned a different request or ownership identity.');
     return status;
+  }
+  function revalidatePublication(root, selected, state) {
+    const admitted = admitBrief(root, state.brief, selected, 'verify-package');
+    if (!equal(admitted.policy, state.policy)) fail('The exact performance source policy changed before receipt commitment.');
+  }
+  function publicationPolicy(root, selected) {
+    return pipeline.collectPolicy(root, selected.task, {}, null, pipeline.collect(root, new Map()));
   }
   async function run(operation, options) {
     const root = rootDirectory(options.root);
@@ -586,7 +605,7 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
       }, initBinding?.initializationSha256);
     });
   }
-  return { doctor, run, moveDirectory };
+  return { doctor, run, moveDirectory, revalidatePublication, publicationPolicy };
 }
 
 module.exports = { requireCapability, createAdapter, ...createAdapter() };
