@@ -144,12 +144,17 @@ function fixture(t) {
     }) };
   }
   function cloneReferences(shared) {
-    const audio = shared.audio ?? save('sealed/reference.wav', wav(.75));
-    const transcript = shared.transcript ?? save('sealed/transcript.txt', 'Fictional reference transcript.');
-    const sourceEvidence = shared.consentSource ?? save('sealed/source-evidence.json', { synthetic: true });
-    const recordingRights = save('sealed/rights.json', { schemaVersion: 'bubo-voice-reference-rights/v1', task,
+    function saveReference(name, value) {
+      if (!shared.historicalRoot) return save(name, value);
+      const { sha256 } = save(shared.historicalRoot + '/' + name, value);
+      return { path: name, sha256 };
+    }
+    const audio = shared.audio ?? saveReference('sealed/reference.wav', wav(.75));
+    const transcript = shared.transcript ?? saveReference('sealed/transcript.txt', 'Fictional reference transcript.');
+    const sourceEvidence = shared.consentSource ?? saveReference('sealed/source-evidence.json', { synthetic: true });
+    const recordingRights = saveReference('sealed/rights.json', { schemaVersion: 'bubo-voice-reference-rights/v1', task,
       owner: 'Fixture voice', audio, transcript, recordingRightsConfirmed: true });
-    const consent = save('sealed/consent.json', { schemaVersion: 'bubo-voice-consent/v1', task,
+    const consent = saveReference('sealed/consent.json', { schemaVersion: 'bubo-voice-consent/v1', task,
       speaker: 'Fixture voice', audio, transcript, speakerRightsConfirmed: true, consentGranted: true,
       scope: 'local-voice-cloning', sourceEvidence });
     return { audio, transcript, rights: recordingRights, consent };
@@ -165,8 +170,11 @@ function fixture(t) {
     const speech = { language: shared.reviewable ? 'japanese' : 'english', preset: cloned ? null : local ? 'aiden' : 'fixture', expression: '' };
     let extra = {};
     if (local) {
-      const license = save('voice-admin/license.json', { schemaVersion: 'bubo-media-license-evidence/v1',
+      const licensePath = 'voice-admin/license.json';
+      const licenseFile = save(shared.historicalRoot ? shared.historicalRoot + '/' + licensePath : licensePath,
+        { schemaVersion: 'bubo-media-license-evidence/v1',
         accepted: true, backends: [backend], licenseIds: ['fixture-only'], ...shared.licenseDetails });
+      const license = { path: licensePath, sha256: licenseFile.sha256 };
       const installation = shared.installation ?? save('voice-admin/installation.json', { schemaVersion: 'bubo-media-installation/v1',
         backend, licenses: [shared.license ?? license] });
       extra = { installation, settings: { device: 'cuda:0', precision: 'bfloat16', offload: 'none' } };
@@ -185,6 +193,7 @@ function fixture(t) {
       task, owner: 'Synthetic fixture', promptRightsConfirmed: true, generationAllowed: true }) : rights;
     const selected = { schemaVersion: 'hephaera-voice-brief/v1',
       kind, purpose, provider, spatialization: '2d', loopIntent: false, ...(cloned ? { localUse } : {}),
+      ...(shared.historicalRoot && { historicalRoot: shared.historicalRoot }),
       request: { rights: shared.promptRights ?? selectedRights, budget, items: [item], ...extra },
       technical: { maxPeak: 1, maxClippedFraction: 0, maxSilentFraction: 1 }
     };
@@ -193,7 +202,8 @@ function fixture(t) {
     if (shared.legacyDeclaration) {
       // Reproduce retained state from before VOICE reserved lifecycle records.
       const { stateFile } = lifecycle.init({ root, task, domain: 'VOICE', modality: kind, asset: name, version: 'v1',
-        brief: brief.path, stagingRoot: staging });
+        brief: brief.path, stagingRoot: staging,
+        referenceMapper: (ref, trail) => voice.mapReference(ref, trail, { document: 'brief', root, brief: selected }) });
       return { reference, stateFile, brief };
     }
     const initialized = await coordinator.run(voice, ['init', '--root', root, '--task', task, '--asset', name,
@@ -371,6 +381,37 @@ test('legacy consent recordings remain unopened until VOICE indexes its exact co
   for (const request of requests.slice(0, -1)) assert.throws(() => admit(f.root, performance, purpose, request), managed);
   assert.deepEqual(admit(f.root, performance, purpose, requests.at(-1)).output, independent);
   assert.deepEqual(later, []);
+});
+
+test('case-distinct historical consent roots require separately indexed exact sources', async t => {
+  const f = fixture(t);
+  const firstRoot = 'historical/Take', secondRoot = 'historical/take';
+  f.save(firstRoot + '/case-probe', 'case sensitivity');
+  if (fs.existsSync(path.join(f.root, secondRoot, 'case-probe'))) {
+    t.skip('The fixture filesystem folds path case.');
+    return;
+  }
+  const previous = await f.makeCandidate('consented-cloning', 'historical-unindexed', .375,
+    { historicalRoot: firstRoot, legacyDeclaration: true });
+  const other = await f.makeCandidate('consented-cloning', 'historical-indexed-other', .375,
+    { historicalRoot: secondRoot, pending: true });
+  const otherState = f.lifecycle.load({ root: f.root, stateFile: other.stateFile });
+  const otherConsent = otherState.asset.cloningConsentSources[0].consent;
+  assert.equal(otherConsent.sha256, previous.reference.consent.sha256);
+  assert.equal(otherConsent.path, secondRoot + '/' + previous.reference.consent.path);
+  const unrelated = f.save('recordings/independent-case.wav', wav(.125));
+  const request = f.selection('recording', unrelated);
+  const opened = monitorProtectedReads(t, f.root, [unrelated]);
+  assert.throws(() => admit(f.root, performance, purpose, request),
+    /Cannot establish recording ownership for retained VOICE consent evidence/);
+  assert.deepEqual(opened, []);
+  t.mock.restoreAll();
+  const repaired = await f.revise(previous);
+  const repairedState = f.lifecycle.load({ root: f.root, stateFile: repaired.stateFile });
+  const repairedConsent = repairedState.asset.cloningConsentSources[0].consent;
+  assert.equal(repairedConsent.path, firstRoot + '/' + previous.reference.consent.path);
+  assert.equal(repairedConsent.sha256, otherConsent.sha256);
+  assert.deepEqual(admit(f.root, performance, purpose, request).output, unrelated);
 });
 test('pending VOICE ownership rejects a hard-linked cloning WAV without opening either name', async t => {
   const f = fixture(t);

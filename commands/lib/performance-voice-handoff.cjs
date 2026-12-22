@@ -167,7 +167,9 @@ function voiceOwnership(root, recording) {
     for (const [index, item] of brief.request.items.entries()) {
       for (const ref of Object.values(item.voice.reference)) keepProtected(originalIdentity(root, ref, brief.historicalRoot));
       const consent = originalIdentity(root, item.voice.reference.consent, brief.historicalRoot);
-      const key = storedReference(consent) + ':' + consent.sha256;
+      // Consent coverage establishes a source relationship for one exact mapped
+      // file. The case-folded deny index also protects aliases.
+      const key = consent.path + ':' + consent.sha256;
       if (sources === undefined) {
         unindexedConsent.add(key);
         continue;
