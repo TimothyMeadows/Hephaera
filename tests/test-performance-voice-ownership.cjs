@@ -2674,10 +2674,20 @@ test('an actual VOICE lifecycle publication retains ownership at the renamed run
   const result = f.promotion.promote({ ...stateOptions, authorization: authorization.path, validate: () => true });
   assert.equal(result.promotion, true);
   const [published] = result.runtimeOutputs;
-  assert.equal(published.path, target.directory + '/000.wav');
+  assert.deepEqual(result.runtimeOutputs.map(({ path, sha256 }) => ({ path, sha256 })), [
+    { path: target.directory + '/000.wav', sha256: candidate.output.sha256 },
+    { path: target.directory + '/001.wav', sha256: candidate.sibling.sha256 }
+  ]);
   assert.throws(() => admit(f.root, performance, purpose, f.selection('recording', published)), managed);
   const selection = f.selection('VOICE', candidate.sibling, candidate.state);
+  const watched = new Map([candidate.output, published, candidate.sibling].map(ref => [path.resolve(f.root, ref.path), 0]));
+  monitorPathReads(t, file => {
+    if (watched.has(file)) watched.set(file, watched.get(file) + 1);
+  });
   assert.deepEqual(admit(f.root, performance, purpose, selection).output, candidate.sibling);
+  assert.ok(watched.get(path.resolve(f.root, candidate.sibling.path)) > 0, 'the authorized staged take is read');
+  for (const ref of [candidate.output, published])
+    assert.equal(watched.get(path.resolve(f.root, ref.path)), 0, ref.path);
 });
 
 test('incomplete or malformed managed ownership fails closed for a direct recording', async t => {

@@ -1219,6 +1219,16 @@ test('completion integrity failures retract the fresh receipt and withdraw the o
   });
 });
 
+function denyVoiceFixture(t, protectedPaths, diagnostic) {
+  for (const name of ['assertNoProtectedVoiceReference', 'assertNoManagedVoiceMetadata']) {
+    const guard = voiceHandoff[name];
+    t.mock.method(voiceHandoff, name, (root, ref) => {
+      if (protectedPaths.includes(typeof ref === 'string' ? ref : ref?.path)) throw new Error(diagnostic);
+      return guard(root, ref);
+    });
+  }
+}
+
 test('every supplied runtime observation is checked for clone protection before hashing', async t => {
   const f = releaseFixture(t);
   const privateFile = f.save(f.scope.host + '/protected-clone.txt', 'Synthetic private source');
@@ -1228,16 +1238,11 @@ test('every supplied runtime observation is checked for clone protection before 
     if (file === absolute) protectedReads++;
   });
   const hash = runtimeFiles.hash;
-  const guard = voiceHandoff.assertNoProtectedVoiceReference;
   t.mock.method(runtimeFiles, 'hash', file => {
     assert.notEqual(file, absolute, 'private observation must not be opened for hashing');
     return hash(file);
   });
-  t.mock.method(voiceHandoff, 'assertNoProtectedVoiceReference', (root, ref) => {
-    if ((typeof ref === 'string' ? ref : ref?.path) === privateFile.path)
-      throw new Error('Protected VOICE observation fixture');
-    guard(root, ref);
-  });
+  denyVoiceFixture(t, [privateFile.path], 'Protected VOICE observation fixture');
   await assert.rejects(f.call('review', {'runtime-evidence':privateFile.path}, f.adapter), /Protected VOICE observation/);
   const cases = [{...f.observations, build:privateFile},
     ...Object.keys(f.observations.artifacts).map(name => ({
@@ -1382,16 +1387,12 @@ test('final-model record protects the decision and canonical reviewed packet bef
   monitorPathReads(t, file => {
     if (forbidden.includes(file)) opened.push(file);
   });
-  const originalHash = runtimeFiles.hash, originalGuard = voiceHandoff.assertNoProtectedVoiceReference;
+  const originalHash = runtimeFiles.hash;
   t.mock.method(runtimeFiles, 'hash', file => {
     assert.ok(!forbidden.includes(file), 'unadmitted runtime review metadata must not be opened');
     return originalHash(file);
   });
-  t.mock.method(voiceHandoff, 'assertNoProtectedVoiceReference', (root, ref) => {
-    if ([protectedDecision.path, protectedPacket.path].includes(typeof ref === 'string' ? ref : ref?.path))
-      throw new Error('Protected VOICE review fixture');
-    originalGuard(root, ref);
-  });
+  denyVoiceFixture(t, [protectedDecision.path, protectedPacket.path], 'Protected VOICE review fixture');
   for (const ref of [protectedDecision, evidence]) {
     await assert.rejects(f.call('record', {kind:'final-model', reviewer:'fixture', evidence:ref.path}, f.adapter), /Protected VOICE review/);
   }
