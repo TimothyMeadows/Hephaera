@@ -1037,7 +1037,7 @@ test('native-only GNM custody stops at expired terms and checks authority on the
     fs.unlinkSync(f.file(data.track.path));
     fs.unlinkSync(f.file(job.workerTrack.path));
     if (kind !== 'observations') fs.unlinkSync(f.file(job.observations.path));
-    const admitIndependent = artBrief(f, 'poses', independent);
+    const admitIndependent = () => artBrief(f, 'poses', independent)();
     const protectedFiles = new Set([target, data.evidence, job.observations, data.track, job.workerTrack, raw].map(ref => f.file(ref.path)));
     let invalidated = false;
     sub.mock.method(Date, 'now', () => invalidated ? expiry : expiry - 1);
