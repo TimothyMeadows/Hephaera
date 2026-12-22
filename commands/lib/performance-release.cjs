@@ -120,7 +120,7 @@ function rigObservationFingerprint(root, selected, sha256) {
   const rig = read(root, selected.host + '/rig-result.json');
   if (rig.inspection?.sha256 !== sha256 || !rig.inspection?.path?.startsWith(selected.staging + '/'))
     fail('The retained rig review differs from its version inspection.');
-  const inspection = read(root, rig.inspection);
+  const inspection = read(root, stagingFile(root, selected, rig.inspection));
   if (inspection.schemaVersion !== 'bubo-performance-blender-inspection/v1') return sha256;
   if (!SHA.test(inspection.rigFingerprint || '') || !SHA.test(inspection.input?.sha256 || ''))
     fail('The retained rig inspection lacks its source and rig fingerprints.');
@@ -136,12 +136,16 @@ async function rigSubject(root, selected, native) {
     observationsFingerprint: rigObservationFingerprint(root, selected, inspection.sha256) };
 }
 
+function retainedBrief(root, state) {
+  return read(root, fields(state.brief, ['path', 'sha256'], [], 'retained performance brief identity'));
+}
+
 async function runtimeSubject(root, selected, nativeAdapter, evidence) {
   const native = await nativeAdapter.run('verify-package', { root, manifest: selected.manifest });
   if (native.valid !== true) fail('Native verification must pass before runtime review.');
   const candidate = portable(root, selected, native);
   const state = read(root, selected.host + '/state.json');
-  const brief = read(root, state.brief);
+  const brief = retainedBrief(root, state);
   if (Boolean(brief.audio) !== Boolean(candidate.packet.audio)
       || brief.audio && !equal(brief.authoring?.audio, candidate.packet.audio))
     fail('The exported audio binding differs from the exact approved dialogue interval.');
@@ -654,7 +658,18 @@ async function promote(root, selected, options, nativeAdapter) {
     // A matching durable receipt is itself recoverable if the completion write
     // was interrupted. A conflicting receipt cannot protect a new exposure.
     const receipt = projectFile(root, expectedReceipt.path);
-    if (fileStat(receipt)) {
+    const snapshot = fileStat(receipt);
+    if (snapshot?.isFile() && snapshot.nlink === 2n) {
+      // The only deliberate second link is a transaction-owned pending receipt.
+      // Leave an interrupted receipt with that observed alias for recovery.
+      const prefix = path.basename(receipt) + '-';
+      const folder = path.dirname(receipt);
+      const hasPendingAlias = fs.readdirSync(folder).some(name => name.startsWith(prefix)
+        && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\.pending$/.test(name.slice(prefix.length))
+        && sameChangeState(fileStat(projectFile(root, history + name)), snapshot));
+      if (hasPendingAlias) return;
+    }
+    if (snapshot) {
       try {
         persistedIdentity(root, expectedReceipt, undefined, singleLink);
         return;
@@ -665,7 +680,7 @@ async function promote(root, selected, options, nativeAdapter) {
     await withdrawOwned(root, intent, owner, file => checkLibraryOverlap(file, state), moveFor(state, owner.ref));
   }
 
-  async function finish(owner, state, recoveringReceipt = false) {
+  async function finish(owner, state) {
     let receipt;
     try {
       if (owner) {
@@ -679,14 +694,16 @@ async function promote(root, selected, options, nativeAdapter) {
         const latestDecision = latest(root, selected, 'final-model');
         if (!equal(last.ref, latestDecision?.ref)) fail('Model review changed while publishing performance.');
         runtimeReviewPacket(root, selected, reviewed.path);
-        const brief = read(root, reverified.state.brief);
+        const stateAtCommit = read(root, selected.host + '/state.json');
+        const brief = retainedBrief(root, stateAtCommit);
+        if (!equal(stateAtCommit, reverified.state)) fail('Host performance state changed while publishing performance.');
         const observed = observedRuntime(root, selected, packet.evidence, reverified.candidate, reverified.native,
           reverified.state, brief);
         promotionGrant(root, selected, grant, destination, { ...reverified, observed }, last);
       }
       receipt = publishedReceipt(root, selected, intent, owner, { isCompleted: () => isCompleted(owner), checkCommit });
     } catch (error) {
-      if (!recoveringReceipt) await withdrawIncomplete(owner, state);
+      await withdrawIncomplete(owner, state);
       throw error;
     }
     // A durable publication receipt makes the owned output recoverable even if writing its completion marker fails.
@@ -707,7 +724,7 @@ async function promote(root, selected, options, nativeAdapter) {
       if (completion && !equal(completion.receipt, receipt)) fail('The completed publication receipt changed.');
       return { promoted: true, destination, output, receipt };
     }
-    return finish(retained, current.state, Boolean(previouslyReceipted));
+    return finish(retained, current.state);
   }
   if (completion) fail('The completed runtime destination is no longer present.');
   if (previouslyReceipted)

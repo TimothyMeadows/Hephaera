@@ -67,6 +67,22 @@ test('a revised verdict requires a changed subject even for a new reviewer', asy
   assert.equal(latest(f.root, f.scope, 'rig').value.verdict, 'revise');
 });
 
+test('historical rig review refuses a protected inspection alias before opening', async t => {
+  const f = fixture(t);
+  const pass = f.evidence('pass', 'reviewer-one');
+  await f.call('record', {kind:'rig', reviewer:'reviewer-one', evidence:pass.path});
+  const alternative = f.save('private/fit.json', {fixture:'private capture'});
+  const inspection = path.join(f.root, f.inspection.path);
+  fs.unlinkSync(inspection);
+  fs.linkSync(path.join(f.root, alternative.path), inspection);
+  const open = fs.openSync;
+  t.mock.method(fs, 'openSync', (file, ...args) => {
+    assert.notEqual(file, inspection, 'a historical rig inspection alias must stay unopened');
+    return open(file, ...args);
+  });
+  assert.throws(() => latest(f.root, f.scope, 'rig'), /single-link/);
+});
+
 test('a new version cannot approve or admit its rejected parent rig by copying the source', async t => {
   const data = {schemaVersion:'bubo-performance-blender-inspection/v1', rigFingerprint:'a'.repeat(64),
     input:{path:'assets/actor.blend', sha256:'b'.repeat(64)}};
@@ -305,6 +321,29 @@ test('portable evidence refuses private aliases before opening any package membe
       await assert.rejects(f.review('fixture-runtime-reviewer'), /single-link/);
     });
   }
+});
+
+test('runtime review and receipt commit require a digest-bound retained brief', async t => {
+  const f = releaseFixture(t);
+  const state = path.join(f.root, f.scope.host, 'state.json');
+  const original = fs.readFileSync(state, 'utf8');
+  const value = JSON.parse(original);
+  const unpinned = JSON.stringify({ ...value, brief:value.brief.path });
+  fs.writeFileSync(state, unpinned);
+  await assert.rejects(f.review('reviewer-one'), /retained performance brief identity/);
+  fs.writeFileSync(state, original);
+  const accepted = await f.review('reviewer-two');
+  const destination = 'assets/models/smith';
+  const grant = f.grantFor(destination, (await accepted.record()).decision);
+  const link = fs.linkSync;
+  t.mock.method(fs, 'linkSync', (from, to) => {
+    link(from, to);
+    if (to.endsWith('-published.json')) fs.writeFileSync(state, unpinned);
+  });
+  await assert.rejects(f.promote(destination, grant), /retained performance brief identity/);
+  assert.equal(fs.existsSync(path.join(f.root, destination)), false);
+  assert.ok(!fs.readdirSync(path.join(f.root, f.scope.host, 'promotion'))
+    .some(entry => /-(?:published|complete)\.json$/.test(entry)));
 });
 
 test('renaming runtime evidence and its artifacts cannot convert a revised candidate to a pass', async t => {
@@ -937,6 +976,22 @@ test('a completion write failure preserves its verified receipt and finishes wit
   assert.equal(fs.statSync(directory, {bigint:true}).ino, inode);
   assert.deepEqual(output.receipt, receiptRef);
   assert.ok(fs.readdirSync(publication).some(name => name.endsWith('-complete.json')));
+});
+
+test('retry withdraws an owned incomplete destination when an unrelated receipt replaced the original', async t => {
+  const { f, grant, destination, directory, receiptRef, publication } = await interruptCompletion(t);
+  const receipt = path.join(f.root, receiptRef.path);
+  fs.writeFileSync(receipt, 'unrelated receipt retained as evidence');
+  const move = f.adapter.moveDirectory, actions = [];
+  t.mock.method(f.adapter, 'moveDirectory', (...args) => {
+    actions.push(args[2].action);
+    return move(...args);
+  });
+  await assert.rejects(f.promote(destination, grant), /Performance input changed/);
+  assert.deepEqual(actions, ['withdraw']);
+  assert.equal(fs.existsSync(directory), false);
+  assert.equal(fs.readFileSync(receipt, 'utf8'), 'unrelated receipt retained as evidence');
+  assert.ok(!fs.readdirSync(publication).some(name => name.endsWith('-complete.json')));
 });
 
 test('recovery preserves an owned output when a crash leaves its published receipt with a pending link', async t => {
