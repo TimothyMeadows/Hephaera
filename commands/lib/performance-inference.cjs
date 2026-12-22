@@ -23,7 +23,7 @@ function overlaps(root, left, right) {
   return runtime.within(a, b) || runtime.within(b, a);
 }
 
-function verifySpeechTool(root, tool) {
+function verifyInferenceTool(root, tool) {
   const relative = path.relative(root, tool.path).split(path.sep).join('/');
   evidenceIdentity(root, { path: relative, sha256: tool.sha256 }, WORKER_LIMIT);
   return tool;
@@ -67,7 +67,7 @@ function installedSpeech(root, installation, selected, supplied, add, { offline 
       || !equal(grant.installation, installation) || grant.modelId !== value.modelId || grant.authorized !== true
       || !currentExpiry(grant.expiresAt) || !Number.isInteger(grant.maximumAttempts) || grant.maximumAttempts < 1 || grant.maximumAttempts > 16)
     fail('The installation terms must authorize this task, model, exact installation and finite attempt allowance.');
-  const tool = verifySpeechTool(root, { path: projectFile(root, worker.path), sha256: worker.sha256, kind: 'audio2face' });
+  const tool = verifyInferenceTool(root, { path: projectFile(root, worker.path), sha256: worker.sha256, kind: 'audio2face' });
   return { terms, expiresAt: grant.expiresAt, install: value, tool, toolRoot: value.toolRoot };
 }
 
@@ -214,5 +214,5 @@ function isNativeTrack(root, file) {
   return false;
 }
 
-module.exports = { MEDIA_STATE, SPEECH_BACKEND, locations, overlaps, installedSpeech, verifySpeechTool, admitSpeech, checkSpeechResult,
+module.exports = { MEDIA_STATE, SPEECH_BACKEND, locations, overlaps, installedSpeech, verifyInferenceTool, admitSpeech, checkSpeechResult,
   retainSpeech, verifySpeechProof, isNativeTrack };

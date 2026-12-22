@@ -157,7 +157,7 @@ function verifyBlender(root, selection) {
 
 function verifyProtectedTool(root, tool) {
   if (tool?.kind === 'blender') verifyBlender(root, tool);
-  if (tool?.kind === 'audio2face') localInference.verifySpeechTool(root, tool);
+  if (tool?.kind === 'audio2face' || tool?.kind === 'python') localInference.verifyInferenceTool(root, tool);
 }
 
 function requireRigDecision(root, selected, ref, fingerprint) {
@@ -256,10 +256,6 @@ function checkedResult(prepared, selected, operation, result, launched) {
   for (const ref of prepared.scope.values())
     (ref.protectedEvidence ? evidenceIdentity : persistedIdentity)(root, plain(ref), ref.limit);
   verifyProtectedTool(root, prepared.tool);
-  if (prepared.inference && prepared.tool?.kind !== 'audio2face' && runtime.hash(prepared.tool.path) !== prepared.tool.sha256)
-    fail('Selected native inference tool changed during execution.');
-  if (prepared.registration && prepared.tool?.kind !== 'audio2face' && runtime.hash(prepared.tool.path) !== prepared.tool.sha256)
-    fail('The registered provider executable changed during inventory verification.');
   if (!result.data || typeof result.data !== 'object' || Array.isArray(result.data)) fail('Native performance data envelope is missing.');
   if (prepared.registration)
     return providerRegistration.checkedResult(root, selected, result.data, operation, prepared.registration,

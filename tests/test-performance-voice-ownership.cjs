@@ -11,6 +11,7 @@ const { canonical } = require('../commands/lib/bubo-runtime.cjs');
 const { createAdapter } = require('../commands/lib/bubo-performance-adapter.cjs');
 const { installedSpeech, isNativeTrack, locations: inferenceLocations, MEDIA_STATE,
   SPEECH_BACKEND } = require('../commands/lib/performance-inference.cjs');
+const { installedGnm } = require('../commands/lib/performance-gnm-inference.cjs');
 const { latest } = require('../commands/lib/performance-release.cjs');
 const { mediaEvidence, modelReceipt } = require('./lib/model-review-fixture.cjs');
 
@@ -660,6 +661,78 @@ test('Audio2Face rechecks the worker after dispatch without opening a substitute
   assert.deepEqual(opened, []);
 });
 
+function gnmTools(f) {
+  const id = 'gnm-head', sourceRevision = '3'.repeat(40), target = 'win-x64';
+  const toolRoot = 'tools/gnm', pythonHome = toolRoot + '/python';
+  const python = f.save(pythonHome + '/python.exe', 'Synthetic standalone Python executable.');
+  const notices = f.save(toolRoot + '/NOTICE', 'Synthetic notices.');
+  const models = {
+    headBasis: f.save(toolRoot + '/head.npz', 'Synthetic basis.'),
+    mapper: f.save(toolRoot + '/map.tflite', 'Synthetic mapper.'),
+    decoder: f.save(toolRoot + '/decoder.npz', 'Synthetic decoder.')
+  };
+  const closure = [notices, ...Object.values(models), ...['python312.dll', 'Lib/os.py', 'Lib/encodings/__init__.py',
+    'Lib/site-packages/gnm/__init__.py', 'Lib/site-packages/jax/__init__.py',
+    'Lib/site-packages/numpy/__init__.py', 'Lib/site-packages/scipy/__init__.py']
+    .map(name => f.save(pythonHome + '/' + name, 'Synthetic dependency.'))];
+  const omitted = f.save(pythonHome + '/extra.txt', 'Alternate fixture inventory item.');
+  let version = 0;
+  function saveRegistration(includeExecutable) {
+    const installation = f.save('gnm-admin/install-' + ++version + '.json', { schemaVersion: 'bubo-gnm-installation/v1',
+      sourceRevision, target, backend: id, modelId: 'fixture', pythonVersion: '3.12.1', toolRoot, python,
+      sitePackages: pythonHome + '/Lib/site-packages', notices, models, files: [...closure, includeExecutable ? python : omitted] });
+    const terms = f.save('gnm-admin/terms-' + version + '.json', { schemaVersion: 'bubo-gnm-terms/v1', task: performance,
+      purpose: 'local-gnm-inference', backend: id, modelId: 'fixture', installation, sharedState: MEDIA_STATE,
+      expiresAt: '2099-01-01T00:00:00Z', authorized: true, maximumAttempts: 1 });
+    return { installation, terms, backend: id };
+  }
+  return { python, backend: { id, operation: 'poses', sourceRevision, target, sharedMediaState: MEDIA_STATE }, saveRegistration };
+}
+
+test('GNM checks the Python inventory and refuses a directly selected cloning input before opening it', async t => {
+  const f = fixture(t);
+  const { python, backend, saveRegistration } = gnmTools(f);
+  await f.makeCandidate('consented-cloning', 'gnm-tool-source', .375, { transcript: python });
+  const opened = monitorProtectedReads(t, f.root, [python]);
+  function admitPython(included) {
+    return installedGnm(f.root, inferenceLocations(performance), saveRegistration(included), backend, 'poses', collect(f.root, new Map()));
+  }
+  assert.throws(() => admitPython(false), /differ from the registered inventory/);
+  assert.throws(() => admitPython(true), protectedVoice);
+  assert.deepEqual(opened, []);
+});
+
+test('GNM rechecks Python after dispatch without opening a substituted cloning input', async t => {
+  const f = fixture(t);
+  const source = (await f.makeCandidate('consented-cloning', 'gnm-python-recheck-source', .375)).reference.transcript;
+  const { python, backend, saveRegistration } = gnmTools(f);
+  const style = f.save('STYLE.md', fs.readFileSync(path.join(__dirname, '..', 'STYLE.md')));
+  const scope = inferenceLocations(performance);
+  f.save(scope.taskRoot + '/TASK.md', '# Synthetic performance fixture');
+  const localSelection = f.save(scope.taskRoot + '/local-selection.json', { schemaVersion: 1, pipeline: 'LOCAL',
+    fallbackPolicy: 'stop', styleContract: 'STYLE.md', styleSha256: style.sha256, selectionSource: 'prompt' });
+  const selection = f.save('gnm-admin/registration.json', { schemaVersion: 'hephaera-performance-registration-selection/v1',
+    ...saveRegistration(true), localSelection, budgets: { timeoutSeconds: 15, maxLogBytes: 16384 } });
+  let opened;
+  const adapter = createAdapter({ lease: (_root, work) => work(), metadata: { verified: () => ({
+    pinned: { revision: 'c'.repeat(40), apiVersion: 2, resourceCatalogSha256: 'd'.repeat(64) },
+    capability: { apiVersions: [2], build: {}, performance: { schemaVersions: { request: 'bubo-performance-request/v1' },
+      operations: ['setup', 'poses'], backends: [backend],
+      providerRegistration: { operation: 'provision', mode: 'verify-existing-local', canDownload: false, canInstall: false,
+        permitsInference: false } } }
+  }) }, async execute(workflow, operation, _options, prepared, _info, _emit, hooks) {
+    const context = f.save(prepared.stateRoot + '/context.json', prepared.context);
+    hooks.beforeLaunch({ hostContextSha256: context.sha256, contextFile: context.path });
+    fs.unlinkSync(path.join(f.root, python.path));
+    fs.linkSync(path.join(f.root, source.path), path.join(f.root, python.path));
+    opened = monitorProtectedReads(t, f.root, [source, python]);
+    return { schemaVersion: 'bubo-execution-result/v1', apiVersion: 2, status: 'succeeded', workflow, operation,
+      requestId: prepared.requestId, requestSha256: prepared.requestRef.sha256, hostContextSha256: context.sha256, data: {} };
+  } });
+  await assert.rejects(adapter.run('setup', { root: f.root, task: performance, selection: selection.path }), /single-link file/);
+  assert.deepEqual(opened, []);
+});
+
 function blenderBrief(f, tool) {
   const asset = 'actor', version = 'v1', selected = { task: performance, asset, version, ...locations(performance, asset, version) };
   f.save('STYLE.md', fs.readFileSync(path.join(__dirname, '..', 'STYLE.md')));
@@ -681,13 +754,29 @@ function blenderBrief(f, tool) {
     authorized: true, expiresAt: '2099-01-01T00:00:00Z' });
   const brief = f.save('actor/brief.json', { schemaVersion: 'hephaera-performance-brief/v1', mode: 'directed', purpose,
     model, rights, recipe, acceptance: { model: acceptance }, budgets: { timeoutSeconds: 15, maxLogBytes: 16384 },
-    authoring: { source: model, authorization, blender: { path: path.join(f.root, tool.path), sha256: tool.sha256 } } });
+    authoring: { source: model, authorization, blender: { path: path.resolve(f.root, tool.path), sha256: tool.sha256 } } });
   const pinned = { apiVersion: 2, revision: 'c'.repeat(40), resourceCatalogSha256: 'd'.repeat(64) };
   const info = { pinned, capability: { apiVersions: [2], performance: {
     schemaVersions: { request: 'bubo-performance-request/v1' }, operations: ['setup', 'prepare-rig'], backends: []
   } } };
   return { selected, brief, pinned, metadata: { verified: () => info, dependency: () => info }, lease: (_root, work) => work() };
 }
+
+test('Blender setup accepts an exact installed executable outside the project root', async t => {
+  const f = fixture(t);
+  const executable = path.join(path.dirname(f.root), path.basename(f.root) + '-external-blender');
+  const bytes = 'Synthetic external executable for identity verification.';
+  fs.writeFileSync(executable, bytes, { flag: 'wx' });
+  t.after(() => fs.unlinkSync(executable));
+  const configured = blenderBrief(f, { path: executable, sha256: createHash('sha256').update(bytes).digest('hex') });
+  const adapter = createAdapter(configured);
+  const setup = await adapter.run('setup', { root: f.root, brief: configured.brief.path });
+  assert.equal(setup.blocker, null);
+  assert.ok(setup.prerequisites.some(item => item.stage === 'blender' && item.status === 'executable-identity-verified'));
+  fs.writeFileSync(executable, 'Different executable bytes.');
+  const stale = await adapter.run('setup', { root: f.root, brief: configured.brief.path });
+  assert.match(stale.blocker, /Selected Blender executable changed/);
+});
 
 test('Blender setup and native dispatch protect cloning inputs before tool hash verification', async t => {
   await t.test('setup refuses a directly selected protected file', async phase => {

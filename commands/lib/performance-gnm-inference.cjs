@@ -4,7 +4,7 @@ const path = require('node:path');
 const runtime = require('./bubo-runtime.cjs');
 const { SHA, JSON_LIMIT, TRACK_LIMIT, fields, equal, currentExpiry, collect, collectPolicy, budgets, persistedIdentity,
   projectFile, read, fail } = require('./performance-pipeline.cjs');
-const { MEDIA_STATE, overlaps } = require('./performance-inference.cjs');
+const { MEDIA_STATE, overlaps, verifyInferenceTool } = require('./performance-inference.cjs');
 
 const backends = Object.freeze({ poses: 'gnm-head', capture: 'gnm-prediction' });
 const ModelId = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}$/;
@@ -64,8 +64,7 @@ function installation(root, selected, supplied, capability, operation, add) {
   if (typeof install.sitePackages !== 'string' || !install.sitePackages.startsWith(pythonHome + '/'))
     fail('GNM site packages must be inside the same standalone installation as Python.');
   projectFile(root, install.sitePackages);
-  const python = persistedIdentity(root, install.python, 256 * MB);
-  return { ref, install, tool: { path: projectFile(root, python.path), sha256: python.sha256, kind: 'python' }, toolRoot };
+  return { ref, install, toolRoot };
 }
 
 function installedGnm(root, selected, value, capability, operation, add) {
@@ -78,7 +77,9 @@ function installedGnm(root, selected, value, capability, operation, add) {
       || covered.sharedState !== MEDIA_STATE || covered.authorized !== true || !currentExpiry(covered.expiresAt)
       || !Number.isInteger(covered.maximumAttempts) || covered.maximumAttempts < 1 || covered.maximumAttempts > 16)
     fail('GNM terms must bind the exact local installation, shared state, task, and finite attempt allowance.');
-  return { ...admitted, terms, expiresAt: covered.expiresAt };
+  const { python } = admitted.install;
+  const tool = verifyInferenceTool(root, { path: projectFile(root, python.path), sha256: python.sha256, kind: 'python' });
+  return { ...admitted, tool, terms, expiresAt: covered.expiresAt };
 }
 
 function preparedCapture(root, selected, ref, capture, preparation, preset, add) {
