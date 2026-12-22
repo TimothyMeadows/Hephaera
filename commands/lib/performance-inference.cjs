@@ -384,7 +384,7 @@ function checkOptionalSpeechOutput(receipt, track, install, mapping) {
       || !Number.isSafeInteger(receipt.frameCount) || receipt.frameCount < 1 || receipt.frameCount > 24004
       || receipt.resampler !== 'centered-hann-sinc-v1' || receipt.filterDelay !== '0'
       || receipt.timingQualification !== 'needs-reviewed-visible-event-measurement'
-      || !SHA.test(receipt.runtimeBuildSha256 ?? '') || !Array.isArray(receipt.unmappedNames)
+      || typeof receipt.runtimeBuildSha256 !== 'string' || !SHA.test(receipt.runtimeBuildSha256) || !Array.isArray(receipt.unmappedNames)
       || receipt.unmappedNames.length > 512 || new Set(receipt.unmappedNames).size !== receipt.unmappedNames.length
       || !receipt.unmappedNames.every(name => typeof name === 'string' && /^(skin|tongue)\/[^\x00-\x1f\x7f]{1,128}$/.test(name)))
     fail('Optional Audio2Face receipt has invalid timing or solver metadata.');

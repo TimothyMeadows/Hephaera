@@ -1206,6 +1206,25 @@ test('pre-init speech registers exact takes and tools under shared state without
     const accepted = await speech(options);
     assert.equal(verifiedReceipt(accepted).backend, diffusion);
   });
+  await t.test('retained optional speech revalidates an otherwise linked channel document', async sub => {
+    const accepted = await speech({ backend: diffusion, conditioning });
+    const dispatch = calls.at(-1).dispatch;
+    const id = path.posix.basename(path.posix.dirname(accepted.track.path));
+    const provenance = path.posix.dirname(path.posix.dirname(dispatch)) + '/verified-speech/' + id + '.json';
+    const proof = read(root, provenance), originalOutcome = read(root, proof.result);
+    const originalTrack = read(root, accepted.track), originalReceipt = verifiedReceipt(accepted);
+    sub.after(() => {
+      save(accepted.track.path, originalTrack);
+      save(accepted.evidence.path, originalReceipt);
+      save(proof.result.path, originalOutcome);
+      save(provenance, proof);
+    });
+    const track = save(accepted.track.path, { ...originalTrack, channels: [] });
+    const evidence = save(accepted.evidence.path, { ...originalReceipt, track });
+    const result = save(proof.result.path, { ...originalOutcome, track, evidence });
+    save(provenance, { ...proof, track, evidence, result });
+    assert.throws(() => verifiedReceipt({ evidence, track }), /nonempty mapped channels/);
+  });
   const expiry = Date.parse('2044-01-01T00:00:00Z');
   const expiringTerms = save('inputs/expiring-conditioner-terms.json', { ...conditioningGrant, expiresAt: new Date(expiry).toISOString() });
   const expiresDuringRead = { backend: diffusion, conditioning: { ...conditioning, terms: expiringTerms } };
