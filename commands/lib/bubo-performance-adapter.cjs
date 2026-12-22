@@ -197,6 +197,7 @@ function verifyRetainedBake(root, selected, baked, approval, retained) {
   const rig = stageReceipt(root, selected, 'rig', custody.observe);
   if (!equal(rig?.inspection, approval.inspection) || !equal(rig?.receipt, approval.receipt))
     fail('The retained rig changed before native verification.');
+  custody.observe(selected.host + '/decisions/rig');
   const latest = require('./performance-release.cjs').latest(root, selected, 'rig')?.ref ?? null;
   if (!equal(latest, approval.decision)) fail('The latest rig review changed before native verification.');
   if (latest) custody.observe(latest);

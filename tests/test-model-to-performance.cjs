@@ -2212,6 +2212,38 @@ test('bake requires the exact independently reviewed rig and keeps the Blender s
       });
     }
   });
+  await t.test('a newly retained rig rejection during launch-time bake verification stops the native consumer', async sub => {
+    const rejectingReviewer = { ...reviewer, id: 'launch-rig-rejection', effort: 'high' };
+    const rejection = f.save(scope.taskRoot + '/reviews/bake-launch-rejection.json', {
+      ...decision, decision: 'rejected', reviewer: rejectingReviewer.id,
+      modelReview: { ...decision.modelReview, reviewer: rejectingReviewer, verdict: 'revise', findings: ['Correct rig clearance.'] }
+    });
+    const recorded = await cli('record', '--kind', 'rig', '--reviewer', rejectingReviewer.id, '--evidence', rejection.path);
+    assert.equal(recorded.verdict, 'revise');
+    const canonical = f.file(recorded.decision.path);
+    const held = f.file(scope.taskRoot + '/reviews/bake-launch-rejection-retained.json');
+    fs.renameSync(canonical, held);
+    const start = f.calls.length, open = fs.openSync;
+    let launching = false, inserted = false;
+    beforeBakeConsumer = operation => { if (operation === 'verify-package') launching = true; };
+    const spy = sub.mock.method(fs, 'openSync', (file, ...args) => {
+      const fd = open(file, ...args);
+      if (launching && !inserted && file === f.file(baked.blend.path)) {
+        fs.renameSync(held, canonical);
+        inserted = true;
+      }
+      return fd;
+    });
+    try {
+      await assert.rejects(cli('verify-package'), /Retained bake evidence changed before native verification|rig review changed/);
+      assert.equal(inserted, true);
+      assert.equal(f.calls.length, start);
+    } finally {
+      spy.mock.restore();
+      beforeBakeConsumer = () => {};
+      if (inserted) fs.renameSync(canonical, held);
+    }
+  });
   const candidateGlb = identity(f.root, path.posix.dirname(baked.package.path) + '/performance.glb');
   const probeValue = { schemaVersion: 'bubo-performance-contact-probes/v1', glb: candidateGlb, clip: 'PerformanceFace', clock, units: 'meters',
     probes: [{ id: 'seal', kind: 'lip-contact', maximumGap: .002 }], windows: [{ id: 'closure', startTick: '24000', endTick: '24000', stepTicks: '1', probes: ['seal'] }] };
