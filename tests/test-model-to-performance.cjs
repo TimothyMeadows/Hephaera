@@ -2621,6 +2621,38 @@ test('native ownership checks a long claim history without rescanning every orig
     assert.equal(requireSettledInitialization(f.root, scope), scope.host + '/init-result.json');
     assert.ok(inspections <= 12 * count, `Inspected origin files ${inspections} times for ${count} claims.`);
   } finally { monitor.mock.restore(); }
+
+  const folder = f.file(operationFolder), opendir = fs.opendirSync;
+  const firstOrigin = f.file(operationFolder + '/attempt-00000000-0000-4000-8000-000000000001/owner.json');
+  const firstClaim = f.file(operationFolder + '/claim-000001.json');
+  const order = t.mock.method(fs, 'opendirSync', (file, ...args) => {
+    const dir = opendir(file, ...args);
+    if (file !== folder) return dir;
+    const entries = [];
+    try {
+      for (let entry; (entry = dir.readSync()) !== null;) entries.push(entry);
+    } finally { dir.closeSync(); }
+    const sorted = entries.sort((left, right) => left.name.localeCompare(right.name)).values();
+    return { readSync: () => sorted.next().value ?? null, closeSync() {} };
+  });
+  let observedOrigin = false, changedTime = false;
+  const updateTime = t.mock.method(fs, 'lstatSync', (file, ...args) => {
+    if (args[0]?.bigint && file === firstOrigin) observedOrigin = true;
+    if (args[0]?.bigint && file === firstClaim && !changedTime) {
+      assert.equal(observedOrigin, true);
+      const older = new Date('2020-01-01T00:00:00Z');
+      fs.utimesSync(firstOrigin, older, older);
+      changedTime = true;
+    }
+    return lstat(file, ...args);
+  });
+  try {
+    assert.equal(requireSettledInitialization(f.root, scope), scope.host + '/init-result.json');
+    assert.equal(changedTime, true);
+  } finally {
+    updateTime.mock.restore();
+    order.mock.restore();
+  }
 });
 
 test('interrupted launch without a known child stays indeterminate and keeps its history', async t => {

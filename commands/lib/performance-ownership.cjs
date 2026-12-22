@@ -46,19 +46,26 @@ function equalEntry(left, right) {
 function attemptOrigins(root, attempts) {
   const known = new Map();
   const key = stat => `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
+  function observe(directory) {
+    const file = projectFile(root, directory + '/owner.json');
+    const entry = fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
+    return entry?.isFile() && entry.nlink === 2n ? key(entry) : undefined;
+  }
   let next = 0;
   return claim => {
     const identity = key(claim);
+    const previouslyScanned = next;
     while (!known.has(identity) && next < attempts.length) {
-      const directory = attempts[next++];
-      const file = projectFile(root, directory + '/owner.json');
-      const entry = fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
-      if (entry?.isFile() && entry.nlink === 2n) {
-        const observed = key(entry);
-        if (!known.has(observed)) known.set(observed, directory);
-      }
+      const directory = attempts[next++], observed = observe(directory);
+      if (observed !== undefined && !known.has(observed)) known.set(observed, directory);
     }
-    return known.get(identity);
+    // A timestamp may have changed on both links since listing the origin.
+    if (known.has(identity)) return known.get(identity);
+    for (let retry = 0; retry < previouslyScanned; retry++) {
+      const directory = attempts[retry];
+      if (observe(directory) === identity) return directory;
+    }
+    return undefined;
   };
 }
 
