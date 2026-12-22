@@ -1256,9 +1256,11 @@ test('native initialization commits only the verified dialogue and owned result'
   });
 });
 
-for (const interrupted of [false, true]) test('initialization rescans actual pending VOICE output during '
-    + (interrupted ? 'recovery' : 'ordinary commitment'), async t => {
+for (const boundary of ['ordinary commitment', 'recovery', 'composition', 'final dialogue read']) test(
+  'performance checks actual dialogue ownership and engine discovery during ' + boundary, async t => {
   const f = fixture(t);
+  const interrupted = boundary === 'recovery', composing = boundary === 'composition';
+  const changesEngine = boundary === 'final dialogue read';
   const audioBytes = wav(.125);
   const recording = f.save('recordings/recovery.wav', audioBytes);
   const pendingVoice = await f.makeCandidate('preset-speech', 'pending-recovery-copy', .25, { pending: true });
@@ -1271,27 +1273,41 @@ for (const interrupted of [false, true]) test('initialization rescans actual pen
   const pinned = { apiVersion: 2, revision: 'c'.repeat(40), resourceCatalogSha256: 'd'.repeat(64) };
   const build = { cliSha256: 'e'.repeat(64) };
   const info = { executable: process.execPath, pinned, capability: { apiVersions: [2], build, performance: {
-    schemaVersions: { request: 'bubo-performance-request/v1' }, operations: ['init'], backends: []
+    schemaVersions: { request: 'bubo-performance-request/v1' }, operations: ['init', 'compose'], backends: []
   } } };
   const buildSha256 = createHash('sha256').update(JSON.stringify(build)).digest('hex');
   f.save('model-to-performance', `
-const fs = require('node:fs'), crypto = require('node:crypto');
+const fs = require('node:fs'), path = require('node:path'), crypto = require('node:crypto');
 const [operation, ...args] = process.argv.slice(2);
 const flags = Object.fromEntries(Array.from({ length: args.length / 2 }, (_, index) => args.slice(index * 2, index * 2 + 2)));
 const digest = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
 const requestBytes = fs.readFileSync(flags['--request']), request = JSON.parse(requestBytes);
 const contextBytes = fs.readFileSync(flags['--host-context']), context = JSON.parse(contextBytes);
-const file = request.output + '/manifest.json';
-fs.mkdirSync(request.output, { recursive: true });
-const bytes = JSON.stringify({ schemaVersion: 'bubo-performance-manifest/v1', task: context.task, directory: request.output,
-  mode: 'generated', hostPolicySha256: 'a'.repeat(64), runtimeBuildSha256: ${JSON.stringify(buildSha256)}, recipe: request.recipe });
-fs.writeFileSync(file, bytes, { flag: 'wx' });
+function save(file, value) {
+  const bytes = JSON.stringify(value);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, bytes, { flag: 'wx' });
+  return { path: file, sha256: digest(bytes) };
+}
+let data;
+if (operation === 'init') {
+  const manifest = save(request.output + '/manifest.json', {
+    schemaVersion: 'bubo-performance-manifest/v1', task: context.task, directory: request.output,
+    mode: 'generated', hostPolicySha256: 'a'.repeat(64), runtimeBuildSha256: ${JSON.stringify(buildSha256)}, recipe: request.recipe });
+  data = { stage: 'initialized', mode: 'generated', manifest };
+} else if (operation === 'compose') {
+  const folder = path.posix.dirname(request.manifest.path) + '/composition';
+  data = { stage: 'composed', manifest: request.manifest,
+    curves: save(folder + '/curves.json', { schemaVersion: 'bubo-face-curves/v1' }),
+    composition: save(folder + '/receipt.json', { schemaVersion: 'bubo-performance-composition/v1' }) };
+} else throw new Error('Unexpected fixture stage ' + operation);
 process.stdout.write(JSON.stringify({ schemaVersion: 'bubo-execution-result/v1', apiVersion: 2, status: 'succeeded',
   workflow: 'model-to-performance', operation, requestId: request.requestId, requestSha256: digest(requestBytes),
-  hostContextSha256: digest(contextBytes), data: { stage: 'initialized', mode: 'generated', manifest: { path: file, sha256: digest(bytes) } } }));
+  hostContextSha256: digest(contextBytes), data }));
 `);
   const options = { root: f.root, task: performance, asset, version: 'v1', actor: 'actor', brief: input.path };
   const copied = path.join(f.root, pendingVoice.staging, 'copied.wav');
+  const receiptName = composing ? 'composition-result.json' : 'init-result.json';
   const writer = f.save('receipt-interruption.cjs', `
 const fs = require('node:fs'), path = require('node:path');
 const { createAdapter } = require(${JSON.stringify(require.resolve('../commands/lib/bubo-performance-adapter.cjs'))});
@@ -1300,27 +1316,53 @@ if (${interrupted}) {
   fs.linkSync = (from, to) => { link(from, to); if (path.basename(to) === 'init-result.json') process.exit(89); };
 } else {
   const unlink = fs.unlinkSync;
+  let retired = false, wavDescriptor;
   fs.unlinkSync = file => {
     unlink(file);
-    if (path.basename(file).startsWith('init-result.json.') && file.endsWith('.pending')) {
+    if (path.basename(file).startsWith(${JSON.stringify(receiptName + '.')}) && file.endsWith('.pending')) {
+      retired = true;
+      if (${changesEngine}) return;
       const copy = ${JSON.stringify(copied)};
       fs.mkdirSync(path.dirname(copy), { recursive: true });
       fs.writeFileSync(copy, Buffer.from(${JSON.stringify(audioBytes.toString('base64'))}, 'base64'));
     }
   };
+  if (${changesEngine}) {
+    const open = fs.openSync, read = fs.readSync;
+    fs.openSync = (file, ...args) => {
+      const fd = open(file, ...args);
+      if (retired && file === ${JSON.stringify(path.join(f.root, recording.path))}) wavDescriptor = fd;
+      return fd;
+    };
+    fs.readSync = (fd, bytes, offset, length, position) => {
+      const count = read(fd, bytes, offset, length, position);
+      if (retired && fd === wavDescriptor && length === 12 && position === 0 && !fs.existsSync('project.godot')) {
+        fs.writeFileSync('project.godot', 'Synthetic conflicting engine marker.', { flag: 'wx' });
+      }
+      return count;
+    };
+  }
 }
-createAdapter({ metadata: { verified: () => (${JSON.stringify(info)}) } }).run('init', ${JSON.stringify(options)})
+const adapter = createAdapter({ metadata: { verified: () => (${JSON.stringify(info)}) } });
+adapter.run('init', ${JSON.stringify(options)})
+  .then(data => ${composing} ? adapter.run('compose', { root: process.cwd(), manifest: data.manifest.path }) : data)
   .catch(error => { console.error(error); process.exitCode = 1; });
 `);
   const child = spawnSync(process.execPath, [path.join(f.root, writer.path)],
     { cwd: f.root, encoding: 'utf8', timeout: 30_000, windowsHide: true });
-  const receipt = path.join(f.root, selected.host, 'init-result.json');
+  const receipt = path.join(f.root, selected.host, receiptName);
   if (!interrupted) {
-    assert.equal(child.status, 1, child.stderr || child.error?.message || 'The original writer accepted VOICE-owned dialogue.');
-    assert.match(child.stderr, managed);
-    assert.deepEqual(fs.readFileSync(copied), audioBytes);
+    assert.equal(child.status, 1, child.stderr || child.error?.message || 'The writer committed stale performance evidence.');
+    if (changesEngine) {
+      assert.match(child.stderr, /Engine discovery changed during receipt commitment/);
+      assert.ok(fs.existsSync(path.join(f.root, 'project.godot')));
+    } else {
+      assert.match(child.stderr, managed);
+      assert.deepEqual(fs.readFileSync(copied), audioBytes);
+    }
     assert.equal(fs.existsSync(receipt), false);
-    assert.ok(!fs.readdirSync(path.dirname(receipt)).some(name => name.startsWith('init-result.json.')));
+    assert.ok(!fs.readdirSync(path.dirname(receipt)).some(name => name.startsWith(receiptName + '.')));
+    if (composing) assert.ok(fs.existsSync(path.join(f.root, selected.host, 'init-result.json')));
     return;
   }
   assert.equal(child.status, 89, child.stderr || child.error?.message);

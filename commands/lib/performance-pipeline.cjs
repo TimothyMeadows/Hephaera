@@ -536,8 +536,12 @@ function admitBrief(root, name, selected, operation, observe) {
       }
     });
     if (!equal(current, policy)) fail('Performance source policy changed before receipt commitment.');
-    for (const { read, original } of discoveries)
-      if (!equal(read(), original)) fail('Engine discovery changed during receipt commitment.');
+    function verifyDiscovery() {
+      for (const { read, original } of discoveries)
+        if (!equal(read(), original)) fail('Engine discovery changed during receipt commitment.');
+    }
+    verifyDiscovery();
+    return verifyDiscovery;
   } : undefined;
   return { briefRef, brief, recipe, provider, budgets: budgets(brief.budgets), references,
     policy, authoring, revalidateVoice, revalidateRights: rights.verify, revalidatePolicy };

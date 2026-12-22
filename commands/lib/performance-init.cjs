@@ -191,8 +191,9 @@ function recoverResult(root, selected, state, recipe, binding, witness, revalida
   validateManifest(root, selected, result.manifest, state.mode, state.parentManifest, reservation);
   reconcileInterruptedWrite(root, selected.host + '/init-result.json', witness, result, () => {
     witness.verify();
-    revalidatePolicy?.();
+    const verifyDiscovery = revalidatePolicy?.();
     revalidateAdmission?.();
+    verifyDiscovery?.();
     admittedInputs.verify();
     observation.verify();
   });

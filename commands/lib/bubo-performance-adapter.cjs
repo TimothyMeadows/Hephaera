@@ -365,7 +365,13 @@ function checkedResult(prepared, selected, operation, result, launched) {
 function retainStage(root, selected, name, result, beforeCommit) {
   const destination = selected.host + '/' + name + '-result.json';
   const prior = stageReceipt(root, selected, name);
-  if (!prior) write(root, destination, result, beforeCommit);
+  if (!prior) write(root, destination, result, beforeCommit && (() => {
+    const recheck = beforeCommit();
+    return () => {
+      recheck?.();
+      beforeCommit();
+    };
+  }));
   else {
     const retained = name === 'bake' && prior.verification === undefined
       ? { ...prior, verification: bakedInventory(root, selected, prior).verification } : prior;
@@ -725,9 +731,10 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
             const recheck = prepared.revalidateAdmission?.();
             owner.retainInitPublication(publication, result);
             return () => {
-              admitted.revalidatePolicy?.();
+              const verifyDiscovery = admitted.revalidatePolicy?.();
               recheck?.();
               prepared.revalidateAdmission?.();
+              verifyDiscovery?.();
               initInputs.verify();
             };
           });
