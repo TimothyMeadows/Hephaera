@@ -179,17 +179,19 @@ function voiceOwnership(root, recording, observe, { assertReadAuthority, scanAud
     const keepProtected = ref => {
       if (!asset.references.some(item => equal(item, ref))) voiceMetadataError();
       protectedInputs.add(ref);
-      const key = ref.path + ':' + ref.sha256;
+      const key = ref.sha256;
+      const previous = protectedFiles.get(key);
       let size = sizeFacts.get(ref.path);
-      if (size === undefined && !protectedFiles.has(key)) {
+      if (size === undefined && previous === undefined) {
         const stat = fs.lstatSync(projectFile(root, ref.path), { bigint: true, throwIfNoEntry: false });
         const recorded = Date.parse(asset.createdAt);
         if (stat?.isFile() && Number.isFinite(recorded)) {
-          const created = BigInt(recorded + 1) * 1_000_000n;
+          // A legacy timestamp records only whole milliseconds. Files changed
+          // within that same millisecond cannot establish an original extent.
+          const created = BigInt(recorded) * 1_000_000n;
           if (stat.mtimeNs < created && stat.ctimeNs < created) size = stat.size;
         }
       }
-      const previous = protectedFiles.get(key);
       if (previous !== undefined && size !== undefined && previous !== size) voiceMetadataError();
       protectedFiles.set(key, size ?? previous);
     };
@@ -340,9 +342,12 @@ function voiceOwnership(root, recording, observe, { assertReadAuthority, scanAud
     if (typeof ref !== 'string') return;
     const offered = fs.lstatSync(projectFile(root, ref), { bigint: true, throwIfNoEntry: false });
     if (!offered?.isFile()) return;
-    for (const size of protectedFiles.values())
-      if (size === undefined || size === offered.size)
+    for (const size of protectedFiles.values()) {
+      if (size === undefined)
+        fail('A path-only metadata input could be a protected VOICE cloning reference. Verify the legacy reference sizes through an authorized VOICE revision: ' + ref);
+      if (size === offered.size)
         fail('A path-only metadata input could be a protected VOICE cloning reference. Use an exact metadata reference: ' + ref);
+    }
     for (const { ref: output } of currentOutputs.values()) {
       const original = fs.lstatSync(projectFile(root, output.path), { bigint: true, throwIfNoEntry: false });
       if (original?.isFile() && original.size === offered.size)

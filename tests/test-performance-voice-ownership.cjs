@@ -1910,6 +1910,41 @@ test('admit-voice, diagnostic and retained brief metadata never open a protected
   assert.deepEqual(opened, []);
 });
 
+test('a VOICE revision restores verified sizes for a touched legacy cloning declaration', async t => {
+  const f = fixture(t);
+  const output = f.save('recordings/revision-dialogue.wav', wav(.125));
+  const selected = f.selection('recording', output);
+  const original = f.save('sealed/legacy-selection.json', selected);
+  const archived = f.save('recordings/archived-selection.json', fs.readFileSync(path.join(f.root, original.path)));
+  const safe = f.save('recordings/independent-revision-selection.json', JSON.stringify({ ...selected,
+    authorization: f.selection('recording', output).authorization }) + '\n');
+  const clone = await f.makeCandidate('consented-cloning', 'legacy-extents', .375, { transcript: original, pending: true });
+  const { cloningReferenceSizes, ...legacy } = f.lifecycle.loadHeader({ root: f.root, stateFile: clone.stateFile }).asset;
+  assert.ok(cloningReferenceSizes.some(item => item.path === original.path));
+  const originalState = f.save(clone.stateFile, legacy);
+  const stamp = new Date(Date.parse(legacy.createdAt) + 2000);
+  fs.utimesSync(path.join(f.root, original.path), stamp, stamp);
+  f.save('.hephaera/.cache/tasks/' + performance + '/TASK.md', '# Authorized revision fixture with an independent task contract\n');
+  const command = require(path.join(f.root, '.hephaera/commands/lib/model-to-performance-command.cjs'));
+  const receive = name => command.run(['admit-voice', '--root', f.root, '--task', performance, '--purpose', purpose, '--selection', name]);
+
+  await t.test('an ambiguous legacy extent requires no private body read', async sub => {
+    const reads = monitorProtectedReads(sub, f.root, [original, archived]);
+    await assert.rejects(() => receive(archived.path), protectedVoice);
+    assert.deepEqual(reads, []);
+  });
+  const revised = await f.revise(clone);
+  assert.equal(revised.generation, false);
+  assert.deepEqual(f.lifecycle.identity(f.root, clone.stateFile), originalState);
+  const revisedState = f.lifecycle.loadHeader({ root: f.root, stateFile: revised.stateFile }).asset;
+  assert.ok(revisedState.cloningReferenceSizes.some(item => item.path === original.path && item.sha256 === original.sha256));
+
+  const reads = monitorProtectedReads(t, f.root, [original, archived]);
+  assert.deepEqual((await receive(safe.path)).output, output);
+  await assert.rejects(() => receive(archived.path), protectedVoice);
+  assert.deepEqual(reads, []);
+});
+
 test('the protected VOICE hook rejects an actual hard link under a task-local observation name', async t => {
   const f = fixture(t);
   const cloned = await f.makeCandidate('consented-cloning', 'hard-link-source', .375);
