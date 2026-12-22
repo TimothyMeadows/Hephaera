@@ -1073,7 +1073,7 @@ test('bake requires the exact independently reviewed rig and keeps the Blender s
   assert.equal(final.verdict, 'pass');
   await assert.rejects(cli('promote', '--destination', 'assets/models/smith', '--authorization', 'unused.json'), /production engine evidence/);
   assert.equal(fs.existsSync(f.file('assets/models/smith')), false);
-  await t.test('a change to the reserved private recipe during the publication receipt link blocks commitment', async sub => {
+  await t.test('publication commitment rechecks the reserved recipe and selected rig decisions', async sub => {
     const productionObservation = f.save(evidenceRoot + 'production-protocol.json', {
       ...read(f.root, runtimeEvidence), qualification: 'production'
     });
@@ -1092,26 +1092,36 @@ test('bake requires the exact independently reviewed rig and keeps the Blender s
     });
     const accepted = read(f.root, scope.host + '/init-result.json');
     const reservation = read(f.root, accepted.reservation);
-    const privateRecipe = f.file(reservation.nativeRecipe.path);
-    const original = fs.readFileSync(privateRecipe);
-    const link = fs.linkSync;
-    let changed = false;
-    sub.mock.method(fs, 'linkSync', (from, to) => {
-      link(from, to);
-      if (to.endsWith('-published.json')) {
-        fs.appendFileSync(privateRecipe, '\nchanged while linking');
-        changed = true;
-      }
+    async function checkChange(phase, file, replace, expected) {
+      const original = fs.readFileSync(file), link = fs.linkSync, start = f.calls.length;
+      let changed = false;
+      phase.mock.method(fs, 'linkSync', (from, to) => {
+        link(from, to);
+        if (to.endsWith('-published.json')) {
+          fs.writeFileSync(file, replace(original));
+          changed = true;
+        }
+      });
+      try {
+        await assert.rejects(cli('promote', '--destination', destination, '--authorization', grant.path), expected);
+        assert.ok(changed, 'the actual publication receipt was linked before the injected change');
+        assert.equal(fs.existsSync(f.file(destination)), false);
+        const files = fs.readdirSync(f.file(scope.host + '/promotion'));
+        assert.ok(!files.some(name => /-(published|complete)\.json$/.test(name)));
+        assert.deepEqual(f.calls.slice(start).filter(item => item.operation === 'move-directory').map(item => item.request.directoryMove.action),
+          ['publish', 'withdraw']);
+      } finally { fs.writeFileSync(file, original); }
+    }
+    await sub.test('private recipe', phase => checkChange(phase, f.file(reservation.nativeRecipe.path),
+      original => original + '\nchanged while linking', /input changed.*recipe\.json/));
+    const revoke = original => JSON.stringify({ ...JSON.parse(original), decision: 'rejected' });
+    await sub.test('explicit rig approval', phase => checkChange(phase, f.file(review.path), revoke, /input changed.*reviews\/rig\.json/));
+    const retainedReviewer = 'retained-rig-reviewer', retained = f.save(scope.taskRoot + '/reviews/retained-rig.json', {
+      ...read(f.root, review), reviewer: retainedReviewer,
+      modelReview: { ...read(f.root, review).modelReview, reviewer: { ...reviewer, id: retainedReviewer, effort: 'high' } }
     });
-    try {
-      await assert.rejects(cli('promote', '--destination', destination, '--authorization', grant.path), /input changed.*recipe\.json/);
-      assert.ok(changed, 'the actual publication receipt was linked before the injected change');
-      assert.equal(fs.existsSync(f.file(destination)), false);
-      const files = fs.readdirSync(f.file(scope.host + '/promotion'));
-      assert.ok(!files.some(name => /-(published|complete)\.json$/.test(name)));
-      assert.deepEqual(f.calls.filter(item => item.operation === 'move-directory').map(item => item.request.directoryMove.action),
-        ['publish', 'withdraw']);
-    } finally { fs.writeFileSync(privateRecipe, original); }
+    await cli('record', '--kind', 'rig', '--reviewer', retainedReviewer, '--evidence', retained.path);
+    await sub.test('retained rig decision', phase => checkChange(phase, f.file(retained.path), revoke, /input changed.*retained-rig\.json/));
   });
   f.save(artifacts.closeUp.path, 'changed capture');
   const historical = (await f.later('status')).reviews['final-model'];

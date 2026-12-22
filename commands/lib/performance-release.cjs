@@ -145,7 +145,7 @@ function retainedBrief(root, state) {
 
 async function runtimeSubject(root, selected, nativeAdapter, evidence) {
   const initialization = taskFile(root, selected, selected.host + '/init-result.json');
-  const native = await nativeAdapter.run('verify-package', { root, manifest: selected.manifest });
+  const native = await nativeAdapter.run('verify-package', { root, manifest: selected.manifest, forPublication: true });
   if (native.valid !== true) fail('Native verification must pass before runtime review.');
   retainedTaskFile(root, selected, initialization);
   const verification = stagingFile(root, selected, native.verification);
@@ -474,7 +474,7 @@ function verifyMoveEvidence(root, selected, intent, owner, launch) {
 
 function publicationOwner(root, ref) {
   const value = fields(read(root, ref),
-    ['schemaVersion', 'intent', 'directory', 'stagePath', 'stageOwner', 'files'], ['initialization'], 'performance publication ownership');
+    ['schemaVersion', 'intent', 'directory', 'stagePath', 'stageOwner', 'files'], ['initialization', 'rigApproval'], 'performance publication ownership');
   if (!['hephaera-performance-publication-ownership/v1', 'hephaera-performance-publication-ownership/v2'].includes(value.schemaVersion))
     fail('Unsupported publication ownership record.');
   return { ...value, ref };
@@ -852,13 +852,17 @@ async function publish(root, selected, options, nativeAdapter, retainRecovery) {
   async function finish(owner, state) {
     if (!equal(owner.initialization, current.initialization))
       fail('The retained publication belongs to a different performance initialization.');
+    if (!equal(owner.rigApproval, current.native.rigApproval))
+      fail('The retained publication belongs to a different performance rig approval.');
     checkLibraryOverlap(projectFile(root, owner.stagePath), state.policy);
     cleanOwned(root, owner.stagePath, owner.stageOwner, owner.files, output);
     const reverified = await runtimeSubject(root, selected, nativeAdapter, packet.evidence);
     if (!equal(packet, reverified.packet) || !equal(current.candidate.items, reverified.candidate.items)
         || !equal(current.initialization, reverified.initialization)
+        || !equal(current.native.rigApproval, reverified.native.rigApproval)
         || !equal(state.policy, reverified.state.policy)) fail('Candidate or policy changed while publishing performance.');
-    nativeAdapter.revalidatePublication(root, selected, reverified.state, reverified.packet.manifest, current.initialization);
+    nativeAdapter.revalidatePublication(root, selected, reverified.state, reverified.packet.manifest,
+      current.initialization, current.native.rigApproval);
     function checkCommit() {
       const latestDecision = latest(root, selected, 'final-model');
       if (!equal(last.ref, latestDecision?.ref)) fail('Model review changed while publishing performance.');
@@ -869,7 +873,8 @@ async function publish(root, selected, options, nativeAdapter, retainRecovery) {
       if (!equal(stateAtCommit, reverified.state)) fail('Host performance state changed while publishing performance.');
       const observed = observedRuntime(root, selected, packet.evidence, reverified.candidate, reverified.native,
         reverified.state, brief);
-      nativeAdapter.revalidatePublication(root, selected, stateAtCommit, reverified.packet.manifest, current.initialization);
+      nativeAdapter.revalidatePublication(root, selected, stateAtCommit, reverified.packet.manifest,
+        current.initialization, current.native.rigApproval);
       promotionGrant(root, selected, grant, destination, { ...reverified, observed }, last);
     }
     const receipt = publishedReceipt(root, selected, intent, owner, { isCompleted: () => isCompleted(owner), checkCommit });
@@ -914,7 +919,8 @@ async function publish(root, selected, options, nativeAdapter, retainRecovery) {
     }
     const renewed = await runtimeSubject(root, selected, nativeAdapter, packet.evidence);
     if (!equal(packet, renewed.packet) || !equal(current.candidate.items, renewed.candidate.items)
-        || !equal(current.initialization, renewed.initialization)) fail('Candidate changed while staging promotion.');
+        || !equal(current.initialization, renewed.initialization)
+        || !equal(current.native.rigApproval, renewed.native.rigApproval)) fail('Candidate changed while staging promotion.');
     promotionGrant(root, selected, grant, destination, renewed, last);
     if (!equal(last.ref, latest(root, selected, 'final-model')?.ref)) fail('Model review changed while staging promotion.');
     retainedTaskFile(root, selected, last.value.evidence);
@@ -924,7 +930,8 @@ async function publish(root, selected, options, nativeAdapter, retainRecovery) {
     if (!intentRef) intentRef = write(root, intentPath, intent);
     const stagedOutput = output.map(file => ({ path: stagePath + '/' + path.posix.basename(file.path), sha256: file.sha256 }));
     const owner = { schemaVersion: 'hephaera-performance-publication-ownership/v2', intent: intentRef,
-      directory: stageOwner, stagePath, stageOwner, files, initialization: current.initialization };
+      directory: stageOwner, stagePath, stageOwner, files, initialization: current.initialization,
+      ...(current.native.rigApproval && { rigApproval: current.native.rigApproval }) };
     fs.mkdirSync(projectFile(root, ownershipFolder), { recursive: true });
     if (fs.readdirSync(projectFile(root, ownershipFolder)).filter(name => ownerEntryName.test(name)).length >= 512)
       fail('The performance publication ownership history exceeded its bound.');

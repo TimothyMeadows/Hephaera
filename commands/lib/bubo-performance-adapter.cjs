@@ -192,6 +192,33 @@ function requireRigDecision(root, selected, ref, fingerprint) {
   require('./performance-release.cjs').assertRigRevision(root, selected, fingerprint);
 }
 
+function admitRigApproval(root, selected, { rig, baked, explicit, baking = false }, add) {
+  if (!rig) fail('Run prepare-rig and obtain an independent review of its exact inspection before baking.');
+  const { inspection, receipt } = rigEvidence(root, selected, rig, add);
+  const retained = require('./performance-release.cjs').latest(root, selected, 'rig');
+  if (retained && (retained.value.verdict !== 'pass' || retained.value.subject !== 'rig/' + inspection.sha256))
+    fail('The latest rig review requires a revision or differs from the current inspection.');
+  const addReview = (value, discovered = false) => {
+    const name = typeof value === 'string' ? value : value?.path;
+    if (typeof name !== 'string' || !name.startsWith(selected.taskRoot + '/'))
+      fail('A passing rig review must be retained inside the active task.');
+    return add(value, 'review', JSON_LIMIT, discovered, { protectedEvidence: true });
+  };
+  if (retained) requireRigDecision(root, selected, addReview(retained.value.evidence), inspection.sha256);
+  let review;
+  if (baking) {
+    const selectedReview = retained?.value.evidence || explicit;
+    if (!selectedReview) fail('Record a passing independent rig review or pass its exact file with --rig-review.');
+    review = addReview(selectedReview, !retained);
+    if (explicit && review.path !== explicit) fail('The explicit file differs from the current retained rig review.');
+  } else {
+    if (!baked) fail('Bake the current composition before verifying the portable package.');
+    review = addReview(baked.rigReview);
+  }
+  requireRigDecision(root, selected, review, inspection.sha256);
+  return { inspection, receipt, review, decision: retained?.ref ?? null };
+}
+
 function nativeAuthoring(root, selected, operation, admitted, options, add, request, info) {
   const baked = operation === 'calibrate' ? null : stageReceipt(root, selected, 'bake');
   const rig = stageReceipt(root, selected, 'rig');
@@ -212,34 +239,13 @@ function nativeAuthoring(root, selected, operation, admitted, options, add, requ
     request.bakeReceipt = add(baked.receipt);
   }
   if (operation === 'prepare-rig' || operation === 'validate' && !baked) return { tool };
-  if (!rig) fail('Run prepare-rig and obtain an independent review of its exact inspection before baking.');
-  const { inspection } = rigEvidence(root, selected, rig, add);
-  const retained = require('./performance-release.cjs').latest(root, selected, 'rig');
-  if (retained && (retained.value.verdict !== 'pass' || retained.value.subject !== 'rig/' + inspection.sha256))
-    fail('The latest rig review requires a revision or differs from the current inspection.');
-  const addReview = (value, discovered = false) => {
-    const name = typeof value === 'string' ? value : value?.path;
-    if (typeof name !== 'string' || !name.startsWith(selected.taskRoot + '/'))
-      fail('A passing rig review must be retained inside the active task.');
-    return add(value, 'review', JSON_LIMIT, discovered, { protectedEvidence: true });
-  };
-  if (retained) requireRigDecision(root, selected, addReview(retained.value.evidence), inspection.sha256);
-  let review;
-  if (operation === 'bake') {
-    const selectedReview = retained?.value.evidence || options['rig-review'];
-    if (!selectedReview) fail('Record a passing independent rig review or pass its exact file with --rig-review.');
-    review = addReview(selectedReview, !retained);
-    if (options['rig-review'] && review.path !== options['rig-review']) fail('The explicit file differs from the current retained rig review.');
-    Object.assign(request, { rigReview: review, bodyClip, audio });
-  } else {
-    if (!baked) fail('Bake the current composition before verifying the portable package.');
-    review = addReview(baked.rigReview);
-  }
-  requireRigDecision(root, selected, review, inspection.sha256);
+  const rigApproval = admitRigApproval(root, selected, { rig, baked, explicit: options['rig-review'], baking: operation === 'bake' }, add);
+  const { inspection, review } = rigApproval;
+  if (operation === 'bake') Object.assign(request, { rigReview: review, bodyClip, audio });
   const contact = operation === 'contact-qa' ? contactQa.admit(root, selected, admitted.brief.mode,
     { baked, rig, inspection, review, manifest: request.manifest, bakeReceipt: request.bakeReceipt }, options.probes, add) : undefined;
   if (contact) request.contactProbes = contact.probes;
-  return { tool, review, rigDecision: retained?.ref ?? null, contact, retainedBake: request.bakeReceipt && baked };
+  return { tool, rigApproval, contact, retainedBake: request.bakeReceipt && baked };
 }
 
 function protectedScope(root, selected, admitted, manifest, parentManifest) {
@@ -270,13 +276,13 @@ function prepare(root, selected, operation, admitted, manifest, parentManifest, 
     if (parentManifest) request.parentManifest = parentManifest;
   }
   else request.manifest = manifest;
-  const { tool, review, rigDecision, contact, retainedBake, diagnostic } = nativeAuthoring(root, selected, operation, admitted, command, add, request, info);
+  const { tool, rigApproval, contact, retainedBake, diagnostic } = nativeAuthoring(root, selected, operation, admitted, command, add, request, info);
   const dispatch = selected.host + '/dispatch/' + requestId;
   const requestRef = write(root, dispatch + '/request.json', request);
   add(requestRef);
   const options = new Map([['root', root], ['request', requestRef.path]]);
   const context = performanceContext(root, selected, admitted, info, scope, tool);
-  return { root, task: selected.task, stateRoot: dispatch, context, options, scope, requestRef, requestId, tool, review, rigDecision,
+  return { root, task: selected.task, stateRoot: dispatch, context, options, scope, requestRef, requestId, tool, rigApproval,
     bakeReceipt: request.bakeReceipt, contact, retainedBake, diagnostic };
 }
 
@@ -301,7 +307,7 @@ function checkedResult(prepared, selected, operation, result, launched) {
     if (operation === 'speech') return localInference.checkSpeechResult(root, selected, result.data, prepared.inference.speech);
     return gnmInference.checkGnmResult(root, selected, operation, result.data, prepared.inference, prepared.backend);
   }
-  if (prepared.rigDecision !== undefined && !equal(prepared.rigDecision,
+  if (prepared.rigApproval && !equal(prepared.rigApproval.decision,
     require('./performance-release.cjs').latest(root, selected, 'rig')?.ref ?? null)) fail('The latest rig review changed during execution.');
   if (prepared.diagnostic) return calibration.checkedResult(root, selected, prepared.diagnostic, result.data);
   if (prepared.contact) return contactQa.checkedResult(root, selected, prepared.contact, result.data);
@@ -539,12 +545,23 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
       fail('Native directory move returned a different request or ownership identity.');
     return status;
   }
-  function revalidatePublication(root, selected, state, expectedManifest, expectedResult) {
+  function revalidatePublication(root, selected, state, expectedManifest, expectedResult, expectedRigApproval) {
     const admitted = admitBrief(root, state.brief, selected, 'verify-package');
     if (!equal(admitted.policy, state.policy)) fail('The exact performance source policy changed before receipt commitment.');
     if (expectedManifest?.path !== selected.manifest)
       fail('Publication requires the exact verified performance manifest.');
-    return admittedInitialization(root, selected, admitted.recipe, expectedManifest, expectedResult).result;
+    const init = admittedInitialization(root, selected, admitted.recipe, expectedManifest, expectedResult).result;
+    if (expectedRigApproval) {
+      const baked = stageReceipt(root, selected, 'bake');
+      if (!baked || !equal(baked.receipt, expectedRigApproval.bakeReceipt))
+        fail('The bake receipt differs from the exact verified package.');
+      evidenceIdentity(root, expectedRigApproval.bakeReceipt);
+      const rig = stageReceipt(root, selected, 'rig');
+      const approval = admitRigApproval(root, selected, { rig, baked }, (value, _kind, limit) => evidenceIdentity(root, value, limit));
+      if (!equal({ ...approval, bakeReceipt: baked.receipt }, expectedRigApproval))
+        fail('The exact performance rig approval changed before receipt commitment.');
+    }
+    return init;
   }
   function publicationPolicy(root, selected) {
     return pipeline.collectPolicy(root, selected.task, {}, null, pipeline.collect(root, new Map()));
@@ -620,7 +637,7 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
         if (operation === 'compose') retainStage(root, selected, 'composition', { curves: data.curves, composition: data.composition });
         if (operation === 'prepare-rig') retainStage(root, selected, 'rig', { inspection: data.inspection, receipt: data.rigReceipt });
         if (operation === 'bake') retainStage(root, selected, 'bake', {
-          rigReview: prepared.review, blend: data.blend, package: data.package, verification: data.verification, receipt: data.bakeReceipt
+          rigReview: prepared.rigApproval.review, blend: data.blend, package: data.package, verification: data.verification, receipt: data.bakeReceipt
         });
         if (prepared.diagnostic) {
           const receipt = calibration.retain(root, prepared, launched, diagnosticIdentity(info), data);
@@ -630,6 +647,8 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
           const receipt = contactQa.retain(root, prepared, launched, diagnosticIdentity(info), data);
           return { ...data, receipt };
         }
+        if (operation === 'verify-package' && options.forPublication === true)
+          return { ...data, rigApproval: { ...prepared.rigApproval, bakeReceipt: prepared.bakeReceipt } };
         return data;
       }, initBinding?.initializationSha256);
     });
