@@ -7,7 +7,7 @@ const { boundedBytes } = require('./bubo-splat-adapter.cjs');
 const { canonical } = require('./bubo-runtime.cjs');
 const { assertNoProtectedVoiceReference } = require('./performance-voice-handoff.cjs');
 const { SHA, equal, fail, fields, write, projectFile, evidenceIdentity, readEvidence, observeFiles,
-  retireInterruptedWrite } = require('./performance-pipeline.cjs');
+  reconcileInterruptedWrite } = require('./performance-pipeline.cjs');
 
 const RESERVATION = 'hephaera-performance-initialization/v1';
 const MANIFEST = 'bubo-performance-manifest/v1';
@@ -158,7 +158,7 @@ function validateManifest(root, selected, manifest, mode, parentManifest, reserv
     fail('The existing native manifest differs from the exact protected initialization.');
 }
 
-function recoverResult(root, selected, state, recipe, binding, witness, revalidateAdmission) {
+function recoverResult(root, selected, state, recipe, binding, witness, revalidateAdmission, admittedInputs) {
   const result = fields(witness.result, ['manifest', 'requestId', 'reservation'], ['recoveredFrom'], 'interrupted initialization result');
   const invalid = () => fail('The interrupted result differs from the exact reserved initialization.');
   if (result.manifest?.path !== selected.manifest || !equal(result.reservation, witness.reservation)
@@ -190,10 +190,11 @@ function recoverResult(root, selected, state, recipe, binding, witness, revalida
   boundRecipe(root, selected, recipe, result.reservation, result.manifest, observe);
   validateManifest(root, selected, result.manifest, state.mode, state.parentManifest, reservation);
   const permission = revalidateAdmission?.();
-  retireInterruptedWrite(root, selected.host + '/init-result.json', witness.publication, result, () => {
+  reconcileInterruptedWrite(root, selected.host + '/init-result.json', witness, result, () => {
     witness.verify();
-    observation.verify();
     permission?.();
+    admittedInputs.verify();
+    observation.verify();
   });
   return { manifest: result.manifest, mode: state.mode, stage: 'initialized' };
 }

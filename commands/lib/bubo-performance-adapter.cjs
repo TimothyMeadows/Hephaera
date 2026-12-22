@@ -81,11 +81,12 @@ function stateDetail(root, selected) {
   if (nativeOperation) status.nativeOperation = nativeOperation;
   const init = fs.lstatSync(projectFile(root, initPath), { throwIfNoEntry: false });
   if (!init) return status;
-  if (init.isFile() && init.nlink === 2 && nativeOperation?.operation === 'init' && nativeOperation.state === 'recoverable') {
-    status.reason = 'Retry init with the exact retained inputs to recover the interrupted receipt.';
-    return status;
-  }
   try {
+    if (init.isFile() && nativeOperation?.operation === 'init' && nativeOperation.state === 'recoverable'
+        && (init.nlink === 2 || init.nlink === 1 && nativeOwnership.canReconcileInitResult(root, selected))) {
+      status.reason = 'Retry init with the exact retained inputs to recover the interrupted receipt.';
+      return status;
+    }
     const pin = read(root, initPath), retained = pin.manifest;
     if (retained?.path !== selected.manifest) fail('Performance host state points at another native manifest.');
     status.manifest = evidenceIdentity(root, retained, JSON_LIMIT);
@@ -653,30 +654,38 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
       // Later workers can add grants and DTOs for those operations. The host
       // must never forward a newly advertised operation through a prior schema.
       if (!foundation.has(operation)) fail('The current host does not admit performance ' + operation + '.');
-      evidenceIdentity(root, selected.taskRoot + '/TASK.md', JSON_LIMIT, true);
+      const initInputs = operation === 'init' ? pipeline.observeFiles(root, 'The interrupted initialization input changed:') : undefined;
+      const taskPolicy = selected.taskRoot + '/TASK.md';
+      initInputs?.observe(taskPolicy);
+      evidenceIdentity(root, taskPolicy, JSON_LIMIT, true);
       let admitted, manifest, parentManifest, state, initBinding;
       if (operation === 'init') {
         const existing = fs.lstatSync(projectFile(root, selected.host + '/init-result.json'), { throwIfNoEntry: false });
-        const linkedResult = existing?.isFile() && existing.nlink === 2;
-        if (existing && !linkedResult) fail('Native performance version already exists.');
-        admitted = admitBrief(root, options.brief, selected, operation);
+        const interruptedResult = existing?.isFile()
+          && (existing.nlink === 2 || existing.nlink === 1 && nativeOwnership.canReconcileInitResult(root, selected));
+        if (existing && !interruptedResult) fail('Native performance version already exists.');
+        admitted = admitBrief(root, options.brief, selected, operation, initInputs.observe);
         if (options['parent-manifest']) {
           const parent = locationFromManifest(options['parent-manifest']);
           if (parent.task !== selected.task || parent.asset !== selected.asset || parent.version === selected.version)
             fail('A performance revision requires a different version of the same task and asset.');
-          const previous = read(root, parent.host + '/init-result.json').manifest;
+          const parentResult = parent.host + '/init-result.json';
+          initInputs.observe(parentResult);
+          const previous = read(root, parentResult).manifest;
           if (previous?.path !== parent.manifest) fail('Retained parent manifest identity changed.');
+          initInputs.observe(previous);
           parentManifest = evidenceIdentity(root, previous, JSON_LIMIT);
         }
         state = { schemaVersion: HOST, task: selected.task, asset: selected.asset, version: selected.version,
           actor: options.actor, mode: admitted.brief.mode, brief: admitted.briefRef, parentManifest,
           policy: admitted.policy, pinned: diagnosticIdentity(info) };
         const basis = protectedScope(root, selected, admitted, null, parentManifest).scope;
+        for (const value of basis.values()) initInputs.observe(value);
         initBinding = initialization.binding(state, performanceContext(root, selected, admitted, info, basis), info);
-        if (linkedResult) {
+        if (interruptedResult) {
           return nativeOwnership.run(root, selected, operation, owner =>
             initialization.recoverResult(root, selected, state, admitted.recipe, initBinding, owner.previousInitPublication(),
-              verifyAdmission(admitted)), initBinding.initializationSha256, { recoverInitResult: true });
+              verifyAdmission(admitted), initInputs), initBinding.initializationSha256, { recoverInitResult: true });
         }
       } else ({ admitted, manifest } = nextState(root, selected, info, operation));
       return nativeOwnership.run(root, selected, operation, async owner => {

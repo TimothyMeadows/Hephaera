@@ -144,6 +144,33 @@ function outcome(root, owner) {
   return { state: native === 'live' ? 'active-native' : 'unverified-native', nativePid: child.pid };
 }
 
+function* initializationHistory(root, selected, history) {
+  for (let owner = history.prior; owner;) {
+    if (owner.value.operation !== 'init' || owner.value.manifest !== selected.manifest) return;
+    yield owner;
+    if (owner.value.sequence === 1) return;
+    const earlier = ownerAt(root, history.folder, owner.value.sequence - 1, history.attempts);
+    if (owner.value.previous?.sha256 !== earlier.ref.sha256) invalid();
+    owner = earlier;
+  }
+}
+
+function unfinishedInitRecovery(root, selected, history) {
+  for (const owner of initializationHistory(root, selected, history)) {
+    const observed = outcome(root, owner);
+    if (observed.state === 'completed' || !observed.observation) return null;
+    if (observed.observation === 'interrupted-before-launch') {
+      const recovery = event(root, owner, 'init-result-recovery');
+      if (recovery) return { owner, recovery };
+    }
+  }
+  return null;
+}
+
+function canReconcileInitResult(root, selected) {
+  return Boolean(unfinishedInitRecovery(root, selected, latest(root, selected)));
+}
+
 function describe(root, selected) {
   try {
     const { prior } = latest(root, selected);
@@ -155,14 +182,18 @@ function describe(root, selected) {
 }
 
 function acquire(root, selected, operation, initializationSha256, recoverInitResult) {
-  const { folder, prior, attempts } = latest(root, selected);
+  const history = latest(root, selected);
+  const { folder, prior, attempts } = history;
   const observed = prior && outcome(root, prior);
   if (observed && !observed.observation) fail('Performance operation ownership is ' + observed.state + '; inspect status before retrying.');
   if (operation === 'init' && prior?.value.initializationSha256 && prior.value.initializationSha256 !== initializationSha256)
     fail('Retry initialization with the exact retained brief, actor, parent and protected initialization inputs, scope and native build.');
+  let interruptedRecovery;
   if (recoverInitResult) {
     const file = fs.lstatSync(projectFile(root, selected.host + '/init-result.json'), { throwIfNoEntry: false });
-    if (!file?.isFile() || file.nlink !== 2) fail('Native performance version already exists or the interrupted receipt changed.');
+    if (file?.isFile() && file.nlink === 1) interruptedRecovery = unfinishedInitRecovery(root, selected, history);
+    if (!file?.isFile() || file.nlink !== 2 && !interruptedRecovery)
+      fail('Native performance version already exists or the interrupted receipt changed.');
   }
   const sequence = (prior?.value.sequence ?? 0) + 1;
   if (sequence > MAX_ATTEMPTS) fail('Performance operation history exceeds its retained attempt bound.');
@@ -190,18 +221,9 @@ function acquire(root, selected, operation, initializationSha256, recoverInitRes
   let launch, safeToFinish = true;
   const recordEvent = (name, detail) => {
     if (!equal(ownerAt(root, folder, sequence, [directory]).ref, owner.ref)) invalid();
-    write(root, directory + '/' + name + '.json', { schemaVersion: EVENT, event: name, ownerSha256: owner.ref.sha256, ...detail });
+    return write(root, directory + '/' + name + '.json', { schemaVersion: EVENT, event: name, ownerSha256: owner.ref.sha256, ...detail });
   };
-  function* priorInits() {
-    for (let previous = prior; previous;) {
-      if (previous.value.operation !== 'init' || previous.value.manifest !== selected.manifest) return;
-      yield previous;
-      if (previous.value.sequence === 1) return;
-      const earlier = ownerAt(root, folder, previous.value.sequence - 1, attempts);
-      if (previous.value.previous?.sha256 !== earlier.ref.sha256) invalid();
-      previous = earlier;
-    }
-  }
+  const priorInits = () => initializationHistory(root, selected, history);
   return {
     predecessor: prior && { operation: prior.value.operation, observation: observed.observation },
     retainInitReservation(reservation) {
@@ -230,14 +252,29 @@ function acquire(root, selected, operation, initializationSha256, recoverInitRes
               || !['observed-close', 'native-process-exited'].includes(observed.observation)
               || !published.publication || !published.result || !reservation || !dispatch)
             fail('A linked initialization result has no exact retired publication witness.');
+          if (interruptedRecovery && (interruptedRecovery.recovery.originSha256 !== previous.ref.sha256
+              || interruptedRecovery.recovery.resultSha256 !== published.publication.sha256))
+            fail('The single-link initialization receipt differs from its interrupted recovery.');
           return { owner: previous.ref, observed, launch: dispatch, reservation, publication: published.publication, result: published.result };
         }
         fail('A linked initialization result has no exact retired publication witness.');
       }
       const retained = inspect();
-      return { ...retained, verify() {
-        if (!equal(inspect(), retained)) fail('The retired initialization publication witness changed.');
-      } };
+      let recoveryRef;
+      return {
+        ...retained,
+        reconcilesSingleLink: Boolean(interruptedRecovery),
+        arm() {
+          recoveryRef = recordEvent('init-result-recovery', { originSha256: retained.owner.sha256, resultSha256: retained.publication.sha256 });
+        },
+        verify() {
+          if (!recoveryRef) invalid();
+          evidenceIdentity(root, recoveryRef, 16384);
+          if (!equal(inspect(), retained) || interruptedRecovery
+              && !equal(event(root, interruptedRecovery.owner, 'init-result-recovery'), interruptedRecovery.recovery))
+            fail('The retired initialization publication witness changed.');
+        }
+      };
     },
     *initLaunches(reservation) {
       for (const previous of priorInits()) {
@@ -283,4 +320,4 @@ async function run(root, selected, operation, work, initializationSha256, { reco
   } finally { owner.finish(result); }
 }
 
-module.exports = { describe, run };
+module.exports = { describe, canReconcileInitResult, run };

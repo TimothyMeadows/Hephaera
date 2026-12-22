@@ -591,22 +591,26 @@ createAdapter({ metadata, execute }).run('init', ${JSON.stringify(options)}).cat
         spy.mock.restore();
 
         const rightsFile = f.file(recoveryRight.path), rightsBytes = fs.readFileSync(rightsFile);
-        for (const change of ['expiry', 'revocation']) {
+        const authoredTrack = f.file(f.recipeValue.sources[0].track.path), authoredBytes = fs.readFileSync(authoredTrack);
+        for (const change of ['expiry', 'revocation', 'authored track']) {
           let scans = 0, date;
           const finalScan = sub.mock.method(voiceHandoff, 'assertNoProtectedVoiceIdentity', (root, ref) => {
             const result = guard(root, ref);
             if (ref.path === scope.host + '/init-result.json' && ++scans === 3) {
               if (change === 'expiry') date = sub.mock.method(Date, 'now', () => Date.parse(expiry) + 1);
-              else fs.writeFileSync(rightsFile, JSON.stringify({ ...JSON.parse(rightsBytes), allowed: false }));
+              else if (change === 'revocation') fs.writeFileSync(rightsFile, JSON.stringify({ ...JSON.parse(rightsBytes), allowed: false }));
+              else fs.appendFileSync(authoredTrack, ' ');
             }
             return result;
           });
-          await assert.rejects(retry(), /source authorization (?:expired|changed)/i);
+          await assert.rejects(retry(), change === 'authored track' ? /initialization input changed.*directed\.json/
+            : /source authorization (?:expired|changed)/i);
           assert.equal(scans, 3);
           assert.equal(fs.statSync(receipt).nlink, 2);
           finalScan.mock.restore();
           date?.mock.restore();
           fs.writeFileSync(rightsFile, rightsBytes);
+          fs.writeFileSync(authoredTrack, authoredBytes);
         }
 
         const recovery = f.save('interrupt-recovery.cjs', `
@@ -645,15 +649,54 @@ createAdapter({ metadata, execute() { throw Error('Recovery must not launch Bubo
         assert.equal(interrupted.nativeOperation.state, 'recoverable');
         assert.equal(fs.statSync(receipt).nlink, 2);
 
+        const unlinked = f.save('interrupt-after-unlink.cjs', `
+const fs = require('node:fs');
+const { createAdapter } = require(${JSON.stringify(require.resolve('../commands/lib/bubo-performance-adapter.cjs'))});
+const metadata = { verified: () => (${JSON.stringify(metadata)}) };
+const unlink = fs.unlinkSync;
+fs.unlinkSync = file => {
+  unlink(file);
+  if (file === ${JSON.stringify(pending)}) process.exit(87);
+};
+createAdapter({ metadata, execute() { throw Error('Recovery must not launch Bubo.'); } })
+  .run('init', ${JSON.stringify(options)}).catch(error => { console.error(error); process.exitCode = 1; });
+`);
+        const unlinking = startTestHost(f.root, f.file(unlinked.path));
+        sub.after(async () => {
+          if (unlinking.child.exitCode === null && unlinking.child.signalCode === null) unlinking.child.kill('SIGKILL');
+          await unlinking.closed;
+        });
+        await unlinking.exited;
+        assert.equal(unlinking.child.exitCode, 87, unlinking.errors);
+        assert.equal(fs.statSync(receipt).nlink, 1);
+        assert.equal(fs.existsSync(pending), false);
+        const unrecorded = await f.later('status');
+        assert.equal(unrecorded.stage, 'initialization-incomplete');
+        assert.equal(unrecorded.nativeOperation.state, 'recoverable');
+
+        const originalReceipt = receipt + '.original';
+        fs.renameSync(receipt, originalReceipt);
+        fs.copyFileSync(originalReceipt, receipt);
+        const monitorCopy = sub.mock.method(fs, 'openSync', (file, ...args) => {
+          assert.notEqual(file, receipt, 'an unrelated single-link copy must stay unopened');
+          return open(file, ...args);
+        });
+        await assert.rejects(retry(), /does not match its retained publication/);
+        monitorCopy.mock.restore();
+        fs.unlinkSync(receipt);
+        fs.renameSync(originalReceipt, receipt);
+
         assert.deepEqual(await retry(), { manifest: oldMan, mode: 'directed', stage: 'initialized' });
         assert.deepEqual(fs.readFileSync(receipt), bytes);
         assert.equal(fs.statSync(receipt).nlink, 1);
         assert.equal(fs.existsSync(pending), false);
-        assert.equal(claims(), beforeConcurrent + 2);
+        assert.equal(claims(), beforeConcurrent + 4);
         assert.equal(fs.readFileSync(f.file('native-operation-log'), 'utf8').trim(), 'init');
         const recovered = await f.later('status');
         assert.equal(recovered.stage, 'initialized');
         assert.equal(recovered.nativeOperation.state, 'completed');
+        await assert.rejects(retry(), /version already exists/);
+        assert.equal(claims(), beforeConcurrent + 4);
         return;
       }
       await waitUntil(() => {

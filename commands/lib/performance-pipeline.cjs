@@ -184,9 +184,9 @@ function writtenPhysical(stat) {
   return { device: String(stat.dev), inode: String(stat.ino), birthtimeNs: String(stat.birthtimeNs) };
 }
 
-function retireInterruptedWrite(root, name, publication, value, revalidate) {
+function reconcileInterruptedWrite(root, name, witness, value, revalidate) {
   const invalid = () => fail('The linked initialization result does not match its retained publication: ' + name);
-  const { pending, sha256, physical } = publication;
+  const { pending, sha256, physical } = witness.publication;
   const suffix = typeof pending === 'string' && pending.startsWith(name + '.') && pending.slice(name.length + 1);
   const serialized = Buffer.from(JSON.stringify(value, null, 2) + '\n');
   if (!suffix || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\.pending$/.test(suffix)
@@ -194,8 +194,10 @@ function retireInterruptedWrite(root, name, publication, value, revalidate) {
   const file = projectFile(root, name), alias = projectFile(root, pending);
   const stat = target => fs.lstatSync(target, { bigint: true, throwIfNoEntry: false });
   const original = stat(file);
-  const current = () => sameWrittenState(stat(file), original) && sameWrittenState(stat(alias), original);
-  if (!original?.isFile() || original.nlink !== 2n || original.size !== BigInt(serialized.length)
+  const linked = original?.nlink === 2n;
+  const current = () => sameWrittenState(stat(file), original) && (linked ? sameWrittenState(stat(alias), original) : !stat(alias));
+  if (!original?.isFile() || !linked && !(witness.reconcilesSingleLink && original.nlink === 1n)
+      || original.size !== BigInt(serialized.length)
       || !equal(writtenPhysical(original), physical) || !current()) invalid();
   const guard = () => {
     const { assertNoProtectedVoiceIdentity } = require('./performance-voice-handoff.cjs');
@@ -216,10 +218,11 @@ function retireInterruptedWrite(root, name, publication, value, revalidate) {
     }
     if (!unchanged() || !bytes.equals(serialized)) invalid();
   }, { maximumBytes: JSON_LIMIT });
+  witness.arm();
   guard();
   revalidate();
   if (!current()) invalid();
-  fs.unlinkSync(alias);
+  if (linked) fs.unlinkSync(alias);
   const committed = stat(file);
   if (!sameWrittenMetadata(committed, original) || committed.nlink !== 1n || stat(alias)) invalid();
 }
@@ -567,5 +570,5 @@ function admitAuthoring(root, add, task, selected, { clock, audioSelection, mode
 
 module.exports = { CACHE, ID, SHA, JSON_LIMIT, TRACK_LIMIT, BINARY_LIMIT, fail, equal, fields, ident, currentExpiry, rootDirectory,
   projectFile, identity, persistedIdentity, read, persistedRead, evidenceIdentity, readEvidence, locations, locationFromManifest, write,
-  retireInterruptedWrite, collect, collectPolicy, budgets,
+  reconcileInterruptedWrite, collect, collectPolicy, budgets,
   admitBrief, admitDialogue, authoringSubject, importedSpeechSubject, observeFiles, observeAuthorizations };
