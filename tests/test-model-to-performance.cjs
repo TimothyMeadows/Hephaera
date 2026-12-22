@@ -520,9 +520,11 @@ test('an intact legacy version still admits its exact original recipe', async t 
 test('a killed init resumes from its owned reservation before native creation or recovers the verified manifest', async t => {
   for (const phase of ['reservation', 'manifest', 'result link', 'original result unlink', 'returned receipt failure',
     'missing publication witness', 'missing close', 'failed close', 'signaled close',
-    'manifest at recovery unlink', 'rights at recovery unlink', 'VOICE at recovery unlink', 'receipt at recovery unlink']) {
+    'manifest at recovery unlink', 'rights at recovery unlink', 'VOICE at recovery unlink', 'receipt at recovery unlink',
+    'rights at final recovery read']) {
     const damagedClose = phase.endsWith(' close') && phase.split(' ')[0];
-    const retireMutation = phase.endsWith('at recovery unlink') && phase.split(' ')[0];
+    const retireMutation = phase === 'rights at final recovery read' ? 'settled-rights'
+      : phase.endsWith('at recovery unlink') && phase.split(' ')[0];
     const afterWrite = phase === 'manifest', afterLink = phase === 'result link' || Boolean(retireMutation || damagedClose);
     const returnedFailure = phase === 'returned receipt failure';
     const missingWitness = phase === 'missing publication witness';
@@ -718,8 +720,19 @@ createAdapter({ metadata, execute }).run('init', ${JSON.stringify(options)}).cat
             : f.file(retireMutation === 'manifest' ? scope.manifest : recoveryRight.path);
           const original = fs.readFileSync(changedFile);
           const originalStat = fs.statSync(changedFile, { bigint: true });
+          const receiptStat = fs.statSync(receipt, { bigint: true });
           const unlink = fs.unlinkSync, guard = voiceHandoff.assertNoProtectedVoiceIdentity;
           let removed = false;
+          const readBytes = fs.readSync;
+          let revoked = false;
+          const lastRead = retireMutation === 'settled-rights' && sub.mock.method(fs, 'readSync', (fd, ...args) => {
+            const count = readBytes(fd, ...args);
+            if (removed && !revoked && fs.fstatSync(fd, { bigint: true }).ino === receiptStat.ino) {
+              fs.writeFileSync(changedFile, JSON.stringify({ ...JSON.parse(original), allowed: false }));
+              revoked = true;
+            }
+            return count;
+          });
           const retire = sub.mock.method(fs, 'unlinkSync', file => {
             unlink(file);
             if (file !== pending) return;
@@ -746,12 +759,17 @@ createAdapter({ metadata, execute }).run('init', ${JSON.stringify(options)}).cat
           await assert.rejects(retry(), {
             manifest: /interrupted initialization evidence changed.*manifest/,
             rights: /source authorization changed/,
+            'settled-rights': /source authorization changed/,
             VOICE: /VOICE rejection during alias retirement/,
             receipt: /does not match its retained publication/
           }[retireMutation]);
           assert.equal(removed, true);
           assert.equal(fs.existsSync(pending), false);
           assert.equal(fs.statSync(receipt).nlink, 1);
+          if (lastRead) {
+            assert.equal(revoked, true);
+            lastRead.mock.restore();
+          }
           retire.mock.restore();
           protectedVoice.mock.restore();
           const unsettled = await f.later('status');
@@ -1115,6 +1133,25 @@ adapter.run('prepare-rig', ${JSON.stringify(options)}).catch(error => { console.
   spy();
   fs.unlinkSync(checkpoint.pending);
   fs.renameSync(ownedAlias, checkpoint.pending);
+
+  const rights = f.file(f.briefValue.rights.path), originalRights = fs.readFileSync(rights);
+  const readBytes = fs.readSync;
+  let revoked = false;
+  const watchLastRead = t.mock.method(fs, 'readSync', (fd, ...args) => {
+    const count = readBytes(fd, ...args);
+    const entry = fs.fstatSync(fd, { bigint: true });
+    if (!revoked && entry.ino === initial.ino && entry.nlink === 1n) {
+      fs.writeFileSync(rights, JSON.stringify({ ...JSON.parse(originalRights), allowed: false }));
+      revoked = true;
+    }
+    return count;
+  });
+  await assert.rejects(adapter.run('prepare-rig', options), /source authorization changed|stage evidence changed/i);
+  assert.equal(revoked, true);
+  assert.equal(fs.statSync(receipt, { bigint: true }).ino, initial.ino);
+  assert.equal(fs.readFileSync(nativeLog, 'utf8').trim(), 'prepare-rig');
+  watchLastRead.mock.restore();
+  fs.writeFileSync(rights, originalRights);
 
   const adopted = await adapter.run('prepare-rig', options);
   assert.equal(adopted.stage, 'rig-inspected');

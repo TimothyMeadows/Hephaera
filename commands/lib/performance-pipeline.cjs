@@ -267,6 +267,9 @@ function reconcileInterruptedWrite(root, name, witness, value, revalidate) {
   revalidate();
   if (!settled()) invalid();
   verifyBytes(committed, settled);
+  guard(settled);
+  revalidate();
+  if (!settled()) invalid();
 }
 
 function writeWithCommitCheck(root, name, file, pending, bytes, beforeCommit) {
