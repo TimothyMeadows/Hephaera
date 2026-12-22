@@ -298,7 +298,7 @@ function guardPresetValidation(root, assertNoProtected, brief, candidate) {
   const check = value => guardPresetReferences(assertNoProtected, value, historicalRoot);
   function guardedMetadata(ref, maximum = JSON_LIMIT) {
     assertNoProtected(ref);
-    const value = persistedRead(root, ref, maximum);
+    const value = persistedRead(root, ref, maximum, singleLink);
     check(value);
     return value;
   }
@@ -328,8 +328,8 @@ function guardPresetValidation(root, assertNoProtected, brief, candidate) {
 
 function grantFor(root, task, purpose, audio, unmanaged = () => {}) {
   unmanaged(audio.authorization);
-  const ref = persistedIdentity(root, audio.authorization);
-  const grant = fields(persistedRead(root, ref), ['schemaVersion', 'task', 'purpose', 'take', 'allowed', 'evidence'],
+  const ref = persistedIdentity(root, audio.authorization, JSON_LIMIT, singleLink);
+  const grant = fields(persistedRead(root, ref, JSON_LIMIT, singleLink), ['schemaVersion', 'task', 'purpose', 'take', 'allowed', 'evidence'],
     ['expiresAt'], 'speech-use grant');
   const expected = audio.kind === 'VOICE'
     ? { state: audio.state, output: audio.output }
@@ -340,7 +340,7 @@ function grantFor(root, task, purpose, audio, unmanaged = () => {}) {
     fail('Dialogue-use grant must be current and name the exact performance task, purpose and take.');
   }
   unmanaged(grant.evidence);
-  return [ref, persistedIdentity(root, grant.evidence)].map(file => ({ file, kind: 'rights', limit: JSON_LIMIT }));
+  return [ref, persistedIdentity(root, grant.evidence, JSON_LIMIT, singleLink)].map(file => ({ file, kind: 'rights', limit: JSON_LIMIT }));
 }
 
 function playable(value) {
@@ -427,8 +427,12 @@ function preset(root, task, purpose, audio, maximumBytes) {
     denyDeclared(ref);
     denyLinkedReference(root, ref);
   };
+  function selectedMetadata(ref) {
+    assertNoProtected(ref);
+    return persistedRead(root, ref, JSON_LIMIT, singleLink);
+  }
   assertNoProtected(audio.state);
-  const stateRef = persistedIdentity(root, audio.state);
+  const stateRef = persistedIdentity(root, audio.state, JSON_LIMIT, singleLink);
   const state = media.load({ root, stateFile: stateRef.path, singleLink: true });
   if (state.asset.domain !== 'VOICE') fail('The selected state is not a VOICE asset.');
   // Existing validators traverse cloning reference files. Keep those bytes
@@ -439,7 +443,7 @@ function preset(root, task, purpose, audio, maximumBytes) {
   guardPresetReferences(assertNoProtected, state.asset);
   for (const event of state.events) guardPresetReferences(assertNoProtected, event);
   const references = grantFor(root, task, purpose, audio, assertNoProtected);
-  const brief = persistedRead(root, state.asset.brief);
+  const brief = selectedMetadata(state.asset.brief);
   if (brief.kind !== state.asset.modality) fail('The selected VOICE brief differs from the state modality.');
   const status = media.status({ root, stateFile: state.stateFile, singleLink: true });
   if (status.stale.length) fail('The selected VOICE take has stale evidence.');
@@ -451,15 +455,15 @@ function preset(root, task, purpose, audio, maximumBytes) {
       || technicalEvent.assetSha256 !== status.assetSha256 || contentEvent.assetSha256 !== status.assetSha256)
     fail('Current VOICE technical and independent content decisions are required.');
   if (!candidate.outputs.some(output => equal(output, audio.output))) fail('The selected file is not an exact reviewed output of this VOICE take.');
-  const technical = persistedRead(root, technicalEvent.evidence);
-  const content = persistedRead(root, contentEvent.evidence);
+  const technical = selectedMetadata(technicalEvent.evidence);
+  const content = selectedMetadata(contentEvent.evidence);
   guardPresetReferences(assertNoProtected, technical, brief.historicalRoot);
   guardPresetReferences(assertNoProtected, content, brief.historicalRoot);
   guardPresetValidation(root, assertNoProtected, brief, candidate);
   const context = { root, state, status, candidate, brief };
   voice.validateTechnicalReport(technical, context);
   voice.validateReview(content, context);
-  modelReview.requirePass(persistedRead(root, content.sourceEvidence), media.mediaReviewSubject('VOICE', content), undefined, content.reviewer);
+  modelReview.requirePass(selectedMetadata(content.sourceEvidence), media.mediaReviewSubject('VOICE', content), undefined, content.reviewer);
   if (!equal(content.sourceEvidence, contentEvent.sourceEvidence)) fail('VOICE review source identity differs from the retained decision.');
   const hits = technical.measurements.filter(item => item.path === audio.output.path && item.sha256 === audio.output.sha256);
   if (hits.length !== 1) fail('The selected VOICE output lacks a unique reviewed measurement.');

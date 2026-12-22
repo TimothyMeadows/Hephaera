@@ -146,34 +146,35 @@ function load(options) {
   return {root,stateFile:ref.path,identity:ref,asset,directory,events};
 }
 const latest = (state,kind,predicate=()=>true) => [...state.events].reverse().find(event=>event.kind===kind && predicate(event.data));
-function observe(state) {
+function observe(state, readOptions) {
   const {root,asset} = state, stale = [];
+  const verify = ref => identity(root,ref,readOptions);
   let context = null;
   try {
     context = contracts.resolve({root,domain:asset.domain,modality:asset.modality,...asset.selection});
     if (!context.configured || context.policySha256 !== asset.policySha256) stale.push('domain-or-shared-policy-changed');
   } catch { stale.push('domain-or-shared-policy-invalid'); }
   for (const ref of [asset.brief,...asset.references,...(asset.parent?[asset.parent]:[])]) {
-    try { identity(root,ref); } catch { stale.push('input-changed'); }
+    try { verify(ref); } catch { stale.push('input-changed'); }
   }
   const candidate = latest(state,'candidate');
   if (candidate) for (const ref of [...(candidate.data.manifests || [candidate.data.manifest]),...candidate.data.outputs,...(candidate.data.references || [])]) {
-    try { identity(root,ref); } catch { stale.push('candidate-or-provenance-changed'); }
+    try { verify(ref); } catch { stale.push('candidate-or-provenance-changed'); }
   }
   for (const event of state.events.filter(value=>['technical','review'].includes(value.kind))) {
-    try { identity(root,event.data.evidence); if (event.data.sourceEvidence) identity(root,event.data.sourceEvidence); for (const ref of event.data.references || []) identity(root,ref); }
+    try { verify(event.data.evidence); if (event.data.sourceEvidence) verify(event.data.sourceEvidence); for (const ref of event.data.references || []) verify(ref); }
     catch { stale.push('review-or-technical-evidence-changed'); }
   }
   for (const event of state.events.filter(value=>value.data.request)) {
-    try { identity(root,event.data.request); for (const ref of [...(event.data.provenance || []),...(event.data.controlReferences || [])]) identity(root,ref); }
+    try { verify(event.data.request); for (const ref of [...(event.data.provenance || []),...(event.data.controlReferences || [])]) verify(ref); }
     catch { stale.push('native-request-or-returned-provenance-changed'); }
   }
   const promoted=latest(state,'promotion-completed');
   for(const ref of latest(state,'dispatch-started')?.data.policyReferences||[]){
-    try{identity(root,ref);}catch{stale.push('dispatch-policy-changed');}
+    try{verify(ref);}catch{stale.push('dispatch-policy-changed');}
   }
   if (promoted) for (const ref of promoted.data.runtimeOutputs || []) {
-    try { identity(root,ref); } catch { stale.push('promoted-output-changed'); }
+    try { verify(ref); } catch { stale.push('promoted-output-changed'); }
   }
   if (promoted) {
     try {
@@ -203,7 +204,8 @@ function mutate(options,action) {
   return lock(initial.root,initial.directory,() => { const state=load(options); return action(state,fresh(state)); });
 }
 function status(options) {
-  const state = load(options), observed = observe(state), content = latest(state,'review',data=>data.kind==='content');
+  const state = load(options), observed = observe(state, options.singleLink === true ? {singleLink:true} : undefined);
+  const content = latest(state,'review',data=>data.kind==='content');
   const technical = latest(state,'technical'), promoted=latest(state,'promotion-completed');
   const promotionStarted=latest(state,'promotion-started'),promotionFailed=latest(state,'promotion-failed');
   return {schemaVersion:1,stateFile:state.stateFile,domain:state.asset.domain,modality:state.asset.modality,
