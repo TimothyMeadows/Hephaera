@@ -206,7 +206,7 @@ async function runtimeSubject(root, selected, nativeAdapter, evidence) {
   if (native.valid !== true) fail('Native verification must pass before runtime review.');
   if (!equal(native.manifest, manifest)) fail('Native verification differs from the exact initialized performance manifest.');
   if (!equal(readSettledInitialization(root, selected).reference, initialization))
-    fail('The exact performance initialization changed during native verification.');
+    fail('Performance input changed: ' + initialization.path);
   requireSettledStage(root, selected, 'bake');
   files.verify();
   files.observe(native.verification);
