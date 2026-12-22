@@ -1546,6 +1546,30 @@ test('the last runtime inventory scan cannot skip a late publication ledger chan
   }
 });
 
+test('publication authorization must remain current through the last linked inventory hash', async t => {
+  const f = releaseFixture(t);
+  const accepted = await f.review('reviewer-one'), destination = 'assets/models/smith';
+  const deadline = Date.parse('2098-01-01T00:00:00Z');
+  const grant = f.grantFor(destination, (await accepted.record()).decision, new Date(deadline).toISOString());
+  const target = path.join(f.root, destination), hash = runtimeFiles.hash, link = fs.linkSync, now = Date.now;
+  let receipt, expired = false, outputHashes = 0;
+  t.mock.method(Date, 'now', () => expired ? deadline + 1 : now());
+  t.mock.method(fs, 'linkSync', (from, to) => {
+    link(from, to);
+    if (to.endsWith('-published.json')) receipt = to;
+  });
+  t.mock.method(runtimeFiles, 'hash', (file, ...options) => {
+    const digest = hash(file, ...options);
+    if (receipt && file === path.join(target, 'performance.glb') && ++outputHashes === 2) expired = true;
+    return digest;
+  });
+  await assert.rejects(f.promote(destination, grant), /Promotion authorization expired before receipt commitment/);
+  assert.ok(expired);
+  assert.equal(fs.existsSync(target), false);
+  assert.equal(fs.existsSync(receipt), false);
+  assert.equal(fs.existsSync(receipt.replace(/-published\.json$/, '-complete.json')), false);
+});
+
 test('an altered original dispatch record cannot authorize commitment or withdrawal', async t => {
   const f = releaseFixture(t);
   const accepted = await f.review('reviewer-one'), destination = 'assets/models/smith';

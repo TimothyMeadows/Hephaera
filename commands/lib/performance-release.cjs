@@ -920,6 +920,8 @@ async function publish(root, selected, options, nativeAdapter, retainRecovery) {
       retainedTaskFile(root, selected, intentRef);
       retainedTaskFile(root, selected, owner.ref);
       admittedMoveEvidence(root, selected, intent, owner, moveEvidence);
+      const authorization = read(root, retainedTaskFile(root, selected, grant));
+      if (!currentExpiry(authorization.expiresAt)) fail('Promotion authorization expired before receipt commitment.');
     }
     const receipt = publishedReceipt(root, selected, intent, owner, { isCompleted: () => isCompleted(owner), checkCommit, checkLedger });
     // A durable publication receipt makes the owned output recoverable even if writing its completion marker fails.

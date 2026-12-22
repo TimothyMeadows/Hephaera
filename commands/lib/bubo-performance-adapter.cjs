@@ -368,7 +368,9 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
     });
     owner?.returned();
     prepared.revalidateVoice?.();
-    return { data: checkedResult(prepared, selected, operation, result, launched), launched };
+    const data = checkedResult(prepared, selected, operation, result, launched);
+    prepared.revalidateVoice?.();
+    return { data, launched };
   }
 
   async function inference(root, operation, options) {

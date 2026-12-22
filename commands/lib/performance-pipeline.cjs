@@ -106,9 +106,9 @@ function admitDialogue(root, task, purpose, audio, maximumBytes) {
   const initial = admitSnapshot(root, task, purpose, audio, maximumBytes);
   function revalidateVoice() {
     if (!equal(admitSnapshot(root, task, purpose, audio, maximumBytes), initial))
-      fail('The selected VOICE lifecycle changed during native execution.');
+      fail('The selected dialogue admission changed during native execution.');
   }
-  return { handoff: initial.handoff, revalidateVoice: initial.eventHeadSha256 === null ? undefined : revalidateVoice };
+  return { handoff: initial.handoff, revalidateVoice };
 }
 
 function locations(task, asset, version) {
