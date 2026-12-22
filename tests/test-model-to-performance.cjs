@@ -413,22 +413,26 @@ test('final publication admission pins the verified manifest and protected initi
   assert.throws(() => f.native.revalidatePublication(f.root, selected, state, initialized.manifest, result), /input changed.*init-result/);
 });
 
-test('silent native initialization enforces model-use expiry at launch and receipt commitment', async t => {
+test('silent native initialization enforces model-use expiry and revocation at both boundaries', async t => {
   const expiry = '2044-01-01T00:00:00Z';
-  for (const boundary of ['launch', 'result']) await t.test(boundary, async phase => {
+  const patterns = ['launch', 'result'].flatMap(boundary =>
+    ['expiry', 'revocation', 'removal'].map(change => [boundary, change]));
+  for (const [boundary, change] of patterns) await t.test(boundary + ' ' + change, async phase => {
     const f = fixture(phase);
     const rights = f.save('models/deadline-model-use.json', { ...read(f.root, f.briefValue.rights), expiresAt: expiry });
     f.save(f.brief.path, { ...f.briefValue, rights });
     const link = fs.linkSync, open = fs.openSync, sync = fs.fsyncSync;
-    let clockAdvanced = false, pending;
-    function advanceClock() {
-      if (clockAdvanced) return;
-      clockAdvanced = true;
-      phase.mock.method(Date, 'now', () => Date.parse(expiry) + 1);
+    let modified = false, pending;
+    function changeAuthority() {
+      if (modified) return;
+      modified = true;
+      if (change === 'expiry') phase.mock.method(Date, 'now', () => Date.parse(expiry) + 1);
+      else if (change === 'revocation') f.save(rights.path, { ...read(f.root, rights), allowed: false });
+      else fs.unlinkSync(f.file(rights.path));
     }
     if (boundary === 'launch') phase.mock.method(fs, 'linkSync', (from, to) => {
       link(from, to);
-      if (path.basename(to) === 'launch.json') advanceClock();
+      if (path.basename(to) === 'launch.json') changeAuthority();
     });
     else {
       phase.mock.method(fs, 'openSync', (file, flags, ...args) => {
@@ -439,11 +443,13 @@ test('silent native initialization enforces model-use expiry at launch and recei
       });
       phase.mock.method(fs, 'fsyncSync', fd => {
         sync(fd);
-        if (fd === pending) advanceClock();
+        if (fd === pending) changeAuthority();
       });
     }
-    await assert.rejects(f.init(), /performance source authorization expired.*deadline-model-use\.json/);
-    assert.ok(clockAdvanced);
+    await assert.rejects(f.init(), change === 'expiry'
+      ? /performance source authorization expired.*deadline-model-use\.json/
+      : /Performance source authorization changed.*deadline-model-use\.json/);
+    assert.ok(modified);
     assert.equal(f.calls.length, boundary === 'launch' ? 0 : 1);
     assert.equal(fs.existsSync(f.file(scope.manifest)), boundary === 'result');
     assert.ok(!fs.existsSync(f.file(scope.host + '/init-result.json')));
@@ -1345,7 +1351,7 @@ test('bake requires the exact independently reviewed rig and keeps the Blender s
         });
         try {
           await assert.rejects(cli('promote', '--destination', destination, '--authorization', grant.path),
-            /Source or rig evidence changed during final publication checks/);
+            /Source or rig evidence changed during final publication checks|Performance source authorization changed/);
           assert.ok(changed);
           assert.ok(!fs.existsSync(f.file(destination)));
           assert.ok(!fs.readdirSync(f.file(scope.host + '/promotion')).some(name => /-(published|complete)\.json$/.test(name)));

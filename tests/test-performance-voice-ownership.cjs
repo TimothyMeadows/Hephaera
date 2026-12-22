@@ -1359,9 +1359,13 @@ test('Audio2Face rechecks the worker after dispatch without opening a substitute
   assert.deepEqual(opened, []);
 });
 
-for (const editPending of [false, true]) test(editPending
-  ? 'an edited pending speech receipt cannot replace the verified result'
-  : 'a VOICE rejection before speech receipt commitment prevents result and ancestry receipts', async t => {
+const speechCommitFailures = [
+  ['edited pending result', /Pending or committed performance metadata changed/],
+  ['revoked VOICE content', /Current VOICE technical and independent content decisions/],
+  ['expired speech analysis', /source authorization expired.*analysis\.json/],
+  ['expired model terms', /source authorization expired.*terms\.json/]
+];
+for (const [failure, expected] of speechCommitFailures) test('speech receipt rejects ' + failure, async t => {
   const f = fixture(t);
   const candidate = await f.makeCandidate('preset-speech', 'late-inference-take', .25, { native: true, reviewable: true });
   await f.acceptPreset(candidate);
@@ -1377,11 +1381,13 @@ for (const editPending of [false, true]) test(editPending
   const installation = f.save('speech-admin/fixture-install.json', { schemaVersion: 'bubo-audio2face-installation/v1',
     sdkRevision: 'b'.repeat(40), target, profile: 'regression', modelId: 'fixture', toolRoot, worker, model,
     samplingRate: 16000, files: [worker, model, solver, notice] });
-  const expiresAt = '2099-01-01T00:00:00Z';
+  const expiresAt = '2099-01-01T00:00:00Z', early = '2044-01-01T00:00:00Z';
   const terms = f.save('speech-admin/terms.json', { schemaVersion: 'bubo-audio2face-terms/v1', task: performance,
-    purpose: 'local-audio2face-inference', installation, modelId: 'fixture', authorized: true, maximumAttempts: 1, expiresAt });
+    purpose: 'local-audio2face-inference', installation, modelId: 'fixture', authorized: true, maximumAttempts: 1,
+    expiresAt: failure === 'expired model terms' ? early : expiresAt });
   const authorization = f.save('speech-admin/analysis.json', { schemaVersion: 'bubo-performance-input-authorization/v1',
-    task: performance, purpose: 'model-to-performance', scope: 'speech-analysis', source: candidate.output, authorized: true, expiresAt });
+    task: performance, purpose: 'model-to-performance', scope: 'speech-analysis', source: candidate.output, authorized: true,
+    expiresAt: failure === 'expired speech analysis' ? early : expiresAt });
   const style = f.save('STYLE.md', fs.readFileSync(path.join(__dirname, '..', 'STYLE.md')));
   const scope = inferenceLocations(performance);
   f.save(scope.taskRoot + '/TASK.md', '# Synthetic speech dispatch fixture');
@@ -1392,7 +1398,7 @@ for (const editPending of [false, true]) test(editPending
   const selection = f.save('speech-admin/input.json', { schemaVersion: 'hephaera-performance-speech-selection/v1',
     backend: SPEECH_BACKEND, audio, authorization, installation,
     terms, map, localSelection, budgets: { timeoutSeconds: 30, maxLogBytes: 16384 } });
-  let dispatchFolder, nativeEvidence, rejected = false, edited = false;
+  let dispatchFolder, nativeEvidence, changed = false;
   const adapter = createAdapter({ lease: (_root, work) => work(), metadata: { verified: () => ({
     pinned: { revision: 'c'.repeat(40), apiVersion: 2, resourceCatalogSha256: 'd'.repeat(64) },
     capability: { apiVersions: [2], build: {}, performance: { schemaVersions: { request: 'bubo-performance-request/v1' },
@@ -1418,18 +1424,19 @@ for (const editPending of [false, true]) test(editPending
       }
       return fd;
     });
-    if (!editPending) t.mock.method(fs, 'fsyncSync', fd => {
+    if (failure !== 'edited pending result') t.mock.method(fs, 'fsyncSync', fd => {
       sync(fd);
-      if (!rejected && fd === pending) {
-        rejected = true;
-        f.review(candidate, 'content', 'rejected');
+      if (!changed && fd === pending) {
+        changed = true;
+        if (failure === 'revoked VOICE content') f.review(candidate, 'content', 'rejected');
+        else t.mock.method(Date, 'now', () => Date.parse(early) + 1);
       }
     });
     else {
       const revalidate = prepared.revalidateAdmission;
       prepared.revalidateAdmission = () => {
-        if (pendingFile && !edited) {
-          edited = true;
+        if (pendingFile && !changed) {
+          changed = true;
           fs.writeFileSync(pendingFile, '{"received":"substituted"}');
         }
         return revalidate();
@@ -1439,10 +1446,8 @@ for (const editPending of [false, true]) test(editPending
       requestId: prepared.requestId, requestSha256: prepared.requestRef.sha256, hostContextSha256: context.sha256,
       data: { operation, stage: 'inferred-track', track, evidence: nativeEvidence, qualified: false } };
   } });
-  await assert.rejects(adapter.run('speech', { root: f.root, task: performance, purpose, selection: selection.path }),
-    editPending ? /Pending or committed performance metadata changed/ : /Current VOICE technical and independent content decisions/);
-  assert.equal(rejected, !editPending);
-  assert.equal(edited, editPending);
+  await assert.rejects(adapter.run('speech', { root: f.root, task: performance, purpose, selection: selection.path }), expected);
+  assert.ok(changed);
   assert.ok(fs.existsSync(path.join(f.root, nativeEvidence.path)));
   assert.ok(!fs.readdirSync(path.join(f.root, dispatchFolder)).some(name => name.startsWith('speech-result.json')));
   assert.equal(fs.existsSync(path.join(f.root, scope.host, 'verified-speech')), false);

@@ -79,6 +79,22 @@ function observeFiles(root, message) {
   };
 }
 
+function observeAuthorizations(root) {
+  const evidence = observeFiles(root, 'Performance source authorization changed:');
+  const deadlines = [];
+  return {
+    observe: evidence.observe,
+    deadline(ref, expiry) {
+      if (expiry !== undefined) deadlines.push([ref.path, expiry]);
+    },
+    verify() {
+      evidence.verify();
+      for (const [file, expiry] of deadlines)
+        if (!currentExpiry(expiry)) fail('The performance source authorization expired: ' + file);
+    }
+  };
+}
+
 function identity(root, value, limit = JSON_LIMIT, options = {}) {
   const ref = typeof value === 'string' ? { path: value } : fields(value, ['path', 'sha256'], [], 'file identity');
   if (typeof value !== 'string' && (typeof ref.sha256 !== 'string' || !SHA.test(ref.sha256))) fail('A SHA-256 file identity is required.');
@@ -322,11 +338,11 @@ function collectPolicy(root, task, brief, provider, add, observe) {
   return policy;
 }
 
-function registerTrack(root, selected, source, add, watch) {
+function registerTrack(root, selected, source, add, rights) {
   fields(source, ['track'], ['timeMap', 'authorization'], 'track source');
   let expectedKind = 'authored';
   if (source.authorization) {
-    watch.observe?.(source.authorization);
+    rights.observe(source.authorization);
     const grant = fields(readEvidence(root, source.authorization),
       ['schemaVersion', 'task', 'purpose', 'scope', 'source', 'expiresAt', 'authorized'], [], 'track-use grant');
     expectedKind = { 'capture-retarget': 'capture', 'speech-animation': 'speech' }[grant.scope];
@@ -334,7 +350,7 @@ function registerTrack(root, selected, source, add, watch) {
         || grant.purpose !== 'model-to-performance' || !equal(grant.source, source.track)
         || !['capture', 'speech'].includes(expectedKind) || grant.authorized !== true || !currentExpiry(grant.expiresAt))
       fail('The track-use grant must be current and bind the exact task, use and track.');
-    watch.recordExpiry(source.authorization, grant.expiresAt);
+    rights.deadline(source.authorization, grant.expiresAt);
     add(source.authorization, expectedKind === 'capture' ? 'consent' : 'rights');
   }
   const ref = add(source.track, 'input', TRACK_LIMIT);
@@ -389,17 +405,11 @@ function speechAncestry(root, add, sources, receipts, audio) {
 }
 
 function admitBrief(root, name, selected, operation, observe) {
-  const references = new Map(), collectReference = collect(root, references), deadlines = [];
+  const references = new Map(), collectReference = collect(root, references);
+  const rights = observeAuthorizations(root);
   function add(value, ...options) {
     observe?.(value);
     return collectReference(value, ...options);
-  }
-  function recordExpiry(ref, expiry) {
-    if (expiry !== undefined) deadlines.push([ref.path, expiry]);
-  }
-  function revalidateRights() {
-    for (const [file, expiry] of deadlines)
-      if (!currentExpiry(expiry)) fail('The performance source authorization expired: ' + file);
   }
   const briefRef = add(name, 'input', JSON_LIMIT, typeof name === 'string');
   const brief = fields(read(root, briefRef),
@@ -413,6 +423,7 @@ function admitBrief(root, name, selected, operation, observe) {
   }
   checkMode(brief, operation);
   const provider = localOperation(brief, operation);
+  rights.observe(brief.rights);
   const rightsRef = add(brief.rights, 'rights');
   const grant = fields(readEvidence(root, rightsRef),
     ['schemaVersion', 'task', 'asset', 'purpose', 'model', 'allowed', 'evidence'], ['body', 'expiresAt'], 'model-use grant');
@@ -421,8 +432,9 @@ function admitBrief(root, name, selected, operation, observe) {
     fail('Model-use grant must authorize the exact task, asset, purpose, model and body.');
   if (grant.expiresAt !== undefined && !currentExpiry(grant.expiresAt))
     fail('Model-use grant has expired or names an invalid expiry.');
-  recordExpiry(rightsRef, grant.expiresAt);
+  rights.deadline(rightsRef, grant.expiresAt);
   if (grant.evidence?.path === rightsRef.path) fail('A model-use grant cannot cite itself.');
+  rights.observe(grant.evidence);
   add(grant.evidence, 'rights');
   fields(brief.acceptance, ['model'], ['body'], 'upstream acceptance selection');
   const model = add(brief.model, 'input', BINARY_LIMIT);
@@ -435,7 +447,7 @@ function admitBrief(root, name, selected, operation, observe) {
   if (data.schemaVersion !== 'bubo-performance-recipe/v1' || data.mode !== brief.mode) fail('Native recipe mode must bind the brief.');
   const rig = add(data.rig);
   if (!Array.isArray(data.sources) || data.sources.length > 16) fail('Performance recipe requires a bounded source-track list.');
-  const sources = data.sources.map(source => registerTrack(root, selected, source, add, { observe, recordExpiry }));
+  const sources = data.sources.map(source => registerTrack(root, selected, source, add, rights));
   const kinds = sources.map(source => source.kind);
   const required = { directed: ['authored'], generated: ['speech'], captured: ['capture'], hybrid: ['speech', 'capture'] }[brief.mode];
   if (required.some(kind => !kinds.includes(kind)) || kinds.some(kind => kind !== 'authored' && !required.includes(kind)))
@@ -453,10 +465,10 @@ function admitBrief(root, name, selected, operation, observe) {
   if (brief.capture) fail('Use the protected capture command before initialization. The performance brief receives the authorized derived track.');
   const authoring = brief.authoring ? admitAuthoring(root, add, selected.task, brief.authoring, {
     clock: data.clock, audioSelection: brief.audio, model, body, rig
-  }, recordExpiry) : undefined;
+  }, rights) : undefined;
   return { briefRef, brief, recipe, provider, budgets: budgets(brief.budgets), references,
     policy: collectPolicy(root, selected.task, brief, provider, add, observe), authoring, revalidateVoice,
-    revalidateRights: deadlines.length ? revalidateRights : undefined };
+    revalidateRights: rights.verify };
 }
 
 function authoringSubject({ model, body, bodyClip, source, rig }) {
@@ -464,8 +476,9 @@ function authoringSubject({ model, body, bodyClip, source, rig }) {
   return 'authoring-source/' + digest;
 }
 
-function admitAuthoring(root, add, task, selected, { clock, audioSelection, model, body, rig }, recordExpiry) {
+function admitAuthoring(root, add, task, selected, { clock, audioSelection, model, body, rig }, rights) {
   fields(selected, ['source', 'blender', 'authorization'], ['bodyClip', 'audio', 'correspondence'], 'Blender authoring selection');
+  rights.observe(selected.authorization);
   const authorization = add(selected.authorization, 'rights');
   const grant = fields(read(root, authorization),
     ['schemaVersion', 'task', 'purpose', 'scope', 'source', 'expiresAt', 'authorized'], [], 'rig authoring grant');
@@ -473,7 +486,7 @@ function admitAuthoring(root, add, task, selected, { clock, audioSelection, mode
       || grant.purpose !== 'model-to-performance' || grant.scope !== 'rig-authoring' || grant.authorized !== true
       || !equal(grant.source, selected.source) || !currentExpiry(grant.expiresAt))
     fail('Rig authoring requires a current grant for the exact task and editable source.');
-  recordExpiry(authorization, grant.expiresAt);
+  rights.deadline(authorization, grant.expiresAt);
   const source = add(selected.source, 'input', BINARY_LIMIT);
   if (path.extname(source.path).toLowerCase() !== '.blend') fail('Rig authoring requires an approved editable Blender source.');
   const blender = fields(selected.blender, ['path', 'sha256'], [], 'Blender executable');
@@ -507,4 +520,4 @@ function admitAuthoring(root, add, task, selected, { clock, audioSelection, mode
 
 module.exports = { CACHE, ID, SHA, JSON_LIMIT, TRACK_LIMIT, BINARY_LIMIT, fail, equal, fields, ident, currentExpiry, rootDirectory,
   projectFile, identity, persistedIdentity, read, persistedRead, evidenceIdentity, readEvidence, locations, locationFromManifest, write, collect, collectPolicy, budgets,
-  admitBrief, admitDialogue, authoringSubject, importedSpeechSubject, observeFiles };
+  admitBrief, admitDialogue, authoringSubject, importedSpeechSubject, observeFiles, observeAuthorizations };

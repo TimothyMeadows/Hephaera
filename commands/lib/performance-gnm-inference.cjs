@@ -3,7 +3,7 @@
 const path = require('node:path');
 const runtime = require('./bubo-runtime.cjs');
 const { SHA, JSON_LIMIT, TRACK_LIMIT, fields, equal, currentExpiry, collect, collectPolicy, budgets, evidenceIdentity,
-  projectFile, read, fail } = require('./performance-pipeline.cjs');
+  projectFile, read, fail, observeAuthorizations } = require('./performance-pipeline.cjs');
 const { MEDIA_STATE, overlaps, verifyInferenceTool } = require('./performance-inference.cjs');
 const { assertNoProtectedVoiceReferences } = require('./performance-voice-handoff.cjs');
 
@@ -119,12 +119,15 @@ function admitGnm(root, selected, options, operation, capability) {
   const policy = collectPolicy(root, selected.task, { selection: value.localSelection, engine: value.engine }, value.backend, add);
   add(selected.taskRoot + '/TASK.md', 'policy', JSON_LIMIT, true);
   const poses = operation === 'poses';
+  const rights = observeAuthorizations(root);
+  rights.observe(value.authorization);
   const authorization = add(value.authorization, poses ? 'rights' : 'consent');
   const grant = fields(read(root, authorization), ['schemaVersion', 'task', 'purpose', 'scope', 'source', 'expiresAt', 'authorized'],
     ['original', 'performer'], 'GNM source authority');
   if (grant.schemaVersion !== 'bubo-gnm-source-authorization/v1' || grant.task !== selected.task || grant.purpose !== 'model-to-performance'
       || grant.scope !== (poses ? 'gnm-pose' : 'gnm-capture') || !equal(grant.source, value.source)
       || grant.authorized !== true || !currentExpiry(grant.expiresAt)) fail('Current GNM source authority must bind the exact task, scope and source.');
+  rights.deadline(authorization, grant.expiresAt);
   const source = add(value.source);
   const packet = fields(read(root, source), ['schemaVersion', 'clock', 'bindings', poses ? 'pose' : 'capture'], [], 'GNM source');
   if (packet.schemaVersion !== 'bubo-gnm-source/v1' || !Array.isArray(packet.bindings) || packet.bindings.length < 1
@@ -135,14 +138,16 @@ function admitGnm(root, selected, options, operation, capability) {
       || BigInt(packet.clock.length) > BigInt(packet.clock.rate) * 3600n) fail('Select the exact bounded GNM clock.');
   if (!equal(grant.original ?? null, packet.capture?.original ?? null) || !equal(grant.performer ?? null, packet.capture?.performer ?? null))
     fail('GNM consent does not cover the exact original or selected performer.');
-  const { ref: registration, install, tool, toolRoot, terms } = installedGnm(root, selected, value, capability, operation, add);
+  rights.observe(value.terms);
+  const { ref: registration, install, tool, toolRoot, terms, expiresAt } = installedGnm(root, selected, value, capability, operation, add);
+  rights.deadline(terms, expiresAt);
   if (poses && value.capturePreparation !== undefined) fail('GNM Head does not accept capture evidence.');
   const preparation = poses ? undefined : preparedCapture(root, selected, source, packet.capture, value.capturePreparation, install.glrPreset, add);
   for (const item of refs.values()) {
     if ([selected.output, selected.host, selected.staging, MEDIA_STATE, toolRoot].some(scope => overlaps(root, scope, item.path)))
       fail('Inference inputs overlap mutable execution state or the immutable installation.');
   }
-  return { scope: refs, policy, bounds, tool, toolRoot, inventoryFiles: install.files, preparation,
+  return { scope: refs, policy, bounds, tool, toolRoot, inventoryFiles: install.files, preparation, revalidateRights: rights.verify,
     clock: packet.clock, original: poses ? source : packet.capture.original,
     gnm: { backend: value.backend, installation: registration, terms, source, authorization } };
 }

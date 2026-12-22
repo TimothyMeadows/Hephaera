@@ -96,7 +96,7 @@ function fixture(t, operation) {
       requestSha256: prepared.requestRef.sha256, hostContextSha256: context.sha256, data: result(prepared.inference) };
   } });
   return { root, file, save, selected, backend, config, calls, grant, prep, original, source, python, termsValue, installValue, result,
-    admit: (changes = {}) => admitGnm(root, selected, config(changes), operation, backend), run: () => adapter.run(operation, config()) };
+    admit: (changes = {}) => admitGnm(root, selected, config(changes), operation, backend), run: changes => adapter.run(operation, config(changes)) };
 }
 
 test('public GNM routes select private pre-init requests with no protected options', () => {
@@ -155,4 +155,43 @@ for (const operation of ['poses', 'capture']) test(`GNM ${operation} uses the sh
   assert.deepEqual(retained.track, data.track);
   assert.deepEqual(retained.evidence, data.evidence);
   assert.equal(Boolean(retained.capturePreparation), operation === 'capture');
+});
+
+for (const operation of ['poses', 'capture']) test(`GNM ${operation} enforces source and provider authority at result commitment`, async t => {
+  for (const role of ['source', 'terms']) await t.test(role, async phase => {
+    const f = fixture(phase, operation), expiresAt = '2044-01-01T00:00:00Z';
+    const branch = role === 'source' ? 'authorization' : 'terms';
+    const expiring = f.save('inputs/expiring-' + branch + '.json', {
+      ...(role === 'source' ? f.grant : f.termsValue), expiresAt
+    });
+    const expected = new RegExp('source authorization expired.*expiring-' + branch);
+    if (process.platform !== 'win32') {
+      const admitted = f.admit({ [branch]: expiring });
+      assert.doesNotThrow(admitted.revalidateRights);
+      phase.mock.method(Date, 'now', () => Date.parse(expiresAt) + 1);
+      assert.throws(admitted.revalidateRights, expected);
+      return;
+    }
+    const name = role === 'source' ? operation + '-result.json' : 'gnm-provenance.json';
+    const open = fs.openSync, sync = fs.fsyncSync;
+    let pending, expired = false;
+    phase.mock.method(fs, 'openSync', (file, flags, ...args) => {
+      const fd = open(file, flags, ...args);
+      if (typeof file === 'string' && flags === 'wx+' && path.basename(file).startsWith(name + '.')
+          && file.endsWith('.pending')) pending = fd;
+      return fd;
+    });
+    phase.mock.method(fs, 'fsyncSync', fd => {
+      sync(fd);
+      if (fd === pending && !expired) {
+        expired = true;
+        phase.mock.method(Date, 'now', () => Date.parse(expiresAt) + 1);
+      }
+    });
+    await assert.rejects(f.run({ [branch]: expiring }), expected);
+    assert.ok(expired);
+    const { dispatch } = f.calls[0];
+    assert.equal(fs.existsSync(f.file(dispatch + '/' + operation + '-result.json')), role === 'terms');
+    assert.ok(!fs.existsSync(f.file(dispatch + '/gnm-provenance.json')));
+  });
 });

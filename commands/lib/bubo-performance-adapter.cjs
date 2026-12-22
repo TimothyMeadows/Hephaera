@@ -426,7 +426,7 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
         budgets: admitted.bounds, permissions: { provisioning: false, promotion: false } };
       const nativeOptions = new Map([['root', root], ['request', requestRef.path]]);
       const prepared = { root, task: selected.task, stateRoot, context, options: nativeOptions, scope, requestRef, requestId, tool,
-        inference: admitted, backend, revalidateAdmission: admitted.revalidateVoice };
+        inference: admitted, backend, revalidateAdmission: verifyAdmission(admitted) };
       const { data, launched } = await dispatch(root, selected, operation, prepared, info);
       const fresh = admit();
       if (!equal(fresh[key], admitted[key]) || !equal(fresh.policy, admitted.policy) || !equal(fresh.tool, tool)
@@ -435,7 +435,7 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
       const writeResult = (resultRoot, name, value) => write(resultRoot, name, value, prepared.revalidateAdmission);
       const outcome = writeResult(root, stateRoot + '/' + operation + '-result.json', { ...data, pinned, requestId });
       if (speech) localInference.retainSpeech(writeResult, root, data, prepared, launched, pinned, outcome);
-      else write(root, stateRoot + '/gnm-provenance.json', { schemaVersion: 'hephaera-performance-verified-gnm/v1', requestId, pinned,
+      else writeResult(root, stateRoot + '/gnm-provenance.json', { schemaVersion: 'hephaera-performance-verified-gnm/v1', requestId, pinned,
         request: requestRef, context: { path: launched.contextFile, sha256: launched.hostContextSha256 }, result: outcome,
         capturePreparation: admitted.preparation, track: data.track, evidence: data.evidence });
       return data;

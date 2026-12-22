@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const runtime = require('./bubo-runtime.cjs');
 const { CACHE, SHA, JSON_LIMIT, TRACK_LIMIT, collect, collectPolicy, budgets, fields, equal, evidenceIdentity, projectFile, currentExpiry,
-  read, fail, admitDialogue } = require('./performance-pipeline.cjs');
+  read, fail, admitDialogue, observeAuthorizations } = require('./performance-pipeline.cjs');
 const { assertNoProtectedVoiceReferences } = require('./performance-voice-handoff.cjs');
 
 const SPEECH_BACKEND = 'audio2face-3d-regression';
@@ -85,13 +85,18 @@ function admitSpeech(root, selected, options) {
   const bounds = budgets(supplied.budgets);
   const policy = collectPolicy(root, selected.task, { selection: supplied.localSelection, engine: supplied.engine }, supplied.backend, add);
   add(selected.taskRoot + '/TASK.md', 'policy', JSON_LIMIT, true);
+  const rights = observeAuthorizations(root);
+  rights.observe(supplied.authorization);
   const authorization = add(supplied.authorization, 'rights');
   const grant = fields(read(root, authorization), ['schemaVersion', 'task', 'purpose', 'scope', 'source', 'expiresAt', 'authorized'], [], 'speech analysis grant');
   if (grant.schemaVersion !== 'bubo-performance-input-authorization/v1' || grant.task !== selected.task || grant.purpose !== 'model-to-performance'
       || grant.scope !== 'speech-analysis' || !equal(grant.source, supplied.audio?.output) || grant.authorized !== true || !currentExpiry(grant.expiresAt))
     fail('Speech analysis requires a current grant for the exact authorized WAV take.');
+  rights.deadline(authorization, grant.expiresAt);
+  rights.observe(supplied.terms);
   const installation = add(supplied.installation);
-  const { terms, tool, toolRoot, install } = installedSpeech(root, installation, selected, supplied, add);
+  const { terms, tool, toolRoot, install, expiresAt } = installedSpeech(root, installation, selected, supplied, add);
+  rights.deadline(terms, expiresAt);
   const map = add(supplied.map);
   const mapping = fields(read(root, map), ['schemaVersion', 'bindings'], [], 'Audio2Face channel mapping');
   if (mapping.schemaVersion !== 'bubo-audio2face-map/v1' || !Array.isArray(mapping.bindings) || !mapping.bindings.length || mapping.bindings.length > 512)
@@ -103,7 +108,7 @@ function admitSpeech(root, selected, options) {
       fail('Inference inputs overlap mutable execution state or the immutable installation.');
   }
   const { output: wav, playable: clock } = handoff;
-  return { scope: references, policy, bounds, tool, toolRoot, inventoryFiles: install.files, revalidateVoice,
+  return { scope: references, policy, bounds, tool, toolRoot, inventoryFiles: install.files, revalidateVoice, revalidateRights: rights.verify,
     speech: { wav, authorization, installation, terms, map, clock, playableStart: '0', playableEnd: clock.length } };
 }
 
