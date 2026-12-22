@@ -890,10 +890,10 @@ function publishedReceipt(root, selected, intent, owner, { recoverExistingOnly =
     const inventory = checkInventory(root, intent.destination, intent.output, failure, owner, true);
     const evidence = checkCommit();
     const ledger = checkLedger();
+    checkReceiptNames();
     evidence?.();
     inventory();
     ledger?.();
-    checkReceiptNames();
     if (!sameChangeState(fileStat(projectFile(root, pending.path)), initial.entry))
       fail('The pending performance publication receipt changed before linking.');
     fs.linkSync(pendingFile, receipt);
