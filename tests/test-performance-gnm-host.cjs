@@ -179,8 +179,10 @@ test('protected capture checks the exact original, prepared provenance and conse
     if (protectedPaths.has(file)) directPathReads.push(file);
   });
 
+  for (const file of protectedPaths) fs.readFileSync(file, 'utf8');
+  assert.deepEqual(new Set(directPathReads), protectedPaths, 'positive control for protected direct path reads');
+  opens.length = descriptorReads.length = directPathReads.length = 0;
   for (const file of protectedPaths) {
-    fs.readFileSync(file, 'utf8');
     const fd = fs.openSync(file, 'r');
     try {
       assert.equal(fs.readSync(fd, Buffer.alloc(1)), 1);
@@ -190,13 +192,13 @@ test('protected capture checks the exact original, prepared provenance and conse
   }
   assert.deepEqual(new Set(opens), protectedPaths, 'positive control for protected path opens');
   assert.deepEqual(new Set(descriptorReads), protectedPaths, 'positive control for protected descriptor reads');
-  assert.deepEqual(new Set(directPathReads), protectedPaths, 'positive control for protected direct path reads');
   opens.length = descriptorReads.length = directPathReads.length = 0;
 
   for (const [label, changes, expected] of [
     ['mismatched preparation', { capturePreparation: forged }, /consented original, performer and decoding evidence/],
     ['expired consent', { authorization: expired }, /GNM source authority/],
   ]) {
+    for (const file of protectedPaths) assert.ok(fs.lstatSync(file).isFile(), `${label} needs a present capture file`);
     assert.throws(() => f.admit(changes), expected);
     assert.deepEqual(opens, [], `${label} must reject before opening capture files`);
     assert.deepEqual(descriptorReads, [], `${label} must reject before reading capture descriptors`);
