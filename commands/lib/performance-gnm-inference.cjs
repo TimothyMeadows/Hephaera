@@ -18,8 +18,8 @@ const requestIdentity = /^perf-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[
 const nativeTrackPath = /^\.hephaera\/\.cache\/tasks\/([a-z0-9][a-z0-9_-]{0,63})\/performance-inference\/gnm\/attempts\/([a-f0-9]{32})\/(track|worker-track)\.json$/i;
 const proofName = 'gnm-provenance.json';
 
-function installationDocument(root, ref) {
-  return fields(read(root, ref, 8 * MB),
+function installationDocument(root, ref, options) {
+  return fields(read(root, ref, 8 * MB, options),
     ['schemaVersion', 'sourceRevision', 'target', 'backend', 'modelId', 'pythonVersion', 'toolRoot', 'python', 'sitePackages', 'notices', 'models', 'files'],
     ['glrPreset'], 'GNM installation');
 }
@@ -258,22 +258,29 @@ function readIfPresent(root, file) {
   return fs.existsSync(projectFile(root, file)) ? read(root, file) : undefined;
 }
 
-function retainedHostTrack(root, producer, digest, budget) {
+function checkRetainedHostTracks(root, producer, digest, budget, reject) {
   // Surviving dispatch records establish ownership even after native cleanup.
   // A damaged record can still reserve an exact digest.
   // Only requireGnmProvenance can admit the original track for reuse.
   const dispatch = producer.host + '/dispatch';
+  const identities = new Map();
   for (const entry of boundedEntries(root, dispatch, budget)) {
     if (!entry.isDirectory() || !requestIdentity.test(entry.name)) continue;
     const directory = dispatch + '/' + entry.name;
-    for (const operation of Object.keys(backends)) {
-      const outcome = readIfPresent(root, directory + '/' + operation + '-result.json');
-      if (outcome?.track?.sha256 === digest || outcome?.workerTrack?.sha256 === digest) return true;
+    const records = [...Object.keys(backends).map(operation => directory + '/' + operation + '-result.json'),
+      directory + '/' + proofName];
+    for (const document of records) {
+      const record = readIfPresent(root, document);
+      for (const ref of [record?.track, record?.workerTrack]) {
+        if (ref?.sha256 === digest) reject();
+        if (!exactRef(ref, ref?.path) || !isNativeGnmTrackPath(ref.path)
+            || !ref.path.startsWith(producer.output + '/gnm/attempts/')) continue;
+        if (!identities.has(ref.path)) identities.set(ref.path, ref.sha256);
+        else if (identities.get(ref.path) !== ref.sha256) identities.set(ref.path, undefined);
+      }
     }
-    const proof = readIfPresent(root, directory + '/' + proofName);
-    if (proof?.track?.sha256 === digest || proof?.workerTrack?.sha256 === digest) return true;
   }
-  return false;
+  return identities;
 }
 
 function validPinned(pinned) {
@@ -290,6 +297,49 @@ function knownPendingTrack(receipt, folder) {
     && exactRef(receipt.workerRequest, folder + '/worker-request.json') && exactRef(receipt.observations, folder + '/worker-evidence.json');
 }
 
+function retainedAttemptAuthority(root, producer, attempt, id, budget, reject) {
+  const prefix = MEDIA_STATE + '/model-to-performance/gnm';
+  let retained;
+  for (const backend of Object.values(backends)) {
+    const parent = prefix + '/' + backend;
+    for (const entry of boundedEntries(root, parent, budget)) {
+      if (!entry.isDirectory() || !SHA.test(entry.name)) continue;
+      const file = parent + '/' + entry.name + '/claim-' + id + '.json';
+      if (!fs.existsSync(projectFile(root, file))) continue;
+      if (retained) reject();
+      const rights = observeAuthorizations(root);
+      rights.observe(file);
+      const options = { assertReadAuthority: rights.verify };
+      const claim = read(root, file, JSON_LIMIT, options);
+      if (claim.attempt !== attempt || claim.task !== producer.task || claim.backend !== backend
+          || !requestIdentity.test(claim.requestId ?? '') || !SHA.test(claim.runtimeBuildSha256 ?? '')
+          || !exactRef(claim.original, claim.original?.path) || claim.original.sha256 !== entry.name
+          || ![claim.source, claim.authorization, claim.terms, claim.installation].every(ref => exactRef(ref, ref?.path)
+              && !ref.path.startsWith(producer.output + '/gnm/attempts/')))
+        reject();
+      retained = { claim, options, rights };
+    }
+  }
+  if (!retained) return undefined;
+  const { claim, options, rights } = retained;
+  const poses = claim.backend === backends.poses;
+  rights.observe(claim.authorization);
+  const grant = sourceGrant(root, claim.authorization, producer.task, poses, claim.source, options);
+  if (!currentExpiry(grant.expiresAt) || !equal(poses ? claim.source : grant.original, claim.original)
+      || !poses && !ModelId.test(grant.performer ?? ''))
+    fail('Current GNM source authority must bind the exact task, scope and source.');
+  rights.deadline(claim.authorization, grant.expiresAt);
+  rights.observe(claim.installation);
+  const install = installationDocument(root, claim.installation, options);
+  if (install.schemaVersion !== 'bubo-gnm-installation/v1' || install.backend !== claim.backend
+      || !ModelId.test(install.modelId ?? ''))
+    reject();
+  rights.observe(claim.terms);
+  rights.deadline(claim.terms, currentTerms(root, claim.terms, producer.task, claim.backend, install.modelId, claim.installation, options));
+  rights.verify();
+  return { claim, options };
+}
+
 function rejectCopiedNativeTrack(root, ref) {
   const size = fs.statSync(projectFile(root, ref.path)).size;
   const budget = { entries: 65536 };
@@ -297,41 +347,65 @@ function rejectCopiedNativeTrack(root, ref) {
   for (const task of boundedEntries(root, CACHE + '/tasks', budget)) {
     if (!task.isDirectory() || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(task.name)) continue;
     const producer = locations(task.name);
-    if (retainedHostTrack(root, producer, ref.sha256, budget)) reject();
+    const declared = checkRetainedHostTracks(root, producer, ref.sha256, budget, reject);
     const attempts = producer.output + '/gnm/attempts';
     for (const attempt of boundedEntries(root, attempts, budget)) {
       if (!attempt.isDirectory() || !/^[a-f0-9]{32}$/.test(attempt.name)) continue;
       const base = attempts + '/' + attempt.name;
       const trackPath = base + '/track.json', workerPath = base + '/worker-track.json';
-      const retained = readIfPresent(root, base + '/receipt.json');
-      let custody = retained;
-      if (retained) {
-        if (retained.schemaVersion !== 'bubo-performance-gnm/v1' || !exactRef(retained.track, trackPath))
+      const ownedTrack = declared.get(trackPath), ownedWorker = declared.get(workerPath);
+      if (ownedTrack && ownedWorker) continue;
+      const receiptPath = base + '/receipt.json';
+      const pendingPath = base + '/receipt.pending.json', observation = base + '/worker-evidence.json';
+      const has = relative => fs.existsSync(projectFile(root, relative));
+      const completed = has(receiptPath), pending = !completed && has(pendingPath);
+      const hasObservation = has(observation);
+      const ambiguous = (relative, digest, hasCustody) => {
+        if (digest) return false;
+        const stat = fs.lstatSync(projectFile(root, relative), { throwIfNoEntry: false });
+        return stat ? stat.size === size : hasCustody;
+      };
+      const nativeOnly = !ownedTrack && !ownedWorker && (completed || pending || hasObservation);
+      if (!nativeOnly && !ambiguous(trackPath, ownedTrack, completed || pending)
+          && !ambiguous(workerPath, ownedWorker, completed || pending || hasObservation)) continue;
+      if (!completed && !pending && !hasObservation) reject();
+      const authority = retainedAttemptAuthority(root, producer, base, attempt.name, budget, reject);
+      if (!authority) reject();
+      const { claim, options } = authority;
+      function matchesClaim(record) {
+        return record?.backend === claim.backend
+          && ['original', 'source', 'installation', 'authorization', 'terms'].every(key => equal(record[key], claim[key]));
+      }
+      let custody;
+      if (completed) {
+        custody = read(root, receiptPath, JSON_LIMIT, options);
+        if (custody.schemaVersion !== 'bubo-performance-gnm/v1' || !matchesClaim(custody) || !exactRef(custody.track, trackPath))
           fail('Retained GNM provenance is invalid.');
-        if (retained.workerTrack && !exactRef(retained.workerTrack, workerPath))
+        if (custody.workerTrack && !exactRef(custody.workerTrack, workerPath))
           fail('Retained GNM worker provenance is invalid.');
-      } else {
-        const pending = readIfPresent(root, base + '/receipt.pending.json');
+      } else if (pending) {
+        // Interrupted attempts can leave a digest declaration without a host
+        // outcome. This envelope reserves copies but cannot admit their reuse.
+        const record = read(root, pendingPath, JSON_LIMIT, options);
         // A surviving matching digest still reserves the native bytes when
         // unrelated fields cannot establish custody for the rest of the attempt.
-        if (pending?.track?.sha256 === ref.sha256 || pending?.workerTrack?.sha256 === ref.sha256) reject();
-        if (knownPendingTrack(pending, base)) custody = pending;
+        if (record?.track?.sha256 === ref.sha256 || record?.workerTrack?.sha256 === ref.sha256) reject();
+        if (knownPendingTrack(record, base) && matchesClaim(record)) custody = record;
       }
-      const trackDigest = custody?.track.sha256, workerDigest = custody?.workerTrack?.sha256;
-      const observation = base + '/worker-evidence.json';
-      const observed = fs.existsSync(projectFile(root, observation))
-        ? read(root, evidenceIdentity(root, observation, 2 * MB, true), 2 * MB).workerTrackSha256 : undefined;
+      const trackDigest = custody?.track.sha256 ?? ownedTrack;
+      const workerDigest = custody?.workerTrack?.sha256 ?? ownedWorker;
+      // Some older receipts omitted the raw worker identity. Its observation
+      // can reserve the exact digest but never supply a source track.
+      const observationReference = exactRef(custody?.observations, observation) ? custody.observations : observation;
+      const observed = hasObservation ? read(root, observationReference, 2 * MB, options).workerTrackSha256 : undefined;
       const observedDigest = typeof observed === 'string' && SHA.test(observed) ? observed : undefined;
       if ([trackDigest, workerDigest, observedDigest].includes(ref.sha256))
         reject();
       const confirmedWorker = workerDigest && observedDigest && workerDigest !== observedDigest ? undefined : workerDigest ?? observedDigest;
       // Exact digests exclude unrelated native files. An equal-size body without
       // an established identity is ambiguous and stays unread.
-      for (const [relative, digest] of [[trackPath, trackDigest], [workerPath, confirmedWorker]]) {
-        if (digest) continue;
-        const file = projectFile(root, relative);
-        if (fs.lstatSync(file, { throwIfNoEntry: false })?.size === size) reject();
-      }
+      if (ambiguous(trackPath, trackDigest, completed) || ambiguous(workerPath, confirmedWorker, completed))
+        reject();
     }
   }
 }

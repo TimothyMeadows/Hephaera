@@ -10,7 +10,7 @@ const { createAdapter } = require('../commands/lib/bubo-performance-adapter.cjs'
 const { parse } = require('../commands/lib/model-to-performance-command.cjs');
 const { MEDIA_STATE, locations } = require('../commands/lib/performance-inference.cjs');
 const { admitGnm, checkGnmResult } = require('../commands/lib/performance-gnm-inference.cjs');
-const { admitBrief, identity, read } = require('../commands/lib/performance-pipeline.cjs');
+const { admitBrief, identity, read, locations: performanceLocations } = require('../commands/lib/performance-pipeline.cjs');
 const { modelReceipt } = require('./lib/model-review-fixture.cjs');
 const { monitorDescriptorReads, monitorPathReads } = require('./lib/path-read-monitor.cjs');
 
@@ -18,6 +18,7 @@ const windowsX64Dispatch = process.platform === 'win32' && process.arch === 'x64
 const dispatchSkip = windowsX64Dispatch ? false : 'GNM adapter dispatch requires Windows x64. The callback fixtures remain available.';
 
 const task = 'gnm-fixture', version = '2'.repeat(40), sourceRevision = '3'.repeat(40), clock = { rate: 1000, length: '100' };
+const requestId = 'perf-73dbd1b6-868d-47b0-be75-1375ce8cf7ff';
 const media = '# MEDIA.md\nGenerated from Hephaera media pipeline templates:\n- CLOUD\n- LOCAL\n---\n'
   + ['Pipeline Availability', 'Capability Matrix', 'Destinations And Budgets', 'Rights, Consent, And Provenance', 'Review And Promotion']
     .map(heading => '## ' + heading + '\n').join('\n')
@@ -80,8 +81,19 @@ function fixture(t, operation, { omitWorkerIdentity = false, beforeLaunch, befor
   const config = (changes = {}) => ({ root, task, selection: save('inputs/selection.json', { ...value, ...changes }).path });
   const backend = { id: backendId, operation, qualified: false, sourceRevision, target: 'win-x64', sharedMediaState: MEDIA_STATE };
   const calls = [];
+  function claim(attempt, admitted, producer = task) {
+    const id = path.posix.basename(attempt);
+    const authorization = producer === task ? admitted.gnm.authorization
+      : save('inputs/producer-source-grant.json', { ...grant, task: producer });
+    const terms = producer === task ? admitted.gnm.terms
+      : save('inputs/producer-terms-grant.json', { ...termsValue, task: producer });
+    return save(MEDIA_STATE + '/model-to-performance/gnm/' + admitted.gnm.backend + '/' + admitted.original.sha256 + '/claim-' + id + '.json',
+      { ...admitted.gnm, task: producer, attempt, requestId, original: admitted.original, authorization, terms,
+        runtimeBuildSha256: 'c'.repeat(64), reservedAt: '2026-01-01T00:00:00Z' });
+  }
   function result(admitted, changes = {}) {
     const attempt = selected.output + '/gnm/attempts/' + 'a'.repeat(32);
+    claim(attempt, admitted);
     const trackValue = { schemaVersion: 'bubo-face-track/v1', kind: isCapture ? 'capture' : 'authored', clock,
       channels: [{ id: 'blink.left', neutral: 0, keys: [{ tick: '50', value: 0.7 }] }] };
     const track = save(attempt + '/track.json', trackValue);
@@ -105,7 +117,7 @@ function fixture(t, operation, { omitWorkerIdentity = false, beforeLaunch, befor
     return { schemaVersion: 'bubo-execution-result/v1', apiVersion: 2, status: 'succeeded', workflow, operation: op, requestId: request.requestId,
       requestSha256: prepared.requestRef.sha256, hostContextSha256: context.sha256, data };
   } });
-  return { root, file, save, selected, backend, config, calls, grant, prep, capturePreparation, original, source, python, termsValue, installValue, result,
+  return { root, file, save, selected, backend, config, calls, grant, prep, capturePreparation, original, source, python, termsValue, installValue, result, claim,
     admit: (changes = {}) => admitGnm(root, selected, config(changes), operation, backend), run: changes => adapter.run(operation, config(changes)) };
 }
 
@@ -132,7 +144,6 @@ function artBrief(f, operation, track, trackScope, selectedRig) {
 
 function retainOlderDispatch(f, operation, changes) {
   const admitted = f.admit(changes), data = f.result(admitted);
-  const requestId = 'perf-73dbd1b6-868d-47b0-be75-1375ce8cf7ff';
   const directory = f.selected.host + '/dispatch/' + requestId;
   const pinned = { apiVersion: 2, revision: version, resourceCatalogSha256: 'd'.repeat(64) };
   const request = f.save(directory + '/request.json', { schemaVersion: 'bubo-performance-request/v1', operation, requestId, gnm: admitted.gnm });
@@ -616,7 +627,7 @@ test('historical GNM capture checks producer authority again on the open prepara
     });
 });
 
-test('receiving dispatch stops its actual protected GNM rehash before starting the native child', async t => {
+test('receiving dispatch stops protected GNM reads at launch and result acceptance', async t => {
   const { createHash } = require('node:crypto');
   const { execute } = require('../commands/lib/bubo-host-adapter.cjs');
   const processes = require('node:child_process');
@@ -641,14 +652,16 @@ process.stdout.write(JSON.stringify({ schemaVersion: 'bubo-execution-result/v1',
   operation, requestId: request.requestId, requestSha256: hash(requestBytes), hostContextSha256: hash(contextBytes), status: 'succeeded',
   data: { stage: 'initialized', mode, manifest: { path: manifest, sha256: hash(bytes) } } }));
 `;
-  for (const record of ['legacy', 'current']) for (const [target, operation, timing, role, change] of [
+  for (const record of ['legacy', 'current']) for (const [target, operation, timing, role, change, phase = 'launch'] of [
     ['track', 'poses', 'open', 'authorization', 'expiry'],
     ['track', 'capture', 'read', 'terms', 'revocation'],
     ['receipt', 'capture', 'open', 'authorization', 'revocation'],
     ['receipt', 'poses', 'read', 'terms', 'expiry'],
     ['observations', 'poses', 'open', 'terms', 'revocation'],
-    ['observations', 'capture', 'read', 'authorization', 'expiry']
-  ]) await t.test(`${record} ${operation} ${target} ${role} ${change} at ${timing}`, async sub => {
+    ['observations', 'capture', 'read', 'authorization', 'expiry'],
+    ['receipt', 'capture', 'read', 'terms', 'revocation', 'result'],
+    ['observations', 'poses', 'open', 'authorization', 'expiry', 'result']
+  ]) await t.test(`${record} ${operation} ${target} ${role} ${change} at ${phase} ${timing}`, async sub => {
     const f = fixture(sub, operation), expiresAt = '2044-01-01T00:00:00Z', expiry = Date.parse(expiresAt);
     const grant = { ...(role === 'terms' ? f.termsValue : f.grant), expiresAt };
     const authority = f.save(`inputs/receiving-${role}.json`, grant);
@@ -669,8 +682,9 @@ process.stdout.write(JSON.stringify({ schemaVersion: 'bubo-execution-result/v1',
     const protectedFiles = new Set([...Object.values(refs), ...historical].map(item => f.file(item.path)));
     const current = artBrief(f, operation, data.track)();
     f.save('model-to-performance', childScript);
-    let launching = false, invalidated = false, inject = true;
-    const observed = monitorCaptureResultReads(sub, protectedFiles, targetFile, () => launching || invalidated, () => invalidated);
+    let activePhase, invalidated = false, inject = true;
+    const isBoundary = () => inject && activePhase === phase;
+    const observed = monitorCaptureResultReads(sub, protectedFiles, targetFile, () => isBoundary() || invalidated, () => invalidated);
     if (change === 'expiry') sub.mock.method(Date, 'now', () => invalidated ? expiry : expiry - 1);
     const invalidate = () => {
       invalidated = true;
@@ -680,14 +694,14 @@ process.stdout.write(JSON.stringify({ schemaVersion: 'bubo-execution-result/v1',
       const open = fs.openSync;
       sub.mock.method(fs, 'openSync', (file, ...args) => {
         const descriptor = open(file, ...args);
-        if (inject && launching && file === targetFile && !invalidated) invalidate();
+        if (isBoundary() && file === targetFile && !invalidated) invalidate();
         return descriptor;
       });
     } else {
       const readSync = fs.readSync;
       sub.mock.method(fs, 'readSync', (fd, ...args) => {
         const count = readSync(fd, ...args);
-        if (inject && launching && observed.originalBytes > 0 && !invalidated) invalidate();
+        if (isBoundary() && observed.originalBytes > 0 && !invalidated) invalidate();
         return count;
       });
     }
@@ -696,7 +710,7 @@ process.stdout.write(JSON.stringify({ schemaVersion: 'bubo-execution-result/v1',
       capability: { apiVersions: [2], build, performance: {
         schemaVersions: { request: 'bubo-performance-request/v1' }, operations: ['init'], backends: []
       } }
-    }) }, execute(workflow, operation, flags, prepared, info, emit, hooks) {
+    }) }, async execute(workflow, operation, flags, prepared, info, emit, hooks) {
       for (const reference of Object.values(refs)) {
         const registered = prepared.scope.get(reference.path);
         assert.equal(registered?.sha256, reference.sha256);
@@ -704,7 +718,7 @@ process.stdout.write(JSON.stringify({ schemaVersion: 'bubo-execution-result/v1',
       }
       for (const reference of historical)
         assert.equal(prepared.scope.has(reference.path), false, 'receiving scope excludes ' + reference.path);
-      return execute(workflow, operation, flags, prepared, info, emit, {
+      const result = await execute(workflow, operation, flags, prepared, info, emit, {
         ...hooks,
         beforeLaunch(ownership) {
           const context = read(f.root, ownership.contextFile);
@@ -714,10 +728,12 @@ process.stdout.write(JSON.stringify({ schemaVersion: 'bubo-execution-result/v1',
             });
           for (const reference of historical)
             assert.ok(!context.references.some(item => item.path === reference.path), 'persisted receiving context excludes ' + reference.path);
-          launching = true;
-          try { hooks.beforeLaunch(ownership); } finally { launching = false; }
+          activePhase = 'launch';
+          try { hooks.beforeLaunch(ownership); } finally { activePhase = undefined; }
         }
       });
+      activePhase = 'result';
+      return result;
     } });
     const spawned = [], spawn = processes.spawn, childEvidence = f.file('receiving-child.json');
     sub.mock.method(processes, 'spawn', (...args) => {
@@ -738,8 +754,10 @@ process.stdout.write(JSON.stringify({ schemaVersion: 'bubo-execution-result/v1',
       assert.deepEqual(observed.reopenedAfterExpiry, []);
       assert.deepEqual(observed.attemptsAfterExpiry, []);
       assert.deepEqual(observed.readsAfterExpiry, []);
-      assert.deepEqual(spawned, [], 'the real receiving transport never reached native process creation');
-      assert.equal(fs.existsSync(childEvidence), false);
+      assert.equal(spawned.length, phase === 'result' ? 1 : 0);
+      assert.equal(fs.existsSync(childEvidence), phase === 'result');
+      const receivingHost = performanceLocations(task, 'actor', 'receive').host;
+      assert.equal(fs.existsSync(f.file(receivingHost + '/init-result.json')), false, 'failure never publishes a receiving result');
     } finally {
       inject = false;
       if (change === 'revocation' && invalidated) fs.writeFileSync(f.file(authority.path), originalGrant);
@@ -978,6 +996,7 @@ test('worker-only output from an interrupted native pose cannot enter an authore
   assert.deepEqual(accesses, [], 'an unowned equal-size worker makes ownership uncertain without reading the private body');
   restore();
   fs.unlinkSync(f.file(worker.path));
+  f.claim(folder, f.admit());
   f.save(folder + '/worker-evidence.json', { workerTrackSha256: worker.sha256 });
   assert.throws(artBrief(f, 'poses', copy), /original GNM track with its committed native provenance/);
 });
@@ -996,6 +1015,59 @@ test('worker observations identify a raw copy after cleanup leaves an incomplete
   assert.doesNotThrow(artBrief(f, 'poses', independent));
 });
 
+test('native-only GNM custody stops at expired terms and checks authority on the actual private descriptor', async t => {
+  for (const kind of ['receipt', 'pending', 'observations']) await t.test(kind, sub => {
+    const f = fixture(sub, 'poses'), expiry = Date.parse('2044-01-01T00:00:00Z');
+    const terms = f.save('inputs/custody-terms.json', { ...f.termsValue, expiresAt: new Date(expiry).toISOString() });
+    const data = f.result(f.admit({ terms })), job = read(f.root, data.evidence);
+    const folder = path.posix.dirname(data.track.path), pendingName = folder + '/receipt.pending.json';
+    let target = data.evidence;
+    if (kind === 'pending') {
+      target = f.save(pendingName, { ...job, runtimeBuildSha256: 'c'.repeat(64),
+        qualification: 'needs-native-and-runtime-qualification',
+        workerRequest: { path: folder + '/worker-request.json', sha256: 'b'.repeat(64) } });
+      fs.unlinkSync(f.file(data.evidence.path));
+    } else if (kind === 'observations') {
+      f.save(data.evidence.path, { ...job, workerTrack: undefined });
+      target = job.observations;
+    }
+    const raw = f.save('inputs/hidden-native-copy.json', fs.readFileSync(f.file(job.workerTrack.path), 'utf8'));
+    assert.equal(raw.sha256, job.workerTrack.sha256);
+    const independent = f.save('inputs/independent-poses.json', { ...read(f.root, data.track), channels: [] });
+    fs.unlinkSync(f.file(data.track.path));
+    fs.unlinkSync(f.file(job.workerTrack.path));
+    if (kind !== 'observations') fs.unlinkSync(f.file(job.observations.path));
+    const admitIndependent = artBrief(f, 'poses', independent);
+    const protectedFiles = new Set([target, data.evidence, job.observations, data.track, job.workerTrack, raw].map(ref => f.file(ref.path)));
+    let invalidated = false;
+    sub.mock.method(Date, 'now', () => invalidated ? expiry : expiry - 1);
+    const targetFile = f.file(target.path);
+    const evidenceReads = monitorCaptureResultReads(sub, protectedFiles, targetFile, () => true, () => invalidated);
+    assert.doesNotThrow(admitIndependent);
+    assert.ok(evidenceReads.originalBytes > 0, 'the admitted producer reservation reaches an actual private custody body');
+    assert.throws(artBrief(f, 'poses', independent, undefined, raw), /original GNM track with its committed native provenance/);
+    assert.ok(!evidenceReads.openedWhileCurrent.has(f.file(raw.path)), 'the copied worker bytes are rejected without opening them');
+    invalidated = true;
+    assert.throws(admitIndependent, /Current GNM terms/);
+    assert.deepEqual(evidenceReads.reopenedAfterExpiry, []);
+    assert.deepEqual(evidenceReads.attemptsAfterExpiry, []);
+    assert.deepEqual(evidenceReads.readsAfterExpiry, []);
+    invalidated = false;
+    const open = fs.openSync;
+    sub.mock.method(fs, 'openSync', (file, ...args) => {
+      const descriptor = open(file, ...args);
+      if (file === targetFile) invalidated = true;
+      return descriptor;
+    });
+    const previous = evidenceReads.originalBytes;
+    assert.throws(admitIndependent, /source authorization expired.*custody-terms/);
+    assert.ok(invalidated && evidenceReads.originalBytes === previous, 'the open descriptor yields zero additional private bytes');
+    assert.deepEqual(evidenceReads.reopenedAfterExpiry, []);
+    assert.deepEqual(evidenceReads.attemptsAfterExpiry, []);
+    assert.deepEqual(evidenceReads.readsAfterExpiry, []);
+  });
+});
+
 test('exact GNM ownership rules out unrelated equal-size private tracks without opening their bodies', t => {
   const f = fixture(t, 'poses');
   const producer = locations('unrelated-gnm-task');
@@ -1012,7 +1084,8 @@ test('exact GNM ownership rules out unrelated equal-size private tracks without 
   const selected = f.result(f.admit());
   const native = read(f.root, selected.evidence);
   removeAttemptFiles(f, path.posix.dirname(selected.track.path));
-  const receipt = { ...native, track, workerTrack: worker };
+  const { terms, authorization } = read(f.root, f.claim(attempt, f.admit(), producer.task));
+  const receipt = { ...native, terms, authorization, track, workerTrack: worker };
   f.save(attempt + '/receipt.json', receipt);
   const paths = new Set([f.file(track.path), f.file(worker.path)]);
   assert.equal(fs.statSync(f.file(independent.path)).size, fs.statSync(f.file(track.path)).size);
