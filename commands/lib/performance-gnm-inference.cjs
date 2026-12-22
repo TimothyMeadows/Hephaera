@@ -15,6 +15,7 @@ const SELECTION = 'hephaera-performance-gnm-selection/v1';
 const CAPTURE = 'hephaera-performance-capture-preparation/v1';
 const MB = 1024 * 1024;
 const requestIdentity = /^perf-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
+const dispatchSchema = 'hephaera-performance-gnm-dispatch/v1';
 const nativeTrackPath = /^\.hephaera\/\.cache\/tasks\/([a-z0-9][a-z0-9_-]{0,63})\/performance-inference\/gnm\/attempts\/([a-f0-9]{32})\/(track|worker-track)\.json$/i;
 const nativeAttemptFile = /^\.hephaera\/\.cache\/tasks\/[a-z0-9][a-z0-9_-]{0,63}\/performance-inference\/gnm\/attempts\/[a-f0-9]{32}\//i;
 const contextFile = /^(?:context\.json|bubo-host\/[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\/host-context\.json)$/;
@@ -297,34 +298,46 @@ function validPinned(pinned) {
     && typeof pinned.resourceCatalogSha256 === 'string' && SHA.test(pinned.resourceCatalogSha256);
 }
 
+function gnmDispatchBinding(request, context, capturePreparation) {
+  return { schemaVersion: dispatchSchema, request, context, ...(capturePreparation && { capturePreparation }) };
+}
+
 function authenticatedDispatch(root, producer, { directory, id, proof, outcomes }, report = () => {}) {
-  const operation = Object.keys(backends).find(op => proof?.result?.path === directory + '/' + op + '-result.json');
-  const attempt = typeof proof?.track?.path === 'string' && path.posix.dirname(proof.track.path);
+  const retainedOutcomes = Object.entries(outcomes).filter(([, value]) => value !== undefined);
+  const interrupted = proof === undefined && retainedOutcomes.length === 1 ? retainedOutcomes[0] : undefined;
+  const operation = interrupted?.[0] ?? Object.keys(backends).find(op => proof?.result?.path === directory + '/' + op + '-result.json');
+  const declaration = interrupted?.[1] ?? proof;
+  const binding = interrupted ? declaration?.dispatch : proof;
+  const attempt = typeof declaration?.track?.path === 'string' && path.posix.dirname(declaration.track.path);
   if (proof && !validPinned(proof.pinned)) {
     report('The native GNM track differs from its retained verified dispatch.');
     return;
   }
-  if (!operation || proof.schemaVersion !== 'hephaera-performance-verified-gnm/v1' || proof.requestId !== id
-      || !isNativeGnmTrackPath(proof.track?.path)
-      || !attempt.startsWith(producer.output + '/gnm/attempts/') || !exactRef(proof.track, attempt + '/track.json')
-      || !exactRef(proof.evidence, attempt + '/receipt.json')
-      || proof.workerTrack !== undefined && !exactRef(proof.workerTrack, attempt + '/worker-track.json')
-      || Boolean(proof.capturePreparation) !== (operation === 'capture')
-      || !exactRef(proof.request, directory + '/request.json')
-      || !exactRef(proof.context, proof.context?.path) || !proof.context.path.startsWith(directory + '/')
-      || !contextFile.test(proof.context.path.slice(directory.length + 1))
-      || !exactRef(proof.result, directory + '/' + operation + '-result.json')) return;
+  if (!operation || !binding || declaration?.requestId !== id || !validPinned(declaration.pinned)
+      || !isNativeGnmTrackPath(declaration.track?.path)
+      || !attempt.startsWith(producer.output + '/gnm/attempts/') || !exactRef(declaration.track, attempt + '/track.json')
+      || !exactRef(declaration.evidence, attempt + '/receipt.json')
+      || declaration.workerTrack !== undefined && !exactRef(declaration.workerTrack, attempt + '/worker-track.json')
+      || Boolean(binding.capturePreparation) !== (operation === 'capture')
+      || !exactRef(binding.request, directory + '/request.json')
+      || !exactRef(binding.context, binding.context?.path) || !binding.context.path.startsWith(directory + '/')
+      || !contextFile.test(binding.context.path.slice(directory.length + 1))) return;
+  const dispatch = gnmDispatchBinding(binding.request, binding.context, binding.capturePreparation);
+  if (interrupted && !equal(binding, dispatch)) return;
+  if (!interrupted && (proof.schemaVersion !== 'hephaera-performance-verified-gnm/v1'
+      || !exactRef(proof.result, directory + '/' + operation + '-result.json'))) return;
   let request, context, outcome;
   try {
-    request = readControl(root, proof.request);
-    context = readControl(root, proof.context);
-    outcome = readControl(root, proof.result);
+    request = readControl(root, binding.request);
+    context = readControl(root, binding.context);
+    outcome = interrupted ? declaration : readControl(root, proof.result);
   } catch {
     return;
   }
   if (!equal(outcome, outcomes[operation]) || outcome.operation !== operation || outcome.stage !== 'inferred-track'
-      || outcome.qualified !== false || outcome.requestId !== id || !equal(outcome.pinned, proof.pinned)
-      || !['track', 'workerTrack', 'evidence'].every(role => equal(outcome[role], proof[role]))
+      || outcome.qualified !== false || outcome.requestId !== id || !equal(outcome.pinned, declaration.pinned)
+      || outcome.dispatch !== undefined && !equal(outcome.dispatch, dispatch)
+      || !['track', 'workerTrack', 'evidence'].every(role => equal(outcome[role], declaration[role]))
       || request.schemaVersion !== 'bubo-performance-request/v1' || request.operation !== operation || request.requestId !== id
       || request.gnm?.backend !== backends[operation]
       || context.schemaVersion !== 'bubo-host-context/v1' || context.projectRoot !== root || context.task !== producer.task
@@ -334,9 +347,9 @@ function authenticatedDispatch(root, producer, { directory, id, proof, outcomes 
   const references = context.references;
   const registered = (ref, kind) => exactRef(ref, ref?.path) && references.filter(item => item?.path === ref.path).length === 1
     && references.some(item => item?.path === ref.path && item.kind === kind && item.sha256 === ref.sha256);
-  const roles = [[proof.request, 'input'], [source, 'input'], [installation, 'input'], [terms, 'rights'],
+  const roles = [[binding.request, 'input'], [source, 'input'], [installation, 'input'], [terms, 'rights'],
     [authorization, operation === 'capture' ? 'consent' : 'rights']];
-  if (operation === 'capture') roles.push([proof.capturePreparation, 'review']);
+  if (operation === 'capture') roles.push([binding.capturePreparation, 'review']);
   const missing = roles.find(([ref, kind]) => !registered(ref, kind));
   if (missing) {
     report('The native GNM track differs from its original protected ' + missing[1] + ' reference.');
@@ -344,22 +357,22 @@ function authenticatedDispatch(root, producer, { directory, id, proof, outcomes 
   }
   const inputRoles = new Map([[installation.path, 'installation'], [terms.path, 'terms'],
     [source.path, 'source'], [authorization.path, 'authorization']]);
-  if (references[0]?.kind === 'input' && references[0].path !== proof.request.path
+  if (references[0]?.kind === 'input' && references[0].path !== binding.request.path
       && !inputRoles.has(references[0].path)) inputRoles.set(references[0].path, 'selection');
   if (operation === 'capture') {
-    const start = references.findIndex(item => item?.path === proof.capturePreparation.path);
-    inputRoles.set(proof.capturePreparation.path, 'preparation');
+    const start = references.findIndex(item => item?.path === binding.capturePreparation.path);
+    inputRoles.set(binding.capturePreparation.path, 'preparation');
     // capture preparation, its decoder evidence, and its three inputs are
     // appended in this order when the typed protected request is built.
     const prepared = references.slice(start + 1, start + 5);
     const kinds = ['review', 'input', 'input', 'input'];
     const expected = ['preparationEvidence', 'original', 'rgb', 'timeline'];
     if (prepared.length === kinds.length && prepared.every((item, index) => item?.kind === kinds[index]
-        && !inputRoles.has(item.path) && item.path !== proof.request.path)) {
+        && !inputRoles.has(item.path) && item.path !== binding.request.path)) {
       for (const [index, item] of prepared.entries()) inputRoles.set(item.path, expected[index]);
     }
   }
-  return { proof, references, installation, attempt, operation, inputRoles };
+  return { proof: declaration, request: binding.request, references, installation, attempt, operation, inputRoles };
 }
 
 function checkRetainedHostTracks(root, producer, digest, budget, reject, { onRecord, onUnresolvedRecord, onAuthenticated } = {}) {
@@ -380,6 +393,7 @@ function checkRetainedHostTracks(root, producer, digest, budget, reject, { onRec
     for (const record of records) {
       if (admitted && (record === admitted.proof || record === authenticatedOutcome)) continue;
       onUnresolvedRecord?.(record);
+      if (record.dispatch !== undefined) unresolved.set(dispatch.directory, reason);
       for (const ref of [record.track, record.workerTrack, record.evidence]) {
         if (typeof ref?.path === 'string' && nativeAttemptFile.test(ref.path)
             && ref.path.startsWith(producer.output + '/gnm/attempts/')) unresolved.set(path.posix.dirname(ref.path), reason);
@@ -527,16 +541,17 @@ function rejectPrivateProducerMetadata(root, reference, allowed) {
           if (exactRef(artifact, artifact?.path) && ref.sha256 === artifact.sha256) reject();
         }
       },
-      onUnresolvedRecord({ capturePreparation }) {
+      onUnresolvedRecord(record) {
+        const capturePreparation = record.capturePreparation ?? record.dispatch?.capturePreparation;
         if (exactRef(capturePreparation, capturePreparation?.path)) reserve(capturePreparation);
       },
-      onAuthenticated({ proof, installation, references, operation, inputRoles }) {
+      onAuthenticated({ proof, request, installation, references, operation, inputRoles }) {
         for (const artifact of [proof.track, proof.workerTrack, proof.evidence].filter(Boolean)) {
           reserve(artifact);
           declared.set(artifact.path, artifact);
         }
         for (const item of references) {
-          if (['input', 'review', 'consent', 'rights'].includes(item?.kind) && item.path !== proof.request.path
+          if (['input', 'review', 'consent', 'rights'].includes(item?.kind) && item.path !== request.path
               && exactRef({ path: item.path, sha256: item.sha256 }, item.path))
             reserve(item, producer, operation, inputRoles.get(item.path));
         }
@@ -717,9 +732,10 @@ function requireGnmProvenance(root, ref, kind, add, rights) {
   }
   const output = read(root, addAuthorized(proof.result, 'review'), JSON_LIMIT, readOptions);
   const evidence = addAuthorized(proof.evidence, 'review');
-  if (output.requestId !== id || !equal(output.pinned, proof.pinned) || !equal(output.track, ref) || !equal(output.evidence, evidence))
+  if (output.requestId !== id || !equal(output.pinned, proof.pinned) || !equal(output.track, ref) || !equal(output.evidence, evidence)
+      || output.dispatch !== undefined && !equal(output.dispatch, gnmDispatchBinding(proof.request, proof.context, proof.capturePreparation)))
     fail('The native GNM track differs from its verified request, context or result.');
-  const { requestId, pinned, workerTrack, ...nativeOutput } = output;
+  const { requestId, pinned, workerTrack, dispatch, ...nativeOutput } = output;
   const retainedEvidence = gnmResultEvidence(root, producer, operation, nativeOutput,
     { gnm, clock: packet.clock, original: poses ? gnm.source : packet.capture.original, revalidateRights: rights.verify },
     { sourceRevision: install.sourceRevision }, { historical: true });
@@ -730,5 +746,5 @@ function requireGnmProvenance(root, ref, kind, add, rights) {
   return readOptions;
 }
 
-module.exports = { backends, installedGnm, admitGnm, checkGnmResult, gnmResultEvidence, rejectWorkerTrack, rejectCopiedNativeTrack, rejectPrivateProducerMetadata,
+module.exports = { backends, installedGnm, admitGnm, checkGnmResult, gnmResultEvidence, gnmDispatchBinding, rejectWorkerTrack, rejectCopiedNativeTrack, rejectPrivateProducerMetadata,
   isNativeGnmTrackPath, requireGnmProvenance };

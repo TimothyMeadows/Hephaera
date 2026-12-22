@@ -10,7 +10,7 @@ const { generate } = require('../commands/lib/engine-contract.cjs');
 const { createAdapter } = require('../commands/lib/bubo-performance-adapter.cjs');
 const { parse } = require('../commands/lib/model-to-performance-command.cjs');
 const { MEDIA_STATE, locations } = require('../commands/lib/performance-inference.cjs');
-const { admitGnm, checkGnmResult, rejectCopiedNativeTrack, rejectPrivateProducerMetadata } = require('../commands/lib/performance-gnm-inference.cjs');
+const { admitGnm, checkGnmResult, gnmDispatchBinding, rejectCopiedNativeTrack, rejectPrivateProducerMetadata } = require('../commands/lib/performance-gnm-inference.cjs');
 const { admitBrief, identity, read, locations: performanceLocations } = require('../commands/lib/performance-pipeline.cjs');
 const { modelReceipt } = require('./lib/model-review-fixture.cjs');
 const { monitorDescriptorReads, monitorPathReads, observeMethod } = require('./lib/path-read-monitor.cjs');
@@ -1437,6 +1437,72 @@ test('exact GNM ownership rules out unrelated equal-size private tracks without 
   assert.doesNotThrow(admitIndependent, 'a retained observation identifies the only remaining private worker body');
   assert.throws(artBrief(f, 'poses', copies[1]), /Private GNM producer data cannot supply performance metadata/);
   assert.deepEqual(accesses, []);
+});
+
+test('an interrupted GNM result recovers exact copy custody from its dispatch without authorizing native-track reuse', async t => {
+  for (const operation of ['poses', 'capture']) await t.test(operation, phase => {
+    const f = fixture(phase, operation);
+    const { data, output, proof, proofPath, outcome, context } = retainOlderDispatch(f, operation);
+    const { workerTrack } = read(f.root, data.evidence);
+    const canonical = fs.readFileSync(f.file(data.track.path), 'utf8');
+    const copied = f.save('inputs/copied-canonical.json', canonical);
+    const raw = f.save('inputs/copied-worker.json', fs.readFileSync(f.file(workerTrack.path), 'utf8'));
+    const independent = f.save('inputs/unrelated-track.json', canonical.replace('0.7', '0.2'));
+    assert.notEqual(independent.sha256, data.track.sha256);
+    assert.equal(fs.statSync(f.file(independent.path)).size, fs.statSync(f.file(data.track.path)).size);
+    const relocated = f.save('inputs/foreign-context.json', fs.readFileSync(f.file(context.path), 'utf8'));
+    assert.equal(relocated.sha256, context.sha256);
+    const dispatch = gnmDispatchBinding(proof.request, context, proof.capturePreparation);
+    const bound = { ...output, workerTrack, dispatch };
+    fs.unlinkSync(f.file(proofPath));
+    f.save(outcome.path, bound);
+    assert.doesNotThrow(() => f.admit(), 'a fresh eligible inference remains available');
+
+    const privateFiles = new Set([data.track, data.evidence, workerTrack, copied, raw, f.source,
+      ...f.installValue.files].map(ref => f.file(ref.path)));
+    const reads = monitorCaptureResultReads(phase, privateFiles, f.file(workerTrack.path), () => true, () => true);
+    const independentBrief = () => artBrief(f, operation, independent)();
+    const rejectCopy = /Private GNM producer data cannot supply performance metadata/;
+    assert.doesNotThrow(independentBrief, 'an exact outcome and dispatched references prove the held track is unrelated');
+    assert.throws(artBrief(f, operation, data.track), /requires its committed native provenance/);
+    for (const copy of [copied, raw]) assert.throws(artBrief(f, operation, copy), rejectCopy);
+    assertProtectedFixtureUntouched(reads);
+
+    removeAttemptFiles(f, path.posix.dirname(data.track.path));
+    assert.doesNotThrow(independentBrief);
+    for (const copy of [copied, raw]) assert.throws(artBrief(f, operation, copy), rejectCopy);
+    for (const changed of [{ ...dispatch, context: relocated }, { ...dispatch, request: { ...proof.request, sha256: '9'.repeat(64) } }]) {
+      f.save(outcome.path, { ...bound, dispatch: changed });
+      assert.throws(independentBrief, /original GNM track with its committed native provenance/);
+    }
+    f.save(outcome.path, bound);
+    f.save(proofPath, { ...proof, pinned: 'invalid' });
+    assert.throws(independentBrief, /differs from its retained verified dispatch/);
+    fs.unlinkSync(f.file(proofPath));
+    assert.doesNotThrow(independentBrief);
+    assertProtectedFixtureUntouched(reads);
+  });
+});
+
+test('the GNM adapter publishes a bound outcome before its provenance link', {
+  skip: process.platform !== 'win32' && 'This adapter fixture requires its Windows dispatch platform.'
+}, async t => {
+  const f = fixture(t, 'capture');
+  const link = fs.linkSync;
+  observeMethod(t, fs, 'linkSync', (from, to) => {
+    if (path.basename(to) === 'gnm-provenance.json') throw new Error('Interrupted after publishing the verified GNM outcome.');
+    return link(from, to);
+  });
+  await assert.rejects(f.run(), /Interrupted after publishing the verified GNM outcome/);
+  assert.equal(f.calls.length, 1);
+  const call = f.calls[0];
+  const result = read(f.root, call.dispatch + '/capture-result.json');
+  assert.equal(result.qualified, false);
+  assert.deepEqual(result.dispatch, gnmDispatchBinding(identity(f.root, call.dispatch + '/request.json'),
+    identity(f.root, call.dispatch + '/context.json'), f.capturePreparation));
+  assert.equal(fs.existsSync(f.file(call.dispatch + '/gnm-provenance.json')), false);
+  assert.doesNotThrow(() => f.admit());
+  assert.throws(artBrief(f, 'capture', result.track), /requires its committed native provenance/);
 });
 
 function removeAttemptFiles(f, relative) {

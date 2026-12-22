@@ -785,12 +785,17 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
       const verifyCommit = pipeline.admitAtCommit(prepared.revalidateAdmission, prepared.receiptEvidence?.verify);
       const writeResult = (resultRoot, name, value) => write(resultRoot, name, value, verifyCommit);
       const workerEvidence = prepared.gnmWorkerTrack ? { workerTrack: prepared.gnmWorkerTrack } : {};
-      const speechDispatch = speech ? { request: requestRef, context: { path: launched.contextFile, sha256: launched.hostContextSha256 } } : undefined;
-      const outcome = writeResult(root, stateRoot + '/' + operation + '-result.json', { ...data, pinned, requestId, ...workerEvidence, speechDispatch });
+      const contextRef = { path: launched.contextFile, sha256: launched.hostContextSha256 };
+      // The outcome remains a custody record if the host stops before publishing provenance.
+      const dispatchEvidence = speech
+        ? { speechDispatch: { request: requestRef, context: contextRef } }
+        : { dispatch: gnmInference.gnmDispatchBinding(requestRef, contextRef, admitted.preparation) };
+      const outcome = writeResult(root, stateRoot + '/' + operation + '-result.json',
+        { ...data, pinned, requestId, ...workerEvidence, ...dispatchEvidence });
       prepared.receiptEvidence?.observe(outcome);
       if (speech) localInference.retainSpeech(writeResult, root, data, prepared, launched, pinned, outcome);
       else writeResult(root, stateRoot + '/gnm-provenance.json', { schemaVersion: 'hephaera-performance-verified-gnm/v1', requestId, pinned,
-        request: requestRef, context: { path: launched.contextFile, sha256: launched.hostContextSha256 }, result: outcome,
+        request: requestRef, context: contextRef, result: outcome,
         capturePreparation: admitted.preparation, track: data.track, evidence: data.evidence, ...workerEvidence });
       return data;
     });
