@@ -913,20 +913,25 @@ test('a canonical GNM capture track stays unopened with a missing or mismatched 
   assert.ok(opened.length > 0 && decoded.length > 0);
   assert.equal(identity(f.root, data.track).sha256, data.track.sha256);
   assert.ok(fs.readFileSync(trackFile, 'utf8').length > 0 && directReads.length > 0);
-  opened.length = directReads.length = decoded.length = 0;
-  expired = true;
   function configured(authorization) {
     const selected = f.save('inputs/alternate-native-capture-recipe.json', { ...recipe, sources: [{ track: data.track, authorization }] });
     const brief = f.save('inputs/alternate-native-capture-brief.json', { ...base, recipe: selected });
     return () => admitBrief(f.root, brief, { task, asset: 'actor' }, 'init');
   }
-  assert.throws(configured(undefined), /differs from its retained verified dispatch/);
-  assert.throws(configured(speech), /native GNM track requires its original producer authority and a matching track-use grant/);
-  assert.throws(configured(data.track), /A private native track cannot serve as a track-use grant/);
-  assert.throws(configured(capture), /Current GNM source authority/);
-  assert.deepEqual(opened, []);
-  assert.deepEqual(directReads, []);
-  assert.deepEqual(decoded, []);
+  function rejectUnread(authorization, diagnostic) {
+    opened.length = directReads.length = decoded.length = 0;
+    assert.throws(configured(authorization), diagnostic);
+    assert.deepEqual(opened, [], 'rejected grant must stay unopened');
+    assert.deepEqual(directReads, [], 'rejected grant must yield no direct path reads');
+    assert.deepEqual(decoded, [], 'rejected grant must yield no descriptor reads');
+  }
+  rejectUnread(undefined, /differs from its retained verified dispatch/);
+  rejectUnread(speech, /native GNM track requires its original producer authority and a matching track-use grant/);
+  rejectUnread(data.track, /A private native track cannot serve as a track-use grant/);
+  assert.equal(configured(capture)().references.get(data.track.path).sha256, data.track.sha256);
+  assert.ok(opened.length > 0 && decoded.length > 0, 'the producer proof remains current after all receiving grant failures');
+  expired = true;
+  rejectUnread(capture, /Current GNM source authority/);
 });
 
 test('native track receipts without verified host provenance cannot enter an authored brief', t => {

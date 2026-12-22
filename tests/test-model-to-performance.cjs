@@ -2266,24 +2266,25 @@ test('a canonical Audio2Face track stays unopened until its grant and original s
     const state = fs.fstatSync(fd, { bigint: true });
     if (state.dev === physical.dev && state.ino === physical.ino) descriptorReads.push(fd);
   }, file => { if (file === trackFile) directReads.push(file); });
-  for (const auth of [undefined, mismatched]) {
-    updateBrief(auth);
-    await assert.rejects(f.init(), /Audio2Face attempt track requires a current speech-animation grant/);
+  async function rejectUnread(grant, diagnostic, ancestry) {
+    opened.length = descriptorReads.length = directReads.length = 0;
+    updateBrief(grant, ancestry);
+    await assert.rejects(f.init(), diagnostic);
+    assert.deepEqual(opened, [], 'rejected grant or dispatch must stay unopened');
+    assert.deepEqual(descriptorReads, [], 'rejected grant or dispatch must yield no descriptor reads');
+    assert.deepEqual(directReads, [], 'rejected grant or dispatch must yield no direct path reads');
+    assert.equal(f.calls.length, 0);
+    assert.equal(fs.existsSync(f.file(scope.host + '/init-result.json')), false);
   }
-  updateBrief(track);
-  await assert.rejects(f.init(), /A private native track cannot serve as a track-use grant/);
-  updateBrief(authorization, []);
-  await assert.rejects(f.init(), /requires its retained verified speech dispatch/);
-  updateBrief(authorization);
-  await assert.rejects(f.init(), /no retained verified speech dispatch/);
-  assert.deepEqual(opened, []);
-  assert.deepEqual(descriptorReads, []);
-  assert.deepEqual(directReads, []);
-  assert.equal(f.calls.length, 0);
-  assert.equal(fs.existsSync(f.file(scope.host + '/init-result.json')), false);
+  await rejectUnread(authorization, /requires its retained verified speech dispatch/, []);
+  await rejectUnread(authorization, /no retained verified speech dispatch/);
 
   speechInference.retainSpeech((_root, name, value) => f.save(name, value), f.root,
     { evidence: receipt, track }, { requestId, requestRef: request }, { contextFile: context.path, hostContextSha256: context.sha256 }, pinned, result);
+  await rejectUnread(undefined, /Audio2Face attempt track requires a current speech-animation grant/);
+  await rejectUnread(mismatched, /Audio2Face attempt track requires a current speech-animation grant/);
+  await rejectUnread(track, /A private native track cannot serve as a track-use grant/);
+  updateBrief(authorization);
   assert.equal((await f.init()).stage, 'initialized');
   assert.equal(f.calls.length, 1);
   assert.ok(opened.length > 0 && descriptorReads.length > 0);
