@@ -616,10 +616,11 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
       const flags = new Map([['root', root], ['request', requestRef.path]]);
       if (executeRegistration) flags.set('execute', 'true');
       const resultEvidence = pipeline.observeFiles(root, 'Provider registration dispatch, installation or receipt changed during host commitment:');
+      const inventory = pipeline.observeFiles(root, 'Provider registration inventory changed during host commitment:');
       resultEvidence.observe(requestRef);
       if (executeRegistration) {
         resultEvidence.observe(admitted.request.installation);
-        for (const file of admitted.inventoryFiles) resultEvidence.observe(file);
+        for (const file of admitted.inventoryFiles) inventory.observe(file);
       }
       const prepared = { root, task: selected.task, stateRoot, context, options: flags, scope, requestRef, requestId,
         tool, registration: admitted, build: info.capability.build, observeRegistrationReceipt: resultEvidence.observe,
@@ -635,7 +636,14 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
         authorization: admitted.authorization, receipt: data.receipt
       }, () => {
         const verifyAuthority = prepared.revalidateAdmission();
-        const verify = () => { resultEvidence.verify(); verifyAuthority(); };
+        const verify = () => {
+          inventory.verify();
+          resultEvidence.verify();
+          // Recheck files observed early in the scan and the descriptor that defines their closure.
+          inventory.verify();
+          resultEvidence.verify();
+          verifyAuthority();
+        };
         verify();
         return verify;
       });

@@ -287,7 +287,9 @@ test('provision binds current authority, dispatch and verified installation acro
     ['link', 'native receipt'], ['fsync', 'native context'], ['link', 'native context'],
     ['fsync', 'native request'], ['link', 'native request'], ['link', 'installation descriptor'],
     ['link', 'registered worker'], ['link', 'inventory member'], ['unlink', 'registered worker'],
-    ['final inventory scan', 'authorization expiry']]) await t.test(`${source} at ${boundary}`, async checkpoint => {
+    ['final inventory scan', 'authorization expiry'],
+    ['final inventory scan', 'installation descriptor'],
+    ['final inventory scan', 'registered worker']]) await t.test(`${source} at ${boundary}`, async checkpoint => {
     const f = registrationFixture(checkpoint);
     const now = Date.now, deadline = now() + 300_000, expiresAt = new Date(deadline).toISOString();
     const terms = source === 'terms expiry' ? f.save('inputs/commit-terms.json', {...f.termsValue, expiresAt}) : f.terms;
@@ -336,7 +338,7 @@ test('provision binds current authority, dispatch and verified installation acro
       return result;
     });
     await assert.rejects(f.invoke('provision', f.selection({terms, authorization:grant}), '--execute'),
-      /source authorization (?:changed|expired)|receipt changed during host commitment/);
+      /source authorization (?:changed|expired)|(?:receipt|inventory) changed during host commitment/);
     assert.equal(changed, true);
     assert.equal(f.calls.length, 1);
     const files = fs.readdirSync(projectFile(f.root, f.calls[0].stateRoot));
