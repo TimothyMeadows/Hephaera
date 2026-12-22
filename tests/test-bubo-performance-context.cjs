@@ -192,7 +192,7 @@ function registrationFixture(t, kind = 'gnm-head',
       const protectedContext = save(stateRoot + '/context.json', context);
       beforeLaunch?.();
       hooks.beforeLaunch({contextFile:protectedContext.path, hostContextSha256:protectedContext.sha256});
-      calls.push({workflow, operation, request, context, execute, flags, stateRoot, requestRef});
+      calls.push({workflow, operation, request, context, execute, flags, stateRoot, requestRef, protectedContext});
       const inventory = {backend:kind, target:install.target, modelId, sourceRevision:revision, installation,
         terms:request.registration.terms, notices, termsExpiresAt:read(root, request.registration.terms).expiresAt,
         closedBytesVerified:true, smokeTested:false, qualified:false};
@@ -284,7 +284,8 @@ test('provision refuses a deadline reached during final provider inventory verif
 test('provision binds current authority and verified native receipt across host result commitment', async t => {
   for (const [boundary, source] of [['fsync', 'authorization expiry'], ['fsync', 'edited evidence'],
     ['fsync', 'terms expiry'], ['link', 'terms expiry'], ['link', 'removed evidence'],
-    ['link', 'native receipt']]) await t.test(`${source} at ${boundary}`, async checkpoint => {
+    ['link', 'native receipt'], ['fsync', 'native context'], ['link', 'native context'],
+    ['fsync', 'native request'], ['link', 'native request']]) await t.test(`${source} at ${boundary}`, async checkpoint => {
     const f = registrationFixture(checkpoint);
     const now = Date.now, deadline = now() + 300_000, expiresAt = new Date(deadline).toISOString();
     const terms = source === 'terms expiry' ? f.save('inputs/commit-terms.json', {...f.termsValue, expiresAt}) : f.terms;
@@ -298,6 +299,8 @@ test('provision binds current authority and verified native receipt across host 
       if (source === 'removed evidence') fs.unlinkSync(evidence);
       if (source === 'native receipt') fs.appendFileSync(projectFile(f.root, f.selected.output + '/provider-registrations/gnm-head/'
         + f.calls[0].requestRef.sha256 + '/receipt.json'), ' ');
+      if (source === 'native context') fs.appendFileSync(projectFile(f.root, f.calls[0].protectedContext.path), ' ');
+      if (source === 'native request') fs.appendFileSync(projectFile(f.root, f.calls[0].requestRef.path), ' ');
     }
     const open = fs.openSync, sync = fs.fsyncSync, link = fs.linkSync;
     checkpoint.mock.method(Date, 'now', () => changed && source.endsWith('expiry') ? deadline + 1 : now());
