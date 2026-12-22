@@ -751,6 +751,7 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
     function prepareRecheck() {
       const permission = revalidateAdmission?.();
       return () => {
+        retainedBake?.recheck();
         const verifyEvidence = evidence.verify();
         const verifyDiscovery = admitted.revalidatePolicy?.();
         const currentDialogue = revalidateDialogue?.();
