@@ -3583,9 +3583,10 @@ function declareReleaseTranscript(f, name) {
           sampling: { maximumNewTokens: 32, doSample: true, temperature: .9, topP: 1, topK: 50, repetitionPenalty: 1,
             subtalkerDoSample: true, subtalkerTemperature: .9, subtalkerTopP: 1, subtalkerTopK: 50 } } }] },
     technical: { maxPeak: 1, maxClippedFraction: 0, maxSilentFraction: 1 } });
+  const references = [...Object.values(reference), localUse, sourceEvidence];
   f.save(mediaState.statePath(asset), { ...asset, schemaVersion: 'hephaera-media-asset/v1',
     nativeRequestId: mediaState.nativeId(asset), policySha256: 'f'.repeat(64), brief, stagingRoot: '.art-staging/voice-test',
-    references: [...Object.values(reference), localUse, sourceEvidence],
+    references, cloningReferenceSizes: references.map(ref => ({ ...ref, bytes: fs.statSync(path.join(f.root, ref.path)).size })),
     cloningConsentSources: [{ itemId: 'one', consent: reference.consent, sourceEvidence }] });
   return path.join(f.root, transcript.path);
 }
