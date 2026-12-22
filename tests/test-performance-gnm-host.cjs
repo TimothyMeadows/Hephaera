@@ -227,6 +227,10 @@ for (const operation of ['poses', 'capture']) test(`GNM ${operation} enforces so
     const copy = f.save('inputs/copied-gnm-track.json', fs.readFileSync(f.file(trackPath), 'utf8'));
     assert.equal(copy.sha256, originalTrack.sha256);
     assert.throws(artBrief(f, operation, copy), /original GNM track with its committed native provenance/);
+    if (role === 'terms') {
+      removeAttemptFiles(f, path.posix.dirname(trackPath));
+      assert.throws(artBrief(f, operation, copy), /original GNM track with its committed native provenance/);
+    }
   });
 });
 
@@ -255,4 +259,59 @@ test('worker-only output from an interrupted native pose cannot enter an authore
   fs.unlinkSync(f.file(worker.path));
   f.save(folder + '/worker-evidence.json', { workerTrackSha256: worker.sha256 });
   assert.throws(artBrief(f, 'poses', copy), /original GNM track with its committed native provenance/);
+});
+
+function removeAttemptFiles(f, relative) {
+  const directory = f.file(relative);
+  for (const name of fs.readdirSync(directory)) fs.unlinkSync(path.join(directory, name));
+  fs.rmdirSync(directory);
+  assert.equal(fs.existsSync(directory), false);
+}
+
+test('retained GNM host records identify exact copies after the native attempt is removed', async t => {
+  for (const [operation, record] of [['poses', 'interrupted outcome'], ['capture', 'verified host record']]) {
+    await t.test(record, phase => {
+      const f = fixture(phase, operation);
+      const data = f.result(f.admit());
+      const copied = f.save('inputs/copied-retained-track.json', fs.readFileSync(f.file(data.track.path), 'utf8'));
+      assert.equal(copied.sha256, data.track.sha256);
+      const id = 'perf-73dbd1b6-868d-47b0-be75-1375ce8cf7ff', dispatch = f.selected.host + '/dispatch/' + id;
+      const pinned = { apiVersion: 2, revision: version, resourceCatalogSha256: 'd'.repeat(64) };
+      const outcome = f.save(dispatch + '/' + operation + '-result.json', { ...data, pinned, requestId: id });
+      if (record === 'verified host record') {
+        const request = f.save(dispatch + '/request.json', { schemaVersion: 'bubo-performance-request/v1', operation, requestId: id,
+          gnm: f.admit().gnm });
+        const context = f.save(dispatch + '/context.json', { schemaVersion: 'bubo-host-context/v1', projectRoot: f.root, task });
+        f.save(dispatch + '/gnm-provenance.json', { schemaVersion: 'hephaera-performance-verified-gnm/v1',
+          requestId: id, pinned, request, context, result: outcome, track: data.track, evidence: data.evidence,
+          capturePreparation: f.admit().preparation });
+        fs.unlinkSync(f.file(outcome.path));
+      }
+      removeAttemptFiles(f, path.posix.dirname(data.track.path));
+      assert.throws(artBrief(f, operation, copied), /original GNM track with its committed native provenance/);
+      const independent = f.save('inputs/independent-track.json', { ...read(f.root, copied), channels: [] });
+      assert.doesNotThrow(artBrief(f, operation, independent));
+    });
+  }
+});
+
+test('a same-attempt pending native receipt identifies the exact canonical and worker copies', t => {
+  const f = fixture(t, 'poses'), data = f.result(f.admit());
+  const folder = path.posix.dirname(data.track.path), job = read(f.root, data.evidence);
+  const canonical = f.save('inputs/copied-pending-canonical.json', fs.readFileSync(f.file(data.track.path), 'utf8'));
+  const raw = f.save('inputs/copied-pending-worker.json', { ...read(f.root, canonical),
+    channels: [{ id: 'blink.left', neutral: 0, keys: [{ tick: '50', value: .2 }] }] });
+  assert.equal(canonical.sha256, data.track.sha256);
+  assert.notEqual(raw.sha256, canonical.sha256);
+  removeAttemptFiles(f, folder);
+  const pending = { ...job, runtimeBuildSha256: 'c'.repeat(64), qualification: 'needs-native-and-runtime-qualification',
+    workerTrack: { ...raw, path: folder + '/worker-track.json' },
+    workerRequest: { path: folder + '/worker-request.json', sha256: 'b'.repeat(64) } };
+  f.save(folder + '/receipt.pending.json', pending);
+  assert.throws(artBrief(f, 'poses', canonical), /original GNM track with its committed native provenance/);
+  assert.throws(artBrief(f, 'poses', raw), /original GNM track with its committed native provenance/);
+
+  f.save(folder + '/receipt.pending.json', { ...pending, workerRequest: { ...pending.workerRequest, path: 'inputs/unrelated.json' } });
+  assert.doesNotThrow(artBrief(f, 'poses', canonical));
+  assert.doesNotThrow(artBrief(f, 'poses', raw));
 });

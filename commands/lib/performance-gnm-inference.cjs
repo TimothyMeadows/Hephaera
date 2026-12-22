@@ -175,11 +175,17 @@ function checkGnmResult(root, selected, operation, data, admitted, capability) {
   return data;
 }
 
-function boundedEntries(root, name) {
+function* boundedEntries(root, name, budget) {
   const folder = projectFile(root, name);
-  const entries = fs.existsSync(folder) ? fs.readdirSync(folder, { withFileTypes: true }) : [];
-  if (entries.length > 4096) fail('Retained GNM attempt or dispatch history exceeds its bound.');
-  return entries;
+  if (!fs.existsSync(folder)) return;
+  const entries = fs.opendirSync(folder, { bufferSize: 32 });
+  try {
+    let count = 0;
+    for (let entry; (entry = entries.readSync()) !== null;) {
+      if (++count > 4096 || budget && --budget.entries < 0) fail('Retained GNM attempt or dispatch history exceeds its bound.');
+      yield entry;
+    }
+  } finally { entries.closeSync(); }
 }
 
 function rejectWorkerTrack(ref) {
@@ -187,35 +193,97 @@ function rejectWorkerTrack(ref) {
     fail('Private GNM worker output requires its canonical track and committed native provenance.');
 }
 
+function exactRef(ref, name) {
+  return Boolean(ref) && ref.path === name && typeof ref.sha256 === 'string' && SHA.test(ref.sha256) && Object.keys(ref).length === 2;
+}
+
+function nativeAttempt(producer, track) {
+  const match = nativeTrackPath.exec(track?.path);
+  if (!match) return undefined;
+  const folder = producer.output + '/gnm/attempts/' + match[2];
+  return exactRef(track, folder + '/track.json') ? folder : undefined;
+}
+
+function readIfPresent(root, file) {
+  return fs.existsSync(projectFile(root, file)) ? read(root, file) : undefined;
+}
+
+function retainedHostTrack(root, producer, digest, budget) {
+  // Surviving dispatch records establish ownership even after native cleanup.
+  // Only requireGnmProvenance can admit the original track for reuse.
+  const dispatch = producer.host + '/dispatch';
+  for (const entry of boundedEntries(root, dispatch, budget)) {
+    if (!entry.isDirectory() || !requestIdentity.test(entry.name)) continue;
+    const directory = dispatch + '/' + entry.name;
+    for (const operation of Object.keys(backends)) {
+      const outcome = readIfPresent(root, directory + '/' + operation + '-result.json');
+      if (outcome?.track?.sha256 !== digest) continue;
+      const folder = nativeAttempt(producer, outcome.track);
+      if (folder && outcome.requestId === entry.name && outcome.operation === operation && outcome.stage === 'inferred-track'
+          && outcome.qualified === false && exactRef(outcome.evidence, folder + '/receipt.json') && validPinned(outcome.pinned))
+        return true;
+    }
+    const proof = readIfPresent(root, directory + '/' + proofName);
+    if (proof?.track?.sha256 !== digest) continue;
+    const folder = nativeAttempt(producer, proof.track);
+    const operation = Object.keys(backends).find(name => exactRef(proof.result, directory + '/' + name + '-result.json'));
+    if (folder && operation && proof.requestId === entry.name && proof.schemaVersion === 'hephaera-performance-verified-gnm/v1'
+        && exactRef(proof.evidence, folder + '/receipt.json') && exactRef(proof.request, directory + '/request.json')
+        && typeof proof.context?.path === 'string' && proof.context.path.startsWith(directory + '/')
+        && exactRef(proof.context, proof.context.path) && Boolean(proof.capturePreparation) === (operation === 'capture')
+        && validPinned(proof.pinned)) return true;
+  }
+  return false;
+}
+
+function validPinned(pinned) {
+  return pinned?.apiVersion === 2 && typeof pinned.revision === 'string' && SHA40.test(pinned.revision)
+    && typeof pinned.resourceCatalogSha256 === 'string' && SHA.test(pinned.resourceCatalogSha256);
+}
+
+function knownPendingTrack(receipt, folder, digest) {
+  return receipt?.schemaVersion === 'bubo-performance-gnm/v1' && Object.hasOwn(backends, receipt.operation)
+    && receipt.backend === backends[receipt.operation] && receipt.qualification === 'needs-native-and-runtime-qualification'
+    && typeof receipt.sourceRevision === 'string' && SHA40.test(receipt.sourceRevision)
+    && typeof receipt.runtimeBuildSha256 === 'string' && SHA.test(receipt.runtimeBuildSha256)
+    && exactRef(receipt.track, folder + '/track.json') && exactRef(receipt.workerTrack, folder + '/worker-track.json')
+    && exactRef(receipt.workerRequest, folder + '/worker-request.json') && exactRef(receipt.observations, folder + '/worker-evidence.json')
+    && (receipt.track.sha256 === digest || receipt.workerTrack.sha256 === digest);
+}
+
 function rejectCopiedNativeTrack(root, ref) {
   const size = fs.statSync(projectFile(root, ref.path)).size;
-  for (const task of boundedEntries(root, CACHE + '/tasks')) {
+  const budget = { entries: 65536 };
+  const reject = () => fail('Use the original GNM track with its committed native provenance.');
+  for (const task of boundedEntries(root, CACHE + '/tasks', budget)) {
     if (!task.isDirectory() || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(task.name)) continue;
-    const attempts = locations(task.name).output + '/gnm/attempts';
-    for (const attempt of boundedEntries(root, attempts)) {
+    const producer = locations(task.name);
+    if (retainedHostTrack(root, producer, ref.sha256, budget)) reject();
+    const attempts = producer.output + '/gnm/attempts';
+    for (const attempt of boundedEntries(root, attempts, budget)) {
       if (!attempt.isDirectory() || !/^[a-f0-9]{32}$/.test(attempt.name)) continue;
       const base = attempts + '/' + attempt.name;
       const trackPath = base + '/track.json', workerPath = base + '/worker-track.json';
-      const receipt = base + '/receipt.json';
-      if (fs.existsSync(projectFile(root, receipt))) {
-        const retained = read(root, receipt);
+      const retained = readIfPresent(root, base + '/receipt.json');
+      if (retained) {
         if (retained.schemaVersion !== 'bubo-performance-gnm/v1' || retained.track?.path !== trackPath || !SHA.test(retained.track.sha256 || ''))
           fail('Retained GNM provenance is invalid.');
         if (retained.workerTrack && (retained.workerTrack.path !== workerPath || !SHA.test(retained.workerTrack.sha256 || '')))
           fail('Retained GNM worker provenance is invalid.');
         if (retained.track.sha256 === ref.sha256 || retained.workerTrack?.sha256 === ref.sha256)
-          fail('Use the original GNM track with its committed native provenance.');
+          reject();
       } else {
+        if (knownPendingTrack(readIfPresent(root, base + '/receipt.pending.json'), base, ref.sha256)) reject();
         const observation = base + '/worker-evidence.json';
         if (fs.existsSync(projectFile(root, observation))
             && read(root, evidenceIdentity(root, observation, 2 * MB, true), 2 * MB).workerTrackSha256 === ref.sha256)
-          fail('Use the original GNM track with its committed native provenance.');
+          reject();
       }
       for (const relative of [trackPath, workerPath]) {
         const file = projectFile(root, relative);
         if (fs.existsSync(file) && fs.statSync(file).size === size
             && evidenceIdentity(root, relative, TRACK_LIMIT, true).sha256 === ref.sha256)
-          fail('Use the original GNM track with its committed native provenance.');
+          reject();
       }
     }
   }
@@ -249,7 +317,7 @@ function requireGnmProvenance(root, ref, track, add) {
       || proof.request?.path !== directory + '/request.json' || !proof.context?.path?.startsWith(directory + '/')
       || proof.result?.path !== directory + '/' + operation + '-result.json'
       || Boolean(proof.capturePreparation) !== (operation === 'capture')
-      || proof.pinned?.apiVersion !== 2 || !SHA40.test(proof.pinned?.revision || '') || !SHA.test(proof.pinned?.resourceCatalogSha256 || ''))
+      || !validPinned(proof.pinned))
     fail('The native GNM track differs from its retained verified dispatch.');
   add(proofRef, 'review');
   const request = read(root, add(proof.request, 'review'));
