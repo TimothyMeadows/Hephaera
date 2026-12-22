@@ -711,6 +711,182 @@ test('the source WAV cannot serve as promotion authorization or supporting metad
   assert.deepEqual(requests, [], 'valid distribution hashes the independently declared public copy');
 });
 
+function expiringRecording(t, f) {
+  const deadline = '2044-01-01T00:00:00Z', purpose = 'Synthetic bounded dialogue commitment';
+  const output = f.sourceAudio, take = { output, language:'en', playable:f.observations.clock };
+  const evidence = f.save(f.scope.host + '/expiring-dialogue-evidence.json', { fixture:true });
+  const authorization = f.save(f.scope.host + '/expiring-dialogue-grant.json', {
+    schemaVersion:'hephaera-performance-dialogue-use/v1', task:f.scope.task, purpose, take, evidence, allowed:true, expiresAt:deadline
+  });
+  const native = f.adapter.run;
+  t.mock.method(f.adapter, 'run', async (...args) => {
+    const result = await native(...args);
+    const { assertReadAuthority } = voiceHandoff.admitSnapshot(f.root, f.scope.task, purpose, { ...take, kind:'recording', authorization });
+    return { ...result, dialogueRead:{ output, assertReadAuthority } };
+  });
+  let expired = false;
+  t.mock.method(Date, 'now', () => Date.parse(deadline) + (expired ? 1 : -1));
+  return () => { expired = true; };
+}
+
+test('final recording refuses the exact selected WAV before opening the decision evidence', async t => {
+  const f = releaseFixture(t, { voiced:true, recording:true });
+  const expire = expiringRecording(t, f);
+  const opened = [], wav = path.join(f.root, f.sourceAudio.path);
+  monitorPathReads(t, file => { if (file === wav) opened.push(file); });
+  expire();
+  await assert.rejects(f.call('record', { kind:'final-model', reviewer:'fixture', evidence:f.sourceAudio.path }, f.adapter),
+    /Dialogue bytes cannot serve as review or promotion metadata/);
+  assert.deepEqual(opened, []);
+  assert.equal(latest(f.root, f.scope, 'final-model'), undefined);
+});
+
+test('runtime review and final decision commitments recheck dialogue before and after linking', async t => {
+  for (const operation of ['review', 'record']) {
+    for (const boundary of ['before link', 'after link']) await t.test(operation + ' ' + boundary, async t => {
+      const f = releaseFixture(t, { voiced:true, recording:true });
+      const expire = expiringRecording(t, f);
+      const retained = operation === 'record' && await f.review('reviewer-one');
+      const directory = path.join(f.root, f.scope.host, operation === 'review' ? 'runtime-review' : 'decisions/final-model');
+      const wav = path.join(f.root, f.sourceAudio.path);
+      const physical = fs.statSync(wav, { bigint:true }), readAttempts = [];
+      const { fsyncSync, linkSync } = fs;
+      const originalHash = runtimeFiles.hash, pending = new Set();
+      let invalidated = false, linked = false, verifiedAudio = false;
+      t.mock.method(runtimeFiles, 'hash', (file, ...args) => {
+        const digest = originalHash(file, ...args);
+        if (file === wav) verifiedAudio = digest === f.sourceAudio.sha256;
+        return digest;
+      });
+      function invalidate() {
+        assert.ok(verifiedAudio, 'the real selected WAV hash completed before the review transaction');
+        invalidated = true;
+        expire();
+      }
+      const afterExpiry = file => { if (invalidated && file === wav) readAttempts.push('path'); };
+      monitorPathReads(t, afterExpiry);
+      monitorDescriptorReads(t, fd => {
+        if (!invalidated) return;
+        const opened = fs.fstatSync(fd, { bigint:true });
+        if (opened.dev === physical.dev && opened.ino === physical.ino) readAttempts.push('descriptor');
+      }, afterExpiry);
+      const openSync = fs.openSync;
+      t.mock.method(fs, 'openSync', (file, ...args) => {
+        const fd = openSync(file, ...args);
+        if (typeof file === 'string' && args[0] === 'wx+' && path.dirname(file) === directory && file.endsWith('.pending'))
+          pending.add(fd);
+        return fd;
+      });
+      t.mock.method(fs, 'fsyncSync', fd => {
+        fsyncSync(fd);
+        if (boundary === 'before link' && pending.has(fd) && !invalidated) invalidate();
+      });
+      t.mock.method(fs, 'linkSync', (from, to) => {
+        linkSync(from, to);
+        if (path.dirname(to) === directory && /^(?:[a-f0-9]{64}|000001)\.json$/.test(path.basename(to))) {
+          linked = true;
+          if (boundary === 'after link') invalidate();
+        }
+      });
+      const command = retained ? retained.record() : f.review('reviewer-one');
+      await assert.rejects(command, /Dialogue-use grant expired/);
+      assert.ok(invalidated);
+      assert.deepEqual(readAttempts, []);
+      assert.equal(linked, boundary === 'after link');
+      assert.ok(!fs.readdirSync(directory).some(name => /^(?:[a-f0-9]{64}|000001)\.json$/.test(name)));
+      assert.equal(latest(f.root, f.scope, 'final-model'), undefined);
+    });
+  }
+});
+
+test('runtime review and recording retire a new link when an observation changes', async t => {
+  for (const operation of ['review', 'record']) await t.test(operation, async t => {
+    const f = releaseFixture(t, { voiced:true, recording:true });
+    expiringRecording(t, f);
+    const existing = operation === 'record' && await f.review('reviewer-one');
+    const directory = path.join(f.root, f.scope.host, operation === 'review' ? 'runtime-review' : 'decisions/final-model');
+    const playback = path.join(f.root, f.observations.artifacts.playbackLog.path);
+    const { linkSync } = fs;
+    let rejectedPath;
+    t.mock.method(fs, 'linkSync', (from, to) => {
+      linkSync(from, to);
+      if (path.dirname(to) === directory && /^(?:[a-f0-9]{64}|000001)\.json$/.test(path.basename(to))) {
+        rejectedPath = to;
+        fs.appendFileSync(playback, 'Playback evidence changed after the link.');
+      }
+    });
+    await assert.rejects(existing ? existing.record() : f.review('reviewer-one'),
+      /Runtime observation evidence changed during review commitment.*playbackLog/);
+    assert.ok(rejectedPath);
+    assert.equal(fs.existsSync(rejectedPath), false);
+    if (existing) assert.ok(fs.existsSync(path.join(f.root, existing.exact.reviewedRuntimePath)));
+    assert.equal(latest(f.root, f.scope, 'final-model'), undefined);
+  });
+});
+
+test('losing dialogue authority during fresh publication completion withdraws the exact owned output', async t => {
+  for (const boundary of ['before completion link', 'after completion link', 'prior completed publication']) {
+    await t.test(boundary, async t => {
+      const f = releaseFixture(t, { voiced:true, recording:true, publishedAudio:true });
+      const expire = expiringRecording(t, f);
+      const accepted = await f.review('reviewer-one'), destination = 'assets/models/smith';
+      const grant = f.grantFor(destination, (await accepted.record()).decision);
+      const target = path.join(f.root, destination), publication = path.join(f.root, f.scope.host, 'promotion');
+      if (boundary === 'prior completed publication') {
+        const completed = await f.promote(destination, grant);
+        const published = path.join(f.root, completed.receipt.path), marker = published.replace(/-published\.json$/, '-complete.json');
+        const original = [target, published, marker].map(file => fs.statSync(file, { bigint:true }).ino);
+        expire();
+        await assert.rejects(f.promote(destination, grant), /Dialogue-use grant must be current/);
+        assert.deepEqual([target, published, marker].map(file => fs.statSync(file, { bigint:true }).ino), original);
+        assert.deepEqual(identity(f.root, completed.receipt), completed.receipt);
+        return;
+      }
+      const { openSync, fsyncSync, linkSync } = fs;
+      let pending, owner, withdrawn, invalidated = false, linked = false;
+      function invalidate() {
+        assert.ok(fs.readdirSync(publication).some(name => name.endsWith('-published.json')));
+        owner = fs.statSync(target, { bigint:true });
+        invalidated = true;
+        expire();
+      }
+      t.mock.method(fs, 'openSync', (file, ...args) => {
+        const fd = openSync(file, ...args);
+        if (typeof file === 'string' && args[0] === 'wx+' && /-complete\.json\.[a-f0-9-]+\.pending$/.test(file)) pending = fd;
+        return fd;
+      });
+      t.mock.method(fs, 'fsyncSync', fd => {
+        fsyncSync(fd);
+        if (boundary === 'before completion link' && fd === pending && !invalidated) invalidate();
+      });
+      t.mock.method(fs, 'linkSync', (from, to) => {
+        linkSync(from, to);
+        if (to.endsWith('-complete.json')) {
+          linked = true;
+          if (boundary === 'after completion link') invalidate();
+        }
+      });
+      const moveDirectory = f.adapter.moveDirectory;
+      t.mock.method(f.adapter, 'moveDirectory', (...args) => {
+        const move = args[2];
+        if (move.action === 'withdraw') {
+          assert.equal(move.source, destination);
+          withdrawn = fs.statSync(path.join(f.root, move.source), { bigint:true });
+        }
+        return moveDirectory(...args);
+      });
+      await assert.rejects(f.promote(destination, grant), /Dialogue-use grant (?:must be current|expired)/);
+      assert.ok(invalidated);
+      assert.equal(linked, boundary === 'after completion link');
+      assert.ok(!fs.existsSync(target));
+      assert.ok(!fs.readdirSync(publication).some(name => /-(?:published|complete)\.json$/.test(name)));
+      assert.ok(withdrawn, 'withdrawal must use the owned directory mover');
+      assert.deepEqual([withdrawn.dev, withdrawn.ino], [owner.dev, owner.ino]);
+      assert.ok(fs.readdirSync(publication).some(name => name.endsWith('-intent.json')));
+    });
+  }
+});
+
 test('every supplied runtime observation is checked for clone protection before hashing', async t => {
   const f = releaseFixture(t);
   const privateFile = f.save(f.scope.host + '/protected-clone.txt', 'Synthetic private source');

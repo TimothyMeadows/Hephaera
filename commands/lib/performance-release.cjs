@@ -78,7 +78,9 @@ function portable(root, selected, approved) {
 
 function observedRuntime(root, selected, evidence, candidate, native, state, brief) {
   const sourceAudio = brief.audio?.output;
+  const files = observeFiles(root, 'Runtime observation evidence changed during review commitment:');
   requireNonAudioReference(evidence, sourceAudio);
+  files.observe(evidence);
   const ref = taskFile(root, selected, evidence);
   const value = fields(read(root, ref, undefined, singleLink), ['schemaVersion', 'qualification', 'manifest', 'package', 'clip', 'clock',
     'engine', 'build', 'device', 'checks', 'timing', 'artifacts'], ['audio', 'audioFile'], 'runtime evidence');
@@ -99,7 +101,10 @@ function observedRuntime(root, selected, evidence, candidate, native, state, bri
       || !Number.isFinite(timing.displayFramesPerSecond) || timing.displayFramesPerSecond <= 0 || timing.displayFramesPerSecond > 1000)
     fail('Runtime timing requires measured drift, refresh rate and observation count.');
   fields(value.artifacts, artifactNames, [], 'runtime artifacts');
-  for (const file of [value.build, ...Object.values(value.artifacts)]) requireNonAudioReference(file, sourceAudio, value.audioFile);
+  for (const file of [value.build, ...Object.values(value.artifacts)]) {
+    requireNonAudioReference(file, sourceAudio, value.audioFile);
+    files.observe(file);
+  }
   const artifacts = artifactNames.map(name => retainedTaskFile(root, selected, value.artifacts[name], BINARY_LIMIT));
   const build = retainedTaskFile(root, selected, value.build);
   const evidenceFiles = [ref, build, ...artifacts].map(file => fileStat(projectFile(root, file.path)));
@@ -115,6 +120,7 @@ function observedRuntime(root, selected, evidence, candidate, native, state, bri
     if (!equal(dialogue?.output, sourceAudio) || typeof dialogue?.assertReadAuthority !== 'function')
       fail('Runtime evidence requires current read authority for the exact reviewed dialogue.');
     dialogue.assertReadAuthority();
+    files.observe(value.audioFile);
     const verifyCustody = voiceHandoff.observeVoiceCustody(root, [value.audioFile]);
     verifyAudio = () => {
       dialogue.assertReadAuthority();
@@ -122,8 +128,13 @@ function observedRuntime(root, selected, evidence, candidate, native, state, bri
     };
     audioFile = persistedIdentity(root, value.audioFile, BINARY_LIMIT, { ...singleLink, assertReadAuthority: verifyAudio });
   } else if (value.audioFile) fail('Silent performance evidence cannot claim another audio file.');
+  function recheck() {
+    verifyAudio?.();
+    files.verify();
+  }
+  recheck();
   return { ref, value, passed: checkNames.every(name => value.checks[name] || name === 'audioSync' && !candidate.packet.audio)
-    && timing.maxDriftSamples <= maxDrift, audioFile, verifyAudio };
+    && timing.maxDriftSamples <= maxDrift, audioFile, verifyAudio, recheck };
 }
 
 function observationFingerprint(packageSha256, observation) {
@@ -168,16 +179,23 @@ function retainedBrief(root, state) {
 }
 
 async function runtimeSubject(root, selected, nativeAdapter, evidence) {
-  const initialization = taskFile(root, selected, requireSettledInitialization(root, selected));
+  const files = observeFiles(root, 'Retained runtime review evidence changed during commitment:');
+  const initialized = requireSettledInitialization(root, selected);
+  files.observe(initialized);
+  const initialization = taskFile(root, selected, initialized);
   requireSettledStage(root, selected, 'bake');
   const native = await nativeAdapter.run('verify-package', { root, manifest: selected.manifest, forPublication: true });
   if (native.valid !== true) fail('Native verification must pass before runtime review.');
   requireSettledInitialization(root, selected);
   requireSettledStage(root, selected, 'bake');
   retainedTaskFile(root, selected, initialization);
+  files.observe(native.verification);
   const verification = stagingFile(root, selected, native.verification);
   const candidate = portable(root, selected, native);
-  const state = read(root, selected.host + '/state.json');
+  const statePath = selected.host + '/state.json';
+  files.observe(statePath);
+  const state = read(root, statePath);
+  files.observe(state.brief);
   const brief = retainedBrief(root, state);
   if (Boolean(brief.audio) !== Boolean(candidate.packet.audio)
       || brief.audio && !equal(brief.authoring?.audio, candidate.packet.audio))
@@ -185,14 +203,22 @@ async function runtimeSubject(root, selected, nativeAdapter, evidence) {
   const observed = observedRuntime(root, selected, evidence, candidate, native, state, brief);
   const packet = { schemaVersion: 'hephaera-performance-runtime-review/v1', manifest: native.manifest, package: candidate.ref,
     verification, evidence: observed.ref, qualification: observed.value.qualification, observedChecksPassed: observed.passed };
-  return { native, candidate, observed, packet, state, initialization };
+  function recheck() {
+    observed.recheck();
+    files.verify();
+    candidate.recheck();
+  }
+  return { native, candidate, observed, packet, state, initialization, recheck };
 }
 
-function putPacket(root, selected, packet) {
+function putPacket(root, selected, packet, recheck) {
   const sha256 = crypto.createHash('sha256').update(JSON.stringify(packet, null, 2) + '\n').digest('hex');
   const name = selected.host + '/runtime-review/' + sha256 + '.json';
-  if (!fs.existsSync(projectFile(root, name))) return write(root, name, packet);
-  return retainedTaskFile(root, selected, { path: name, sha256 });
+  recheck();
+  if (!fs.existsSync(projectFile(root, name))) return write(root, name, packet, () => recheck);
+  const retained = retainedTaskFile(root, selected, { path: name, sha256 });
+  recheck();
+  return retained;
 }
 
 function runtimeReviewPacket(root, selected, reviewedRuntimePath) {
@@ -572,25 +598,40 @@ function withReleaseLock(root, selected, work) {
     () => claimReleaseLock(root, selected.host + '/release-lock', work)));
 }
 
-async function review(root, selected, options, native) {
-  if (!options['runtime-evidence']) return rigSubject(root, selected, native);
-  const { candidate, observed, packet } = await runtimeSubject(root, selected, native, options['runtime-evidence']);
-  const reviewed = putPacket(root, selected, packet);
-  return { kind: 'final-model', fingerprint: candidate.ref.sha256, subject: 'final-model/' + reviewed.sha256,
+async function runtimeReview(root, selected, evidence, native) {
+  const { candidate, observed, packet, recheck } = await runtimeSubject(root, selected, native, evidence);
+  const reviewed = putPacket(root, selected, packet, recheck);
+  const subject = { kind: 'final-model', fingerprint: candidate.ref.sha256, subject: 'final-model/' + reviewed.sha256,
     reviewedRuntimePath: reviewed.path, observationsFingerprint: observationFingerprint(candidate.ref.sha256, observed.value),
     evidence: packet.evidence, qualification: packet.qualification, observedChecksPassed: packet.observedChecksPassed };
+  return { subject, recheck };
+}
+
+async function review(root, selected, options, native) {
+  if (!options['runtime-evidence']) return rigSubject(root, selected, native);
+  return (await runtimeReview(root, selected, options['runtime-evidence'], native)).subject;
 }
 
 async function record(root, selected, options, native) {
   if (!reviewKinds.includes(options.kind)) fail('Record the rig or final-model review kind.');
-  let subject;
+  let subject, recheck;
   if (options.kind === 'rig') subject = await rigSubject(root, selected, native);
   else {
     requireSettledStage(root, selected, 'bake');
+    const state = read(root, selected.host + '/state.json');
+    requireNonAudioReference(options.evidence, retainedBrief(root, state).audio?.output);
+    const files = observeFiles(root, 'Final performance decision evidence changed during commitment:');
+    files.observe(options.evidence);
     const supplied = read(root, taskFile(root, selected, options.evidence), undefined, singleLink);
     const { ref: packetRef, packet } = runtimeReviewPacket(root, selected, supplied.reviewedRuntimePath);
-    subject = await review(root, selected, { 'runtime-evidence': packet.evidence }, native);
+    files.observe(packetRef);
+    const verified = await runtimeReview(root, selected, packet.evidence, native);
+    subject = verified.subject;
     if (subject.reviewedRuntimePath !== packetRef.path) fail('The reviewed runtime packet is stale or belongs to another version.');
+    recheck = () => {
+      verified.recheck();
+      files.verify();
+    };
   }
   const { evidence, value } = decision(root, selected, options, subject);
   if (options.kind === 'final-model' && value.decision === 'approved' && !subject.observedChecksPassed)
@@ -601,6 +642,7 @@ async function record(root, selected, options, native) {
   const retained = history.find(item => equal(item.value.evidence, evidence));
   if (retained) {
     verifyRetainedDecision(retained, subject, value);
+    recheck?.();
     retireDecisions(recovery);
     return { decision: retained.ref, subject: subject.subject, verdict: value.modelReview.verdict };
   }
@@ -617,9 +659,13 @@ async function record(root, selected, options, native) {
   let binding, ref;
   try {
     ref = write(root, folder + '/' + name, retainedValue, staged => {
+      recheck?.();
       binding = decisionBinding(root, folder, name, expected);
       binding.witness(staged);
-      return binding.recheck;
+      return () => {
+        binding.recheck();
+        recheck?.();
+      };
     });
   } catch (error) {
     if (binding && !fileStat(projectFile(root, folder + '/' + name))) binding.abort();
@@ -1143,7 +1189,7 @@ async function reconcilePublication(root, selected, destination, native) {
 }
 
 function publishedReceipt(root, selected, intent, owner, { recoverExistingOnly = false,
-  isCompleted = () => false, checkCommit = () => {}, checkLedger = () => {} } = {}) {
+  isCompleted = () => false, checkCommit = () => {}, checkLedger = () => {}, onNewReceipt } = {}) {
   const failure = 'Published performance inventory changed.';
   const expected = expectedPublicationReceipt(selected, intent);
   const name = expected.path;
@@ -1230,6 +1276,20 @@ function publishedReceipt(root, selected, intent, owner, { recoverExistingOnly =
     if (inspected?.matches) fs.unlinkSync(file);
     else return inspected;
   }
+  function discardReceipt() {
+    let changed = retireOwned(receipt);
+    if (changed?.entry.nlink === 2n && sameChangeState(fileStat(pendingFile), changed.entry)
+        && sameChangeState(fileStat(receipt), changed.entry)) {
+      fs.unlinkSync(pendingFile);
+      changed = inspectOwned(receipt);
+    }
+    if (changed?.entry.nlink === 1n && !changed.matches && sameChangeState(fileStat(receipt), changed.entry)) {
+      const invalid = projectFile(root, name + '-' + crypto.randomUUID() + '.invalid');
+      fs.linkSync(receipt, invalid);
+      const saved = fileStat(invalid);
+      if (saved?.nlink === 2n && sameEntry(saved, receiptOwner) && sameChangeState(fileStat(receipt), saved)) fs.unlinkSync(receipt);
+    }
+  }
   try {
     checkReceiptNames();
     const fd = fs.openSync(projectFile(root, pending.path), 'wx', 0o600);
@@ -1268,22 +1328,11 @@ function publishedReceipt(root, selected, intent, owner, { recoverExistingOnly =
     retireOwned(pendingFile);
     const recorded = fileStat(receipt);
     if (!sameEntry(recorded, receiptOwner)) fail('The publication receipt was replaced while retiring its pending link.');
-    return verifyReceipt(recorded);
+    const verified = verifyReceipt(recorded);
+    onNewReceipt?.(discardReceipt);
+    return verified;
   } catch (error) {
-    if (linked && !isCompleted()) {
-      let changed = retireOwned(receipt);
-      if (changed?.entry.nlink === 2n && sameChangeState(fileStat(pendingFile), changed.entry)
-          && sameChangeState(fileStat(receipt), changed.entry)) {
-        fs.unlinkSync(pendingFile);
-        changed = inspectOwned(receipt);
-      }
-      if (changed?.entry.nlink === 1n && !changed.matches && sameChangeState(fileStat(receipt), changed.entry)) {
-        const invalid = projectFile(root, name + '-' + crypto.randomUUID() + '.invalid');
-        fs.linkSync(receipt, invalid);
-        const saved = fileStat(invalid);
-        if (saved?.nlink === 2n && sameEntry(saved, receiptOwner) && sameChangeState(fileStat(receipt), saved)) fs.unlinkSync(receipt);
-      }
-    }
+    if (linked && !isCompleted()) discardReceipt();
     throw error;
   } finally {
     retireOwned(pendingFile);
@@ -1482,14 +1531,26 @@ async function publish(root, selected, options, nativeAdapter, retainRecovery) {
         || !equal(current.initialization, reverified.initialization)
         || !equal(current.native.rigApproval, reverified.native.rigApproval)
         || !equal(state.policy, reverified.state.policy)) fail('Candidate or policy changed while publishing performance.');
+    let discardNewReceipt, rejectedAtCompletion = false;
     const receipt = publishedReceipt(root, selected, intent, owner, {
-      isCompleted: () => isCompleted(owner), ...publicationChecks(reverified, owner, moveEvidence)
+      isCompleted: () => isCompleted(owner), ...publicationChecks(reverified, owner, moveEvidence),
+      onNewReceipt(discard) { discardNewReceipt = discard; }
     });
-    completePublication(root, completionPath, intent, owner, receipt, () => {
-      publishedReceipt(root, selected, intent, owner, {
-        recoverExistingOnly: true, ...publicationChecks(reverified, owner, moveEvidence)
+    try {
+      completePublication(root, completionPath, intent, owner, receipt, () => {
+        try {
+          publishedReceipt(root, selected, intent, owner, {
+            recoverExistingOnly: true, ...publicationChecks(reverified, owner, moveEvidence)
+          });
+        } catch (error) {
+          rejectedAtCompletion = true;
+          throw error;
+        }
       });
-    });
+    } catch (error) {
+      if (rejectedAtCompletion && discardNewReceipt && !isCompleted(owner)) discardNewReceipt();
+      throw error;
+    }
     return { promoted: true, destination, output, receipt };
   }
 
