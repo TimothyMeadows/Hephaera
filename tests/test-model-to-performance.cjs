@@ -1881,7 +1881,7 @@ test('bake requires the exact independently reviewed rig and keeps the Blender s
   substituted = false;
   const cli = (operation, ...args) => run([operation, '--root', f.root, '--manifest', initialized.manifest.path, ...args], f.native);
   await t.test('verification and export compare the admitted rig review with the native bake receipt', async () => {
-    const alternateReviewer = { ...reviewer, id: 'alternate-invocation' };
+    const alternateReviewer = { ...reviewer, id: 'alternate-invocation', effort: 'high' };
     const alternate = f.save(scope.taskRoot + '/reviews/alternate-rig.json', {
       ...decision, reviewer: alternateReviewer.id,
       modelReview: { ...decision.modelReview, reviewer: alternateReviewer }
