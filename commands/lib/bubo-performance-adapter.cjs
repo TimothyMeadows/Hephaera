@@ -602,13 +602,15 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
     }
     const revalidateDialogue = priorDialogue ?? admitted.revalidateVoice;
     const revalidateAdmission = verifyAdmission(admitted, revalidateDialogue);
-    function recheck() {
+    function prepareRecheck() {
       const permission = revalidateAdmission?.();
-      evidence.verify();
-      permission?.();
+      return () => {
+        evidence.verify();
+        permission?.();
+      };
     }
     evidence.verify();
-    return { initialization: init, recheck, revalidateDialogue };
+    return { initialization: init, prepareRecheck, recheck: () => prepareRecheck()(), revalidateDialogue };
   }
   function publicationPolicy(root, selected) {
     return pipeline.collectPolicy(root, selected.task, {}, null, pipeline.collect(root, new Map()));

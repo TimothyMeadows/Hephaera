@@ -1,10 +1,11 @@
 'use strict';
 
+const fs = require('node:fs');
 const path = require('node:path');
 const runtime = require('./bubo-runtime.cjs');
-const { SHA, JSON_LIMIT, TRACK_LIMIT, fields, equal, currentExpiry, collect, collectPolicy, budgets, evidenceIdentity,
+const { CACHE, SHA, JSON_LIMIT, TRACK_LIMIT, fields, equal, currentExpiry, collect, collectPolicy, budgets, evidenceIdentity,
   projectFile, read, fail, observeAuthorizations } = require('./performance-pipeline.cjs');
-const { MEDIA_STATE, overlaps, verifyInferenceTool } = require('./performance-inference.cjs');
+const { MEDIA_STATE, locations, overlaps, verifyInferenceTool } = require('./performance-inference.cjs');
 const { assertNoProtectedVoiceReferences } = require('./performance-voice-handoff.cjs');
 
 const backends = Object.freeze({ poses: 'gnm-head', capture: 'gnm-prediction' });
@@ -13,6 +14,9 @@ const SHA40 = /^[a-f0-9]{40}$/;
 const SELECTION = 'hephaera-performance-gnm-selection/v1';
 const CAPTURE = 'hephaera-performance-capture-preparation/v1';
 const MB = 1024 * 1024;
+const requestIdentity = /^perf-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
+const nativeTrackPath = /^\.hephaera\/\.cache\/tasks\/([a-z0-9][a-z0-9_-]{0,63})\/performance-inference\/gnm\/attempts\/([a-f0-9]{32})\/track\.json$/i;
+const proofName = 'gnm-provenance.json';
 
 function installation(root, selected, supplied, capability, operation, add) {
   const ref = add(supplied.installation, 'input', 8 * MB);
@@ -171,4 +175,83 @@ function checkGnmResult(root, selected, operation, data, admitted, capability) {
   return data;
 }
 
-module.exports = { backends, installedGnm, admitGnm, checkGnmResult };
+function boundedEntries(root, name) {
+  const folder = projectFile(root, name);
+  const entries = fs.existsSync(folder) ? fs.readdirSync(folder, { withFileTypes: true }) : [];
+  if (entries.length > 4096) fail('Retained GNM attempt or dispatch history exceeds its bound.');
+  return entries;
+}
+
+function rejectCopiedNativeTrack(root, ref) {
+  const size = fs.statSync(projectFile(root, ref.path)).size;
+  for (const task of boundedEntries(root, CACHE + '/tasks')) {
+    if (!task.isDirectory() || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(task.name)) continue;
+    const attempts = locations(task.name).output + '/gnm/attempts';
+    for (const attempt of boundedEntries(root, attempts)) {
+      if (!attempt.isDirectory() || !/^[a-f0-9]{32}$/.test(attempt.name)) continue;
+      const base = attempts + '/' + attempt.name;
+      const trackPath = base + '/track.json', file = projectFile(root, trackPath);
+      const receipt = base + '/receipt.json';
+      if (fs.existsSync(file) && fs.statSync(file).size === size
+          && evidenceIdentity(root, trackPath, TRACK_LIMIT, true).sha256 === ref.sha256)
+        fail('Use the original GNM track with its committed native provenance.');
+      if (fs.existsSync(projectFile(root, receipt))) {
+        const retained = read(root, receipt);
+        if (retained.schemaVersion !== 'bubo-performance-gnm/v1' || retained.track?.path !== trackPath || !SHA.test(retained.track.sha256 || ''))
+          fail('Retained GNM provenance is invalid.');
+        if (retained.track.sha256 === ref.sha256) fail('Use the original GNM track with its committed native provenance.');
+      }
+    }
+  }
+}
+
+function requireGnmProvenance(root, ref, track, add) {
+  const match = nativeTrackPath.exec(ref.path);
+  if (!match) return rejectCopiedNativeTrack(root, ref);
+  const producer = locations(match[1]);
+  const operation = { authored: 'poses', capture: 'capture' }[track.kind];
+  const dispatchRoot = producer.host + '/dispatch';
+  const evidencePath = path.posix.dirname(ref.path) + '/receipt.json';
+  let retained;
+  for (const entry of boundedEntries(root, dispatchRoot)) {
+    if (!entry.isDirectory() || !requestIdentity.test(entry.name)) continue;
+    const directory = dispatchRoot + '/' + entry.name;
+    const file = directory + '/' + proofName;
+    if (!fs.existsSync(projectFile(root, file))) continue;
+    const proofRef = evidenceIdentity(root, file, JSON_LIMIT, true), proof = read(root, proofRef);
+    if (proof.track?.path !== ref.path) continue;
+    if (retained) fail('Multiple native GNM dispatches claim the same track.');
+    retained = { proof, proofRef, directory, id: entry.name };
+  }
+  if (!retained) fail('The native GNM track requires its committed native provenance.');
+  const { proof, proofRef, directory, id } = retained;
+  fields(proof, ['schemaVersion', 'requestId', 'pinned', 'request', 'context', 'result', 'track', 'evidence'],
+    ['capturePreparation'], 'verified GNM dispatch');
+  if (!operation || proof.schemaVersion !== 'hephaera-performance-verified-gnm/v1' || proof.requestId !== id
+      || !equal(proof.track, ref) || proof.evidence?.path !== evidencePath
+      || proof.request?.path !== directory + '/request.json' || !proof.context?.path?.startsWith(directory + '/')
+      || proof.result?.path !== directory + '/' + operation + '-result.json'
+      || Boolean(proof.capturePreparation) !== (operation === 'capture')
+      || proof.pinned?.apiVersion !== 2 || !SHA40.test(proof.pinned?.revision || '') || !SHA.test(proof.pinned?.resourceCatalogSha256 || ''))
+    fail('The native GNM track differs from its retained verified dispatch.');
+  add(proofRef, 'review');
+  const request = read(root, add(proof.request, 'review'));
+  const context = read(root, add(proof.context, 'review'));
+  const output = read(root, add(proof.result, 'review'));
+  const evidence = add(proof.evidence, 'review'), receipt = read(root, evidence);
+  if (request.schemaVersion !== 'bubo-performance-request/v1' || request.operation !== operation || request.requestId !== id
+      || request.gnm?.backend !== backends[operation] || !SHA40.test(receipt.sourceRevision || '')
+      || context.schemaVersion !== 'bubo-host-context/v1' || context.projectRoot !== root || context.task !== producer.task
+      || context.roots?.state !== producer.output || context.roots?.mediaState !== MEDIA_STATE || context.policy?.pipeline !== 'LOCAL'
+      || !Array.isArray(context.references) || !context.references.some(item =>
+        item.path === proof.request.path && item.sha256 === proof.request.sha256 && item.kind === 'input')
+      || output.requestId !== id || !equal(output.pinned, proof.pinned) || !equal(output.track, ref) || !equal(output.evidence, evidence))
+    fail('The native GNM track differs from its verified request, context or result.');
+  const { requestId, pinned, ...nativeOutput } = output;
+  checkGnmResult(root, producer, operation, nativeOutput, { gnm: request.gnm, clock: track.clock, original: receipt.original },
+    { sourceRevision: receipt.sourceRevision });
+  add(receipt.observations, 'review', 2 * MB);
+  if (proof.capturePreparation) add(proof.capturePreparation, 'review');
+}
+
+module.exports = { backends, installedGnm, admitGnm, checkGnmResult, requireGnmProvenance };

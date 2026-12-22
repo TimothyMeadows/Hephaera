@@ -357,6 +357,8 @@ function registerTrack(root, selected, source, add, rights) {
   const track = fields(read(root, ref, TRACK_LIMIT), ['schemaVersion', 'kind', 'clock', 'channels'], [], 'native source track');
   if (track.schemaVersion !== 'bubo-face-track/v1' || track.kind !== expectedKind)
     fail('The canonical source track requires a matching current grant for its declared kind.');
+  if (track.kind === 'authored' || track.kind === 'capture')
+    require('./performance-gnm-inference.cjs').requireGnmProvenance(root, ref, track, add);
   return { kind: track.kind, ref };
 }
 

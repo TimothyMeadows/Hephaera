@@ -11,7 +11,7 @@ const { test } = require('node:test');
 const runtimeFiles = require('../commands/lib/bubo-runtime.cjs');
 const voiceHandoff = require('../commands/lib/performance-voice-handoff.cjs');
 const mediaState = require('../commands/lib/media-pipeline-state.cjs');
-const { collect, collectPolicy, identity, locationFromManifest, locations, write } = require('../commands/lib/performance-pipeline.cjs');
+const { admitDialogue, collect, collectPolicy, identity, locationFromManifest, locations, write } = require('../commands/lib/performance-pipeline.cjs');
 const { createAdapter } = require('../commands/lib/bubo-performance-adapter.cjs');
 const { execute } = require('../commands/lib/bubo-host-adapter.cjs');
 const { generate } = require('../commands/lib/engine-contract.cjs');
@@ -227,8 +227,18 @@ function releaseFixture(t, options = {}) {
     return {path:name, sha256:file.sha256, bytes:fs.statSync(path.join(f.root, file.path)).size};
   };
   const audio = options.voiced ? {assetId:'forge-line', playableStart:'0', playableEnd:'48000'} : undefined;
-  const audioFile = audio ? f.save(options.publishedAudio ? 'assets/dialogue/authorized.wav' : f.scope.host + '/authorized.wav',
+  let audioFile = audio ? f.save(options.publishedAudio ? 'assets/dialogue/authorized.wav' : f.scope.host + '/authorized.wav',
     {fixture:'authorized audio'}) : undefined;
+  if (audioFile && options.recording) {
+    const pcm = Buffer.alloc(44 + Number(clock.length) * 2);
+    pcm.write('RIFF'); pcm.writeUInt32LE(pcm.length - 8, 4); pcm.write('WAVEfmt ', 8);
+    pcm.writeUInt32LE(16, 16); pcm.writeUInt16LE(1, 20); pcm.writeUInt16LE(1, 22);
+    pcm.writeUInt32LE(clock.rate, 24); pcm.writeUInt32LE(clock.rate * 2, 28);
+    pcm.writeUInt16LE(2, 32); pcm.writeUInt16LE(16, 34); pcm.write('data', 36);
+    pcm.writeUInt32LE(pcm.length - 44, 40);
+    fs.writeFileSync(path.join(f.root, audioFile.path), pcm);
+    audioFile = identity(f.root, audioFile.path);
+  }
   const packageRef = f.save(folder + '/package.json', {
     schemaVersion:'hephaera-performance-package/v1', clip:'PerformanceFace', rigFingerprint:'f'.repeat(64),
     clock, channels:[], glb:ref('performance.glb'), bindings:ref('bindings.json'), audio
@@ -2662,6 +2672,59 @@ test('receipt acceptance protects an unchanged bindings member registered as VOI
   assert.ok(!fs.existsSync(receipt.replace(/-published\.json$/, '-complete.json')));
   const preserved = fs.statSync(path.join(recoveryOutput(target), 'bindings.json'), { bigint: true });
   for (const field of ['ino', 'size', 'mtimeNs', 'nlink']) assert.equal(preserved[field], snapshot[field]);
+});
+
+test('voiced publication rechecks runtime ownership after the final WAV header read', async t => {
+  const f = releaseFixture(t, { voiced: true, publishedAudio: true, recording: true });
+  const approved = await f.review('reviewer-one'), destination = 'assets/models/smith';
+  const granted = f.grantFor(destination, (await approved.record()).decision);
+  const purpose = 'Fixture publication dialogue', { audioFile: output, clock: playable } = f.observations;
+  const take = { output, language: 'en', playable };
+  const evidence = f.save(f.scope.taskRoot + '/recording-use-evidence.json', { fixture: true });
+  const authorization = f.save(f.scope.taskRoot + '/recording-use-grant.json', {
+    schemaVersion: 'hephaera-performance-dialogue-use/v1', task: f.scope.task, purpose, take, allowed: true, evidence
+  });
+  const audio = { kind: 'recording', ...take, authorization };
+  const absoluteAudio = path.join(f.root, output.path), target = path.join(f.root, destination);
+  const member = path.join(target, 'bindings.json');
+  const original = f.adapter.revalidatePublication, link = fs.linkSync, open = fs.openSync, read = fs.readSync;
+  let receipt, insideFinalRead = false, wavDescriptor, declared = false, originalMember;
+  t.mock.method(f.adapter, 'revalidatePublication', (root, scope, state, manifest, result, rig, previous) => {
+    original(root, scope, state, manifest, result, rig);
+    const revalidateDialogue = previous ?? admitDialogue(root, scope.task, purpose, audio).revalidateVoice;
+    function prepareRecheck() {
+      insideFinalRead = true;
+      try { return revalidateDialogue(); }
+      finally { insideFinalRead = false; }
+    }
+    return { revalidateDialogue, prepareRecheck, recheck: () => prepareRecheck()() };
+  });
+  t.mock.method(fs, 'linkSync', (from, to) => {
+    link(from, to);
+    if (to.endsWith('-published.json')) receipt = to;
+  });
+  t.mock.method(fs, 'openSync', (name, ...args) => {
+    if (declared && typeof name === 'string') assert.notEqual(path.basename(name), 'bindings.json');
+    const fd = open(name, ...args);
+    if (insideFinalRead && name === absoluteAudio) wavDescriptor = fd;
+    return fd;
+  });
+  t.mock.method(fs, 'readSync', (fd, bytes, ...args) => {
+    const count = read(fd, bytes, ...args);
+    if (receipt && insideFinalRead && !declared && fd === wavDescriptor
+        && Buffer.isBuffer(bytes) && bytes.toString('ascii', 0, 4) === 'RIFF') {
+      originalMember = fs.statSync(member, { bigint: true });
+      declareReleaseTranscript(f, destination + '/bindings.json');
+      declared = true;
+    }
+    return count;
+  });
+  await assert.rejects(f.promote(destination, granted), /protected VOICE cloning reference/);
+  assert.ok(declared);
+  assert.ok(!fs.existsSync(receipt));
+  assert.ok(!fs.existsSync(receipt.replace(/-published\.json$/, '-complete.json')));
+  const recovered = fs.statSync(path.join(recoveryOutput(target), 'bindings.json'), { bigint: true });
+  assert.equal(recovered.ino, originalMember.ino);
 });
 
 test('review decisions recover before and after a killed writer links its record', async t => {

@@ -10,7 +10,8 @@ const { createAdapter } = require('../commands/lib/bubo-performance-adapter.cjs'
 const { parse } = require('../commands/lib/model-to-performance-command.cjs');
 const { MEDIA_STATE, locations } = require('../commands/lib/performance-inference.cjs');
 const { admitGnm, checkGnmResult } = require('../commands/lib/performance-gnm-inference.cjs');
-const { identity, read } = require('../commands/lib/performance-pipeline.cjs');
+const { admitBrief, identity, read } = require('../commands/lib/performance-pipeline.cjs');
+const { modelReceipt } = require('./lib/model-review-fixture.cjs');
 
 const task = 'gnm-fixture', version = '2'.repeat(40), sourceRevision = '3'.repeat(40), clock = { rate: 1000, length: '100' };
 const media = '# MEDIA.md\nGenerated from Hephaera media pipeline templates:\n- CLOUD\n- LOCAL\n---\n'
@@ -99,6 +100,27 @@ function fixture(t, operation) {
     admit: (changes = {}) => admitGnm(root, selected, config(changes), operation, backend), run: changes => adapter.run(operation, config(changes)) };
 }
 
+function artBrief(f, operation, track) {
+  const asset = 'actor', purpose = 'Animate the synthetic character.';
+  const model = f.save('inputs/actor.glb', 'Synthetic accepted actor.');
+  const evidence = f.save('inputs/actor-rights-evidence.json', { syntheticOnly: true });
+  const rights = f.save('inputs/actor-rights.json', { schemaVersion: 'hephaera-performance-model-use/v1',
+    task, asset, purpose, model, allowed: true, evidence });
+  const reviewer = 'character-reviewer';
+  const accepted = f.save('inputs/actor-review.json', { schemaVersion: 'hephaera-performance-source-acceptance/v1',
+    kind: 'source-model', source: model, decision: 'approved', human: false, reviewer, reason: 'Synthetic test approval.',
+    modelReview: modelReceipt('source-model/' + model.sha256, reviewer, true) });
+  const rig = f.save('inputs/actor-rig.json', { schemaVersion: 'bubo-face-rig/v1', channels: [] });
+  const mode = operation === 'poses' ? 'directed' : 'captured';
+  const grant = f.save('inputs/retarget.json', { schemaVersion: 'bubo-performance-input-authorization/v1',
+    task, purpose: 'model-to-performance', scope: 'capture-retarget', source: track, expiresAt: '2099-01-01T00:00:00Z', authorized: true });
+  const recipe = f.save('inputs/performance-recipe.json', { schemaVersion: 'bubo-performance-recipe/v1', mode, rig, clock,
+    frameRate: { numerator: 60, denominator: 1 }, sources: [{ track, ...(operation === 'capture' && { authorization: grant }) }] });
+  const brief = f.save('inputs/performance-brief.json', { schemaVersion: 'hephaera-performance-brief/v1', mode,
+    recipe, model, rights, purpose, acceptance: { model: accepted }, budgets: { timeoutSeconds: 30, maxLogBytes: 16384 } });
+  return () => admitBrief(f.root, brief, { task, asset }, 'init');
+}
+
 test('public GNM routes select private pre-init requests with no protected options', () => {
   for (const operation of ['poses', 'capture']) {
     assert.deepEqual(parse([operation, '--root', 'project', '--task', 'gnm', '--selection', 'selection.json']).options,
@@ -155,6 +177,12 @@ for (const operation of ['poses', 'capture']) test(`GNM ${operation} uses the sh
   assert.deepEqual(retained.track, data.track);
   assert.deepEqual(retained.evidence, data.evidence);
   assert.equal(Boolean(retained.capturePreparation), operation === 'capture');
+  const admit = artBrief(f, operation, data.track);
+  const references = admit().references;
+  assert.deepEqual(references.get(dispatch + '/gnm-provenance.json').sha256,
+    identity(f.root, dispatch + '/gnm-provenance.json').sha256);
+  fs.unlinkSync(f.file(dispatch + '/gnm-provenance.json'));
+  assert.throws(admit, /requires its committed native provenance/);
 });
 
 for (const operation of ['poses', 'capture']) test(`GNM ${operation} enforces source and provider authority at result commitment`, async t => {
@@ -193,5 +221,17 @@ for (const operation of ['poses', 'capture']) test(`GNM ${operation} enforces so
     const { dispatch } = f.calls[0];
     assert.equal(fs.existsSync(f.file(dispatch + '/' + operation + '-result.json')), role === 'terms');
     assert.ok(!fs.existsSync(f.file(dispatch + '/gnm-provenance.json')));
+    const trackPath = f.selected.output + '/gnm/attempts/' + 'a'.repeat(32) + '/track.json';
+    const originalTrack = identity(f.root, trackPath);
+    assert.throws(artBrief(f, operation, originalTrack), /requires its committed native provenance/);
+    const copy = f.save('inputs/copied-gnm-track.json', fs.readFileSync(f.file(trackPath), 'utf8'));
+    assert.equal(copy.sha256, originalTrack.sha256);
+    assert.throws(artBrief(f, operation, copy), /original GNM track with its committed native provenance/);
   });
+});
+
+test('native track receipts without verified host provenance cannot enter an authored brief', t => {
+  const f = fixture(t, 'poses');
+  const result = f.result(f.admit());
+  assert.throws(artBrief(f, 'poses', result.track), /requires its committed native provenance/);
 });

@@ -946,8 +946,9 @@ function publishedReceipt(root, selected, intent, owner, { recoverExistingOnly =
     const ref = evidenceIdentity(root, expected);
     checkInventory(root, intent.destination, intent.output, failure, owner, true);
     const inventory = checkInventory(root, intent.destination, intent.output, failure, owner, true);
-    const evidence = checkCommit();
+    const prepareEvidence = checkCommit();
     const ledger = checkLedger();
+    const evidence = prepareEvidence?.();
     voiceHandoff.assertNoProtectedVoiceReferences(root, [expected, ...intent.output]);
     evidence?.();
     inventory();
@@ -1014,9 +1015,11 @@ function publishedReceipt(root, selected, intent, owner, { recoverExistingOnly =
     const initial = inspectOwned(pendingFile);
     if (!initial?.matches) fail('The pending performance publication receipt changed.');
     const inventory = checkInventory(root, intent.destination, intent.output, failure, owner, true);
-    const evidence = checkCommit();
+    const prepareEvidence = checkCommit();
     const ledger = checkLedger();
+    const evidence = prepareEvidence?.();
     checkReceiptNames();
+    voiceHandoff.assertNoProtectedVoiceReferences(root, intent.output);
     evidence?.();
     inventory();
     ledger?.();
@@ -1165,9 +1168,13 @@ async function publish(root, selected, options, nativeAdapter, retainRecovery) {
       const source = nativeAdapter.revalidatePublication(root, selected, stateAtCommit, reverified.packet.manifest,
         current.initialization, current.native.rigApproval, original?.revalidateDialogue);
       return () => {
-        source?.recheck();
-        reverified.candidate.recheck();
-        recheck();
+        const checkSource = source?.prepareRecheck ? source.prepareRecheck() : undefined;
+        if (!source?.prepareRecheck) source?.recheck();
+        return () => {
+          checkSource?.();
+          reverified.candidate.recheck();
+          recheck();
+        };
       };
     }
     function checkLedger() {
