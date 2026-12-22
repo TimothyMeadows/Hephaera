@@ -502,9 +502,11 @@ function preset(root, task, purpose, audio, maximumBytes) {
   fields(audio, ['kind', 'state', 'output', 'authorization'], [], 'VOICE take selection');
   if (!VOICE_STATE.test(audio.state?.path || '')) fail('Select the exact task-owned VOICE asset state.');
   const { assertNoProtected: denyDeclared } = voiceOwnership(root);
+  const guarded = new Map();
   const assertNoProtected = ref => {
     denyDeclared(ref);
     denyLinkedReference(root, ref);
+    if (ref != null) guarded.set(typeof ref === 'string' ? ref : ref.path + ':' + ref.sha256, ref);
   };
   const approval = observeFiles(root, 'The VOICE approval evidence changed during handoff.');
   function observeApproval(ref) {
@@ -567,18 +569,20 @@ function preset(root, task, purpose, audio, maximumBytes) {
   const nextEvent = eventFolder + '/' + String(state.events.length + 1).padStart(6, '0') + '.json';
   snapshot.observe(audio.output);
   snapshot.observe(eventFolder);
-  const output = verifyWavClock(root, audio.output, clock, maximumBytes);
   const current = media.load({ ...lifecycle, guardMetadata(ref) {
     assertNoProtected(ref);
     snapshot.observe(ref);
   } });
   if (current.eventHeadSha256 !== state.eventHeadSha256 || current.events.length !== state.events.length)
     changed();
+  const output = verifyWavClock(root, audio.output, clock, maximumBytes);
   function verify() {
+    const verifyCustody = observeVoiceCustody(root, guarded.values());
     requireCurrentGrant();
     approval.verify();
     snapshot.verify();
     if (fs.existsSync(projectFile(root, nextEvent))) changed();
+    verifyCustody();
   }
   verify();
   const handoff = { schemaVersion: 'hephaera-performance-voice-handoff/v1', kind: 'VOICE', state: stateRef,

@@ -593,6 +593,39 @@ test('a preset snapshot binds the exact reviewed event head across rejection and
   assert.notEqual(latest.eventHeadSha256, initial.eventHeadSha256);
 });
 
+test('reviewed preset admission rechecks cloning custody after its final WAV descriptor read', async t => {
+  const f = fixture(t);
+  const copy = f.save('sealed/preset-copy.wav', wav(.25, 3840));
+  const clone = await f.makeCandidate('consented-cloning', 'takes-preset', .375,
+    { audio: copy, pending: true });
+  const declaration = path.dirname(path.join(f.root, clone.stateFile));
+  const held = path.join(f.root, 'retained-cloning-declaration');
+  fs.renameSync(declaration, held);
+  fs.rmdirSync(path.dirname(declaration));
+  const candidate = await f.makeCandidate('preset-speech', 'late-clone-preset', .25, { native: true, reviewable: true });
+  await f.acceptPreset(candidate);
+  const request = f.selection('VOICE', candidate.output, candidate.state);
+  assert.equal(copy.sha256, candidate.output.sha256);
+  const snapshot = admitSnapshot(f.root, performance, purpose, request);
+  const approved = path.join(f.root, candidate.output.path);
+  const originalRead = fs.readSync;
+  let restored = false;
+  t.mock.method(fs, 'readSync', (fd, buffer, offset, length, position) => {
+    const count = originalRead(fd, buffer, offset, length, position);
+    if (!restored && Buffer.isBuffer(buffer) && count >= 4 && buffer.toString('ascii', offset, offset + 4) === 'RIFF'
+        && fs.fstatSync(fd, { bigint: true }).ino === fs.lstatSync(approved, { bigint: true }).ino
+        && new Error().stack.includes('verifyWavClock')) {
+      fs.mkdirSync(path.dirname(declaration));
+      fs.renameSync(held, declaration);
+      restored = true;
+    }
+    return count;
+  });
+  assert.throws(() => admit(f.root, performance, purpose, request), protectedVoice);
+  assert.ok(restored, 'Restored the real cloning declaration during final WAV verification.');
+  assert.throws(() => snapshot.verify(), protectedVoice);
+});
+
 test('lifecycle header and event snapshots keep the hash and record from one guarded descriptor', async t => {
   for (const kind of ['header', 'event']) {
     await t.test(kind, async t => {

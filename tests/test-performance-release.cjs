@@ -331,6 +331,34 @@ test('approved portable fixtures publish only the runtime inventory and preserve
   assert.deepEqual(await f.promote(destination, grant), promoted);
 });
 
+test('a completed promotion retry rejects changes during the final destination hash without withdrawing it', async t => {
+  for (const changed of ['profile', 'authorization']) {
+    await t.test(changed, async t => {
+      const f = releaseFixture(t);
+      const accepted = await f.review('retry-reviewer');
+      const destination = 'assets/models/smith';
+      const grant = f.grantFor(destination, (await accepted.record()).decision);
+      const promoted = await f.promote(destination, grant);
+      const receipt = path.join(f.root, promoted.receipt.path);
+      const completion = receipt.replace(/-published\.json$/, '-complete.json');
+      const glb = path.join(f.root, destination, 'performance.glb');
+      const exact = [receipt, completion, glb].map(file => fs.readFileSync(file));
+      const target = changed === 'profile' ? f.observations.artifacts.profile : grant;
+      const hash = runtimeFiles.hash;
+      let outputHashes = 0;
+      t.mock.method(runtimeFiles, 'hash', (file, ...options) => {
+        const digest = hash(file, ...options);
+        if (file === glb && ++outputHashes === 2)
+          fs.appendFileSync(path.join(f.root, target.path), '\n');
+        return digest;
+      });
+      await assert.rejects(f.promote(destination, grant), /Performance input changed|Runtime review evidence changed/);
+      assert.equal(outputHashes, 2);
+      assert.deepEqual([receipt, completion, glb].map(file => fs.readFileSync(file)), exact);
+    });
+  }
+});
+
 test('portable evidence refuses private aliases before opening any package member', async t => {
   for (const name of ['package.json', 'bindings.json', 'performance.glb']) {
     await t.test(name, async t => {

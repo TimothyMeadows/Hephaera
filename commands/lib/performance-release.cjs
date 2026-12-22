@@ -1195,18 +1195,7 @@ async function publish(root, selected, options, nativeAdapter, retainRecovery) {
     return false;
   }
 
-  async function finish(owner, state, moveEvidence) {
-    if (!equal(owner.initialization, current.initialization))
-      fail('The retained publication belongs to a different performance initialization.');
-    if (!equal(owner.rigApproval, current.native.rigApproval))
-      fail('The retained publication belongs to a different performance rig approval.');
-    checkLibraryOverlap(projectFile(root, owner.stagePath), state.policy);
-    cleanOwned(root, owner.stagePath, owner.stageOwner, owner.files, output);
-    const reverified = await runtimeSubject(root, selected, nativeAdapter, packet.evidence);
-    if (!equal(packet, reverified.packet) || !equal(current.candidate.items, reverified.candidate.items)
-        || !equal(current.initialization, reverified.initialization)
-        || !equal(current.native.rigApproval, reverified.native.rigApproval)
-        || !equal(state.policy, reverified.state.policy)) fail('Candidate or policy changed while publishing performance.');
+  function publicationChecks(reverified, owner, moveEvidence, verifyMove = true) {
     const original = nativeAdapter.revalidatePublication(root, selected, reverified.state, reverified.packet.manifest,
       current.initialization, current.native.rigApproval);
     let observedAtCommit;
@@ -1237,22 +1226,41 @@ async function publish(root, selected, options, nativeAdapter, retainRecovery) {
       };
     }
     function checkLedger() {
-      const checkRecords = rememberEvidence(root, [intentRef, owner.ref,
-        owner.dispatchBound && { path: recoveryIndexPath(selected, intent, owner) }],
+      const checkRecords = rememberEvidence(root, [intentRef, owner?.ref, completion && completionPath,
+        owner?.dispatchBound && { path: recoveryIndexPath(selected, intent, owner) }],
         'The original publication ledger changed during final publication checks.');
       retainedTaskFile(root, selected, intentRef);
-      retainedTaskFile(root, selected, owner.ref);
-      if (owner.dispatchBound && !equal(originalPublicationMove(root, selected, intent, owner), moveEvidence))
+      if (owner) retainedTaskFile(root, selected, owner.ref);
+      if (completion && !equal(publicationCompletion(root, completionPath, intentRef), completion))
+        fail('The completed publication evidence changed.');
+      if (owner?.dispatchBound && !equal(originalPublicationMove(root, selected, intent, owner), moveEvidence))
         fail('The original publication dispatch binding changed.');
-      const dispatch = admittedMoveEvidence(root, selected, intent, owner, moveEvidence);
+      const dispatch = verifyMove && moveEvidence ? admittedMoveEvidence(root, selected, intent, owner, moveEvidence) : undefined;
       const authority = promotionGrant(root, selected, grant, destination, { ...reverified, observed: observedAtCommit }, last);
       return () => {
         checkRecords();
-        dispatch.recheck();
+        dispatch?.recheck();
         authority.recheck();
       };
     }
-    const receipt = publishedReceipt(root, selected, intent, owner, { isCompleted: () => isCompleted(owner), checkCommit, checkLedger });
+    return { checkCommit, checkLedger };
+  }
+
+  async function finish(owner, state, moveEvidence) {
+    if (!equal(owner.initialization, current.initialization))
+      fail('The retained publication belongs to a different performance initialization.');
+    if (!equal(owner.rigApproval, current.native.rigApproval))
+      fail('The retained publication belongs to a different performance rig approval.');
+    checkLibraryOverlap(projectFile(root, owner.stagePath), state.policy);
+    cleanOwned(root, owner.stagePath, owner.stageOwner, owner.files, output);
+    const reverified = await runtimeSubject(root, selected, nativeAdapter, packet.evidence);
+    if (!equal(packet, reverified.packet) || !equal(current.candidate.items, reverified.candidate.items)
+        || !equal(current.initialization, reverified.initialization)
+        || !equal(current.native.rigApproval, reverified.native.rigApproval)
+        || !equal(state.policy, reverified.state.policy)) fail('Candidate or policy changed while publishing performance.');
+    const receipt = publishedReceipt(root, selected, intent, owner, {
+      isCompleted: () => isCompleted(owner), ...publicationChecks(reverified, owner, moveEvidence)
+    });
     // A durable publication receipt makes the owned output recoverable even if writing its completion marker fails.
     write(root, completionPath, { schemaVersion: 'hephaera-performance-publication-completion/v1',
       intent: intentRef, ownership: owner.ref, receipt });
@@ -1268,7 +1276,11 @@ async function publish(root, selected, options, nativeAdapter, retainRecovery) {
     if (completion || !retained || historicalReceipt) {
       if (completion && !equal(completion.ownership, retained?.ref))
         fail('The completed runtime destination differs from its retained directory ownership.');
-      const receipt = publishedReceipt(root, selected, intent, retained, { recoverExistingOnly: true });
+      const moveEvidence = retained?.dispatchBound ? originalPublicationMove(root, selected, intent, retained) : undefined;
+      const verifyMove = Boolean(moveEvidence && fileStat(projectFile(root, moveEvidence.path)));
+      const receipt = publishedReceipt(root, selected, intent, retained, {
+        recoverExistingOnly: true, ...publicationChecks(current, retained, moveEvidence, verifyMove)
+      });
       if (completion && !equal(completion.receipt, receipt)) fail('The completed publication receipt changed.');
       return { promoted: true, destination, output, receipt };
     }
