@@ -993,6 +993,98 @@ test('calibration admits exact prepared rig evidence without changing the workfl
   await assert.rejects(cli(planRef.path), /exact Blender source, build and result/);
 });
 
+test('publication verifies current source deadlines and policy files at both receipt boundaries', async t => {
+  const early = '2044-01-01T00:00:00Z', late = '2099-01-01T00:00:00Z';
+  const cases = [
+    { name: 'default engine before link', change: 'engine', afterLink: false },
+    { name: 'default engine after link', change: 'engine', afterLink: true },
+    { name: 'task policy removal after link', change: 'task', afterLink: true },
+    ...['model', 'track', 'authoring'].map(change => ({ name: change + ' expiry after link', change, afterLink: true }))
+  ];
+  for (const { name, change, afterLink } of cases) await t.test(name, async phase => {
+    const f = fixture(phase);
+    fs.unlinkSync(f.file('ENGINE.md'));
+    const source = f.save('models/release.blend', 'Owned fixture Blender source');
+    const blenderFile = f.save('tools/release-blender', 'Verified fixture Blender identity');
+    const blender = { path: f.file(blenderFile.path), sha256: blenderFile.sha256 };
+    const expiry = kind => change === kind ? early : late;
+    const modelUse = f.save('models/release-use.json', { ...read(f.root, f.briefValue.rights), expiresAt: expiry('model') });
+    const template = { schemaVersion: 'bubo-performance-input-authorization/v1', task, purpose: 'model-to-performance', authorized: true };
+    const authorization = f.save('models/release-authoring.json', { ...template, scope: 'rig-authoring', source, expiresAt: expiry('authoring') });
+    const track = f.save('inputs/captured-expiry.json', { ...f.trackValue, kind: 'capture' });
+    const trackGrant = f.save('inputs/captured-use.json', { ...template, scope: 'capture-retarget', source: track, expiresAt: expiry('track') });
+    const recipe = f.save('inputs/captured-recipe.json', { ...f.recipeValue, mode: 'captured', sources: [{ track, authorization: trackGrant }] });
+    f.save(f.brief.path, { ...f.briefValue, mode: 'captured', recipe, rights: modelUse,
+      authoring: { source, authorization, blender, correspondence: fixtureCorrespondence(f, source) } });
+    const { manifest } = await f.init();
+    const cli = (operation, ...args) => run([operation, '--root', f.root, '--manifest', manifest.path, ...args], f.native);
+    const prepared = await cli('prepare-rig');
+    function approval(id, kind, fingerprint, subject, reviewedRuntimePath) {
+      return f.save(scope.taskRoot + '/review-' + id + '.json', {
+        kind, human: false, decision: 'approved', fingerprint, reason: 'Synthetic publication evidence.', reviewer: id,
+        ...(reviewedRuntimePath && { reviewedRuntimePath }),
+        modelReview: { schemaVersion: 'hephaera-model-review/v1', subject, verdict: 'pass', findings: [], summary: 'Fixture passed.',
+          reviewer: { id, mode: 'higher-effort', model: 'fixture', effort: 'high' },
+          workers: [{ id: 'author', model: 'fixture', effort: 'low' }] }
+      });
+    }
+    const rigReview = approval('rig-qa', 'rig', prepared.inspection.sha256, prepared.review.subject);
+    const baked = await cli('bake', '--rig-review', rigReview.path);
+    const { effectiveEngine: id, contractSha256, definitionSha256, registrySha256, selectionSource } =
+      read(f.root, scope.host + '/state.json').policy.engine;
+    assert.equal(selectionSource, 'default');
+    const artifacts = Object.fromEntries(['closeUp', 'gameplay', 'playbackLog', 'profile'].map(file =>
+      [file, f.save(scope.taskRoot + '/' + file + '.txt', 'Synthetic ' + file)]));
+    const observation = f.save(scope.taskRoot + '/release-observation.json', {
+      schemaVersion: 'hephaera-performance-runtime/v1', qualification: 'production', manifest, package: baked.package,
+      clip: 'PerformanceFace', clock, engine: { id, contractSha256, definitionSha256, registrySha256 },
+      build: f.save(scope.taskRoot + '/release-build.txt', 'Synthetic build'), device: 'synthetic fixture',
+      checks: { actualEngine: true, normalSpeed: true, closeUp: true, gameplayCamera: true, bodyOwnership: true,
+        pause: true, seek: true, interrupt: true, cleanup: true, twoActors: true, audioSync: false },
+      timing: { maxDriftSamples: 0, displayFramesPerSecond: 60, observedFrames: 240 }, artifacts
+    });
+    const review = await cli('review', '--runtime-evidence', observation.path);
+    const decision = approval('runtime-qa', 'final-model', review.fingerprint, review.subject, review.reviewedRuntimePath);
+    const accepted = await cli('record', '--kind', 'final-model', '--reviewer', 'runtime-qa', '--evidence', decision.path);
+    const destination = 'assets/models/release';
+    const evidence = f.save(scope.taskRoot + '/distribution.txt', 'Synthetic distribution authority');
+    const grant = f.save(scope.taskRoot + '/release-grant.json', { schemaVersion: 'hephaera-performance-promotion-authorization/v1',
+      task, manifest, package: baked.package, decision: accepted.decision, destination, authorized: true, expiresAt: late, evidence });
+    const start = f.calls.length, link = fs.linkSync, hash = runtimeFiles.hash;
+    let linked = false, changed = false;
+    phase.mock.method(fs, 'linkSync', (from, to) => {
+      link(from, to);
+      if (to.endsWith('-published.json')) linked = true;
+    });
+    phase.mock.method(runtimeFiles, 'hash', (file, ...args) => {
+      const digest = hash(file, ...args);
+      if (!changed && linked === afterLink && file === f.file(evidence.path) && fs.existsSync(f.file(destination))) {
+        changed = true;
+        if (change === 'engine') generate(f.root, 'BABYLONJS', { inline: true });
+        else if (change === 'task') fs.unlinkSync(f.file(scope.taskRoot + '/TASK.md'));
+        else phase.mock.method(Date, 'now', () => Date.parse(early) + 1);
+      }
+      return digest;
+    });
+    const offender = { engine: 'ENGINE.md', task: 'TASK.md', model: modelUse.path,
+      track: trackGrant.path, authoring: authorization.path }[change];
+    const expectedMessage = ['engine', 'task'].includes(change)
+      ? 'Source or rig evidence changed during final publication checks.'
+      : 'The performance source authorization expired:';
+    await assert.rejects(cli('promote', '--destination', destination, '--authorization', grant.path), error => {
+      assert.ok(error.message.includes(expectedMessage));
+      assert.ok(error.message.includes(offender));
+      return true;
+    });
+    assert.equal(linked, afterLink);
+    assert.ok(changed);
+    assert.ok(!fs.existsSync(f.file(destination)));
+    assert.ok(!fs.readdirSync(f.file(scope.host + '/promotion')).some(file => /-(published|complete)\.json$/.test(file)));
+    assert.deepEqual(f.calls.slice(start).filter(item => item.operation === 'move-directory').map(item => item.request.directoryMove.action),
+      ['publish', 'withdraw']);
+  });
+});
+
 test('bake requires the exact independently reviewed rig and keeps the Blender selection immutable', async t => {
   let mutateContactResult = data => data;
   let substituted, missingVerification;

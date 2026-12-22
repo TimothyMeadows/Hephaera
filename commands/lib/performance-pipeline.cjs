@@ -273,13 +273,15 @@ function checkMode(brief, operation) {
   if (operation === 'speech' && !['generated', 'hybrid'].includes(brief.mode)) fail('Speech inference requires generated or hybrid mode.');
 }
 
-function collectPolicy(root, task, brief, provider, add) {
+function collectPolicy(root, task, brief, provider, add, observe) {
   const style = add('STYLE.md', 'policy', JSON_LIMIT, true);
   const styleInfo = styles.validate(projectFile(root, style.path));
+  const policyFiles = ['ENGINE.md', 'ARCHITECTURE.md'];
+  for (const name of policyFiles) observe?.(name);
   const engine = engines.resolve(root);
   if (engine.outputScope || engine.selectionSource === 'prompt') fail('Performance does not accept prototype engine overrides.');
   if (brief.engine && brief.engine !== engine.effectiveEngine) fail('The brief names a different selected engine.');
-  for (const name of ['ENGINE.md', 'ARCHITECTURE.md']) if (fs.existsSync(projectFile(root, name))) add(name, 'policy', JSON_LIMIT, true);
+  for (const name of policyFiles) if (fs.existsSync(projectFile(root, name))) add(name, 'policy', JSON_LIMIT, true);
   const policy = { pipeline: styleInfo.primary, styleSha256: style.sha256, engine,
     libraries: styleInfo.libraries.map(item => ({ id: item.id, root: item.path })) };
   if (brief.selection) {
@@ -432,7 +434,7 @@ function admitBrief(root, name, selected, operation, observe) {
     clock: data.clock, audioSelection: brief.audio, model, body, rig
   }, recordExpiry) : undefined;
   return { briefRef, brief, recipe, provider, budgets: budgets(brief.budgets), references,
-    policy: collectPolicy(root, selected.task, brief, provider, add), authoring, revalidateVoice, revalidateRights };
+    policy: collectPolicy(root, selected.task, brief, provider, add, observe), authoring, revalidateVoice, revalidateRights };
 }
 
 function authoringSubject({ model, body, bodyClip, source, rig }) {

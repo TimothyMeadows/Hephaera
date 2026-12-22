@@ -563,6 +563,9 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
   }
   function revalidatePublication(root, selected, state, expectedManifest, expectedResult, expectedRigApproval) {
     const evidence = pipeline.observeFiles(root, 'Source or rig evidence changed during final publication checks.');
+    const taskPolicy = selected.taskRoot + '/TASK.md';
+    evidence.observe(taskPolicy);
+    evidenceIdentity(root, taskPolicy, JSON_LIMIT, true);
     const admitted = admitBrief(root, state.brief, selected, 'verify-package', evidence.observe);
     if (!equal(admitted.policy, state.policy)) fail('The exact performance source policy changed before receipt commitment.');
     if (expectedManifest?.path !== selected.manifest)
@@ -585,9 +588,10 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
         fail('The exact performance rig approval changed before receipt commitment.');
     }
     function recheck() {
-      admitted.revalidateVoice?.();
+      const recheckDialogue = admitted.revalidateVoice?.();
       evidence.verify();
       admitted.revalidateRights();
+      recheckDialogue?.();
     }
     evidence.verify();
     return { initialization: init, recheck };
