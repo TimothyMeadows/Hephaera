@@ -1040,13 +1040,16 @@ function publishedReceipt(root, selected, intent, owner, { recoverExistingOnly =
       evidenceIdentity(root, witness);
       if (!sameChangeState(fileStat(receipt), snapshot) || !sameChangeState(fileStat(file), snapshot)) unproven();
     }
-    verifyPair();
-    verifyReceiptEvidence(() => {
+    const checkPairCustody = () => {
       voiceHandoff.assertNoProtectedVoiceReferences(root, intent.output);
       verifyPair();
-    });
+    };
+    verifyPair();
+    verifyReceiptEvidence(checkPairCustody);
     verifyPair();
     if (!matchesPendingReceipt(receipt, file, snapshot, expected.sha256)) unproven();
+    verifyReceiptEvidence(checkPairCustody);
+    verifyPair();
     fs.unlinkSync(file);
     const settled = fileStat(receipt);
     if (!sameEntry(settled, snapshot) || fileStat(file)) unproven();

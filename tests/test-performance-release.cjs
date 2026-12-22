@@ -1505,6 +1505,31 @@ test('an interrupted genuine publication pair recovers under current evidence wi
   assert.equal(fs.statSync(receipt).nlink, 2);
   assert.ok(!fs.existsSync(completion));
 
+  const authorization = path.join(f.root, grant.path), granted = fs.readFileSync(authorization);
+  const read = fs.readSync;
+  let linkedReceiptDescriptor, revokedWhileReading = false;
+  const trackReceipt = t.mock.method(fs, 'openSync', (file, ...args) => {
+    const fd = open(file, ...args);
+    if (file === receipt) linkedReceiptDescriptor = fd;
+    return fd;
+  });
+  const revokeWhileReading = t.mock.method(fs, 'readSync', (fd, ...args) => {
+    const count = read(fd, ...args);
+    if (fd === linkedReceiptDescriptor && !revokedWhileReading) {
+      revokedWhileReading = true;
+      fs.writeFileSync(authorization, granted.toString('utf8').replace('"authorized": true', '"authorized": false'));
+    }
+    return count;
+  });
+  await assert.rejects(f.promote(destination, grant), /Performance input changed: .*\/publish-smith\.json/);
+  revokeWhileReading.mock.restore();
+  trackReceipt.mock.restore();
+  assert.equal(revokedWhileReading, true);
+  assert.equal(fs.statSync(receipt).nlink, 2);
+  assert.equal(fs.statSync(pending, { bigint: true }).ino, receiptInode);
+  assert.ok(!fs.existsSync(completion));
+  fs.writeFileSync(authorization, granted);
+
   const recovered = await f.promote(destination, grant);
   assert.equal(recovered.promoted, true);
   assert.equal(path.join(f.root, recovered.receipt.path), receipt);
