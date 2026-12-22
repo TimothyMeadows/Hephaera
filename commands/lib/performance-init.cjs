@@ -158,7 +158,7 @@ function validateManifest(root, selected, manifest, mode, parentManifest, reserv
     fail('The existing native manifest differs from the exact protected initialization.');
 }
 
-function recoverResult(root, selected, state, recipe, binding, witness, revalidateAdmission, admittedInputs) {
+function recoverResult(root, selected, state, recipe, binding, witness, revalidateAdmission, admittedInputs, revalidatePolicy) {
   const result = fields(witness.result, ['manifest', 'requestId', 'reservation'], ['recoveredFrom'], 'interrupted initialization result');
   const invalid = () => fail('The interrupted result differs from the exact reserved initialization.');
   if (result.manifest?.path !== selected.manifest || !equal(result.reservation, witness.reservation)
@@ -192,6 +192,7 @@ function recoverResult(root, selected, state, recipe, binding, witness, revalida
   const permission = revalidateAdmission?.();
   reconcileInterruptedWrite(root, selected.host + '/init-result.json', witness, result, () => {
     witness.verify();
+    revalidatePolicy?.();
     permission?.();
     admittedInputs.verify();
     observation.verify();

@@ -517,10 +517,10 @@ function admitBrief(root, name, selected, operation, observe) {
     clock: data.clock, audioSelection: brief.audio, model, body, rig
   }, rights) : undefined;
   const policy = collectPolicy(root, selected.task, brief, provider, add, observe);
-  const revalidatePolicy = operation === 'init' && observe ? () => {
+  const revalidatePolicy = observe ? () => {
     // Engine discovery includes directory membership and paths absent at admission.
     const current = collectPolicy(root, selected.task, brief, provider, collect(root, new Map()), observe);
-    if (!equal(current, policy)) fail('Performance source policy changed during initialization.');
+    if (!equal(current, policy)) fail('Performance source policy changed before receipt commitment.');
   } : undefined;
   return { briefRef, brief, recipe, provider, budgets: budgets(brief.budgets), references,
     policy, authoring, revalidateVoice, revalidateRights: rights.verify, revalidatePolicy };

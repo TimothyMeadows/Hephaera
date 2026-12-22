@@ -418,7 +418,8 @@ test('silent native initialization enforces model-use expiry and revocation at b
   const expiry = '2044-01-01T00:00:00Z';
   const patterns = ['launch', 'result'].flatMap(boundary =>
     ['expiry', 'revocation', 'removal'].map(change => [boundary, change]));
-  patterns.push(['result', 'authored track']);
+  const evidenceFiles = ['authored track', 'native manifest', 'reservation', 'private recipe'];
+  patterns.push(...evidenceFiles.map(change => ['result', change]));
   for (const [boundary, change] of patterns) await t.test(boundary + ' ' + change, async phase => {
     const f = fixture(phase);
     const rights = f.save('models/deadline-model-use.json', { ...read(f.root, f.briefValue.rights), expiresAt: expiry });
@@ -431,7 +432,16 @@ test('silent native initialization enforces model-use expiry and revocation at b
       if (change === 'expiry') phase.mock.method(Date, 'now', () => Date.parse(expiry) + 1);
       else if (change === 'revocation') f.save(rights.path, { ...read(f.root, rights), allowed: false });
       else if (change === 'removal') fs.unlinkSync(f.file(rights.path));
-      else fs.appendFileSync(f.file(f.recipeValue.sources[0].track.path), ' ');
+      else {
+        const reservationPath = scope.host + '/init-reservation.json';
+        const file = {
+          'authored track': f.recipeValue.sources[0].track.path,
+          'native manifest': scope.manifest,
+          reservation: reservationPath,
+          'private recipe': read(f.root, reservationPath).nativeRecipe.path
+        }[change];
+        fs.appendFileSync(f.file(file), ' ');
+      }
     }
     if (boundary === 'launch') phase.mock.method(fs, 'linkSync', (from, to) => {
       link(from, to);
@@ -449,7 +459,7 @@ test('silent native initialization enforces model-use expiry and revocation at b
         if (fd === pending) changeAuthority();
       });
     }
-    const expected = change === 'authored track' ? /initialization input changed.*directed\.json/
+    const expected = evidenceFiles.includes(change) ? /initialization input changed/
       : change === 'expiry' ? /performance source authorization expired.*deadline-model-use\.json/
         : /Performance source authorization changed.*deadline-model-use\.json/;
     await assert.rejects(f.init(), expected);
@@ -1237,6 +1247,7 @@ test('publication verifies the staged candidate, source deadlines and policy fil
   const cases = [
     { name: 'default engine before link', change: 'engine', afterLink: false },
     { name: 'default engine after link', change: 'engine', afterLink: true },
+    { name: 'new conflicting engine during linked receipt privacy scan', change: 'engine-marker', afterLink: true },
     { name: 'task policy removal after link', change: 'task', afterLink: true },
     { name: 'staged candidate changed after link', change: 'candidate', afterLink: true },
     ...['model', 'track', 'authoring'].map(change => ({ name: change + ' expiry after link', change, afterLink: true }))
@@ -1244,6 +1255,7 @@ test('publication verifies the staged candidate, source deadlines and policy fil
   for (const { name, change, afterLink } of cases) await t.test(name, async phase => {
     const f = fixture(phase);
     fs.unlinkSync(f.file('ENGINE.md'));
+    if (change === 'engine-marker') fs.mkdirSync(f.file('ProjectSettings'));
     const source = f.save('models/release.blend', 'Owned fixture Blender source');
     const blenderFile = f.save('tools/release-blender', 'Verified fixture Blender identity');
     const blender = { path: f.file(blenderFile.path), sha256: blenderFile.sha256 };
@@ -1297,9 +1309,19 @@ test('publication verifies the staged candidate, source deadlines and policy fil
       link(from, to);
       if (to.endsWith('-published.json')) linked = true;
     });
+    const guardReferences = voiceHandoff.assertNoProtectedVoiceReferences;
+    if (change === 'engine-marker') phase.mock.method(voiceHandoff, 'assertNoProtectedVoiceReferences', (root, references) => {
+      const result = guardReferences(root, references);
+      if (linked && !changed && references[0]?.path?.endsWith('-published.json')) {
+        changed = true;
+        fs.writeFileSync(f.file('ProjectSettings/ProjectVersion.txt'), 'm_EditorVersion: 6000.0.0f1\n');
+      }
+      return result;
+    });
     phase.mock.method(runtimeFiles, 'hash', (file, ...args) => {
       const digest = hash(file, ...args);
-      if (!changed && linked === afterLink && file === f.file(evidence.path) && fs.existsSync(f.file(destination))) {
+      if (change !== 'engine-marker' && !changed && linked === afterLink
+          && file === f.file(evidence.path) && fs.existsSync(f.file(destination))) {
         changed = true;
         if (change === 'engine') generate(f.root, 'BABYLONJS', { inline: true });
         else if (change === 'task') fs.unlinkSync(f.file(scope.taskRoot + '/TASK.md'));
@@ -1308,10 +1330,11 @@ test('publication verifies the staged candidate, source deadlines and policy fil
       }
       return digest;
     });
-    const offender = { engine: 'ENGINE.md', task: 'TASK.md', candidate: stageGlb, model: modelUse.path,
+    const offender = { engine: 'ENGINE.md', 'engine-marker': 'UNITY', task: 'TASK.md', candidate: stageGlb, model: modelUse.path,
       track: trackGrant.path, authoring: authorization.path }[change];
     const expectedMessage = {
       engine: 'Source or rig evidence changed during final publication checks.',
+      'engine-marker': 'Existing engine evidence (UNITY) conflicts with THREEJS.',
       task: 'Source or rig evidence changed during final publication checks.',
       candidate: 'The verified portable candidate changed during publication checks.'
     }[change] ?? 'The performance source authorization expired:';
@@ -1322,10 +1345,16 @@ test('publication verifies the staged candidate, source deadlines and policy fil
     });
     assert.equal(linked, afterLink);
     assert.ok(changed);
-    assert.ok(!fs.existsSync(f.file(destination)));
     assert.ok(!fs.readdirSync(f.file(scope.host + '/promotion')).some(file => /-(published|complete)\.json$/.test(file)));
-    assert.deepEqual(f.calls.slice(start).filter(item => item.operation === 'move-directory').map(item => item.request.directoryMove.action),
-      ['publish', 'withdraw']);
+    if (change === 'engine-marker') {
+      fs.unlinkSync(f.file('ProjectSettings/ProjectVersion.txt'));
+      const result = await cli('promote', '--destination', destination, '--authorization', grant.path);
+      assert.equal(result.promoted, true);
+    } else {
+      assert.ok(!fs.existsSync(f.file(destination)));
+      assert.deepEqual(f.calls.slice(start).filter(item => item.operation === 'move-directory').map(item => item.request.directoryMove.action),
+        ['publish', 'withdraw']);
+    }
   });
 });
 

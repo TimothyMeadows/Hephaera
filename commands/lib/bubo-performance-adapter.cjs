@@ -276,11 +276,10 @@ function performanceContext(root, selected, admitted, info, scope, tool) {
 }
 
 function verifyAdmission(admitted, dialogue = admitted.revalidateVoice) {
-  if (!dialogue && !admitted.revalidateRights && !admitted.revalidatePolicy) return undefined;
+  if (!dialogue && !admitted.revalidateRights) return undefined;
   return () => {
     const verifyDialogue = dialogue?.();
     const verify = () => {
-      admitted.revalidatePolicy?.();
       verifyDialogue?.();
       admitted.revalidateRights?.();
     };
@@ -622,7 +621,9 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
       const permission = revalidateAdmission?.();
       return () => {
         evidence.verify();
+        admitted.revalidatePolicy?.();
         permission?.();
+        evidence.verify();
       };
     }
     evidence.verify();
@@ -685,7 +686,8 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
         if (interruptedResult) {
           return nativeOwnership.run(root, selected, operation, owner =>
             initialization.recoverResult(root, selected, state, admitted.recipe, initBinding, owner.previousInitPublication(),
-              verifyAdmission(admitted), initInputs), initBinding.initializationSha256, { recoverInitResult: true });
+              verifyAdmission(admitted), initInputs, admitted.revalidatePolicy),
+          initBinding.initializationSha256, { recoverInitResult: true });
         }
       } else ({ admitted, manifest } = nextState(root, selected, info, operation));
       return nativeOwnership.run(root, selected, operation, async owner => {
@@ -709,13 +711,15 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
         if (operation === 'init') {
           if (resumed && (data.valid !== true || data.stage !== 'initialized' || data.mode !== admitted.brief.mode
               || !equal(data.manifest, resumed.manifest))) fail('Native validation did not accept the exact initialized manifest.');
-          initialization.boundRecipe(root, selected, admitted.recipe, reservation.reference, data.manifest);
+          initInputs.observe(data.manifest);
+          initialization.boundRecipe(root, selected, admitted.recipe, reservation.reference, data.manifest, initInputs.observe);
           const result = { manifest: data.manifest, requestId: prepared.requestId, reservation: reservation.reference,
             ...(resumed && { recoveredFrom: resumed.launch }) };
           write(root, selected.host + '/init-result.json', result, publication => {
             const recheck = prepared.revalidateAdmission?.();
             owner.retainInitPublication(publication, result);
             return () => {
+              admitted.revalidatePolicy?.();
               recheck?.();
               initInputs.verify();
             };
