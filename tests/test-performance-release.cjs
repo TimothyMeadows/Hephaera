@@ -1436,6 +1436,66 @@ test('recovery preserves an owned output when a crash leaves its published recei
   assert.equal(move.mock.callCount(), 0);
 });
 
+test('an interrupted genuine publication pair recovers under current evidence without another directory move', async t => {
+  const f = releaseFixture(t), destination = 'assets/models/smith';
+  const approved = await f.review('reviewer-one');
+  const grant = f.grantFor(destination, (await approved.record()).decision);
+  const link = fs.linkSync;
+  let receipt, pending;
+  const stopBeforeUnlink = t.mock.method(fs, 'linkSync', (from, to) => {
+    link(from, to);
+    if (to.endsWith('-published.json')) {
+      pending = from;
+      receipt = to;
+      throw new Error('Fixture interrupts publication immediately after the physical receipt link.');
+    }
+  });
+  await assert.rejects(f.promote(destination, grant), /interrupts publication immediately after the physical receipt link/);
+  stopBeforeUnlink.mock.restore();
+  const directory = path.join(f.root, destination), witness = pending + '.witness.json';
+  const directoryInode = fs.statSync(directory, { bigint: true }).ino;
+  const receiptInode = fs.statSync(receipt, { bigint: true }).ino;
+  assert.equal(fs.statSync(receipt).nlink, 2);
+  assert.equal(fs.statSync(pending, { bigint: true }).ino, receiptInode);
+  assert.ok(fs.statSync(witness).isFile());
+  const completion = receipt.replace(/-published\.json$/, '-complete.json');
+  assert.ok(!fs.existsSync(completion));
+
+  const move = t.mock.method(f.adapter, 'moveDirectory', () => { throw new Error('Retained output must stay in place.'); });
+  fs.renameSync(witness, witness + '.retained');
+  const open = fs.openSync;
+  const unopened = t.mock.method(fs, 'openSync', (file, ...args) => {
+    assert.ok(file !== receipt && file !== pending, 'Unwitnessed receipts must remain unopened.');
+    return open(file, ...args);
+  });
+  await assert.rejects(f.promote(destination, grant), /exact retained link witness/);
+  assert.equal(fs.statSync(receipt).nlink, 2);
+  assert.ok(!fs.existsSync(completion));
+  unopened.mock.restore();
+  fs.renameSync(witness + '.retained', witness);
+
+  const original = f.adapter.revalidatePublication;
+  const revoked = t.mock.method(f.adapter, 'revalidatePublication', (...args) => {
+    original(...args);
+    return { prepareRecheck: () => () => { throw new Error('Fixture revokes current publication evidence.'); } };
+  });
+  await assert.rejects(f.promote(destination, grant), /revokes current publication evidence/);
+  revoked.mock.restore();
+  assert.equal(fs.statSync(receipt).nlink, 2);
+  assert.ok(!fs.existsSync(completion));
+
+  const recovered = await f.promote(destination, grant);
+  assert.equal(recovered.promoted, true);
+  assert.equal(path.join(f.root, recovered.receipt.path), receipt);
+  assert.equal(fs.statSync(directory, { bigint: true }).ino, directoryInode);
+  assert.equal(fs.statSync(receipt, { bigint: true }).ino, receiptInode);
+  assert.equal(fs.statSync(receipt).nlink, 1);
+  assert.ok(!fs.existsSync(pending));
+  assert.ok(fs.existsSync(witness) && fs.existsSync(completion));
+  assert.equal(move.mock.callCount(), 0);
+  assert.deepEqual(await f.promote(destination, grant), recovered);
+});
+
 test('a corrupted pending-linked receipt cannot keep an owned incomplete destination exposed', async t => {
   const { f, grant, destination, directory, receiptRef } = await interruptCompletion(t);
   const receipt = path.join(f.root, receiptRef.path);

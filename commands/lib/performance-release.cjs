@@ -841,22 +841,25 @@ function matchesPendingReceipt(file, alias, snapshot, digest) {
   } finally { fs.closeSync(fd); }
 }
 
-function hasPublicationReceipt(root, expected) {
+function pendingReceiptAlias(root, expected, snapshot) {
+  const receipt = projectFile(root, expected.path);
+  const prefix = path.basename(receipt) + '-';
+  const folder = path.dirname(receipt);
+  const alias = fs.readdirSync(folder).find(name => name.startsWith(prefix)
+    && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\.pending$/.test(name.slice(prefix.length))
+    && sameChangeState(fileStat(path.join(folder, name)), snapshot));
+  return alias ? path.posix.dirname(expected.path) + '/' + alias : null;
+}
+
+function hasPublicationReceipt(root, expected, intent) {
   const receipt = projectFile(root, expected.path);
   const snapshot = fileStat(receipt);
   if (!snapshot?.isFile()) return false;
   if (snapshot.nlink === 2n) {
-    // An observed private pending link can survive an interrupted receipt write.
-    const prefix = path.basename(receipt) + '-';
-    const folder = path.dirname(receipt);
-    const alias = fs.readdirSync(folder).find(name => name.startsWith(prefix)
-      && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\.pending$/.test(name.slice(prefix.length))
-      && sameChangeState(fileStat(path.join(folder, name)), snapshot));
-    if (!alias) return false;
-    const pending = path.join(folder, alias);
-    voiceHandoff.assertNoProtectedVoiceIdentity(root, expected);
-    voiceHandoff.assertNoProtectedVoiceIdentity(root, path.relative(root, pending).split(path.sep).join('/'));
-    return matchesPendingReceipt(receipt, pending, snapshot, expected.sha256);
+    // Preserve an unresolved possible receipt without opening a multi-link file.
+    // Only the active transaction's full recovery path can accept the pair.
+    const size = Buffer.byteLength(JSON.stringify(intent, null, 2) + '\n');
+    return snapshot.size === BigInt(size) && Boolean(pendingReceiptAlias(root, expected, snapshot));
   }
   if (snapshot.nlink !== 1n) return false;
   voiceHandoff.assertNoProtectedVoiceReference(root, expected);
@@ -889,7 +892,7 @@ async function withdrawIncomplete(root, selected, intent, owner, native, origina
   const receipt = expectedPublicationReceipt(selected, intent);
   const complete = publicationCompletion(root, receipt.path.replace(/-published\.json$/, '-complete.json'), owner.intent);
   if (complete && equal(complete.ownership, owner.ref) && equal(complete.receipt, receipt)) return;
-  if (hasPublicationReceipt(root, receipt)) return;
+  if (hasPublicationReceipt(root, receipt, intent)) return;
   const { ref: attempt } = admittedMoveEvidence(root, selected, intent, owner, originalMove);
   const policy = native.withdrawalPolicy(root, selected);
   checkLibraryOverlap(target, policy);
@@ -993,24 +996,61 @@ function publishedReceipt(root, selected, intent, owner, { recoverExistingOnly =
   const expected = expectedPublicationReceipt(selected, intent);
   const name = expected.path;
   const receipt = projectFile(root, name);
-  function verifyReceipt(snapshot) {
-    if (snapshot.nlink !== 1n) fail('The publication receipt must have a single link.');
-    const ref = evidenceIdentity(root, expected);
+  function verifyReceiptEvidence(checkCustody = () => voiceHandoff.assertNoProtectedVoiceReferences(root, [expected, ...intent.output])) {
     checkInventory(root, intent.destination, intent.output, failure, owner, true);
     const inventory = checkInventory(root, intent.destination, intent.output, failure, owner, true);
     const prepareEvidence = checkCommit();
     const ledger = checkLedger();
     const evidence = prepareEvidence?.();
-    voiceHandoff.assertNoProtectedVoiceReferences(root, [expected, ...intent.output]);
+    checkCustody();
     evidence?.();
     ledger?.();
-    voiceHandoff.assertNoProtectedVoiceReferences(root, [expected, ...intent.output]);
+    checkCustody();
     inventory();
+  }
+  function verifyReceipt(snapshot) {
+    if (snapshot.nlink !== 1n) fail('The publication receipt must have a single link.');
+    const ref = evidenceIdentity(root, expected);
+    verifyReceiptEvidence();
     if (!sameChangeState(fileStat(receipt), snapshot)) fail('The publication receipt changed during inventory verification.');
     return ref;
   }
+  function receiptWitness(pending, snapshot) {
+    return { schemaVersion: 'hephaera-performance-publication-receipt-link/v1', transaction: intent.transaction,
+      intent: owner.intent, ownership: owner.ref, receipt: expected, pending, physical: fileOwner(snapshot) };
+  }
+  function reconcileReceipt(snapshot) {
+    const unproven = () => fail('The publication receipt must have a single link or an exact retained link witness.');
+    if (recoverExistingOnly || !owner?.ref || !owner.intent || snapshot.nlink !== 2n) unproven();
+    const alias = pendingReceiptAlias(root, expected, snapshot);
+    if (!alias) unproven();
+    const witnessName = alias + '.witness.json';
+    if (!fileStat(projectFile(root, witnessName))) unproven();
+    const pending = { path: alias, sha256: expected.sha256 };
+    const witness = evidenceIdentity(root, witnessName, JSON_LIMIT, true);
+    const value = read(root, witness);
+    if (!equal(value, receiptWitness(pending, snapshot))) unproven();
+    const file = projectFile(root, alias);
+    function verifyPair() {
+      voiceHandoff.assertNoProtectedVoiceIdentity(root, expected);
+      voiceHandoff.assertNoProtectedVoiceIdentity(root, pending);
+      evidenceIdentity(root, witness);
+      if (!sameChangeState(fileStat(receipt), snapshot) || !sameChangeState(fileStat(file), snapshot)) unproven();
+    }
+    verifyPair();
+    verifyReceiptEvidence(() => {
+      voiceHandoff.assertNoProtectedVoiceReferences(root, intent.output);
+      verifyPair();
+    });
+    verifyPair();
+    if (!matchesPendingReceipt(receipt, file, snapshot, expected.sha256)) unproven();
+    fs.unlinkSync(file);
+    const settled = fileStat(receipt);
+    if (!sameEntry(settled, snapshot) || fileStat(file)) unproven();
+    return verifyReceipt(settled);
+  }
   const existing = fileStat(receipt);
-  if (existing) return verifyReceipt(existing);
+  if (existing) return existing.nlink === 1n ? verifyReceipt(existing) : reconcileReceipt(existing);
   if (recoverExistingOnly) fail('The runtime destination already exists without a verified publication receipt or retained ownership.');
   checkInventory(root, intent.destination, intent.output, failure, owner, true);
   checkCommit();
@@ -1067,6 +1107,8 @@ function publishedReceipt(root, selected, intent, owner, { recoverExistingOnly =
     } finally { fs.closeSync(fd); }
     const initial = inspectOwned(pendingFile);
     if (!initial?.matches) fail('The pending performance publication receipt changed.');
+    const witness = write(root, pending.path + '.witness.json', receiptWitness(pending, initial.entry));
+    const verifyWitness = rememberEvidence(root, [witness], 'The publication receipt link witness changed.');
     const inventory = checkInventory(root, intent.destination, intent.output, failure, owner, true);
     const prepareEvidence = checkCommit();
     const ledger = checkLedger();
@@ -1078,6 +1120,7 @@ function publishedReceipt(root, selected, intent, owner, { recoverExistingOnly =
     checkReceiptNames();
     voiceHandoff.assertNoProtectedVoiceReferences(root, intent.output);
     inventory();
+    verifyWitness();
     if (!sameChangeState(fileStat(projectFile(root, pending.path)), initial.entry))
       fail('The pending performance publication receipt changed before linking.');
     fs.linkSync(pendingFile, receipt);
