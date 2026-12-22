@@ -96,7 +96,8 @@ function fixture(t) {
       open, speechSelection });
     return { select, open, admission, speech, speechSelection, audio, output, clock };
   }
-  function adapter({ oldPin, terminalClaim = true, nativeSupported = realArch === 'x64' && !fixtureUnavailable,
+  function adapter({ oldPin, terminalClaim = true, terminal = 'closed', charged = true,
+    nativeSupported = realArch === 'x64' && !fixtureUnavailable,
     beforeLaunch, afterReply, editResult, editStarted, editOutcome, editClaim } = {}) {
     const capability = { apiVersions: [2], build, performance: {
       schemaVersions: { request: 'bubo-performance-request/v1', audio2FaceLiveOpen: 'bubo-audio2face-live-open/v1',
@@ -116,7 +117,8 @@ function fixture(t) {
         calls.push({ workflow, operation, request, requestRef: prepared.requestRef, context: prepared.context, contextRef: context });
         assert.equal(request.stream.profile, profile, 'incremental selection must never fall back to a prepared stream');
         const open = read(root, request.stream.open);
-        const progress = { queued: open.speech.clock.length, handedToPlayback: open.speech.clock.length, presented: open.speech.clock.length };
+        const position = charged ? open.speech.clock.length : '0';
+        const progress = { queued: position, handedToPlayback: position, presented: position };
         const folder = prepared.context.roots.state + '/audio2face/live/' + '1'.repeat(32);
         const startedData = { schemaVersion: 'bubo-audio2face-live-attempt/v1', request: prepared.requestRef, open: request.stream.open,
           ticket: open.ticket, hostContextSha256: context.sha256, runtimeBuildSha256: build.cliSha256, startedAt: '2040-01-01T00:00:00Z' };
@@ -125,14 +127,14 @@ function fixture(t) {
         const claimData = { task, attempt: workerAttempt, requestId: request.requestId, wav: open.speech.wav,
           installation: open.speech.installation, terms: open.speech.terms, runtimeBuildSha256: build.cliSha256,
           reservedAt: '2040-01-01T00:00:00Z' };
-        const claim = terminalClaim ? save(MEDIA_STATE + '/model-to-performance/audio2face/' + open.speech.wav.sha256
+        const claim = terminalClaim && charged ? save(MEDIA_STATE + '/model-to-performance/audio2face/' + open.speech.wav.sha256
           + '/claim-' + attemptId + '.json', editClaim?.(claimData) ?? claimData) : undefined;
-        const outcomeData = { schemaVersion: 'bubo-audio2face-live-outcome/v1', started, ticket: open.ticket, terminal: 'closed', progress,
+        const outcomeData = { schemaVersion: 'bubo-audio2face-live-outcome/v1', started, ticket: open.ticket, terminal, progress,
           workerAttempt, claim, finishedAt: '2040-01-01T00:00:01Z' };
         const evidence = save(folder + '/outcome.json', editOutcome?.(outcomeData) ?? outcomeData);
         const envelope = { schemaVersion: 'bubo-execution-result/v1', apiVersion: 2, workflow, operation, status: 'succeeded',
           requestId: request.requestId, requestSha256: prepared.requestRef.sha256, hostContextSha256: context.sha256,
-          data: { stage: 'inferred-session-ended', profile, terminal: 'closed', ticket: open.ticket, progress, evidence, qualified: false } };
+          data: { stage: 'inferred-session-ended', profile, terminal, ticket: open.ticket, progress, evidence, qualified: false } };
         afterReply?.({ started, evidence, claim });
         return editResult?.(envelope) ?? envelope;
       }
@@ -396,6 +398,20 @@ test('inferred closure requires a current advertised reservation and preserves t
     /differs from the protected attempt/);
   await assert.rejects(invoke({ afterReply: ({ claim }) => fs.appendFileSync(f.file(claim.path), '\n') }),
     /reservation changed after native closure/);
+});
+
+test('inferred cancellation preserves the claimless early outcome and verifies a charged attempt', { skip: fixtureUnavailable }, async t => {
+  asSyntheticX64(t);
+  const f = fixture(t), selected = f.selection();
+  const invoke = options => f.invoke(selected.select, { nativeSupported: true, terminal: 'canceled', ...options });
+  assert.equal((await invoke({ charged: false })).terminal, 'canceled');
+  let evidence;
+  assert.equal((await invoke({ afterReply: refs => { evidence = refs; } })).terminal, 'canceled');
+  assert.deepEqual(read(f.root, evidence.evidence).claim, evidence.claim);
+  await assert.rejects(invoke({ editOutcome: outcome => ({ ...outcome, claim: undefined }) }), /cancellation requires its original reservation/);
+  await assert.rejects(invoke({ afterReply: ({ claim }) => fs.appendFileSync(f.file(claim.path), '\n') }),
+    /reservation changed after native closure/);
+  assert.equal((await invoke({ terminalClaim: false })).terminal, 'canceled');
 });
 
 test('inferred closure rejects invalid, aliased and unauthorized reservation files before reading them', { skip: fixtureUnavailable }, async t => {
