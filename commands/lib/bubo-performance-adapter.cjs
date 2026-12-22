@@ -712,7 +712,7 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
     return status;
   }
   function revalidatePublication(root, selected, state, expectedManifest, expectedResult, expectedRigApproval, priorDialogue) {
-    const evidence = pipeline.observeFiles(root, 'Source or rig evidence changed during final publication checks.');
+    const evidence = pipeline.observeReceiptEvidence(root, 'Source or rig evidence changed during final publication checks.');
     const taskPolicy = selected.taskRoot + '/TASK.md';
     evidence.observe(taskPolicy);
     evidenceIdentity(root, taskPolicy, JSON_LIMIT, true);
@@ -736,20 +736,21 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
       if (!equal({ ...approval, bakeReceipt: baked.receipt }, expectedRigApproval))
         fail('The exact performance rig approval changed before receipt commitment.');
       retainedBake = bakedInventory(root, selected, baked, evidence.observe, approval);
+      for (const item of retainedBake.items) evidence.observe(item);
     }
     const revalidateDialogue = priorDialogue ?? admitted.revalidateVoice;
     const revalidateAdmission = verifyAdmission(admitted, revalidateDialogue);
     function prepareRecheck() {
       const permission = revalidateAdmission?.();
       return () => {
-        evidence.verify();
+        const verifyEvidence = evidence.verify();
         const verifyDiscovery = admitted.revalidatePolicy?.();
         const currentDialogue = revalidateDialogue?.();
         permission?.();
         currentDialogue?.();
         verifyDiscovery?.();
         retainedBake?.recheck();
-        evidence.verify();
+        verifyEvidence();
       };
     }
     evidence.verify();

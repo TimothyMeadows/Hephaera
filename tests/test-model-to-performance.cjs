@@ -2189,6 +2189,44 @@ test('bake requires the exact independently reviewed rig and keeps the Blender s
       assert.equal(fs.statSync(f.file(destination), { bigint: true }).ino, ownerInode);
       assert.equal(fs.existsSync(f.file(verified.receipt.path.replace(/-published\.json$/, '-complete.json'))), false);
     });
+    await sub.test('publication rechecks private bake custody after the final distribution evidence read', async phase => {
+      require('../commands/lib/media-pipeline-contract.cjs').generate({ root: f.root, domain: 'VOICE', inline: true });
+      const authored = f.file(baked.blend.path);
+      const original = fs.readFileSync(authored);
+      const privateCopy = f.save('private/published-blend-copy.txt', original);
+      const declare = cloneDeclarationFixture(f, privateCopy);
+      const link = fs.linkSync, hash = runtimeFiles.hash, open = fs.openSync;
+      const start = f.calls.length;
+      let linked = false, stateFile, openedAfterDeclaration = 0;
+      phase.mock.method(fs, 'linkSync', (from, to) => {
+        link(from, to);
+        if (to.endsWith('-published.json')) linked = true;
+      });
+      phase.mock.method(runtimeFiles, 'hash', (name, ...options) => {
+        const digest = hash(name, ...options);
+        if (linked && !stateFile && name === f.file(distribution.path)) ({ stateFile } = declare());
+        return digest;
+      });
+      phase.mock.method(fs, 'openSync', (name, ...options) => {
+        if (stateFile && name === authored) openedAfterDeclaration++;
+        return open(name, ...options);
+      });
+      try {
+        await assert.rejects(cli('promote', '--destination', destination, '--authorization', grant.path),
+          /protected VOICE cloning reference/);
+        assert.ok(stateFile);
+        assert.equal(openedAfterDeclaration, 0);
+        assert.equal(fs.existsSync(f.file(destination)), false);
+        assert.deepEqual(f.calls.slice(start).filter(item => item.operation === 'move-directory').map(item => item.request.directoryMove.action),
+          ['publish', 'withdraw']);
+      } finally {
+        if (stateFile) {
+          const declaration = path.dirname(f.file(stateFile));
+          fs.renameSync(declaration, f.file('private/retained-clone-state'));
+          fs.rmdirSync(path.dirname(declaration));
+        }
+      }
+    });
   });
   f.save(artifacts.closeUp.path, 'changed capture');
   const historical = (await f.later('status')).reviews['final-model'];
