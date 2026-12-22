@@ -674,8 +674,11 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
     let launched;
     const result = await execute(WORKFLOW, operation, prepared.options, prepared, info, false, {
       beforeLaunch(ownership) {
-        for (const ref of prepared.scope.values())
-          if (ref.protectedEvidence) evidenceIdentity(root, plain(ref), ref.limit);
+        for (const ref of prepared.scope.values()) {
+          if (!ref.protectedEvidence) continue;
+          if (prepared.inference?.gnm) prepared.inference.revalidateRights();
+          evidenceIdentity(root, plain(ref), ref.limit);
+        }
         verifyProtectedTool(root, prepared);
         prepared.auditLaunch?.({ request: prepared.requestRef,
           context: { path: ownership.contextFile, sha256: ownership.hostContextSha256 } });

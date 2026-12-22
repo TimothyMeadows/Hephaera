@@ -158,14 +158,19 @@ function admitGnm(root, selected, options, operation, capability) {
   const grant = sourceGrant(root, authorization, selected.task, poses, value.source);
   if (!currentExpiry(grant.expiresAt)) fail('Current GNM source authority must bind the exact task, scope and source.');
   rights.deadline(authorization, grant.expiresAt);
-  const source = add(value.source);
-  const packet = sourcePacket(root, source, poses);
-  assertCaptureGrant(grant, packet);
   rights.observe(value.terms);
   const { ref: registration, install, tool, toolRoot, terms, expiresAt } = installedGnm(root, selected, value, capability, operation, add);
   rights.deadline(terms, expiresAt);
+  function addAuthorized(...reference) {
+    rights.verify();
+    return add(...reference);
+  }
+  const source = addAuthorized(value.source);
+  rights.verify();
+  const packet = sourcePacket(root, source, poses);
+  assertCaptureGrant(grant, packet);
   if (poses && value.capturePreparation !== undefined) fail('GNM Head does not accept capture evidence.');
-  const preparation = poses ? undefined : preparedCapture(root, selected, source, packet.capture, value.capturePreparation, install.glrPreset, add);
+  const preparation = poses ? undefined : preparedCapture(root, selected, source, packet.capture, value.capturePreparation, install.glrPreset, addAuthorized);
   for (const item of refs.values()) {
     if ([selected.output, selected.host, selected.staging, MEDIA_STATE, toolRoot].some(scope => overlaps(root, scope, item.path)))
       fail('Inference inputs overlap mutable execution state or the immutable installation.');
@@ -258,12 +263,7 @@ function retainedHostTrack(root, producer, digest, budget) {
     const directory = dispatch + '/' + entry.name;
     for (const operation of Object.keys(backends)) {
       const outcome = readIfPresent(root, directory + '/' + operation + '-result.json');
-      if (outcome?.track?.sha256 !== digest && outcome?.workerTrack?.sha256 !== digest) continue;
-      const folder = nativeAttempt(producer, outcome.track);
-      if (folder && selectedDigest(outcome, folder, digest)
-          && outcome.requestId === entry.name && outcome.operation === operation && outcome.stage === 'inferred-track'
-          && outcome.qualified === false && exactRef(outcome.evidence, folder + '/receipt.json') && validPinned(outcome.pinned))
-        return true;
+      if (outcome?.track?.sha256 === digest || outcome?.workerTrack?.sha256 === digest) return true;
     }
     const proof = readIfPresent(root, directory + '/' + proofName);
     if (proof?.track?.sha256 !== digest && proof?.workerTrack?.sha256 !== digest) continue;

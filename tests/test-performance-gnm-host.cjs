@@ -20,7 +20,7 @@ const media = '# MEDIA.md\nGenerated from Hephaera media pipeline templates:\n- 
     .map(heading => '## ' + heading + '\n').join('\n')
   + 'Image, music, sound-effect SFX and voice are separately declared. Require the user to choose a provider. Never switch or fall back between providers silently.\n';
 
-function fixture(t, operation, { omitWorkerIdentity = false } = {}) {
+function fixture(t, operation, { omitWorkerIdentity = false, beforeLaunch } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hephaera-protected-gnm-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const file = name => path.join(root, name);
@@ -95,6 +95,7 @@ function fixture(t, operation, { omitWorkerIdentity = false } = {}) {
     const request = read(root, flags.get('request'));
     calls.push({ workflow, request, context: prepared.context, dispatch: prepared.stateRoot });
     const context = save(prepared.stateRoot + '/context.json', prepared.context);
+    beforeLaunch?.();
     hooks.beforeLaunch({ contextFile: context.path, hostContextSha256: context.sha256 });
     return { schemaVersion: 'bubo-execution-result/v1', apiVersion: 2, status: 'succeeded', workflow, operation: op, requestId: request.requestId,
       requestSha256: prepared.requestRef.sha256, hostContextSha256: context.sha256, data: result(prepared.inference) };
@@ -215,6 +216,56 @@ test('protected capture checks the exact original, prepared provenance and conse
     assert.deepEqual(descriptorReads, [], `${label} must reject before reading capture descriptors`);
     assert.deepEqual(directPathReads, [], `${label} must reject before direct reads of capture files`);
   }
+});
+
+test('capture checks current consent and terms after verifying the installation and before opening private inputs', async t => {
+  for (const role of ['authorization', 'terms']) await t.test(role, phase => {
+    const f = fixture(phase, 'capture');
+    const expiresAt = '2044-01-01T00:00:00Z', expiry = Date.parse(expiresAt);
+    const expiring = f.save('inputs/short-' + role + '.json', { ...(role === 'authorization' ? f.grant : f.termsValue), expiresAt });
+    let now = expiry - 1, reachedTool = false;
+    phase.mock.method(Date, 'now', () => now);
+    const protectedFiles = new Set([f.source, f.original, f.prep.rgb, f.prep.timeline, f.prep.evidence].map(ref => f.file(ref.path)));
+    const accesses = [];
+    monitorPathReads(phase, file => {
+      if (file === f.file(f.python.path)) {
+        reachedTool = true;
+        now = expiry + 1;
+      }
+      if (protectedFiles.has(file)) accesses.push(file);
+    });
+    for (const file of protectedFiles) fs.readFileSync(file);
+    assert.deepEqual(new Set(accesses), protectedFiles, 'positive control for private input reads');
+    accesses.length = 0;
+    assert.throws(() => f.admit({ [role]: expiring }), new RegExp('source authorization expired.*short-' + role));
+    assert.ok(reachedTool, 'the deadline is reached while verifying the installed executable');
+    assert.deepEqual(accesses, [], 'source, preparation evidence and capture media must stay unopened after expiry');
+  });
+});
+
+test('capture checks current consent and terms before protected launch hashing', { skip: process.platform !== 'win32' }, async t => {
+  for (const role of ['authorization', 'terms']) await t.test(role, async phase => {
+    const expiresAt = '2044-01-01T00:00:00Z', expiry = Date.parse(expiresAt);
+    let now = expiry - 1, reachedLaunch = false;
+    const f = fixture(phase, 'capture', { beforeLaunch() {
+      reachedLaunch = true;
+      now = expiry + 1;
+    } });
+    const expiring = f.save('inputs/launch-' + role + '.json', { ...(role === 'authorization' ? f.grant : f.termsValue), expiresAt });
+    phase.mock.method(Date, 'now', () => now);
+    const protectedFiles = new Set([f.source, f.original, f.prep.rgb, f.prep.timeline, f.prep.evidence].map(ref => f.file(ref.path)));
+    const before = new Set(), after = [];
+    monitorPathReads(phase, file => {
+      if (!protectedFiles.has(file)) return;
+      if (reachedLaunch) after.push(file);
+      else before.add(file);
+    });
+    await assert.rejects(f.run({ [role]: expiring }), new RegExp('source authorization expired.*launch-' + role));
+    assert.ok(reachedLaunch, 'the initially admitted input reaches the launch boundary');
+    assert.deepEqual(before, protectedFiles, 'positive control for reads with current authority');
+    assert.deepEqual(after, [], 'the launch boundary must not reopen a private input after expiry');
+    assert.ok(!fs.existsSync(f.file(f.selected.output + '/gnm/attempts')));
+  });
 });
 
 test('GNM host refuses stale shared terms, alternate model closure, and mismatched returned ancestry', t => {
@@ -429,7 +480,7 @@ function removeAttemptFiles(f, relative) {
 }
 
 test('retained GNM host records identify exact copies after the native attempt is removed', async t => {
-  for (const [operation, record] of [['poses', 'interrupted outcome'], ['capture', 'verified host record']]) {
+  for (const [operation, record] of [['poses', 'interrupted outcome'], ['capture', 'verified host record'], ['capture', 'damaged reserved outcome']]) {
     await t.test(record, phase => {
       const f = fixture(phase, operation);
       const data = f.result(f.admit());
@@ -440,7 +491,10 @@ test('retained GNM host records identify exact copies after the native attempt i
       assert.equal(rawCopy.sha256, workerTrack.sha256);
       const id = 'perf-73dbd1b6-868d-47b0-be75-1375ce8cf7ff', dispatch = f.selected.host + '/dispatch/' + id;
       const pinned = { apiVersion: 2, revision: version, resourceCatalogSha256: 'd'.repeat(64) };
-      const outcome = f.save(dispatch + '/' + operation + '-result.json', { ...data, pinned, requestId: id, workerTrack });
+      const outcomeValue = record === 'damaged reserved outcome'
+        ? { track: { sha256: data.track.sha256 }, workerTrack: { sha256: workerTrack.sha256 }, pinned: 'damaged' }
+        : { ...data, pinned, requestId: id, workerTrack };
+      const outcome = f.save(dispatch + '/' + operation + '-result.json', outcomeValue);
       if (record === 'verified host record') {
         const request = f.save(dispatch + '/request.json', { schemaVersion: 'bubo-performance-request/v1', operation, requestId: id,
           gnm: f.admit().gnm });
@@ -450,6 +504,8 @@ test('retained GNM host records identify exact copies after the native attempt i
           capturePreparation: f.admit().preparation, workerTrack });
         fs.unlinkSync(f.file(outcome.path));
       }
+      if (record === 'damaged reserved outcome')
+        assert.throws(artBrief(f, operation, data.track), /requires its committed native provenance/);
       removeAttemptFiles(f, path.posix.dirname(data.track.path));
       assert.throws(artBrief(f, operation, copied), /original GNM track with its committed native provenance/);
       assert.throws(artBrief(f, operation, rawCopy), /original GNM track with its committed native provenance/);
