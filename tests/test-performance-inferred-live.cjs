@@ -38,9 +38,10 @@ function asSyntheticX64(t) {
 }
 
 function fixture(t) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hephaera-inferred-live-'));
+  const temporaryRoot = fs.realpathSync.native(os.tmpdir());
+  const root = fs.mkdtempSync(path.join(temporaryRoot, 'hephaera-inferred-live-'));
   t.after(() => {
-    assert.equal(path.dirname(root), path.resolve(os.tmpdir()));
+    assert.equal(path.dirname(root), temporaryRoot);
     fs.rmSync(root, { recursive: true, force: true });
   });
   const file = name => path.resolve(root, name);

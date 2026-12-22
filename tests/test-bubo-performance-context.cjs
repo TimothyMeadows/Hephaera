@@ -27,8 +27,12 @@ const media = '# MEDIA.md\nGenerated from Hephaera media pipeline templates:\n- 
   + 'Image, music, sound-effect SFX and voice are separately declared. Require the user to choose a provider. Never switch or fall back between providers silently.\n';
 
 function fixture(t) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hephaera-performance-context-'));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const temporaryRoot = fs.realpathSync.native(os.tmpdir());
+  const root = fs.mkdtempSync(path.join(temporaryRoot, 'hephaera-performance-context-'));
+  t.after(() => {
+    assert.equal(path.dirname(root), temporaryRoot);
+    fs.rmSync(root, { recursive: true, force: true });
+  });
   const save = (name, value) => {
     const file = projectFile(root, name);
     fs.mkdirSync(path.dirname(file), { recursive: true });
