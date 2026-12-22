@@ -22,10 +22,14 @@ const uuid = '[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}';
 const ownerEntryName = new RegExp('^' + uuid + '\\.json$');
 const moveEntryName = new RegExp('^' + uuid + '\\.move\\.json$');
 
-function taskFile(root, selected, value, limit) {
+function guardTaskFile(root, selected, value) {
   const name = typeof value === 'string' ? value : value?.path;
   if (!name?.startsWith(selected.taskRoot + '/')) fail('Review and publication evidence must remain inside the active task.');
   protectProducerMetadata(root, value);
+}
+
+function taskFile(root, selected, value, limit) {
+  guardTaskFile(root, selected, value);
   return identity(root, value, limit, singleLink);
 }
 
@@ -167,7 +171,10 @@ function rigObservationFingerprint(root, selected, sha256) {
 
 async function rigReview(root, selected, native, decisionEvidence) {
   const files = observeFiles(root, 'Rig review evidence changed during commitment:');
-  if (decisionEvidence) files.observe(decisionEvidence);
+  if (decisionEvidence) {
+    guardTaskFile(root, selected, decisionEvidence);
+    files.observe(decisionEvidence);
+  }
   files.observe(selected.host + '/rig-result.json');
   const rig = readSettledStage(root, selected, 'rig');
   const inspection = stagingFile(root, selected, rig.inspection);
