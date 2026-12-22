@@ -457,6 +457,7 @@ function registerTrack(root, selected, source, add, rights, ancestry, protectDia
   const speech = require('./performance-inference.cjs');
   const sourceRef = fields(source.track, ['path', 'sha256'], [], 'source track identity');
   protectDialogue(sourceRef);
+  require('./performance-voice-handoff.cjs').assertNoManagedVoiceMetadata(root, sourceRef);
   gnm.rejectWorkerTrack(sourceRef);
   const nativeSpeech = speech.isNativeSpeechTrackPath(sourceRef.path);
   const nativeGnm = gnm.isNativeGnmTrackPath(sourceRef.path);
@@ -519,6 +520,15 @@ function protectProducerMetadata(root, reference, dialogue, roles) {
   voice.assertDialogueMetadata(reference, dialogue);
   voice.assertNoManagedVoiceMetadata(root, reference);
   rejectPrivateProducerArtifact(root, reference, roles);
+}
+
+function protectProducerInventory(root, refs, { gnmInstallation, speechInstallation, dialogue } = {}) {
+  const voice = require('./performance-voice-handoff.cjs');
+  if (dialogue && refs.some(ref => runtime.samePath(ref.path, dialogue.path) || ref.sha256 === dialogue.sha256))
+    fail('Dialogue audio cannot supply provider inventory files.');
+  voice.assertNoManagedVoiceInventory(root, refs);
+  require('./performance-inference.cjs').rejectPrivateProducerInventory(root, refs, speechInstallation);
+  require('./performance-gnm-inference.cjs').rejectPrivateProducerInventory(root, refs, gnmInstallation);
 }
 
 function rejectPrivateProducerArtifact(root, reference, { gnmRole, speechRole } = {}) {
@@ -749,5 +759,5 @@ function admitAuthoring(root, add, task, selected, { clock, audioSelection, mode
 module.exports = { CACHE, ID, SHA, JSON_LIMIT, TRACK_LIMIT, BINARY_LIMIT, fail, equal, fields, ident, currentExpiry, rootDirectory,
   projectFile, identity, persistedIdentity, read, persistedRead, evidenceIdentity, readEvidence, locations, locationFromManifest, write,
   reconcileInterruptedWrite, collect, collectPolicy, budgets, admitAtCommit, observeReceiptEvidence,
-  admitBrief, admitDialogue, protectProducerMetadata, dialogueMetadataGuard, authoringSubject, importedSpeechSubject,
+  admitBrief, admitDialogue, protectProducerMetadata, protectProducerInventory, dialogueMetadataGuard, authoringSubject, importedSpeechSubject,
   observeFiles, observeAuthorizations };

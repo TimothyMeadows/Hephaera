@@ -10,7 +10,7 @@ const modelReview = require('./model-review.cjs');
 const voiceHandoff = require('./performance-voice-handoff.cjs');
 const { readSettledInitialization, requireSettledStage, readSettledStage } = require('./performance-ownership.cjs');
 const { BINARY_LIMIT, JSON_LIMIT, SHA, currentExpiry, equal, evidenceIdentity, fail, fields, identity, locationFromManifest, persistedIdentity,
-  projectFile, read, rootDirectory, write, observeFiles } = require('./performance-pipeline.cjs');
+  projectFile, read, rootDirectory, write, observeFiles, protectProducerMetadata } = require('./performance-pipeline.cjs');
 
 const portableNames = ['bindings.json', 'package.json', 'performance.glb'];
 const reviewKinds = ['rig', 'final-model'];
@@ -25,7 +25,7 @@ const moveEntryName = new RegExp('^' + uuid + '\\.move\\.json$');
 function taskFile(root, selected, value, limit) {
   const name = typeof value === 'string' ? value : value?.path;
   if (!name?.startsWith(selected.taskRoot + '/')) fail('Review and publication evidence must remain inside the active task.');
-  voiceHandoff.assertNoProtectedVoiceReference(root, value);
+  protectProducerMetadata(root, value);
   return identity(root, value, limit, singleLink);
 }
 

@@ -245,7 +245,8 @@ function fixture(t) {
     const status = lifecycle.status({ root, stateFile: candidate.stateFile });
     const filename = 'voice-admin/review-' + kind + '-' + verdict + '.json';
     const base = { schemaVersion: 'hephaera-media-review/v2', kind, verdict, assetSha256: status.assetSha256,
-      outputs: [candidate.output], reviewer: 'fixture-reviewer', reason: 'Synthetic lifecycle decision', criteria: {},
+      outputs: candidate.sibling ? [candidate.output, candidate.sibling] : [candidate.output],
+      reviewer: 'fixture-reviewer', reason: 'Synthetic lifecycle decision', criteria: {},
       ...(target ? { target, engine: lifecycle.engineIdentity(root) } : {}) };
     const file = save(filename, mediaEvidence(root, filename, 'VOICE', base));
     lifecycle.recordReview({ root, stateFile: candidate.stateFile, review: file.path });
@@ -304,16 +305,18 @@ test('the private-input read monitor catches explicit opens and direct UTF-8 pat
   assert.deepEqual(opened, [target, target]);
 });
 
-test('a reviewed VOICE batch hands off one take without reading a sibling WAV or a metadata copy', async t => {
+for (const selectedIndex of [0, 1]) test(`a reviewed VOICE batch hands off take ${selectedIndex + 1} without reading a sibling WAV or metadata copy`, async t => {
   const f = fixture(t);
   const candidate = await f.makeCandidate('preset-speech', 'reviewed-take-batch', .25,
     { native: true, reviewable: true, siblingSample: .375 });
   const { output, sibling, state } = candidate;
+  const inventory = [output, sibling];
+  const selected = inventory[selectedIndex], unselected = inventory[1 - selectedIndex];
   const approved = await f.acceptPreset(candidate);
   const approvedTechnical = JSON.parse(fs.readFileSync(path.resolve(f.root, approved.technical.path)));
   const approvedContent = JSON.parse(fs.readFileSync(path.resolve(f.root, approved.content.path)));
-  assert.deepEqual(approvedTechnical.outputs, [output, sibling]);
-  assert.deepEqual(approvedContent.outputs, [output, sibling]);
+  assert.deepEqual(approvedTechnical.outputs, inventory);
+  assert.deepEqual(approvedContent.outputs, inventory);
   const lifecycle = f.lifecycle.load({ root: f.root, stateFile: candidate.stateFile });
   const [technicalEvent, contentEvent] = lifecycle.events.slice(-2);
   assert.equal(technicalEvent.kind, 'technical');
@@ -322,11 +325,11 @@ test('a reviewed VOICE batch hands off one take without reading a sibling WAV or
   const technicalPath = eventPath(technicalEvent), contentPath = eventPath(contentEvent);
   const eventFiles = [technicalPath, contentPath].map(file => path.resolve(f.root, file));
   const originalEvents = eventFiles.map(file => fs.readFileSync(file));
-  const alias = f.save('recordings/unselected-output-metadata.json', wav(.375, 3840));
-  assert.equal(alias.sha256, sibling.sha256);
-  const siblingPaths = [sibling, alias].map(ref => path.resolve(f.root, ref.path));
+  const alias = f.save('recordings/unselected-output-metadata.json', wav(selectedIndex === 0 ? .375 : .25, 3840));
+  assert.equal(alias.sha256, unselected.sha256);
+  const siblingPaths = [unselected, alias].map(ref => path.resolve(f.root, ref.path));
   const siblingStats = siblingPaths.map(file => fs.statSync(file, { bigint: true }));
-  const selectedPath = path.resolve(f.root, output.path), selectedStat = fs.statSync(selectedPath, { bigint: true });
+  const selectedPath = path.resolve(f.root, selected.path), selectedStat = fs.statSync(selectedPath, { bigint: true });
   const pathReads = [], descriptorReads = [];
   let selectedReads = 0;
   monitorPathReads(t, file => { if (siblingPaths.includes(file)) pathReads.push(file); });
@@ -336,12 +339,12 @@ test('a reviewed VOICE batch hands off one take without reading a sibling WAV or
     if (siblingStats.some(matches)) descriptorReads.push(fd);
     if (matches(selectedStat)) selectedReads++;
   });
-  const allowed = f.selection('VOICE', output, state);
+  const allowed = f.selection('VOICE', selected, state);
   const producer = inferenceLocations('earlier-speech');
   const attempt = producer.output + '/audio2face/attempts/' + '1'.repeat(32);
   const track = f.save(attempt + '/speech-track.json', { schemaVersion: 'bubo-face-track/v1', fixture: true });
-  const nativeReceipt = f.save(attempt + '/receipt.json', { track, original: sibling });
-  const speech = { wav: sibling, clock, playableStart: '0', playableEnd: clock.length,
+  const nativeReceipt = f.save(attempt + '/receipt.json', { track, original: unselected });
+  const speech = { wav: unselected, clock, playableStart: '0', playableEnd: clock.length,
     installation: f.save('tools/earlier-speech-install.json', { schemaVersion: 'bubo-audio2face-installation/v1', files: [] }),
     map: f.save('tools/earlier-speech-map.json', {}), authorization: f.save('test-performance/earlier-speech-use.json', {}),
     terms: f.save('test-performance/earlier-speech-policy.json', {}) };
@@ -351,15 +354,15 @@ test('a reviewed VOICE batch hands off one take without reading a sibling WAV or
   const protectedContext = f.save(dispatch + '/bubo-host/12345678-1234-4234-a234-123456789abc/host-context.json',
     { schemaVersion: 'bubo-host-context/v1', task: producer.task, projectRoot: f.root, policy: { pipeline: 'LOCAL' },
       roots: { state: producer.output, mediaState: MEDIA_STATE },
-      references: [...[request, sibling, speech.installation, speech.map].map(ref => ({ ...ref, kind: 'input' })),
+      references: [...[request, unselected, speech.installation, speech.map].map(ref => ({ ...ref, kind: 'input' })),
         ...[speech.authorization, speech.terms].map(ref => ({ ...ref, kind: 'rights' }))] });
   const pinned = { apiVersion: 2, revision: '2'.repeat(40), resourceCatalogSha256: '3'.repeat(64) };
   const result = f.save(dispatch + '/speech-result.json', { operation: 'speech', stage: 'inferred-track', requestId,
     evidence: nativeReceipt, track, pinned, qualified: false });
   retainSpeech((_root, name, value) => f.save(name, value), f.root, { evidence: nativeReceipt, track },
     { requestId, requestRef: request }, { contextFile: protectedContext.path, hostContextSha256: protectedContext.sha256 }, pinned, result);
-  const first = admit(f.root, performance, purpose, allowed, undefined, dialogueMetadataGuard(f.root, output));
-  assert.deepEqual(first.output, output);
+  const first = admit(f.root, performance, purpose, allowed, undefined, dialogueMetadataGuard(f.root, selected));
+  assert.deepEqual(first.output, selected);
   assert.deepEqual(first.references.filter(ref => ref.kind === 'review').map(ref => ref.file),
     [state, candidate.brief, approved.technical, approved.content, approvedContent.sourceEvidence]);
   assert.ok(selectedReads > 0, 'the granted output is verified through its actual descriptor');
@@ -370,11 +373,10 @@ test('a reviewed VOICE batch hands off one take without reading a sibling WAV or
     ['technical', 'omission'], ['technical', 'substitution'], ['content', 'omission'], ['content', 'substitution']
   ]) await t.test(review + ' sibling ' + mutation, () => {
     function changeSibling(items) {
-      assert.deepEqual(items.map(({ path, sha256 }) => ({ path, sha256 })), [output, sibling]);
-      if (mutation === 'omission') return items.filter(item => item.path !== sibling.path);
-      const differentDigest = output.sha256;
-      assert.notEqual(differentDigest, sibling.sha256);
-      return items.map(item => item.path === sibling.path ? { ...item, sha256: differentDigest } : item);
+      assert.deepEqual(items.map(({ path, sha256 }) => ({ path, sha256 })), inventory);
+      if (mutation === 'omission') return items.filter(item => item.path !== unselected.path);
+      assert.notEqual(selected.sha256, unselected.sha256);
+      return items.map(item => item.path === unselected.path ? { ...item, sha256: selected.sha256 } : item);
     }
     const name = 'voice-admin/batch-' + review + '-' + mutation + '.json';
     try {
@@ -400,9 +402,12 @@ test('a reviewed VOICE batch hands off one take without reading a sibling WAV or
     }
   });
   assert.deepEqual(admit(f.root, performance, purpose, allowed), first);
-  assert.throws(() => admit(f.root, performance, purpose, { ...allowed, output: sibling }), /Dialogue-use grant/);
-  assert.throws(() => admit(f.root, performance, purpose, f.selection('VOICE', output, state, alias)), /VOICE audio output cannot supply/);
+  assert.throws(() => admit(f.root, performance, purpose, { ...allowed, output: unselected }), /Dialogue-use grant/);
+  assert.throws(() => admit(f.root, performance, purpose, f.selection('VOICE', selected, state, alias)), /VOICE audio output cannot supply/);
   assert.throws(() => protectProducerMetadata(f.root, alias), /managed VOICE output/);
+  assert.throws(() => protectProducerMetadata(f.root, alias.path), /path-only metadata input could be a managed VOICE output/);
+  assert.doesNotThrow(() => protectProducerMetadata(f.root, candidate.brief.path));
+  assert.deepEqual(eventFiles.map(file => fs.readFileSync(file)), originalEvents);
   assert.deepEqual(pathReads, []);
   assert.deepEqual(descriptorReads, []);
 });
@@ -2655,26 +2660,24 @@ test('Blender setup and native dispatch protect cloning inputs before tool hash 
 
 test('an actual VOICE lifecycle publication retains ownership at the renamed runtime path', async t => {
   const f = fixture(t);
-  const candidate = await f.makeCandidate('preset-speech', 'published', .25);
+  const candidate = await f.makeCandidate('preset-speech', 'published', .25,
+    { native: true, reviewable: true, siblingSample: .375 });
+  await f.acceptPreset(candidate);
   const stateOptions = { root: f.root, stateFile: candidate.stateFile };
   const state = f.lifecycle.status(stateOptions);
-  const technical = f.save('voice-admin/technical.json', { schemaVersion: 'hephaera-media-technical/v1',
-    status: 'passed', assetSha256: state.assetSha256, outputs: [candidate.output],
-    checks: [{ id: 'fixture', status: 'passed', reason: 'Synthetic lifecycle fixture' }],
-    measurements: [{ ...candidate.output, bytes: wav(.25).length, durationSeconds: .001, channels: 1, sampleRate: 24000 }] });
-  f.lifecycle.recordTechnical({ ...stateOptions, report: technical.path });
-  f.review(candidate, 'content', 'accepted');
   const target = { directory: 'assets/dialogue/example', codecs: ['wav'], sampleRates: [24000], channels: [1],
-    maxOutputBytes: 4096, maxAudioSeconds: 10 };
+    maxOutputBytes: 65536, maxAudioSeconds: 10 };
   f.review(candidate, 'runtime', 'accepted', target);
   const authorization = f.save('voice-admin/publish.json', { schemaVersion: 'hephaera-media-promotion/v1', authorized: true,
-    assetSha256: state.assetSha256, outputs: [candidate.output], target, authorizedBy: 'Fixture',
+    assetSha256: state.assetSha256, outputs: [candidate.output, candidate.sibling], target, authorizedBy: 'Fixture',
     reason: 'Synthetic lifecycle fixture', sourceEvidence: f.evidence });
   const result = f.promotion.promote({ ...stateOptions, authorization: authorization.path, validate: () => true });
   assert.equal(result.promotion, true);
   const [published] = result.runtimeOutputs;
   assert.equal(published.path, target.directory + '/000.wav');
   assert.throws(() => admit(f.root, performance, purpose, f.selection('recording', published)), managed);
+  const selection = f.selection('VOICE', candidate.sibling, candidate.state);
+  assert.deepEqual(admit(f.root, performance, purpose, selection).output, candidate.sibling);
 });
 
 test('incomplete or malformed managed ownership fails closed for a direct recording', async t => {

@@ -313,6 +313,14 @@ function voiceOwnership(root, recording, observe, { assertReadAuthority, scanAud
     assertNoProtected(ref);
     if (ref != null && managed.has(ref)) fail('A managed VOICE output cannot supply supporting metadata.');
     denyLinkedReference(root, ref);
+    if (typeof ref !== 'string') return;
+    const offered = fs.lstatSync(projectFile(root, ref), { bigint: true, throwIfNoEntry: false });
+    if (!offered?.isFile()) return;
+    for (const { ref: output } of currentOutputs.values()) {
+      const original = fs.lstatSync(projectFile(root, output.path), { bigint: true, throwIfNoEntry: false });
+      if (original?.isFile() && original.size === offered.size)
+        fail('A path-only metadata input could be a managed VOICE output. Use an exact metadata reference for this step.');
+    }
   }
 
   function defaultVoiceStaging(name) {
@@ -358,6 +366,11 @@ function assertNoProtectedVoiceReference(root, ref) {
 
 function assertNoManagedVoiceMetadata(root, ref) {
   if (ref != null) voiceOwnership(root, undefined, undefined, { scanAudio: false }).assertMetadata(ref);
+}
+
+function assertNoManagedVoiceInventory(root, refs) {
+  const { assertMetadata } = voiceOwnership(root, undefined, undefined, { scanAudio: false });
+  for (const ref of refs) assertMetadata(ref);
 }
 
 function assertNoProtectedVoiceReferences(root, refs) {
@@ -644,8 +657,9 @@ function preset(root, task, purpose, audio, maximumBytes, verifyScope, guardMeta
       const { outputs, ...metadata } = event.data;
       guardPresetReferences(guardOutputInventory, outputs);
       guardPresetReferences(guardOutputMetadata, metadata);
-    } else if (event.kind === 'promotion-completed') {
-      const { runtimeOutputs, ...metadata } = event.data;
+    } else if (event.kind.startsWith('promotion-')) {
+      const { outputs, runtimeOutputs, ...metadata } = event.data;
+      guardPresetReferences(guardOutputInventory, outputs);
       guardPresetReferences(guardOutputInventory, runtimeOutputs);
       guardPresetReferences(guardOutputMetadata, metadata);
     } else if (event.kind === 'technical' || event.kind === 'review') {
@@ -714,7 +728,7 @@ function preset(root, task, purpose, audio, maximumBytes, verifyScope, guardMeta
   const output = verifyWavClock(root, audio.output, clock, maximumBytes, assertReadAuthority);
   function verify() {
     assertReadAuthority();
-    const verifyCustody = observeVoiceCustody(root, guarded.values());
+    const verifyCustody = observeVoiceCustody(root, [output, ...guarded.values()]);
     verifyCustody();
     assertReadAuthority();
   }
@@ -739,4 +753,5 @@ function admit(root, task, purpose, audio, maximumBytes, guardMetadata) {
 }
 
 module.exports = { admit, admitSnapshot, assertNoProtectedVoiceIdentity, assertNoProtectedVoiceReference, assertNoManagedVoiceMetadata,
-  assertNoProtectedVoiceReferences, assertNoProtectedVoiceDigest, assertDialogueMetadata, observeVoiceCustody, observePlaybackVoiceCustody };
+  assertNoManagedVoiceInventory, assertNoProtectedVoiceReferences, assertNoProtectedVoiceDigest, assertDialogueMetadata,
+  observeVoiceCustody, observePlaybackVoiceCustody };

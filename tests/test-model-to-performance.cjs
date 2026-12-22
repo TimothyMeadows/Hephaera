@@ -385,12 +385,28 @@ test('buffered playback protects task and engine metadata through both grants an
 
     const physical = fs.lstatSync(target, { bigint: true });
     let policyOpens = 0, targetOpens = 0, earlierReads = 0, rejectedPhaseReads = 0;
+    const directPolicyReads = [], rejectedDirectReads = [];
     monitorDescriptorReads(sub, fd => {
       const file = fs.fstatSync(fd, { bigint: true });
       if (file.dev !== physical.dev || file.ino !== physical.ino) return;
       if (candidate.pass && targetOpens >= candidate.pass) rejectedPhaseReads++;
       else earlierReads++;
+    }, file => {
+      if (paths.includes(file)) directPolicyReads.push(file);
+      if (file === target && candidate.pass && targetOpens >= candidate.pass) rejectedDirectReads.push(file);
     });
+    if (!candidate.deny && !candidate.copy && !candidate.revoke) {
+      fs.readFileSync(target, 'utf8');
+      assert.deepEqual(directPolicyReads.splice(0), [target]);
+      const descriptor = fs.openSync(target, 'r');
+      try {
+        fs.readSync(descriptor, Buffer.alloc(1), 0, 1, 0);
+      } finally {
+        fs.closeSync(descriptor);
+      }
+      assert.ok(earlierReads > 0, 'the authorized control exercises the descriptor observer');
+      earlierReads = 0;
+    }
     const beforeOpen = fs.openSync;
     sub.mock.method(fs, 'openSync', (file, flags, ...args) => {
       const descriptor = beforeOpen(file, flags, ...args);
@@ -404,6 +420,7 @@ test('buffered playback protects task and engine metadata through both grants an
       await assert.rejects(run, /current grant|authorized|dialogue-use|approve|allow/i);
       assert.equal(policyOpens, 0, 'neither grant alone can authorize a task or engine policy open');
       assert.equal(earlierReads, 0);
+      assert.deepEqual(directPolicyReads, []);
     } else if (candidate.copy) {
       await assert.rejects(run, /Prepared face data cannot supply buffered playback authorization or supporting metadata/);
       assert.equal(targetOpens, 1, 'the authorized digest check rejects the exact copied bytes before policy decoding');
@@ -412,6 +429,7 @@ test('buffered playback protects task and engine metadata through both grants an
       await assert.rejects(run, /authorization|admission evidence changed|current grant/i);
       assert.equal(targetOpens, candidate.pass);
       assert.equal(rejectedPhaseReads, 0, 'grant withdrawal after opening blocks the first body read through that descriptor');
+      assert.deepEqual(rejectedDirectReads, []);
       assert.equal(earlierReads > 0, candidate.pass === 2, 'the typed engine pass follows a valid earlier digest check');
     } else {
       assert.equal((await run).terminal, 'closed');
@@ -2857,7 +2875,8 @@ test('unrelated retained native speech tracks are identified without opening the
   assert.notEqual(track.sha256, candidate.sha256);
   const nativeReceipt = path.posix.dirname(trackPath) + '/receipt.json';
   const wav = f.save('inputs/unrelated.wav', fixtureWav());
-  const installation = f.save('tools/unrelated-installation.json', {});
+  const model = f.save('tools/fixture-model.json', { provider: 'fixture' });
+  const installation = f.save('tools/unrelated-installation.json', { schemaVersion: 'bubo-audio2face-installation/v1', files: [model] });
   const map = f.save('tools/unrelated-map.json', {});
   const authorization = f.save('inputs/unrelated-analysis.json', {});
   const terms = f.save('inputs/unrelated-terms.json', {});
@@ -2867,11 +2886,14 @@ test('unrelated retained native speech tracks are identified without opening the
     .map(file => f.file(file));
   const signatures = protectedPaths.map(file => fs.statSync(file, { bigint: true }));
   const opened = [], descriptorReads = [], directReads = [];
-  monitorPathReads(t, file => { if (protectedPaths.includes(file)) opened.push(file); });
+  let permitBoundInstallation = false;
+  const observePath = file => protectedPaths.includes(file) && (!permitBoundInstallation || file !== f.file(installation.path));
+  monitorPathReads(t, file => { if (observePath(file)) opened.push(file); });
   monitorDescriptorReads(t, fd => {
     const state = fs.fstatSync(fd, { bigint: true });
-    if (signatures.some(physical => state.dev === physical.dev && state.ino === physical.ino)) descriptorReads.push(fd);
-  }, file => { if (protectedPaths.includes(file)) directReads.push(file); });
+    if (signatures.some((physical, index) => observePath(protectedPaths[index]) && state.dev === physical.dev && state.ino === physical.ino))
+      descriptorReads.push(fd);
+  }, file => { if (observePath(file)) directReads.push(file); });
   assert.equal(speechInference.isNativeTrack(f.root, candidate), true, 'unidentified equal-size bytes must stay private');
 
   const requestId = 'perf-12345678-1234-1234-1234-123456789abc';
@@ -2891,15 +2913,33 @@ test('unrelated retained native speech tracks are identified without opening the
   }
   const request = f.save(dispatch + '/request.json', { schemaVersion: 'bubo-performance-request/v1', requestId,
     operation: 'speech', speech });
-  const context = f.save(dispatch + '/host-context.json', { schemaVersion: 'bubo-host-context/v1', task: producer.task,
+  const contextDirectory = '/bubo-host/12345678-1234-4234-a234-123456789abc';
+  const context = f.save(dispatch + contextDirectory + '/host-context.json', { schemaVersion: 'bubo-host-context/v1', task: producer.task,
     projectRoot: f.root, roots: { state: producer.output, mediaState: speechInference.MEDIA_STATE }, policy: { pipeline: 'LOCAL' },
     references: [...[request, wav, installation, map].map(ref => ({ ...ref, kind: 'input' })),
       ...[authorization, terms].map(ref => ({ ...ref, kind: 'rights' }))] });
+  const otherRequest = 'perf-22345678-1234-4234-a234-123456789abc';
+  const otherDispatch = producer.host + '/dispatch/' + otherRequest;
+  const otherContext = f.save(otherDispatch + contextDirectory + '/host-context.json', fs.readFileSync(f.file(context.path)));
+  assert.equal(otherContext.sha256, context.sha256);
+  const boundOutcome = { ...publicIdentity, speechDispatch: { request, context } };
+  f.save(outcome, boundOutcome);
+  assert.equal(fs.existsSync(f.file(hostProof)), false, 'the outcome alone precedes committed speech provenance');
+  for (const input of [wav, installation, map])
+    assert.throws(() => speechInference.rejectPrivateProducerMetadata(f.root, input), /private native track/);
+  permitBoundInstallation = true;
+  try {
+    assert.doesNotThrow(() => speechInference.rejectPrivateProducerMetadata(f.root, context));
+    assert.doesNotThrow(() => speechInference.rejectPrivateProducerInventory(f.root, [model], installation));
+    assert.throws(() => speechInference.rejectPrivateProducerInventory(f.root, [model]), /private native Audio2Face artifact/);
+  } finally { permitBoundInstallation = false; }
   const result = f.save(outcome, publicIdentity);
-  function retain() {
+  function retain(selectedContext = context) {
     speechInference.retainSpeech((_root, name, value) => f.save(name, value), f.root, { evidence, track },
-      { requestId, requestRef: request }, { contextFile: context.path, hostContextSha256: context.sha256 }, pinned, result);
+      { requestId, requestRef: request }, { contextFile: selectedContext.path, hostContextSha256: selectedContext.sha256 }, pinned, result);
   }
+  retain(otherContext);
+  assert.equal(speechInference.isNativeTrack(f.root, candidate), true, 'a context from a different dispatch leaves the present attempt unresolved');
   retain();
   assert.equal(speechInference.isNativeTrack(f.root, candidate), false, 'the linked dispatch excludes another equal-size track');
   assert.equal(speechInference.isNativeTrack(f.root, copies), true);
@@ -2916,14 +2956,16 @@ test('unrelated retained native speech tracks are identified without opening the
   fs.unlinkSync(f.file(outcome));
   assert.equal(speechInference.isNativeTrack(f.root, copies), true, 'a surviving private receipt reserves the claim without its track');
   fs.unlinkSync(f.file(nativeReceipt));
-  const otherRequest = 'perf-22345678-1234-4234-a234-123456789abc';
-  const damaged = f.save(producer.host + '/dispatch/' + otherRequest + '/speech-result.json',
+  const damaged = f.save(otherDispatch + '/speech-result.json',
     { ...publicIdentity, requestId: otherRequest, track: { path: trackPath } });
   assert.equal(speechInference.isNativeTrack(f.root, candidate), true, 'a damaged result still reserves the absent capture of speech');
   f.save(outcome, publicIdentity);
   retain();
   assert.equal(speechInference.isNativeTrack(f.root, candidate), true, 'a later valid proof cannot conceal a separate unresolved claim');
   fs.unlinkSync(f.file(damaged.path));
+  retain(otherContext);
+  assert.equal(speechInference.isNativeTrack(f.root, candidate), true, 'a context from a different dispatch leaves the archived attempt unresolved');
+  retain();
   assert.equal(speechInference.isNativeTrack(f.root, candidate), false, 'intact linked evidence resolves an absent track');
   assert.equal(speechInference.isNativeTrack(f.root, copies), true);
   assert.deepEqual(opened, []);

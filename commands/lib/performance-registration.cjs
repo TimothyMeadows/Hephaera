@@ -3,10 +3,10 @@
 const crypto = require('node:crypto');
 const runtime = require('./bubo-runtime.cjs');
 const { CACHE, JSON_LIMIT, BINARY_LIMIT, collect, collectPolicy, budgets, currentExpiry, fields, equal, fail,
-  evidenceIdentity, read, readEvidence, projectFile, observeAuthorizations, protectProducerMetadata } = require('./performance-pipeline.cjs');
+  evidenceIdentity, read, readEvidence, projectFile, observeAuthorizations, protectProducerMetadata,
+  protectProducerInventory } = require('./performance-pipeline.cjs');
 const { MEDIA_STATE, SPEECH_BACKEND, installedSpeech, overlaps } = require('./performance-inference.cjs');
 const { backends, installedGnm } = require('./performance-gnm-inference.cjs');
-const { assertNoProtectedVoiceReference } = require('./performance-voice-handoff.cjs');
 
 const MODE = 'verify-existing-local';
 const AUTHORIZATION = 'hephaera-performance-registration-authorization/v1';
@@ -103,9 +103,9 @@ function admit(root, selected, input, capability, execute) {
   if (authority.authorization) rights.deadline(authority.authorization, authority.authorizationExpiresAt);
   for (const { path } of scope.values()) if ([selected.output, selected.host, selected.staging, MEDIA_STATE, toolRoot]
       .some(folder => overlaps(root, folder, path))) fail('Provider registration inputs overlap mutable state or the installation inventory.');
+  protectProducerInventory(root, notices, speech ? { speechInstallation: installation } : { gnmInstallation: installation });
   for (const notice of notices) {
     rights.observe(notice);
-    assertNoProtectedVoiceReference(root, notice);
     add(notice, 'input', BINARY_LIMIT);
   }
   for (const library of policy.libraries) {

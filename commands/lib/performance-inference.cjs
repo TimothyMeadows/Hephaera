@@ -4,7 +4,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const runtime = require('./bubo-runtime.cjs');
 const { CACHE, SHA, JSON_LIMIT, TRACK_LIMIT, collect, collectPolicy, budgets, fields, equal, evidenceIdentity, projectFile, currentExpiry,
-  read, fail, admitDialogue, dialogueMetadataGuard, protectProducerMetadata, observeAuthorizations } = require('./performance-pipeline.cjs');
+  read, fail, admitDialogue, dialogueMetadataGuard, protectProducerMetadata, protectProducerInventory,
+  observeAuthorizations } = require('./performance-pipeline.cjs');
 const { assertNoProtectedVoiceReferences, assertDialogueMetadata } = require('./performance-voice-handoff.cjs');
 
 const SPEECH_BACKEND = 'audio2face-3d-regression';
@@ -61,7 +62,7 @@ function installedSpeech(root, installation, selected, supplied, add, { offline 
       || typeof model.path !== 'string' || !model.path.endsWith('/model.json')
       || !equal(worker, refs.get(key(worker.path))) || !equal(model, refs.get(key(model.path))))
     fail('The exact Audio2Face model and worker must belong to the installed inventory.');
-  assertNoProtectedVoiceReferences(root, value.files);
+  protectProducerInventory(root, value.files, { speechInstallation: installation, dialogue: supplied.audio?.output });
   const terms = add(supplied.terms, 'rights');
   const grant = fields(read(root, terms), ['schemaVersion', 'task', 'purpose', 'installation', 'modelId', 'expiresAt', 'authorized',
     'maximumAttempts'], [], 'Audio2Face terms');
@@ -273,7 +274,7 @@ function readVerifiedSpeechReceipt(root, add, receiptRef, track, rights) {
   return receipt;
 }
 
-function isNativeTrack(root, file, metadata = false, role) {
+function isNativeTrack(root, reference, metadata = false, role, allowedInstallation) {
   let remainingEntries = 65536;
   function* entries(relative) {
     const folder = projectFile(root, relative);
@@ -288,19 +289,35 @@ function isNativeTrack(root, file, metadata = false, role) {
     } finally { dir.closeSync(); }
   }
 
-  if (isNativeSpeechTrackPath(file.path) || metadata && /^\.hephaera\/\.cache\/tasks\/[^/]+\/performance-inference\/audio2face\/attempts\/[a-f\d]{32}\//i.test(file.path))
-    return true;
-  const target = projectFile(root, file.path);
-  const identity = fs.lstatSync(target, { bigint: true, throwIfNoEntry: false });
-  const bytes = identity?.size;
-  function matchesPrivate(reference) {
-    if (typeof reference?.path !== 'string') return false;
-    if (typeof file.sha256 === 'string' && file.sha256 === reference.sha256) return true;
-    const original = projectFile(root, reference.path);
-    if (original === target || process.platform === 'win32' && original.toLowerCase() === target.toLowerCase()) return true;
+  const files = Array.isArray(reference) ? reference : [reference];
+  const paths = new Map(), hashes = new Map(), objects = new Map(), sizes = new Set(), pathOnlySizes = new Set();
+  const pathKey = filename => process.platform === 'win32' ? filename.toLowerCase() : filename;
+  const objectKey = stat => stat.dev + ':' + stat.ino;
+  function index(map, key, file) {
+    const entries = map.get(key) ?? [];
+    entries.push(file);
+    map.set(key, entries);
+  }
+  for (const file of files) {
+    if (isNativeSpeechTrackPath(file.path) || metadata && /^\.hephaera\/\.cache\/tasks\/[^/]+\/performance-inference\/audio2face\/attempts\/[a-f\d]{32}\//i.test(file.path))
+      return true;
+    const target = projectFile(root, file.path);
+    index(paths, pathKey(target), file);
+    if (typeof file.sha256 === 'string') index(hashes, file.sha256, file);
+    const identity = fs.lstatSync(target, { bigint: true, throwIfNoEntry: false });
+    if (!identity) continue;
+    sizes.add(identity.size);
+    if (identity.ino) index(objects, objectKey(identity), file);
+    if (!file.sha256) pathOnlySizes.add(identity.size);
+  }
+  function matchesPrivate(ref, reusable = false) {
+    if (typeof ref?.path !== 'string') return false;
+    const matches = candidates => candidates?.some(file => !reusable || !equal(file, ref));
+    if (matches(hashes.get(ref.sha256))) return true;
+    const original = projectFile(root, ref.path);
+    if (matches(paths.get(pathKey(original)))) return true;
     const physical = fs.lstatSync(original, { bigint: true, throwIfNoEntry: false });
-    return Boolean(identity && physical && (identity.ino !== 0n && identity.ino === physical.ino && identity.dev === physical.dev
-      || !file.sha256 && identity.size === physical.size));
+    return Boolean(physical && (physical.ino && matches(objects.get(objectKey(physical))) || pathOnlySizes.has(physical.size)));
   }
   for (const task of entries(CACHE + '/tasks')) {
     if (!task.isDirectory() || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(task.name)) continue;
@@ -312,13 +329,14 @@ function isNativeTrack(root, file, metadata = false, role) {
     // track bytes. A damaged outcome cannot clear that claim. Only the full
     // producer provenance and native receipt can authorize reuse.
     const dispatchTracks = new Map();
+    const dispatchCustody = new Map();
     const unresolvedAttempts = new Set();
     for (const entry of entries(dispatch)) {
       if (!entry.isDirectory() || !requestIdentity.test(entry.name)) continue;
       const outcomePath = dispatch + '/' + entry.name + '/speech-result.json';
       if (!fs.existsSync(projectFile(root, outcomePath))) continue;
       const outcome = read(root, outcomePath);
-      if (typeof file.sha256 === 'string' && outcome?.track?.sha256 === file.sha256) return true;
+      if (hashes.has(outcome?.track?.sha256)) return true;
       const ref = outcome?.track;
       const evidencePath = outcome?.evidence?.path;
       const canonicalReceipt = typeof evidencePath === 'string' && evidencePath.startsWith(attempts + '/') && nativeReceiptPath.test(evidencePath);
@@ -336,6 +354,9 @@ function isNativeTrack(root, file, metadata = false, role) {
       const candidateDigests = dispatchTracks.get(ref.path) ?? new Set();
       candidateDigests.add(ref.sha256);
       dispatchTracks.set(ref.path, candidateDigests);
+      if (metadata && outcome.speechDispatch && !dispatchCustody.has(ref.path))
+        dispatchCustody.set(ref.path, { ...outcome.speechDispatch, requestId: outcome.requestId, pinned: outcome.pinned,
+          track: ref, evidence: outcome.evidence, schemaVersion: 'hephaera-performance-verified-speech/v1', outcomePath });
     }
     // Detect copies even when a native worker published the original track
     // before any dispatch evidence could be committed.
@@ -351,14 +372,14 @@ function isNativeTrack(root, file, metadata = false, role) {
       // producer's private native receipt during unrelated file-role checks.
       const hostReceipt = verified + '/' + id + '.json';
       const proof = fs.existsSync(projectFile(root, hostReceipt)) ? read(root, hostReceipt) : undefined;
-      if (typeof file.sha256 === 'string' && proof?.track?.path === trackPath && proof.track.sha256 === file.sha256) return true;
+      if (proof?.track?.path === trackPath && hashes.has(proof.track.sha256)) return true;
       const physical = fs.lstatSync(projectFile(root, trackPath), { bigint: true, throwIfNoEntry: false });
       const receiptPath = path.posix.dirname(trackPath) + '/receipt.json';
       if (metadata && [trackPath, receiptPath, path.posix.dirname(trackPath) + '/receipt.pending.json']
         .some(name => matchesPrivate({ path: name }))) return true;
       const unresolved = !physical && (proof || candidateDigests.size !== 0 || unresolvedAttempts.has(trackPath)
         || fs.existsSync(projectFile(root, receiptPath)));
-      const ambiguous = identity && (physical?.size === bytes || unresolved);
+      const ambiguous = sizes.size > 0 && (sizes.has(physical?.size) || unresolved);
       if (!ambiguous && !metadata) continue;
       if (physical && (!physical.isFile() || physical.nlink !== 1n)) fail('Retained native speech track requires a regular single-link file.');
       if (ambiguous && unresolvedAttempts.has(trackPath)) return true;
@@ -371,13 +392,25 @@ function isNativeTrack(root, file, metadata = false, role) {
           // An absent, altered, or unlinked host record cannot clear equal-size private bytes.
         }
       }
+      const retained = dispatchCustody.get(trackPath);
+      if (!speech && retained && candidateDigests.size === 1 && candidateDigests.has(retained.track.sha256)) {
+        const { outcomePath, ...linked } = retained;
+        try {
+          const result = evidenceIdentity(root, outcomePath, JSON_LIMIT, true);
+          const verifiedDispatch = verifySpeechDispatch(root, linked.evidence, linked.track, { ...linked, result }, ref => read(root, ref));
+          speech = verifiedDispatch.speech;
+        } catch {
+          // Incomplete dispatches keep their unresolved track scope.
+        }
+      }
       if (!speech && ambiguous) return true;
       if (!metadata || !speech) continue;
-      if ([proof.evidence, speech.wav].some(matchesPrivate)
-          || ['installation', 'map'].some(key => !(key === role && equal(file, speech[key])) && matchesPrivate(speech[key]))) return true;
+      if ([proof?.evidence, retained?.evidence, speech.wav].some(ref => matchesPrivate(ref))
+          || ['installation', 'map'].some(key => matchesPrivate(speech[key], key === role))) return true;
       const installation = read(root, speech.installation, 1048576);
       if (installation.schemaVersion === 'bubo-audio2face-installation/v1' && Array.isArray(installation.files)
-          && installation.files.length <= 256 && installation.files.some(matchesPrivate)) return true;
+          && installation.files.length <= 256
+          && installation.files.some(ref => matchesPrivate(ref, equal(allowedInstallation, speech.installation)))) return true;
     }
   }
   return false;
@@ -388,5 +421,11 @@ function rejectPrivateProducerMetadata(root, reference, role) {
   if (isNativeTrack(root, file, true, role)) fail('A private native track cannot serve as performance metadata. Native producer artifacts require their declared role.');
 }
 
+function rejectPrivateProducerInventory(root, refs, allowedInstallation) {
+  if (isNativeTrack(root, refs, true, undefined, allowedInstallation))
+    fail('A private native Audio2Face artifact cannot serve as a provider inventory file.');
+}
+
 module.exports = { MEDIA_STATE, SPEECH_BACKEND, locations, overlaps, installedSpeech, verifyInferenceTool, admitSpeech, checkSpeechResult,
-  retainSpeech, readVerifiedSpeechReceipt, isNativeSpeechReceiptPath, isNativeSpeechTrackPath, isNativeTrack, rejectPrivateProducerMetadata };
+  retainSpeech, readVerifiedSpeechReceipt, isNativeSpeechReceiptPath, isNativeSpeechTrackPath, isNativeTrack,
+  rejectPrivateProducerMetadata, rejectPrivateProducerInventory };

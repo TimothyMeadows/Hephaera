@@ -438,7 +438,9 @@ function protectedScope(root, selected, admitted, manifest, parentManifest, obse
     return collect(value, ...options);
   }
   if (manifest) add(manifest);
-  add(selected.taskRoot + '/TASK.md', 'policy', JSON_LIMIT, true);
+  const taskPolicy = selected.taskRoot + '/TASK.md';
+  pipeline.protectProducerMetadata(root, taskPolicy, admitted.brief.audio?.output);
+  add(taskPolicy, 'policy', JSON_LIMIT, true);
   if (admitted.nativeRecipe && !equal(admitted.recipe, admitted.nativeRecipe)) add(admitted.nativeRecipe);
   if (parentManifest) add(parentManifest);
   return { scope, add };
@@ -490,6 +492,8 @@ function prepare(root, selected, operation, admitted, manifest, parentManifest, 
     if (recoveredBake && command['rig-review'] === undefined)
       command = { ...command, 'rig-review': recoveredBake.rigReview?.path };
   }
+  for (const key of ['calibration', 'probes', 'rig-review'])
+    pipeline.protectProducerMetadata(root, command[key], admitted.brief.audio?.output);
   const request = { schemaVersion: REQUEST, requestId, operation };
   if (operation === 'init') {
     Object.assign(request, { recipe: admitted.nativeRecipe, output: selected.output });
@@ -781,7 +785,8 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
       const verifyCommit = pipeline.admitAtCommit(prepared.revalidateAdmission, prepared.receiptEvidence?.verify);
       const writeResult = (resultRoot, name, value) => write(resultRoot, name, value, verifyCommit);
       const workerEvidence = prepared.gnmWorkerTrack ? { workerTrack: prepared.gnmWorkerTrack } : {};
-      const outcome = writeResult(root, stateRoot + '/' + operation + '-result.json', { ...data, pinned, requestId, ...workerEvidence });
+      const speechDispatch = speech ? { request: requestRef, context: { path: launched.contextFile, sha256: launched.hostContextSha256 } } : undefined;
+      const outcome = writeResult(root, stateRoot + '/' + operation + '-result.json', { ...data, pinned, requestId, ...workerEvidence, speechDispatch });
       prepared.receiptEvidence?.observe(outcome);
       if (speech) localInference.retainSpeech(writeResult, root, data, prepared, launched, pinned, outcome);
       else writeResult(root, stateRoot + '/gnm-provenance.json', { schemaVersion: 'hephaera-performance-verified-gnm/v1', requestId, pinned,
@@ -1030,6 +1035,7 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
         ? pipeline.observeFiles(root, 'Performance stage evidence changed during receipt commitment:')
         : undefined;
       const taskPolicy = selected.taskRoot + '/TASK.md';
+      pipeline.protectProducerMetadata(root, taskPolicy);
       initInputs?.observe(taskPolicy);
       stageEvidence?.observe(taskPolicy);
       evidenceIdentity(root, taskPolicy, JSON_LIMIT, true);
