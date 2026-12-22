@@ -2664,29 +2664,38 @@ test('unrelated retained native speech tracks are identified without opening the
   const track = f.save(trackPath, { ...f.trackValue, kind: 'speech', channels: [{ ...f.trackValue.channels[0], neutral: 1 }] });
   assert.equal(fs.statSync(f.file(track.path)).size, fs.statSync(f.file(candidate.path)).size);
   assert.notEqual(track.sha256, candidate.sha256);
-  let opened = 0;
-  monitorPathReads(t, file => { if (file === f.file(trackPath)) opened++; });
+  const nativeReceipt = path.posix.dirname(trackPath) + '/receipt.json';
+  f.save(nativeReceipt, { schemaVersion: 'bubo-performance-speech/v1', track });
+  const protectedPaths = [trackPath, nativeReceipt].map(file => f.file(file));
+  const signatures = protectedPaths.map(file => fs.statSync(file, { bigint: true }));
+  const opened = [], descriptorReads = [], directReads = [];
+  monitorPathReads(t, file => { if (protectedPaths.includes(file)) opened.push(file); });
+  monitorDescriptorReads(t, fd => {
+    const state = fs.fstatSync(fd, { bigint: true });
+    if (signatures.some(physical => state.dev === physical.dev && state.ino === physical.ino)) descriptorReads.push(fd);
+  }, file => { if (protectedPaths.includes(file)) directReads.push(file); });
   assert.equal(speechInference.isNativeTrack(f.root, candidate), true, 'unidentified equal-size bytes must stay private');
 
   const requestId = 'perf-12345678-1234-1234-1234-123456789abc';
   const outcome = producer.host + '/dispatch/' + requestId + '/speech-result.json';
-  const nativeReceipt = path.posix.dirname(trackPath) + '/receipt.json';
   const hostProof = producer.host + '/verified-speech/' + attempt + '.json';
   const copies = f.save('inputs/native-copy.json', { ...f.trackValue, kind: 'speech', channels: [{ ...f.trackValue.channels[0], neutral: 1 }] });
   assert.equal(copies.sha256, track.sha256);
-  for (const [name, evidence] of [[outcome, { operation: 'speech', stage: 'inferred-track', requestId, track, qualified: false,
-    evidence: { path: nativeReceipt, sha256: '3'.repeat(64) }, pinned: { apiVersion: 2, revision, resourceCatalogSha256 } }],
-    [nativeReceipt, { schemaVersion: 'bubo-performance-speech/v1', track }],
+  const publicIdentity = { operation: 'speech', stage: 'inferred-track', requestId, track, qualified: false,
+    evidence: { path: nativeReceipt, sha256: '3'.repeat(64) }, pinned: { apiVersion: 2, revision, resourceCatalogSha256 } };
+  for (const [name, evidence] of [[outcome, publicIdentity],
     [hostProof, { schemaVersion: 'hephaera-performance-verified-speech/v1', track }]]) {
     f.save(name, evidence);
     assert.equal(speechInference.isNativeTrack(f.root, candidate), false, 'valid retained identity rules out the unrelated track');
     assert.equal(speechInference.isNativeTrack(f.root, copies), true, 'the exact retained digest still reserves a copied track');
     fs.unlinkSync(f.file(name));
   }
-  f.save(nativeReceipt, { schemaVersion: 'bubo-performance-speech/v1', track });
+  f.save(outcome, publicIdentity);
   f.save(hostProof, { schemaVersion: 'hephaera-performance-verified-speech/v1', track: { ...track, sha256: 'f'.repeat(64) } });
   assert.equal(speechInference.isNativeTrack(f.root, candidate), true, 'conflicting retained identities leave an equal-size track ambiguous');
-  assert.equal(opened, 0);
+  assert.deepEqual(opened, []);
+  assert.deepEqual(descriptorReads, []);
+  assert.deepEqual(directReads, []);
 });
 
 test('imported speech and capture retain source authority during admission and protected launch', async t => {
