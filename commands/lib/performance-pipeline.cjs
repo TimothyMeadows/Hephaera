@@ -128,8 +128,10 @@ function admitDialogue(root, task, purpose, audio, maximumBytes) {
   const { admitSnapshot } = require('./performance-voice-handoff.cjs');
   const initial = admitSnapshot(root, task, purpose, audio, maximumBytes);
   function revalidateVoice() {
-    if (!equal(admitSnapshot(root, task, purpose, audio, maximumBytes), initial))
+    const snapshot = admitSnapshot(root, task, purpose, audio, maximumBytes);
+    if (snapshot.eventHeadSha256 !== initial.eventHeadSha256 || !equal(snapshot.handoff, initial.handoff))
       fail('The selected dialogue admission changed during native execution.');
+    return snapshot.verify;
   }
   return { handoff: initial.handoff, revalidateVoice };
 }
@@ -195,10 +197,13 @@ function writeWithCommitCheck(root, name, file, pending, bytes, beforeCommit) {
     fs.fsyncSync(fd);
     const written = descriptor();
     if (!sameWrittenEntry(written, owner) || written.size !== BigInt(serialized.length) || written.nlink !== 1n) invalid();
-    beforeCommit();
+    const completionCheck = beforeCommit();
+    const verifyCompletion = typeof completionCheck === 'function' ? completionCheck : undefined;
     guardNames();
     const currentPending = () => sameWrittenState(stat(privateName), written) && sameWrittenState(descriptor(), written);
     if (!currentPending() || !matchesSerialized() || !currentPending()) invalid();
+    verifyCompletion?.();
+    if (!currentPending()) invalid();
     fs.linkSync(pending, file);
     linked = true;
     guardNames();
@@ -210,6 +215,8 @@ function writeWithCommitCheck(root, name, file, pending, bytes, beforeCommit) {
       && sameWrittenState(stat(name), committed) && sameWrittenState(descriptor(), committed);
     guardNames();
     if (!current() || !matchesSerialized() || !current()) invalid();
+    verifyCompletion?.();
+    if (!current()) invalid();
     accepted = true;
     return { path: name, sha256 };
   } finally {

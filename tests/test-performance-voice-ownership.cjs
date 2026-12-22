@@ -927,14 +927,16 @@ test('guarded host receipt commitment returns the exact serialized single-link r
 
 test('native initialization commits only the verified dialogue and owned result', async t => {
   for (const timing of ['fresh policy admission', 'pending result fsync', 'pending result edited during the callback',
-    'pending result replaced with protected VOICE alias', 'result edited just after link']) await t.test(timing, async sub => {
+    'pending result replaced with protected VOICE alias', 'result edited just after link',
+    'VOICE rejection during pending privacy scans', 'VOICE rejection during linked privacy scans']) await t.test(timing, async sub => {
     const f = fixture(sub);
     const protectedSource = timing.endsWith('protected VOICE alias')
       ? (await f.makeCandidate('consented-cloning', 'protected-result-replacement', .375)).reference.transcript : null;
     const { candidate, info, selected, options } = await ownedDialogueFixture(sub, f);
     const afterLink = timing === 'result edited just after link';
+    const duringPrivacy = timing.endsWith('privacy scans');
     const changesPending = afterLink || timing.startsWith('pending result') && timing !== 'pending result fsync';
-    let rejected = false, changedPending = false, protectedOpens;
+    let rejected = false, changedPending = false, protectedOpens, originalPending;
     const rejectTake = () => {
       rejected = true;
       f.review(candidate, 'content', 'rejected');
@@ -946,10 +948,22 @@ test('native initialization commits only the verified dialogue and owned result'
         const request = JSON.parse(fs.readFileSync(path.join(f.root, prepared.requestRef.path), 'utf8'));
         const manifest = f.save(selected.manifest, { schemaVersion: 'bubo-performance-manifest/v1', recipe: request.recipe });
         const open = fs.openSync, sync = fs.fsyncSync, style = path.join(f.root, 'STYLE.md');
-        let pending, pendingFile;
+        const lifecycle = path.join(f.root, candidate.stateFile);
+        const final = path.join(f.root, selected.host, 'init-result.json');
+        let pending, pendingFile, dialogueObserved = false;
         sub.mock.method(fs, 'openSync', (file, flags, ...args) => {
           const fd = open(file, flags, ...args);
           if (timing === 'fresh policy admission' && !rejected && path.resolve(file) === style) rejectTake();
+          if (duringPrivacy && !rejected && dialogueObserved && path.resolve(file) === lifecycle
+              && fs.existsSync(final) === (timing === 'VOICE rejection during linked privacy scans')) {
+            const old = fs.statSync(pendingFile, { bigint: true });
+            const expected = fs.readFileSync(pendingFile);
+            rejectTake();
+            const current = fs.statSync(pendingFile, { bigint: true });
+            assert.equal(current.ino, old.ino);
+            assert.deepEqual(fs.readFileSync(pendingFile), expected);
+            originalPending = current.nlink;
+          }
           if (typeof file === 'string' && typeof flags === 'string' && flags.startsWith('wx')
               && path.basename(file).startsWith('init-result.json.') && file.endsWith('.pending')) {
             pending = fd;
@@ -961,6 +975,14 @@ test('native initialization commits only the verified dialogue and owned result'
           sync(fd);
           if (!rejected && fd === pending) rejectTake();
         });
+        if (duringPrivacy) {
+          const revalidate = prepared.revalidateVoice;
+          prepared.revalidateVoice = () => {
+            const verify = revalidate();
+            if (pendingFile) dialogueObserved = true;
+            return verify;
+          };
+        }
         if (afterLink) {
           const link = fs.linkSync;
           sub.mock.method(fs, 'linkSync', (source, destination) => {
@@ -989,9 +1011,10 @@ test('native initialization commits only the verified dialogue and owned result'
           data: { stage: 'initialized', mode: 'generated', manifest } };
       } });
     await assert.rejects(adapter.run('init', options), changesPending ? /Pending or committed performance metadata changed/
-      : /Current VOICE technical and independent content decisions/);
+      : duringPrivacy ? /The VOICE lifecycle changed during handoff/ : /Current VOICE technical and independent content decisions/);
     assert.equal(rejected, !changesPending);
     assert.equal(changedPending, changesPending);
+    if (duringPrivacy) assert.equal(originalPending, timing === 'VOICE rejection during linked privacy scans' ? 2n : 1n);
     if (protectedSource) assert.deepEqual(protectedOpens, []);
     assert.equal(f.lifecycle.status({ root: f.root, stateFile: candidate.stateFile }).contentReview, changesPending ? 'accepted' : 'rejected');
     const host = path.join(f.root, selected.host);
@@ -1763,16 +1786,10 @@ test('incomplete or malformed managed ownership fails closed for a direct record
 });
 
 test('buffered playback revalidates dialogue before launch and after admitting its result', async t => {
-  const mutations = new Map([
-    ['preset dialogue grant edited', ['preset', 'dialogue', 'edit']],
-    ['preset dialogue evidence removed', ['preset', 'evidence', 'remove']],
-    ['preset session-open file edited', ['preset', 'open', 'edit']],
-    ['preset session admission removed', ['preset', 'admission', 'remove']],
-    ['recording dialogue grant removed', ['recording', 'dialogue', 'remove']],
-    ['recording dialogue evidence edited', ['recording', 'evidence', 'edit']],
-    ['recording session-open file removed', ['recording', 'open', 'remove']],
-    ['recording session admission edited', ['recording', 'admission', 'edit']]
-  ]);
+  const roles = [['dialogue', 'dialogue grant'], ['evidence', 'dialogue evidence'],
+    ['open', 'session-open file'], ['admission', 'session admission']];
+  const mutations = new Map(['preset', 'recording'].flatMap(route => roles.flatMap(([role, label]) =>
+    ['edit', 'remove'].map(action => [`${route} ${label} ${action === 'edit' ? 'edited' : 'removed'}`, [route, role, action]]))));
   for (const timing of ['before launch', 'before checking the result', 'during receipt admission', 'recording enters VOICE staging',
     'during launch grant admission', 'during result grant admission', 'session grant expires during final WAV read',
     'preset dialogue grant expires during final WAV read', 'recording dialogue grant expires during final WAV read', ...mutations.keys()]) {

@@ -445,15 +445,22 @@ function recorded(root, task, purpose, audio, maximumBytes) {
   const { references, requireCurrentGrant } = grantFor(root, task, purpose, audio, unmanaged);
   if (!audio.output.path.endsWith('.wav')) fail('Recorded dialogue must point to an exact approved WAV.');
   const clock = playable(audio.playable);
+  const take = observeFiles(root, 'Approved recording changed during dialogue admission.');
+  take.observe(audio.output);
   const output = verifyWavClock(root, audio.output, clock, maximumBytes);
   const { assertUnmanaged: stillUnmanaged } = voiceOwnership(root, output);
   stillUnmanaged(output);
   for (const { file } of references) stillUnmanaged(file);
-  requireCurrentGrant();
-  return { schemaVersion: 'hephaera-performance-voice-handoff/v1', kind: 'recording', output,
+  function verify() {
+    take.verify();
+    requireCurrentGrant();
+  }
+  verify();
+  const handoff = { schemaVersion: 'hephaera-performance-voice-handoff/v1', kind: 'recording', output,
     language: ident(audio.language, 'language'), playable: clock, references: [
       ...references, { file: output, kind: 'input', limit: maximumBytes }
     ] };
+  return { handoff, eventHeadSha256: null, verify };
 }
 
 function preset(root, task, purpose, audio, maximumBytes) {
@@ -509,21 +516,35 @@ function preset(root, task, purpose, audio, maximumBytes) {
   const measurement = hits[0];
   const mediaRefs = [stateRef, state.asset.brief, technicalEvent.evidence, contentEvent.evidence, content.sourceEvidence];
   const clock = playable({ rate: measurement.sampleRate, length: String(measurement.frames) });
+  const changed = () => fail('The VOICE lifecycle changed during handoff. Verify the current technical and content decisions.');
+  const snapshot = observeFiles(root, 'The VOICE lifecycle changed during handoff.');
+  const eventFolder = state.directory + '/events';
+  const nextEvent = eventFolder + '/' + String(state.events.length + 1).padStart(6, '0') + '.json';
+  snapshot.observe(audio.output);
+  snapshot.observe(eventFolder);
   const output = verifyWavClock(root, audio.output, clock, maximumBytes);
-  const current = media.load(lifecycle);
+  const current = media.load({ ...lifecycle, guardMetadata(ref) {
+    assertNoProtected(ref);
+    snapshot.observe(ref);
+  } });
   if (current.eventHeadSha256 !== state.eventHeadSha256 || current.events.length !== state.events.length)
-    fail('The VOICE lifecycle changed during handoff. Verify the current technical and content decisions.');
-  requireCurrentGrant();
+    changed();
+  function verify() {
+    requireCurrentGrant();
+    snapshot.verify();
+    if (fs.existsSync(projectFile(root, nextEvent))) changed();
+  }
+  verify();
   const handoff = { schemaVersion: 'hephaera-performance-voice-handoff/v1', kind: 'VOICE', state: stateRef,
     asset: state.asset.asset, version: state.asset.version, output, language: ident(measurement.voice?.language, 'language'),
     playable: clock, references: [...references, ...mediaRefs.map(file => ({ file, kind: 'review', limit: JSON_LIMIT })),
       { file: output, kind: 'input', limit: maximumBytes }] };
-  return { handoff, eventHeadSha256: current.eventHeadSha256 };
+  return { handoff, eventHeadSha256: current.eventHeadSha256, verify };
 }
 
 function admitSnapshot(root, task, purpose, audio, maximumBytes = BINARY_LIMIT) {
   if (audio?.kind === 'recording')
-    return { handoff: recorded(root, task, purpose, audio, maximumBytes), eventHeadSha256: null };
+    return recorded(root, task, purpose, audio, maximumBytes);
   if (audio?.kind === 'VOICE') return preset(root, task, purpose, audio, maximumBytes);
   fail('Select an explicitly approved recording or an exact reviewed VOICE output.');
 }
