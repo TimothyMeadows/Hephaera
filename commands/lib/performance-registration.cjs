@@ -3,7 +3,7 @@
 const crypto = require('node:crypto');
 const runtime = require('./bubo-runtime.cjs');
 const { CACHE, JSON_LIMIT, BINARY_LIMIT, collect, collectPolicy, budgets, currentExpiry, fields, equal, fail,
-  evidenceIdentity, read, readEvidence, projectFile } = require('./performance-pipeline.cjs');
+  evidenceIdentity, read, readEvidence, projectFile, observeAuthorizations } = require('./performance-pipeline.cjs');
 const { MEDIA_STATE, SPEECH_BACKEND, installedSpeech, overlaps } = require('./performance-inference.cjs');
 const { backends, installedGnm } = require('./performance-gnm-inference.cjs');
 const { assertNoProtectedVoiceReference } = require('./performance-voice-handoff.cjs');
@@ -44,7 +44,11 @@ function admit(root, selected, input, capability, execute) {
   if (registration?.operation !== 'provision' || registration.mode !== MODE || registration.canDownload !== false
       || registration.canInstall !== false || registration.permitsInference !== false)
     fail('Pinned Bubo does not advertise offline performance provider registration.');
-  const scope = new Map(), add = collect(root, scope);
+  const scope = new Map(), collectReference = collect(root, scope), rights = observeAuthorizations(root);
+  function add(value, kind, limit, discovered) {
+    if (kind === 'rights') rights.observe(value);
+    return collectReference(value, kind, limit, discovered);
+  }
   assertNoProtectedVoiceReference(root, input);
   const selection = add(input, 'input', JSON_LIMIT, true);
   const supplied = fields(read(root, selection), ['schemaVersion', 'backend', 'installation', 'terms', 'budgets'],
@@ -88,9 +92,12 @@ function admit(root, selected, input, capability, execute) {
     sourceRevision: speech ? install.sdkRevision : install.sourceRevision, installation, terms, notices,
     termsExpiresAt: admitted.expiresAt, closedBytesVerified: true, smokeTested: false, qualified: false };
   const authority = authorize(root, selected, supplied.authorization, execute, expected, add);
+  rights.deadline(terms, admitted.expiresAt);
+  if (authority.authorization) rights.deadline(authority.authorization, authority.authorizationExpiresAt);
   for (const { path } of scope.values()) if ([selected.output, selected.host, selected.staging, MEDIA_STATE, toolRoot]
       .some(folder => overlaps(root, folder, path))) fail('Provider registration inputs overlap mutable state or the installation inventory.');
   for (const notice of notices) {
+    rights.observe(notice);
     assertNoProtectedVoiceReference(root, notice);
     add(notice, 'input', BINARY_LIMIT);
   }
@@ -101,10 +108,12 @@ function admit(root, selected, input, capability, execute) {
       return runtime.samePath(local, directory) || runtime.within(local, directory) || runtime.within(directory, local);
     })) fail('Provider registration cannot overlap a configured read-only asset library.');
   }
-  return { request, scope, policy, bounds, tool, toolRoot, inventoryFiles: install.files, expected, execute, ...authority };
+  rights.verify();
+  return { request, scope, policy, bounds, tool, toolRoot, inventoryFiles: install.files, expected, execute, ...authority,
+    revalidateRights: rights.verify };
 }
 
-function checkedResult(root, selected, data, operation, admitted, request, hostContextSha256, build) {
+function checkedResult(root, selected, data, operation, admitted, request, hostContextSha256, build, observeReceipt) {
   fields(data, ['operation', 'stage', 'mode', 'inventory', ...(admitted.execute ? ['receipt'] : [])], [], 'provider registration result');
   const inventory = { ...data.inventory, termsExpiresAt: admitted.expected.termsExpiresAt };
   if (data.operation !== operation || data.mode !== MODE
@@ -114,6 +123,7 @@ function checkedResult(root, selected, data, operation, admitted, request, hostC
   if (!admitted.execute) return data;
   const receiptPath = selected.output + '/provider-registrations/' + admitted.request.backend + '/' + request.sha256 + '/receipt.json';
   if (data.receipt?.path !== receiptPath) fail('Native registration receipt escaped its exact request scope.');
+  observeReceipt?.(data.receipt);
   const receipt = evidenceIdentity(root, data.receipt);
   const value = fields(readEvidence(root, receipt), ['schemaVersion', 'mode', 'task', 'request', 'hostContextSha256',
     'runtimeBuildSha256', 'inventory', 'recordedAt'], [], 'provider registration receipt');

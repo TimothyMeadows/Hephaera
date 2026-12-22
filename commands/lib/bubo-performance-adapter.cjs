@@ -316,7 +316,7 @@ function checkedResult(prepared, selected, operation, result, launched) {
   if (!result.data || typeof result.data !== 'object' || Array.isArray(result.data)) fail('Native performance data envelope is missing.');
   if (prepared.registration)
     return providerRegistration.checkedResult(root, selected, result.data, operation, prepared.registration,
-      requestRef, launched.hostContextSha256, prepared.build);
+      requestRef, launched.hostContextSha256, prepared.build, prepared.observeRegistrationReceipt);
   if (prepared.stream)
     return bufferedPlayback.checkedResult(root, selected, result.data, prepared.stream, requestRef, launched.hostContextSha256);
   if (prepared.inference) {
@@ -496,8 +496,10 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
         budgets: admitted.bounds, permissions: { provisioning: executeRegistration, promotion: false } };
       const flags = new Map([['root', root], ['request', requestRef.path]]);
       if (executeRegistration) flags.set('execute', 'true');
+      const resultEvidence = pipeline.observeFiles(root, 'Provider registration receipt changed during host commitment:');
       const prepared = { root, task: selected.task, stateRoot, context, options: flags, scope, requestRef, requestId,
-        tool, registration: admitted, build: info.capability.build };
+        tool, registration: admitted, build: info.capability.build, observeRegistrationReceipt: resultEvidence.observe,
+        revalidateAdmission: verifyAdmission(admitted) };
       const { data, launched } = await dispatch(root, selected, operation, prepared, info);
       const fresh = admit();
       if (!equal(fresh, admitted) || !equal([...fresh.scope.values()], [...admitted.scope.values()]))
@@ -506,6 +508,11 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
         schemaVersion: 'hephaera-performance-verified-registration/v1', request: requestRef,
         context: { path: launched.contextFile, sha256: launched.hostContextSha256 }, pinned: diagnosticIdentity(info),
         authorization: admitted.authorization, receipt: data.receipt
+      }, () => {
+        const verifyAuthority = prepared.revalidateAdmission();
+        const verify = () => { verifyAuthority(); resultEvidence.verify(); };
+        verify();
+        return verify;
       });
       return data;
     });

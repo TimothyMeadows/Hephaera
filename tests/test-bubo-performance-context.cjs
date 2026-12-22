@@ -126,7 +126,7 @@ test('offline registration uses task and selection while preserving diagnostic s
 });
 
 function registrationFixture(t, kind = 'gnm-head',
-  { modelAsNotice = false, copyModelAsNotice = false, identicalNotices = false } = {}) {
+  { modelAsNotice = false, copyModelAsNotice = false, identicalNotices = false, beforeLaunch } = {}) {
   const { root, save, selectLocal } = fixture(t);
   const selected = providerRegistration.locations(task);
   save(selected.taskRoot + '/TASK.md', '# Synthetic provider registration');
@@ -182,8 +182,6 @@ function registrationFixture(t, kind = 'gnm-head',
     providerRegistration:{operation:'provision', mode:'verify-existing-local', canDownload:false, canInstall:false, permitsInference:false},
     backends: audio ? [{id:kind, operation:'speech'}] : [{id:kind, operation:'poses', sourceRevision:revision, target:'win-x64', sharedMediaState:MEDIA_STATE}]
   }};
-  const inventory = {backend:kind, target:install.target, modelId, sourceRevision:revision, installation, terms, notices,
-    termsExpiresAt:expiresAt, closedBytesVerified:true, smokeTested:false, qualified:false};
   const pinned = {apiVersion:2, revision:'c'.repeat(40), resourceCatalogSha256:'b'.repeat(64)};
   const calls = [];
   let mutate;
@@ -192,8 +190,12 @@ function registrationFixture(t, kind = 'gnm-head',
       const { context, stateRoot, requestRef } = prepared;
       const request = read(root, requestRef), execute = flags.get('execute') === 'true';
       const protectedContext = save(stateRoot + '/context.json', context);
+      beforeLaunch?.();
       hooks.beforeLaunch({contextFile:protectedContext.path, hostContextSha256:protectedContext.sha256});
-      calls.push({workflow, operation, request, context, execute, flags});
+      calls.push({workflow, operation, request, context, execute, flags, stateRoot, requestRef});
+      const inventory = {backend:kind, target:install.target, modelId, sourceRevision:revision, installation,
+        terms:request.registration.terms, notices, termsExpiresAt:read(root, request.registration.terms).expiresAt,
+        closedBytesVerified:true, smokeTested:false, qualified:false};
       const data = {operation, stage:execute ? 'installation-registered' : 'registration-plan', mode:'verify-existing-local', inventory};
       const receiptValue = {schemaVersion:'bubo-performance-provider-registration/v1', mode:data.mode, task, request:requestRef,
         hostContextSha256:protectedContext.sha256, runtimeBuildSha256:crypto.createHash('sha256').update(JSON.stringify(capability.build)).digest('hex'),
@@ -253,9 +255,69 @@ test('registration rejects substituted scope, rights and native receipts before 
   f.setMutation(({data}) => { data.receipt = outsiders; });
   await assert.rejects(f.invoke('provision', approved, '--execute'), /receipt escaped its exact request scope/);
   f.setMutation(({prepared}) => fs.writeFileSync(projectFile(f.root, prepared.registration.authorization.path), '{}'));
-  await assert.rejects(f.invoke('provision', approved, '--execute'), /Performance input changed/);
+  await assert.rejects(f.invoke('provision', approved, '--execute'), /Performance source authorization changed/);
   assert.ok(fs.readdirSync(path.join(f.root, f.selected.host, 'dispatch')).every(name =>
     !fs.existsSync(path.join(f.root, f.selected.host, 'dispatch', name, 'registration-result.json'))));
+});
+
+test('provision refuses a deadline reached during final provider inventory verification', async t => {
+  for (const authority of ['registration authorization', 'provider terms']) await t.test(authority, async checkpoint => {
+    let checking = false, expired = false;
+    const f = registrationFixture(checkpoint, 'gnm-head', {beforeLaunch() { checking = true; }});
+    const deadline = Date.now() + 300_000, expiresAt = new Date(deadline).toISOString();
+    const terms = authority === 'provider terms' ? f.save('inputs/expiring-terms.json', {...f.termsValue, expiresAt}) : f.terms;
+    const grant = f.save('inputs/admitted-authorization.json', {...f.authorizationValue, terms,
+      ...(authority === 'registration authorization' && {expiresAt})});
+    const workerPath = projectFile(f.root, f.worker.path), now = Date.now, open = fs.openSync;
+    checkpoint.mock.method(Date, 'now', () => expired ? deadline + 1 : now());
+    checkpoint.mock.method(fs, 'openSync', (file, ...args) => {
+      if (checking && file === workerPath) expired = true;
+      return open(file, ...args);
+    });
+    await assert.rejects(f.invoke('provision', f.selection({terms, authorization:grant}), '--execute'), /source authorization expired/);
+    assert.equal(expired, true);
+    assert.equal(f.calls.length, 0);
+    assert.equal(fs.existsSync(projectFile(f.root, f.selected.output)), false);
+  });
+});
+
+test('provision binds current authority and verified native receipt across host result commitment', async t => {
+  for (const [boundary, source] of [['fsync', 'authorization expiry'], ['fsync', 'edited evidence'],
+    ['link', 'removed evidence'], ['link', 'native receipt']]) await t.test(`${source} at ${boundary}`, async checkpoint => {
+    const f = registrationFixture(checkpoint);
+    const now = Date.now, deadline = now() + 300_000;
+    const grant = f.save('inputs/commit-authorization.json', {...f.authorizationValue, expiresAt:new Date(deadline).toISOString()});
+    let pending, changed = false;
+    function change() {
+      changed = true;
+      const evidence = projectFile(f.root, f.authorizationValue.evidence.path);
+      if (source === 'edited evidence') fs.appendFileSync(evidence, ' ');
+      if (source === 'removed evidence') fs.unlinkSync(evidence);
+      if (source === 'native receipt') fs.appendFileSync(projectFile(f.root, f.selected.output + '/provider-registrations/gnm-head/'
+        + f.calls[0].requestRef.sha256 + '/receipt.json'), ' ');
+    }
+    const open = fs.openSync, sync = fs.fsyncSync, link = fs.linkSync;
+    checkpoint.mock.method(Date, 'now', () => changed && source === 'authorization expiry' ? deadline + 1 : now());
+    checkpoint.mock.method(fs, 'openSync', (file, flags, ...args) => {
+      const fd = open(file, flags, ...args);
+      if (typeof file === 'string' && flags === 'wx+' && path.basename(file).startsWith('registration-result.json.')) pending = fd;
+      return fd;
+    });
+    checkpoint.mock.method(fs, 'fsyncSync', fd => {
+      sync(fd);
+      if (boundary === 'fsync' && fd === pending) change();
+    });
+    checkpoint.mock.method(fs, 'linkSync', (privateFile, file) => {
+      link(privateFile, file);
+      if (boundary === 'link' && path.basename(file) === 'registration-result.json') change();
+    });
+    await assert.rejects(f.invoke('provision', f.selection({authorization:grant}), '--execute'),
+      /source authorization (?:changed|expired)|receipt changed during host commitment/);
+    assert.equal(changed, true);
+    assert.equal(f.calls.length, 1);
+    const files = fs.readdirSync(projectFile(f.root, f.calls[0].stateRoot));
+    assert.ok(!files.some(name => name.startsWith('registration-result.json')));
+  });
 });
 
 test('a model descriptor and its exact copy cannot double as Audio2Face notice evidence', async t => {
