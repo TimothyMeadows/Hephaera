@@ -95,13 +95,16 @@ function observeAuthorizations(root) {
   };
 }
 
-function observeReceiptEvidence(root) {
-  const files = observeFiles(root, 'Protected performance receipt evidence changed during commitment:');
+function observeReceiptEvidence(root, message = 'Protected performance receipt evidence changed during commitment:') {
+  const files = observeFiles(root, message);
   const references = new Map();
   return {
     observe(ref) {
       files.observe(ref);
-      references.set(ref.path, ref);
+      const name = typeof ref === 'string' ? ref : ref.path;
+      if (typeof ref !== 'string' && ref.sha256 !== undefined)
+        references.set(name, { path: name, sha256: ref.sha256 });
+      else if (!references.has(name)) references.set(name, name);
     },
     verify() {
       const { observeVoiceCustody } = require('./performance-voice-handoff.cjs');

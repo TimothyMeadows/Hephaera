@@ -359,6 +359,34 @@ test('a completed promotion retry rejects changes during the final destination h
   }
 });
 
+test('a completed promotion retry retains the exact initialization and rig approval', async t => {
+  for (const changed of ['initialization', 'rig approval']) {
+    await t.test(changed, async t => {
+      const f = releaseFixture(t);
+      let rig = f.save(f.scope.host + '/fixture-rig.json', {fixture: 'original'});
+      const run = f.adapter.run;
+      t.mock.method(f.adapter, 'run', async operation => ({ ...await run(operation), rigApproval: { review: rig } }));
+      const accepted = await f.review('ownership-reviewer');
+      const destination = 'assets/models/smith';
+      const grant = f.grantFor(destination, (await accepted.record()).decision);
+      const promoted = await f.promote(destination, grant);
+      const receipt = path.join(f.root, promoted.receipt.path);
+      const completion = receipt.replace(/-published\.json$/, '-complete.json');
+      const glb = path.join(f.root, destination, 'performance.glb');
+      const exact = [receipt, completion, glb].map(file => fs.readFileSync(file));
+      if (changed === 'initialization') {
+        const init = path.join(f.root, f.scope.host, 'init-result.json');
+        const value = JSON.parse(fs.readFileSync(init, 'utf8'));
+        fs.writeFileSync(init, JSON.stringify({ ...value, requestId: 'different-initialization' }));
+      } else {
+        rig = f.save(f.scope.host + '/another-fixture-rig.json', {fixture: 'changed'});
+      }
+      await assert.rejects(f.promote(destination, grant), new RegExp('different performance ' + changed));
+      assert.deepEqual([receipt, completion, glb].map(file => fs.readFileSync(file)), exact);
+    });
+  }
+});
+
 test('portable evidence refuses private aliases before opening any package member', async t => {
   for (const name of ['package.json', 'bindings.json', 'performance.glb']) {
     await t.test(name, async t => {
@@ -1321,7 +1349,7 @@ test('a completion write failure preserves its verified receipt and finishes wit
   assert.ok(fs.readdirSync(publication).some(name => name.endsWith('-complete.json')));
 });
 
-test('completed historical v2 publications verify without a newer move sidecar', async t => {
+test('completed publication requires recorded dispatch evidence and can still read historical ownership', async t => {
   const f = releaseFixture(t);
   const approved = await f.review('reviewer-one');
   const destination = 'assets/models/smith';
@@ -1329,8 +1357,27 @@ test('completed historical v2 publications verify without a newer move sidecar',
   const result = await f.promote(destination, grant);
   const publication = path.dirname(path.join(f.root, result.receipt.path));
   const owners = path.join(publication, fs.readdirSync(publication).find(name => name.endsWith('-ownership')));
-  fs.unlinkSync(path.join(owners, fs.readdirSync(owners).find(name => name.endsWith('.move.json'))));
+  const member = fs.readdirSync(owners).find(name => name.endsWith('.move.json'));
+  fs.unlinkSync(path.join(owners, member));
   const move = t.mock.method(f.adapter, 'moveDirectory', () => { throw new Error('A historical verified publication must stay in place.'); });
+  const target = path.join(f.root, destination, 'performance.glb');
+  const original = fs.readFileSync(target);
+  await assert.rejects(f.promote(destination, grant), /ENOENT|move\.json/);
+  assert.deepEqual(fs.readFileSync(target), original);
+
+  // Recreate historical v2 ownership from before an original dispatch was required.
+  const ownerName = member.replace(/\.move\.json$/, '.json');
+  const ownerFile = path.join(owners, ownerName);
+  const { dispatchBound, ...legacyOwner } = JSON.parse(fs.readFileSync(ownerFile, 'utf8'));
+  assert.equal(dispatchBound, true);
+  fs.writeFileSync(ownerFile, JSON.stringify(legacyOwner));
+  const ownership = identity(f.root, path.relative(f.root, ownerFile).split(path.sep).join('/'));
+  const index = path.join(f.root, f.scope.host, 'promotion-destinations', 'smith', ownerName);
+  const { intent } = JSON.parse(fs.readFileSync(index, 'utf8'));
+  fs.writeFileSync(index, JSON.stringify({ intent, ownership }));
+  const completion = path.join(f.root, result.receipt.path.replace(/-published\.json$/, '-complete.json'));
+  const value = JSON.parse(fs.readFileSync(completion, 'utf8'));
+  fs.writeFileSync(completion, JSON.stringify({ ...value, ownership }));
   assert.deepEqual(await f.promote(destination, grant), result);
   assert.equal(move.mock.callCount(), 0);
 });

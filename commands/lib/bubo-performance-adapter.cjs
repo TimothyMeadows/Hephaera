@@ -395,7 +395,7 @@ function checkedResult(prepared, selected, operation, result, launched) {
         || !equal(prepared.retainedBake.blend, received.blend)
         || prepared.retainedBake.verification && !equal(prepared.retainedBake.verification, received.verification)))
       fail('Native verification substituted a retained package, editable source or verification artifact.');
-    const inventory = bakedInventory(root, selected, received, observe, observe ? prepared.rigApproval : undefined);
+    const inventory = bakedInventory(root, selected, received, observe, prepared.rigApproval);
     if (prepared.stageEvidence) {
       for (const item of inventory.items) observe(item);
       prepared.recheckStagePackage = inventory.recheck;
@@ -667,7 +667,6 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
       const baked = stageReceipt(root, selected, 'bake');
       if (!baked || !equal(baked.receipt, expectedRigApproval.bakeReceipt))
         fail('The bake receipt differs from the exact verified package.');
-      retainedBake = bakedInventory(root, selected, baked, evidence.observe);
       const rig = stageReceipt(root, selected, 'rig');
       const approval = admitRigApproval(root, selected, { rig, baked }, (value, _kind, limit) => {
         evidence.observe(value);
@@ -675,6 +674,7 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
       });
       if (!equal({ ...approval, bakeReceipt: baked.receipt }, expectedRigApproval))
         fail('The exact performance rig approval changed before receipt commitment.');
+      retainedBake = bakedInventory(root, selected, baked, evidence.observe, approval);
     }
     const revalidateDialogue = priorDialogue ?? admitted.revalidateVoice;
     const revalidateAdmission = verifyAdmission(admitted, revalidateDialogue);
@@ -720,7 +720,9 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
       // Later workers can add grants and DTOs for those operations. The host
       // must never forward a newly advertised operation through a prior schema.
       if (!foundation.has(operation)) fail('The current host does not admit performance ' + operation + '.');
-      const initInputs = operation === 'init' ? pipeline.observeFiles(root, 'The interrupted initialization input changed:') : undefined;
+      const initInputs = operation === 'init'
+        ? pipeline.observeReceiptEvidence(root, 'The interrupted initialization input changed:')
+        : undefined;
       const stageEvidence = ['compose', 'prepare-rig', 'bake'].includes(operation)
         ? pipeline.observeFiles(root, 'Performance stage evidence changed during receipt commitment:')
         : undefined;
@@ -777,6 +779,10 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
         }
         const nativeOperation = resumed ? 'validate' : operation;
         const prepared = prepare(root, selected, nativeOperation, admitted, resumed?.manifest ?? manifest, parentManifest, info, options, stageEvidence);
+        if (initInputs) {
+          for (const ref of prepared.scope.values()) initInputs.observe(ref);
+          prepared.auditLaunch = ({ context }) => initInputs.observe(context);
+        }
         const { data, launched } = await dispatch(root, selected, nativeOperation, prepared, info, owner);
         const fresh = admitBrief(root, admitted.briefRef, selected, operation);
         if (!equal(fresh.policy, admitted.policy) || !equal([...fresh.references.values()], [...admitted.references.values()]))
@@ -785,6 +791,8 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
           if (resumed && (data.valid !== true || data.stage !== 'initialized' || data.mode !== admitted.brief.mode
               || !equal(data.manifest, resumed.manifest))) fail('Native validation did not accept the exact initialized manifest.');
           initInputs.observe(data.manifest);
+          initInputs.observe(reservation.reference);
+          if (resumed) initInputs.observe(resumed.launch);
           initialization.boundRecipe(root, selected, admitted.recipe, reservation.reference, data.manifest, initInputs.observe);
           const result = { manifest: data.manifest, requestId: prepared.requestId, reservation: reservation.reference,
             ...(resumed && { recoveredFrom: resumed.launch }) };
@@ -793,10 +801,11 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
             owner.retainInitPublication(publication, result);
             return () => {
               const verifyDiscovery = admitted.revalidatePolicy?.();
+              const verifyInputs = initInputs.verify();
               recheck?.();
               prepared.revalidateAdmission?.();
               verifyDiscovery?.();
-              initInputs.verify();
+              verifyInputs();
             };
           });
           return resumed ? { manifest: data.manifest, mode: data.mode, stage: data.stage } : data;

@@ -1653,6 +1653,34 @@ function cloneDeclarationFixture(f, transcript) {
     referenceMapper: (ref, trail) => voice.mapReference(ref, trail, { document: 'brief', root: f.root, brief }) });
 }
 
+test('initialization withdraws its receipt when an unchanged authored track becomes a protected VOICE reference', async t => {
+  const f = fixture(t);
+  require('../commands/lib/media-pipeline-contract.cjs').generate({ root: f.root, domain: 'VOICE', inline: true });
+  const track = f.file(f.recipeValue.sources[0].track.path);
+  const original = fs.readFileSync(track), before = fs.statSync(track, { bigint: true });
+  const copy = f.save('private/authored-copy.txt', original);
+  const declare = cloneDeclarationFixture(f, copy);
+  const canonical = f.file(scope.host + '/init-result.json');
+  const unlink = fs.unlinkSync, open = fs.openSync;
+  let stateFile, openedAfterDeclaration = 0;
+  t.mock.method(fs, 'openSync', (file, ...args) => {
+    if (stateFile && (file === track || file === f.file(copy.path))) openedAfterDeclaration++;
+    return open(file, ...args);
+  });
+  t.mock.method(fs, 'unlinkSync', file => {
+    unlink(file);
+    if (!stateFile && file.startsWith(canonical + '.') && file.endsWith('.pending') && fs.existsSync(canonical))
+      ({ stateFile } = declare());
+  });
+  await assert.rejects(f.init(), /protected VOICE cloning reference/);
+  assert.ok(stateFile && fs.existsSync(f.file(stateFile)));
+  assert.equal(openedAfterDeclaration, 0);
+  assert.equal(fs.existsSync(canonical), false);
+  const after = fs.statSync(track, { bigint: true });
+  for (const field of ['dev', 'ino', 'size', 'mtimeNs', 'ctimeNs', 'nlink']) assert.equal(after[field], before[field]);
+  assert.deepEqual(fs.readFileSync(track), original);
+});
+
 test('retained stage writes withdraw their new receipt when native evidence or custody changes at unlink', async t => {
   const cases = [
     { name: 'curves', operation: 'compose', stage: 'composition', artifact: (_root, data) => data.curves.path },
@@ -1852,6 +1880,20 @@ test('bake requires the exact independently reviewed rig and keeps the Blender s
   await assert.rejects(f.later('verify-package'), /substituted a retained package/);
   substituted = false;
   const cli = (operation, ...args) => run([operation, '--root', f.root, '--manifest', initialized.manifest.path, ...args], f.native);
+  await t.test('verification and export compare the admitted rig review with the native bake receipt', async () => {
+    const alternateReviewer = { ...reviewer, id: 'alternate-invocation' };
+    const alternate = f.save(scope.taskRoot + '/reviews/alternate-rig.json', {
+      ...decision, reviewer: alternateReviewer.id,
+      modelReview: { ...decision.modelReview, reviewer: alternateReviewer }
+    });
+    const retained = f.file(scope.host + '/bake-result.json');
+    const original = fs.readFileSync(retained);
+    fs.writeFileSync(retained, JSON.stringify({ ...JSON.parse(original), rigReview: alternate }));
+    try {
+      for (const operation of ['verify-package', 'export'])
+        await assert.rejects(cli(operation), /baked inventory differs from the exact rig approval/);
+    } finally { fs.writeFileSync(retained, original); }
+  });
   const candidateGlb = identity(f.root, path.posix.dirname(baked.package.path) + '/performance.glb');
   const probeValue = { schemaVersion: 'bubo-performance-contact-probes/v1', glb: candidateGlb, clip: 'PerformanceFace', clock, units: 'meters',
     probes: [{ id: 'seal', kind: 'lip-contact', maximumGap: .002 }], windows: [{ id: 'closure', startTick: '24000', endTick: '24000', stepTicks: '1', probes: ['seal'] }] };

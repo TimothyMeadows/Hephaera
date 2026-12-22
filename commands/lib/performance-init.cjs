@@ -6,7 +6,7 @@ const crypto = require('node:crypto');
 const { boundedBytes } = require('./bubo-splat-adapter.cjs');
 const { canonical } = require('./bubo-runtime.cjs');
 const { assertNoProtectedVoiceReference } = require('./performance-voice-handoff.cjs');
-const { SHA, equal, fail, fields, write, projectFile, evidenceIdentity, readEvidence, observeFiles,
+const { SHA, equal, fail, fields, write, projectFile, evidenceIdentity, readEvidence, observeReceiptEvidence,
   reconcileInterruptedWrite } = require('./performance-pipeline.cjs');
 
 const RESERVATION = 'hephaera-performance-initialization/v1';
@@ -170,7 +170,7 @@ function recoverResult(root, selected, state, recipe, binding, witness, revalida
   if (witness.launch.request?.path !== dispatch + '/request.json'
       || typeof witness.launch.context?.path !== 'string' || !witness.launch.context.path.startsWith(dispatch + '/'))
     invalid();
-  const observation = observeFiles(root, 'The interrupted initialization evidence changed:');
+  const observation = observeReceiptEvidence(root, 'The interrupted initialization evidence changed:');
   const observe = observation.observe;
   observe(result.reservation);
   const reservation = readReservation(root, selected, result.reservation);
@@ -192,10 +192,13 @@ function recoverResult(root, selected, state, recipe, binding, witness, revalida
   reconcileInterruptedWrite(root, selected.host + '/init-result.json', witness, result, () => {
     witness.verify();
     const verifyDiscovery = revalidatePolicy?.();
-    revalidateAdmission?.();
+    const verifyAdmission = revalidateAdmission?.();
+    const verifyInputs = admittedInputs.verify();
+    const verifyResult = observation.verify();
+    verifyAdmission?.();
     verifyDiscovery?.();
-    admittedInputs.verify();
-    observation.verify();
+    verifyInputs();
+    verifyResult();
   });
   return { manifest: result.manifest, mode: state.mode, stage: 'initialized' };
 }

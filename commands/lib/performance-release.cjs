@@ -1195,7 +1195,7 @@ async function publish(root, selected, options, nativeAdapter, retainRecovery) {
     return false;
   }
 
-  function publicationChecks(reverified, owner, moveEvidence, verifyMove = true) {
+  function publicationChecks(reverified, owner, moveEvidence) {
     const original = nativeAdapter.revalidatePublication(root, selected, reverified.state, reverified.packet.manifest,
       current.initialization, current.native.rigApproval);
     let observedAtCommit;
@@ -1235,7 +1235,7 @@ async function publish(root, selected, options, nativeAdapter, retainRecovery) {
         fail('The completed publication evidence changed.');
       if (owner?.dispatchBound && !equal(originalPublicationMove(root, selected, intent, owner), moveEvidence))
         fail('The original publication dispatch binding changed.');
-      const dispatch = verifyMove && moveEvidence ? admittedMoveEvidence(root, selected, intent, owner, moveEvidence) : undefined;
+      const dispatch = moveEvidence ? admittedMoveEvidence(root, selected, intent, owner, moveEvidence) : undefined;
       const authority = promotionGrant(root, selected, grant, destination, { ...reverified, observed: observedAtCommit }, last);
       return () => {
         checkRecords();
@@ -1276,10 +1276,13 @@ async function publish(root, selected, options, nativeAdapter, retainRecovery) {
     if (completion || !retained || historicalReceipt) {
       if (completion && !equal(completion.ownership, retained?.ref))
         fail('The completed runtime destination differs from its retained directory ownership.');
+      if (retained?.initialization && !equal(retained.initialization, current.initialization))
+        fail('The retained publication belongs to a different performance initialization.');
+      if (retained?.rigApproval && !equal(retained.rigApproval, current.native.rigApproval))
+        fail('The retained publication belongs to a different performance rig approval.');
       const moveEvidence = retained?.dispatchBound ? originalPublicationMove(root, selected, intent, retained) : undefined;
-      const verifyMove = Boolean(moveEvidence && fileStat(projectFile(root, moveEvidence.path)));
       const receipt = publishedReceipt(root, selected, intent, retained, {
-        recoverExistingOnly: true, ...publicationChecks(current, retained, moveEvidence, verifyMove)
+        recoverExistingOnly: true, ...publicationChecks(current, retained, moveEvidence)
       });
       if (completion && !equal(completion.receipt, receipt)) fail('The completed publication receipt changed.');
       return { promoted: true, destination, output, receipt };
