@@ -12,6 +12,7 @@ const localInference = require('./performance-inference.cjs');
 const gnmInference = require('./performance-gnm-inference.cjs');
 const providerRegistration = require('./performance-registration.cjs');
 const bufferedPlayback = require('./performance-stream.cjs');
+const { assertNoProtectedVoiceReference } = require('./performance-voice-handoff.cjs');
 const calibration = require('./performance-calibration.cjs');
 const contactQa = require('./performance-contact-qa.cjs');
 const modelReview = require('./model-review.cjs');
@@ -140,13 +141,23 @@ function bakedInventory(root, selected, baked) {
   return { receipt, package: packageRef, blend: value.blend, verification: value.verification };
 }
 
-function verifyBlender(selection) {
+function verifyBlender(root, selection) {
   const executable = path.resolve(runtime.native(selection.path));
   runtime.syntax(executable);
   runtime.components(executable);
-  if (!fs.lstatSync(executable).isFile() || runtime.hash(executable) !== selection.sha256)
+  const projectLocal = runtime.within(root, executable);
+  if (projectLocal) {
+    const relative = path.relative(root, executable).split(path.sep).join('/');
+    assertNoProtectedVoiceReference(root, { path: relative, sha256: selection.sha256 });
+  }
+  if (!fs.lstatSync(executable).isFile() || runtime.hash(executable, { singleLink: projectLocal }) !== selection.sha256)
     fail('Selected Blender executable changed. Use the exact verified Blender selection.');
   return { path: executable, sha256: selection.sha256, kind: 'blender' };
+}
+
+function verifyProtectedTool(root, tool) {
+  if (tool?.kind === 'blender') verifyBlender(root, tool);
+  if (tool?.kind === 'audio2face') localInference.verifySpeechTool(root, tool);
 }
 
 function requireRigDecision(root, selected, ref, fingerprint) {
@@ -163,7 +174,7 @@ function nativeAuthoring(root, selected, operation, admitted, options, add, requ
   if (!authoringOperations.has(operation) && !(operation === 'validate' && (rig || baked))) return {};
   if (!admitted.authoring) fail('The immutable brief must name an authorized editable source and Blender executable.');
   const { source, blender, authorization, bodyClip, audio } = admitted.authoring;
-  const tool = verifyBlender(blender);
+  const tool = verifyBlender(root, blender);
   if (operation === 'calibrate') {
     const diagnostic = calibration.admit(root, selected, admitted, request.manifest, rig, tool,
       options.calibration, add, info.pinned.resourceCatalogSha256);
@@ -244,10 +255,10 @@ function checkedResult(prepared, selected, operation, result, launched) {
   persistedIdentity(root, { path: launched.contextFile, sha256: launched.hostContextSha256 });
   for (const ref of prepared.scope.values())
     (ref.protectedEvidence ? evidenceIdentity : persistedIdentity)(root, plain(ref), ref.limit);
-  if (prepared.tool?.kind === 'blender') verifyBlender(prepared.tool);
-  if (prepared.inference && runtime.hash(prepared.tool.path) !== prepared.tool.sha256)
+  verifyProtectedTool(root, prepared.tool);
+  if (prepared.inference && prepared.tool?.kind !== 'audio2face' && runtime.hash(prepared.tool.path) !== prepared.tool.sha256)
     fail('Selected native inference tool changed during execution.');
-  if (prepared.registration && runtime.hash(prepared.tool.path) !== prepared.tool.sha256)
+  if (prepared.registration && prepared.tool?.kind !== 'audio2face' && runtime.hash(prepared.tool.path) !== prepared.tool.sha256)
     fail('The registered provider executable changed during inventory verification.');
   if (!result.data || typeof result.data !== 'object' || Array.isArray(result.data)) fail('Native performance data envelope is missing.');
   if (prepared.registration)
@@ -311,6 +322,7 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
       beforeLaunch(ownership) {
         for (const ref of prepared.scope.values())
           if (ref.protectedEvidence) evidenceIdentity(root, plain(ref), ref.limit);
+        verifyProtectedTool(root, prepared.tool);
         owner?.beforeLaunch(ownership, prepared.requestRef, prepared.stateRoot);
         launched = ownership;
       },
@@ -450,7 +462,7 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
     if (operation === 'setup') {
       const prerequisites = [{ stage: 'runtime', status: blocker ? 'blocked' : 'capability-verified', ...(blocker ? { reason: blocker } : {}) }];
       if (authoring) {
-        try { verifyBlender(authoring.blender); prerequisites.push({ stage: 'blender', status: 'executable-identity-verified' }); }
+        try { verifyBlender(root, authoring.blender); prerequisites.push({ stage: 'blender', status: 'executable-identity-verified' }); }
         catch (error) { prerequisites.push({ stage: 'blender', status: 'blocked', reason: error.message }); blocker ??= error.message; }
       }
       return { schemaVersion: 'hephaera-performance-setup/v1', workflow: WORKFLOW, subject, dependency, capability, blocker,

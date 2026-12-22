@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const runtime = require('./bubo-runtime.cjs');
 const voice = require('./performance-voice-handoff.cjs');
-const { CACHE, SHA, JSON_LIMIT, TRACK_LIMIT, collect, collectPolicy, budgets, fields, equal, identity, persistedIdentity, projectFile, currentExpiry,
+const { CACHE, SHA, JSON_LIMIT, TRACK_LIMIT, collect, collectPolicy, budgets, fields, equal, evidenceIdentity, persistedIdentity, projectFile, currentExpiry,
   read, fail } = require('./performance-pipeline.cjs');
 
 const SPEECH_BACKEND = 'audio2face-3d-regression';
@@ -21,6 +21,12 @@ function locations(task) {
 function overlaps(root, left, right) {
   const a = projectFile(root, left), b = projectFile(root, right);
   return runtime.within(a, b) || runtime.within(b, a);
+}
+
+function verifySpeechTool(root, tool) {
+  const relative = path.relative(root, tool.path).split(path.sep).join('/');
+  evidenceIdentity(root, { path: relative, sha256: tool.sha256 }, WORKER_LIMIT);
+  return tool;
 }
 
 function installedSpeech(root, installation, selected, supplied, add, { offline = false } = {}) {
@@ -47,11 +53,12 @@ function installedSpeech(root, installation, selected, supplied, add, { offline 
     projectFile(root, entry.path);
     refs.set(key(entry.path), entry);
   }
-  const worker = persistedIdentity(root, value.worker, WORKER_LIMIT);
-  fields(value.model, ['path', 'sha256'], [], 'Audio2Face model identity');
+  const worker = fields(value.worker, ['path', 'sha256'], [], 'Audio2Face worker identity');
+  const model = fields(value.model, ['path', 'sha256'], [], 'Audio2Face model identity');
   const filename = value.target === 'win-x64' ? 'bubo-audio2face.exe' : 'bubo-audio2face';
-  if (path.posix.basename(worker.path) !== filename || !value.model.path?.endsWith('/model.json')
-      || !equal(worker, refs.get(key(worker.path))) || !equal(value.model, refs.get(key(value.model.path))))
+  if (typeof worker.path !== 'string' || path.posix.basename(worker.path) !== filename
+      || typeof model.path !== 'string' || !model.path.endsWith('/model.json')
+      || !equal(worker, refs.get(key(worker.path))) || !equal(model, refs.get(key(model.path))))
     fail('The exact Audio2Face model and worker must belong to the installed inventory.');
   const terms = add(supplied.terms, 'rights');
   const grant = fields(read(root, terms), ['schemaVersion', 'task', 'purpose', 'installation', 'modelId', 'expiresAt', 'authorized',
@@ -60,8 +67,8 @@ function installedSpeech(root, installation, selected, supplied, add, { offline 
       || !equal(grant.installation, installation) || grant.modelId !== value.modelId || grant.authorized !== true
       || !currentExpiry(grant.expiresAt) || !Number.isInteger(grant.maximumAttempts) || grant.maximumAttempts < 1 || grant.maximumAttempts > 16)
     fail('The installation terms must authorize this task, model, exact installation and finite attempt allowance.');
-  return { terms, expiresAt: grant.expiresAt, install: value,
-    tool: { path: projectFile(root, worker.path), sha256: worker.sha256, kind: 'audio2face' }, toolRoot: value.toolRoot };
+  const tool = verifySpeechTool(root, { path: projectFile(root, worker.path), sha256: worker.sha256, kind: 'audio2face' });
+  return { terms, expiresAt: grant.expiresAt, install: value, tool, toolRoot: value.toolRoot };
 }
 
 function admitSpeech(root, selected, options) {
@@ -191,7 +198,7 @@ function isNativeTrack(root, file) {
       const trackPath = attempts + '/' + id + '/speech-track.json';
       const track = projectFile(root, trackPath);
       if (fs.existsSync(track) && fs.statSync(track).size === bytes
-          && identity(root, trackPath, TRACK_LIMIT).sha256 === file.sha256) return true;
+          && evidenceIdentity(root, trackPath, TRACK_LIMIT, true).sha256 === file.sha256) return true;
       const nativeReceipt = attempts + '/' + id + '/receipt.json';
       const hostReceipt = verified + '/' + id + '.json';
       for (const [name, schema] of [[nativeReceipt, 'bubo-performance-speech/v1'],
@@ -207,5 +214,5 @@ function isNativeTrack(root, file) {
   return false;
 }
 
-module.exports = { MEDIA_STATE, SPEECH_BACKEND, locations, overlaps, installedSpeech, admitSpeech, checkSpeechResult,
+module.exports = { MEDIA_STATE, SPEECH_BACKEND, locations, overlaps, installedSpeech, verifySpeechTool, admitSpeech, checkSpeechResult,
   retainSpeech, verifySpeechProof, isNativeTrack };

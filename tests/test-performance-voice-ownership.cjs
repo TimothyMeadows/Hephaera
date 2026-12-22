@@ -6,8 +6,12 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { test } = require('node:test');
 const { admit, assertNoProtectedVoiceReference } = require('../commands/lib/performance-voice-handoff.cjs');
-const { admitBrief, importedSpeechSubject, locations } = require('../commands/lib/performance-pipeline.cjs');
+const { admitBrief, collect, importedSpeechSubject, locations } = require('../commands/lib/performance-pipeline.cjs');
 const { canonical } = require('../commands/lib/bubo-runtime.cjs');
+const { createAdapter } = require('../commands/lib/bubo-performance-adapter.cjs');
+const { installedSpeech, isNativeTrack, locations: inferenceLocations, MEDIA_STATE,
+  SPEECH_BACKEND } = require('../commands/lib/performance-inference.cjs');
+const { latest } = require('../commands/lib/performance-release.cjs');
 const { mediaEvidence, modelReceipt } = require('./lib/model-review-fixture.cjs');
 
 const task = 'voice-fixture', performance = 'performance-fixture', purpose = 'Synthetic dialogue-use checks';
@@ -562,6 +566,168 @@ test('the protected VOICE hook rejects an actual hard link under a task-local ob
   assert.throws(() => assertNoProtectedVoiceReference(f.root, alias), /requires a single-link file/);
   assert.throws(() => assertNoProtectedVoiceReference(f.root, { path: alias, sha256: transcript.sha256 }), /private VOICE|protected VOICE/);
   assert.deepEqual(opened, []);
+});
+
+test('retained review and native speech discovery leave linked VOICE transcript bytes unopened', async t => {
+  const f = fixture(t);
+  const source = (await f.makeCandidate('consented-cloning', 'discovery-source', .375)).reference.transcript;
+  const selected = { task: performance, ...locations(performance, 'actor', 'v1') };
+  const attempt = inferenceLocations(performance).output + '/audio2face/attempts/' + 'a'.repeat(32);
+  const decision = selected.host + '/decisions/rig/000001.json';
+  const nativeTrack = attempt + '/speech-track.json';
+  for (const alias of [decision, nativeTrack]) {
+    fs.mkdirSync(path.dirname(path.join(f.root, alias)), { recursive: true });
+    fs.linkSync(path.join(f.root, source.path), path.join(f.root, alias));
+  }
+  const bytes = fs.statSync(path.join(f.root, source.path)).size;
+  const submitted = f.save('recordings/submitted-track.json', Buffer.alloc(bytes, 0x31));
+  const opened = monitorProtectedReads(t, f.root, [source, { path: decision }, { path: nativeTrack }]);
+  assert.throws(() => latest(f.root, selected, 'rig'), /single-link file/);
+  assert.throws(() => isNativeTrack(f.root, submitted), /single-link file/);
+  assert.deepEqual(opened, []);
+});
+
+test('Audio2Face checks the selected worker role and inventory before opening any worker bytes', async t => {
+  const f = fixture(t);
+  const target = process.platform === 'win32' ? 'win-x64' : 'linux-x64';
+  const executable = target === 'win-x64' ? 'bubo-audio2face.exe' : 'bubo-audio2face';
+  const toolRoot = 'tools/speech';
+  const source = f.save(toolRoot + '/' + executable, 'Private synthetic cloning transcript.');
+  await f.makeCandidate('consented-cloning', 'attempt-tool-source', .375, { transcript: source });
+  const wrongName = toolRoot + '/wrong-tool.txt';
+  fs.linkSync(path.join(f.root, source.path), path.join(f.root, wrongName));
+  const alias = { path: wrongName, sha256: source.sha256 };
+  const model = f.save(toolRoot + '/model/model.json', { fixture: true });
+  const common = [model, f.save(toolRoot + '/sdk.bin', 'fixture SDK'), f.save(toolRoot + '/solver.bin', 'fixture solver')];
+  const omitted = f.save(toolRoot + '/notice.txt', 'fixture notice');
+  const selected = inferenceLocations(performance);
+  let version = 0;
+  const admitWorker = (worker, member) => {
+    const installation = f.save('speech-admin/install-' + ++version + '.json', { schemaVersion: 'bubo-audio2face-installation/v1',
+      sdkRevision: 'b'.repeat(40), target, profile: 'regression', modelId: 'fixture', toolRoot, worker, model,
+      samplingRate: 16000, files: [...common, member] });
+    const terms = f.save('speech-admin/terms-' + version + '.json', { schemaVersion: 'bubo-audio2face-terms/v1', task: performance,
+      purpose: 'local-audio2face-inference', installation, modelId: 'fixture', authorized: true, maximumAttempts: 1,
+      expiresAt: '2099-01-01T00:00:00Z' });
+    return installedSpeech(f.root, installation, selected, { terms }, collect(f.root, new Map()), { offline: true });
+  };
+  const opened = monitorProtectedReads(t, f.root, [source, alias]);
+  assert.throws(() => admitWorker(alias, alias), /exact Audio2Face model and worker must belong/);
+  assert.throws(() => admitWorker(source, omitted), /exact Audio2Face model and worker must belong/);
+  assert.throws(() => admitWorker(source, source), protectedVoice);
+  assert.deepEqual(opened, []);
+});
+
+test('Audio2Face rechecks the worker after dispatch without opening a substituted protected alias', async t => {
+  const f = fixture(t);
+  const source = (await f.makeCandidate('consented-cloning', 'worker-recheck-source', .375)).reference.transcript;
+  const target = process.platform === 'win32' ? 'win-x64' : 'linux-x64';
+  const toolRoot = 'tools/active-speech';
+  const worker = f.save(toolRoot + (target === 'win-x64' ? '/bubo-audio2face.exe' : '/bubo-audio2face'), 'Synthetic worker.');
+  const model = f.save(toolRoot + '/model.json', { fixture: true });
+  const notices = [f.save(toolRoot + '/notices/sdk-license.txt', 'Synthetic SDK notice.'),
+    f.save(toolRoot + '/notices/model-license.txt', 'Synthetic model notice.')];
+  const installation = f.save('speech-admin/active-install.json', { schemaVersion: 'bubo-audio2face-installation/v1',
+    sdkRevision: 'b'.repeat(40), target, profile: 'regression', modelId: 'fixture', toolRoot, worker, model,
+    samplingRate: 16000, files: [worker, model, ...notices] });
+  const terms = f.save('speech-admin/active-terms.json', { schemaVersion: 'bubo-audio2face-terms/v1', task: performance,
+    purpose: 'local-audio2face-inference', installation, modelId: 'fixture', authorized: true, maximumAttempts: 1,
+    expiresAt: '2099-01-01T00:00:00Z' });
+  const style = f.save('STYLE.md', fs.readFileSync(path.join(__dirname, '..', 'STYLE.md')));
+  const scope = inferenceLocations(performance);
+  f.save(scope.taskRoot + '/TASK.md', '# Synthetic performance fixture');
+  const localSelection = f.save(scope.taskRoot + '/local-selection.json', { schemaVersion: 1, pipeline: 'LOCAL',
+    fallbackPolicy: 'stop', styleContract: 'STYLE.md', styleSha256: style.sha256, selectionSource: 'prompt' });
+  const selection = f.save('speech-admin/registration.json', { schemaVersion: 'hephaera-performance-registration-selection/v1',
+    backend: SPEECH_BACKEND, installation, terms, notices, localSelection, budgets: { timeoutSeconds: 15, maxLogBytes: 16384 } });
+  let opened;
+  const adapter = createAdapter({ lease: (_root, work) => work(), metadata: { verified: () => ({
+    pinned: { revision: 'c'.repeat(40), apiVersion: 2, resourceCatalogSha256: 'd'.repeat(64) },
+    capability: { apiVersions: [2], build: {}, performance: { schemaVersions: { request: 'bubo-performance-request/v1' },
+      operations: ['setup', 'speech'], backends: [{ id: SPEECH_BACKEND, operation: 'speech' }],
+      providerRegistration: { operation: 'provision', mode: 'verify-existing-local', canDownload: false, canInstall: false,
+        permitsInference: false } } }
+  }) }, async execute(workflow, operation, _options, prepared, _info, _emit, hooks) {
+    const context = f.save(prepared.stateRoot + '/context.json', prepared.context);
+    hooks.beforeLaunch({ hostContextSha256: context.sha256, contextFile: context.path });
+    fs.unlinkSync(path.join(f.root, worker.path));
+    fs.linkSync(path.join(f.root, source.path), path.join(f.root, worker.path));
+    opened = monitorProtectedReads(t, f.root, [source, worker]);
+    return { schemaVersion: 'bubo-execution-result/v1', apiVersion: 2, status: 'succeeded', workflow, operation,
+      requestId: prepared.requestId, requestSha256: prepared.requestRef.sha256, hostContextSha256: context.sha256, data: {} };
+  } });
+  await assert.rejects(adapter.run('setup', { root: f.root, task: performance, selection: selection.path }), /single-link file/);
+  assert.deepEqual(opened, []);
+});
+
+function blenderBrief(f, tool) {
+  const asset = 'actor', version = 'v1', selected = { task: performance, asset, version, ...locations(performance, asset, version) };
+  f.save('STYLE.md', fs.readFileSync(path.join(__dirname, '..', 'STYLE.md')));
+  f.save(selected.taskRoot + '/TASK.md', '# Original synthetic Blender fixture');
+  const model = f.save('actor/fixture.blend', 'Fixture Blender model');
+  const rights = f.save('actor/rights.json', { schemaVersion: 'hephaera-performance-model-use/v1', task: performance, asset,
+    purpose, model, allowed: true, evidence: f.evidence });
+  const reviewer = 'fixture-reviewer';
+  const acceptance = f.save('actor/acceptance.json', { schemaVersion: 'hephaera-performance-source-acceptance/v1',
+    kind: 'source-model', source: model, decision: 'approved', human: false, reviewer, reason: 'Synthetic model decision.',
+    modelReview: modelReceipt('source-model/' + model.sha256, reviewer, true) });
+  const rig = f.save('actor/rig.json', { schemaVersion: 'bubo-face-rig/v1', channels: [] });
+  const track = f.save('actor/track.json', { schemaVersion: 'bubo-face-track/v1', kind: 'authored', clock,
+    channels: [{ id: 'jaw.open', neutral: 0, keys: [{ tick: '0', value: 0 }, { tick: '24', value: 1 }] }] });
+  const recipe = f.save('actor/recipe.json', { schemaVersion: 'bubo-performance-recipe/v1', mode: 'directed', rig,
+    clock, frameRate: { numerator: 60, denominator: 1 }, sources: [{ track }] });
+  const authorization = f.save('actor/author.json', { schemaVersion: 'bubo-performance-input-authorization/v1',
+    task: performance, purpose: 'model-to-performance', scope: 'rig-authoring', source: model,
+    authorized: true, expiresAt: '2099-01-01T00:00:00Z' });
+  const brief = f.save('actor/brief.json', { schemaVersion: 'hephaera-performance-brief/v1', mode: 'directed', purpose,
+    model, rights, recipe, acceptance: { model: acceptance }, budgets: { timeoutSeconds: 15, maxLogBytes: 16384 },
+    authoring: { source: model, authorization, blender: { path: path.join(f.root, tool.path), sha256: tool.sha256 } } });
+  const pinned = { apiVersion: 2, revision: 'c'.repeat(40), resourceCatalogSha256: 'd'.repeat(64) };
+  const info = { pinned, capability: { apiVersions: [2], performance: {
+    schemaVersions: { request: 'bubo-performance-request/v1' }, operations: ['setup', 'prepare-rig'], backends: []
+  } } };
+  return { selected, brief, pinned, metadata: { verified: () => info, dependency: () => info }, lease: (_root, work) => work() };
+}
+
+test('Blender setup and native dispatch protect cloning inputs before tool hash verification', async t => {
+  await t.test('setup refuses a directly selected protected file', async phase => {
+    const f = fixture(phase);
+    const transcript = (await f.makeCandidate('consented-cloning', 'blender-setup-source', .375)).reference.transcript;
+    const configured = blenderBrief(f, transcript);
+    const opened = monitorProtectedReads(phase, f.root, [transcript]);
+    const adapter = createAdapter(configured);
+    const setup = await adapter.run('setup', { root: f.root, brief: configured.brief.path });
+    assert.match(setup.blocker, protectedVoice);
+    assert.deepEqual(opened, []);
+  });
+  for (const when of ['before', 'after']) await t.test('refuses a protected alias introduced ' + when + ' launch', async phase => {
+    const f = fixture(phase);
+    const transcript = (await f.makeCandidate('consented-cloning', 'blender-dispatch-source', .375)).reference.transcript;
+    const tool = f.save('actor/blender.exe', 'Synthetic valid tool identity for the protected dispatch fixture.');
+    const configured = blenderBrief(f, tool);
+    const { selected, brief, pinned } = configured;
+    const admitted = admitBrief(f.root, brief, selected, 'init');
+    const manifest = f.save(selected.manifest, { fixture: true });
+    f.save(selected.host + '/state.json', { schemaVersion: 'hephaera-performance-host/v1', task: performance, asset: selected.asset,
+      version: selected.version, mode: 'directed', pinned, policy: admitted.policy, brief });
+    f.save(selected.host + '/init-result.json', { manifest });
+    let opened;
+    function replaceTool() {
+      fs.unlinkSync(path.join(f.root, tool.path));
+      fs.linkSync(path.join(f.root, transcript.path), path.join(f.root, tool.path));
+      opened = monitorProtectedReads(phase, f.root, [transcript, tool]);
+    }
+    const adapter = createAdapter({ ...configured, async execute(workflow, operation, _options, prepared, _info, _emit, hooks) {
+      const context = f.save(prepared.stateRoot + '/context.json', prepared.context);
+      if (when === 'before') replaceTool();
+      hooks.beforeLaunch({ hostContextSha256: context.sha256, contextFile: context.path });
+      if (when === 'after') replaceTool();
+      return { schemaVersion: 'bubo-execution-result/v1', apiVersion: 2, status: 'succeeded', workflow, operation,
+        requestId: prepared.requestId, requestSha256: prepared.requestRef.sha256, hostContextSha256: context.sha256, data: {} };
+    } });
+    await assert.rejects(adapter.run('prepare-rig', { root: f.root, manifest: selected.manifest }), /single-link file/);
+    assert.deepEqual(opened, []);
+  });
 });
 
 test('an actual VOICE lifecycle publication retains ownership at the renamed runtime path', async t => {

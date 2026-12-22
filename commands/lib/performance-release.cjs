@@ -8,7 +8,7 @@ const runtime = require('./bubo-runtime.cjs');
 const maintenance = require('./installation-maintenance.cjs');
 const modelReview = require('./model-review.cjs');
 const voiceHandoff = require('./performance-voice-handoff.cjs');
-const { BINARY_LIMIT, SHA, currentExpiry, equal, fail, fields, identity, locationFromManifest, persistedIdentity,
+const { BINARY_LIMIT, SHA, currentExpiry, equal, evidenceIdentity, fail, fields, identity, locationFromManifest, persistedIdentity,
   projectFile, read, rootDirectory, write } = require('./performance-pipeline.cjs');
 
 const portableNames = ['bindings.json', 'package.json', 'performance.glb'];
@@ -193,7 +193,7 @@ function decisions(root, selected, kind) {
   let previous = null;
   return entries.map((item, index) => {
     if (item !== String(index + 1).padStart(6, '0') + '.json') fail('Performance review history has a gap or unknown entry.');
-    const ref = identity(root, folder + '/' + item);
+    const ref = evidenceIdentity(root, folder + '/' + item, undefined, true);
     const value = fields(read(root, ref), ['previous', 'evidence', 'subject', 'reviewer', 'verdict'], [], 'retained performance review');
     const digest = typeof value.subject === 'string' ? value.subject.slice(kind.length + 1) : '';
     if (!equal(value.previous, previous) || value.subject !== kind + '/' + digest || !SHA.test(digest || '')
