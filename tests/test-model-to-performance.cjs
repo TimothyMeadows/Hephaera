@@ -11,6 +11,7 @@ const path = require('node:path');
 const { test } = require('node:test');
 const { setTimeout: delay } = require('node:timers/promises');
 const { createAdapter } = require('../commands/lib/bubo-performance-adapter.cjs');
+const { execute: executePerformanceNative } = require('../commands/lib/bubo-host-adapter.cjs');
 const runtimeFiles = require('../commands/lib/bubo-runtime.cjs');
 const contactQa = require('../commands/lib/performance-contact-qa.cjs');
 const { generate } = require('../commands/lib/engine-contract.cjs');
@@ -77,10 +78,14 @@ function fixtureBake(root, request, stage, save, bind) {
   const fs = require('node:fs'), path = require('node:path');
   const output = path.posix.dirname(request.manifest.path);
   const bakePath = output + '/bake-receipt.json';
+  const curvesPath = output + '/composition/curves.json', compositionPath = output + '/composition/receipt.json';
   if (request.bakeReceipt) {
     const ref = bind(bakePath);
     if (JSON.stringify(ref) !== JSON.stringify(request.bakeReceipt)) throw new Error('Invalid protected bake receipt.');
     const baked = JSON.parse(fs.readFileSync(path.join(root, bakePath)));
+    const composition = JSON.parse(fs.readFileSync(path.join(root, compositionPath)));
+    if (JSON.stringify(composition.manifest) !== JSON.stringify(request.manifest)
+        || JSON.stringify(composition.curves) !== JSON.stringify(baked.curves)) throw new Error('Invalid bake composition evidence.');
     return { blend: baked.blend, package: baked.package, verification: baked.verification, bakeReceipt: ref };
   }
   if (fs.existsSync(path.join(root, bakePath))) throw new Error('Existing native bake requires a protected receipt.');
@@ -93,10 +98,15 @@ function fixtureBake(root, request, stage, save, bind) {
     rigFingerprint: '3'.repeat(64), clip: 'PerformanceFace', clock: { rate: 24000, length: '96000' },
     channels: [], glb: portableRef(glb), bindings: portableRef(bindings) });
   const verification = save(stage + '/verification.json', { valid: true });
+  const curves = fs.existsSync(path.join(root, curvesPath)) ? bind(curvesPath)
+    : save(curvesPath, { schemaVersion: 'bubo-face-curves/v1' });
+  if (!fs.existsSync(path.join(root, compositionPath)))
+    save(compositionPath, { schemaVersion: 'bubo-performance-composition/v1', manifest: request.manifest, curves,
+      rigFingerprint: '3'.repeat(64), channels: 1 });
   const bakeReceipt = save(bakePath, {
     schemaVersion: 'bubo-performance-bake-receipt/v1', manifest: request.manifest, attempt, blend, package: pkg, verification,
     rigReceipt: bind(output + '/rig-receipt.json'), rigReview: request.rigReview,
-    curves: save(output + '/composition/curves.json', { schemaVersion: 'bubo-face-curves/v1' }),
+    curves,
     authoredGlb: save(stage + '/authored.glb', 'synthetic authored input'),
     authoredBindings: save(stage + '/authored-bindings.json', { fixture: true })
   });
@@ -182,7 +192,8 @@ function fixture(t, response = {}, capability = true, beforeNativeLaunch = () =>
         if (operation === 'compose') {
           data.stage = 'composed';
           data.curves = save(output + '/composition/curves.json', { schemaVersion: 'bubo-face-curves/v1' });
-          data.composition = save(output + '/composition/receipt.json', { schemaVersion: 'bubo-performance-composition/v1' });
+          data.composition = save(output + '/composition/receipt.json', { schemaVersion: 'bubo-performance-composition/v1',
+            manifest: request.manifest, curves: data.curves, rigFingerprint: '3'.repeat(64), channels: 1 });
         }
         if (operation === 'prepare-rig') {
           const attempt = prepared.context.roots.staging + '/rig-' + 'a'.repeat(32);
@@ -1139,6 +1150,7 @@ test('interrupted bake retries verify the exact completed native bake without au
     blender: { path: f.file(executable.path), sha256: executable.sha256 } } });
   const { manifest } = await f.init();
   const inspected = await f.later('prepare-rig');
+  const composed = await f.later('compose');
   const reviewer = { id: 'fixture-bake-reviewer', model: 'fixture', effort: 'high', mode: 'higher-effort' };
   const review = f.save(scope.taskRoot + '/reviews/bake-rig.json', {
     kind: 'rig', human: false, reviewer: reviewer.id, decision: 'approved', fingerprint: inspected.inspection.sha256,
@@ -1168,6 +1180,13 @@ if (request.bakeReceipt) {
 }
 const result = bake(process.cwd(), request, context.roots.staging, save, bind);
 fs.appendFileSync('bake-native-log', (request.bakeReceipt ? 'verify' : 'author') + '\\n');
+if (request.bakeReceipt && fs.existsSync('hold-native-verification')) {
+  fs.writeFileSync('native-verification-entered', 'verify-only');
+  const deadline = Date.now() + 30000;
+  while (!fs.existsSync('resume-native-verification') && Date.now() < deadline)
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
+  assert.ok(fs.existsSync('resume-native-verification'));
+}
 process.stdout.write(JSON.stringify({ schemaVersion: 'bubo-execution-result/v1', apiVersion: 2, workflow: 'model-to-performance',
   operation, status: 'succeeded', requestId: request.requestId, requestSha256: hash(requestBytes), hostContextSha256: hash(contextBytes),
   data: { manifest: request.manifest, stage: 'baked', valid: true, ...result } }));
@@ -1206,7 +1225,7 @@ adapter.run('bake', ${JSON.stringify(stageOptions)}).catch(error => { console.er
     assert.equal(fs.existsSync(f.file(hostReceipt)), stagePublication);
     assert.ok(host.child.kill('SIGKILL'));
     await host.closed;
-    return read(f.root, closed.path);
+    return { ...read(f.root, closed.path), recordPath: closed.path };
   }
   const first = await interruptedBake('first', { ...options, 'rig-review': review.path });
   const original = identity(f.root, nativeReceipt);
@@ -1214,14 +1233,64 @@ adapter.run('bake', ${JSON.stringify(stageOptions)}).catch(error => { console.er
   assert.deepEqual(first.bakeEnvelope.data.bakeReceipt, original);
   const originalStat = fs.statSync(f.file(nativeReceipt), { bigint: true });
   const adapter = createAdapter({ metadata: { verified: () => metadata } });
+  const nativeLog = f.file('bake-native-log');
+  const onlyAuthor = () => assert.equal(fs.readFileSync(nativeLog, 'utf8').trim(), 'author');
+  const savedNative = f.file('original-native-receipt');
+  fs.renameSync(f.file(nativeReceipt), savedNative);
+  await assert.rejects(adapter.run('bake', { ...options, 'rig-review': review.path }), /exact native bake receipt is missing/);
+  assert.ok(!fs.existsSync(f.file(nativeReceipt)) && !fs.existsSync(f.file(hostReceipt)));
+  onlyAuthor();
+  fs.renameSync(savedNative, f.file(nativeReceipt));
+
+  const composition = f.file(composed.composition.path), retainedComposition = f.file('original-composition.json');
+  const unrelated = f.save('private/alternate-composition.json', fs.readFileSync(composition));
+  const open = fs.openSync;
+  const unopened = t.mock.method(fs, 'openSync', (file, ...args) => {
+    assert.ok(!fs.existsSync(retainedComposition) || ![composition, f.file(unrelated.path)].includes(file),
+      'A multiply linked composition receipt must stay unopened.');
+    return open(file, ...args);
+  });
+  const substituteComposition = () => {
+    fs.renameSync(composition, retainedComposition);
+    fs.linkSync(f.file(unrelated.path), composition);
+  };
+  const restoreComposition = () => {
+    fs.unlinkSync(composition);
+    fs.renameSync(retainedComposition, composition);
+  };
+  substituteComposition();
+  await assert.rejects(adapter.run('bake', options), /single.link/);
+  onlyAuthor();
+  restoreComposition();
+  const lateComposition = createAdapter({ metadata: { verified: () => metadata }, execute: (...args) => {
+    substituteComposition();
+    return executePerformanceNative(...args);
+  } });
+  await assert.rejects(lateComposition.run('bake', options), /single.link/);
+  onlyAuthor();
+  restoreComposition();
+  unopened.mock.restore();
+
   const bindings = read(f.root, original).authoredBindings;
   const bytes = fs.readFileSync(f.file(bindings.path));
   fs.writeFileSync(f.file(bindings.path), Buffer.alloc(bytes.length, 0x20));
   await assert.rejects(adapter.run('bake', options), /input changed/);
-  assert.equal(fs.readFileSync(f.file('bake-native-log'), 'utf8').trim(), 'author');
+  onlyAuthor();
   fs.writeFileSync(f.file(bindings.path), bytes);
   const second = await interruptedBake('second', options);
   assert.deepEqual(second.bakeEnvelope.data.bakeReceipt, original);
+  const launch = f.file(path.posix.dirname(first.recordPath) + '/launch.json'), savedLaunch = f.file('original-bake-launch.json');
+  f.save('hold-native-verification', 'pause before returning native results');
+  const verifying = adapter.run('bake', options);
+  const failedVerification = assert.rejects(verifying, /original bake owner or launch changed|stage evidence changed/);
+  await waitUntil(() => fs.existsSync(f.file('native-verification-entered')), 'the verify-only native bake');
+  fs.renameSync(launch, savedLaunch);
+  f.save('resume-native-verification', 'return native results');
+  await failedVerification;
+  assert.ok(!fs.existsSync(f.file(hostReceipt)));
+  assert.equal(fs.statSync(f.file(nativeReceipt), { bigint: true }).ino, originalStat.ino);
+  fs.renameSync(savedLaunch, launch);
+  fs.unlinkSync(f.file('hold-native-verification'));
   const unsettled = await interruptedBake('stage-result', options, true);
   assert.deepEqual(unsettled.receipt, original);
   const canonical = f.file(hostReceipt), saved = f.file('original-stage-receipt.json');
@@ -1243,7 +1312,7 @@ adapter.run('bake', ${JSON.stringify(stageOptions)}).catch(error => { console.er
     await assert.rejects(adapter.run(operation, options), /bake receipt is incomplete/);
   await assert.rejects(adapter.run('bake', options), /does not match its retained publication/);
   assert.equal(opens, 0);
-  assert.equal(fs.readFileSync(f.file('bake-native-log'), 'utf8').trim().split('\n').length, 3);
+  assert.equal(fs.readFileSync(nativeLog, 'utf8').trim().split('\n').length, 4);
   spy.mock.restore();
   fs.unlinkSync(canonical);
   fs.renameSync(saved, canonical);
@@ -1253,7 +1322,7 @@ adapter.run('bake', ${JSON.stringify(stageOptions)}).catch(error => { console.er
   assert.equal(fs.statSync(f.file(nativeReceipt), { bigint: true }).ino, originalStat.ino);
   assert.equal(fs.statSync(f.file(nativeReceipt), { bigint: true }).mtimeNs, originalStat.mtimeNs);
   assert.deepEqual(read(f.root, hostReceipt).receipt, original);
-  assert.deepEqual(fs.readFileSync(f.file('bake-native-log'), 'utf8').trim().split('\n'), ['author', 'verify', 'verify']);
+  assert.deepEqual(fs.readFileSync(nativeLog, 'utf8').trim().split('\n'), ['author', 'verify', 'verify', 'verify']);
 });
 
 test('a terminated performance host leaves a live native owner protected and admits retry after it exits', async t => {
@@ -2120,20 +2189,14 @@ test('bake requires the exact independently reviewed rig and keeps the Blender s
   fs.unlinkSync(reviewAlias);
   await assert.rejects(bake(), /strictly higher reasoning effort/);
   review = f.save(review.path, { ...decision, modelReview: { ...decision.modelReview, reviewer: { ...reviewer, effort: 'high' } } });
-  missingVerification = true;
-  await assert.rejects(bake(), /omitted the exact verification artifact/);
-  missingVerification = false;
-  await assert.rejects(bake(), /omitted the exact verification artifact/);
-  const malformedReceipt = scope.output + '/bake-receipt.json';
-  const malformed = read(f.root, malformedReceipt);
-  const malformedPackage = path.posix.dirname(malformed.package.path);
-  for (const name of [malformedReceipt, malformed.blend.path, malformed.verification.path, malformed.authoredGlb.path,
-    malformed.authoredBindings.path, malformed.package.path, malformedPackage + '/performance.glb', malformedPackage + '/bindings.json'])
-    fs.unlinkSync(f.file(name));
   const baked = await bake();
   assert.equal(baked.valid, true);
   assert.equal(f.calls.at(-1).request.bodyClip, 'Forge idle');
   assert.deepEqual(f.calls.at(-1).context.tools[0], { ...blender, kind: 'blender' });
+  missingVerification = true;
+  await assert.rejects(bake(), /omitted the exact verification artifact/);
+  missingVerification = false;
+  assert.deepEqual((await bake()).bakeReceipt, baked.bakeReceipt);
   await f.later('verify-package');
   assert.deepEqual(f.calls.at(-1).context.references.find(ref => ref.path === review.path), { ...review, kind: 'review' });
   assert.deepEqual(f.calls.at(-1).request.bakeReceipt, baked.bakeReceipt);

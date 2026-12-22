@@ -187,10 +187,11 @@ function bakedInventory(root, selected, baked, observe, expectedRig) {
   for (const [artifact, limit] of artifacts) bind(artifact, limit);
   const candidate = require('./performance-release.cjs').portable(root, selected, baked);
   return { receipt, package: candidate.ref, blend: value.blend, verification: value.verification,
+    manifest: value.manifest, curves: value.curves,
     items: candidate.items, recheck: candidate.recheck };
 }
 
-function verifyRetainedBake(root, selected, baked, approval, retained) {
+function verifyRetainedBake(root, selected, baked, approval, retained, observe, expectedComposition) {
   const custody = pipeline.observeReceiptEvidence(root, 'Retained bake evidence changed before native verification:');
   if (retained && !equal(stageReceipt(root, selected, 'bake', custody.observe), baked))
     fail('The retained bake changed before native verification.');
@@ -208,10 +209,25 @@ function verifyRetainedBake(root, selected, baked, approval, retained) {
   custody.observe(approval.review);
   requireRigDecision(root, selected, approval.review, approval.inspection.sha256);
   const inventory = bakedInventory(root, selected, baked, custody.observe, approval);
+  const compositionPath = selected.output + '/composition/receipt.json';
+  const composed = stageReceipt(root, selected, 'composition', observe);
+  const reference = expectedComposition ?? composed?.composition;
+  if (reference && reference.path !== compositionPath
+      || composed && (!reference || !equal(composed.curves, inventory.curves) || !equal(composed.composition, reference)))
+    fail('The retained bake differs from its host composition evidence.');
+  observe?.(compositionPath);
+  const composition = reference ? evidenceIdentity(root, reference, 65536)
+    : evidenceIdentity(root, compositionPath, 65536, true);
+  custody.observe(composition);
+  const compositionReceipt = readEvidence(root, composition, 65536);
+  if (compositionReceipt.schemaVersion !== 'bubo-performance-composition/v1'
+      || !equal(compositionReceipt.manifest, inventory.manifest) || !equal(compositionReceipt.curves, inventory.curves))
+    fail('The retained composition receipt differs from the baked manifest or curves.');
   for (const item of inventory.items) custody.observe(item);
   const settled = custody.verify();
   inventory.recheck();
   settled();
+  return composition;
 }
 
 function verifyBlender(root, selection) {
@@ -300,15 +316,16 @@ function nativeAuthoring(root, selected, operation, admitted, options, add, requ
   const { inspection, review } = rigApproval;
   if (operation === 'bake') Object.assign(request, { rigReview: review, bodyClip, audio });
   const retainedBake = request.bakeReceipt && baked;
+  let retainedComposition;
   const revalidateRetainedBake = retainedBake ? () => {
     admitted.revalidateRights();
-    verifyRetainedBake(root, selected, retainedBake, rigApproval, !recoveredBake);
+    retainedComposition = verifyRetainedBake(root, selected, retainedBake, rigApproval, !recoveredBake, observe, retainedComposition);
   } : undefined;
   revalidateRetainedBake?.();
   const contact = operation === 'contact-qa' ? contactQa.admit(root, selected, admitted.brief.mode,
     { baked, rig, inspection, review, manifest: request.manifest, bakeReceipt: request.bakeReceipt }, options.probes, add) : undefined;
   if (contact) request.contactProbes = contact.probes;
-  return { tool, rigApproval, contact, retainedBake, revalidateRetainedBake };
+  return { tool, rigApproval, contact, retainedBake, retainedComposition, revalidateRetainedBake };
 }
 
 function protectedScope(root, selected, admitted, manifest, parentManifest, observe) {
@@ -349,7 +366,7 @@ function verifyAdmission(admitted, dialogue = admitted.revalidateVoice) {
 
 function prepare(root, selected, operation, admitted, manifest, parentManifest, info, command, stageEvidence, stageOptions = {}) {
   const observe = stageEvidence?.observe;
-  const { recovery, recoveredBake } = stageOptions;
+  const { recovery, recoveredBake, retiredBake } = stageOptions;
   const { scope, add } = protectedScope(root, selected, admitted, manifest, parentManifest, observe);
   let original, dispatch, requestId;
   if (recovery) {
@@ -382,7 +399,7 @@ function prepare(root, selected, operation, admitted, manifest, parentManifest, 
     blend: recovery.envelope.data?.blend, verification: recovery.envelope.data?.verification
   } : undefined;
   const authoring = verifiedReplay ? { ...stageOptions, recoveredBake: verifiedReplay } : stageOptions;
-  const { tool, rigApproval, contact, retainedBake, diagnostic, revalidateRetainedBake } =
+  const { tool, rigApproval, contact, retainedBake, retainedComposition, diagnostic, revalidateRetainedBake } =
     nativeAuthoring(root, selected, operation, admitted, command, add, request, info, observe, authoring);
   if (recovery && !equal(original, request)) fail('The interrupted stage differs from the exact current request.');
   const requestRef = recovery?.launch.request ?? write(root, dispatch + '/request.json', request);
@@ -396,8 +413,9 @@ function prepare(root, selected, operation, admitted, manifest, parentManifest, 
       fail('The interrupted stage differs from the exact current context or runtime build.');
   }
   return { root, task: selected.task, stateRoot: dispatch, context, options, scope, requestRef, requestId, tool, rigApproval,
-    bakeReceipt: request.bakeReceipt, contact, retainedBake, diagnostic, stageEvidence, stageBuild,
-    retiredBakeEvidence: stageOptions.retiredBakeEvidence, revalidateAdmission: verifyAdmission(admitted), revalidateRetainedBake };
+    bakeReceipt: request.bakeReceipt, contact, retainedBake, retainedComposition, diagnostic, stageEvidence, stageBuild,
+    retiredBakeEvidence: retiredBake && [retiredBake.launchRef, retiredBake.closed, retiredBake.launch.request, retiredBake.launch.context],
+    revalidateRetiredBake: retiredBake?.verify, revalidateAdmission: verifyAdmission(admitted), revalidateRetainedBake };
 }
 
 function checkedResult(prepared, selected, operation, result, launched) {
@@ -422,7 +440,12 @@ function checkedResult(prepared, selected, operation, result, launched) {
     observe?.(plain(ref));
     (ref.protectedEvidence ? evidenceIdentity : persistedIdentity)(root, plain(ref), ref.limit);
   }
+  prepared.revalidateRetiredBake?.();
   for (const ref of prepared.retiredBakeEvidence ?? []) bind(ref);
+  if (prepared.retainedComposition) {
+    observe?.(prepared.retainedComposition);
+    evidenceIdentity(root, prepared.retainedComposition, 65536);
+  }
   prepared.receiptEvidence = custody;
   verifyProtectedTool(root, prepared);
   if (!result.data || typeof result.data !== 'object' || Array.isArray(result.data)) fail('Native performance data envelope is missing.');
@@ -476,6 +499,7 @@ function checkedResult(prepared, selected, operation, result, launched) {
 function stageCommitCheck(prepared, admitted) {
   const observed = prepared.stageEvidence;
   return pipeline.admitAtCommit(prepared.revalidateAdmission, () => {
+    prepared.revalidateRetiredBake?.();
     observed.verify();
     const verifyCustody = prepared.receiptEvidence.verify();
     const verifyDiscovery = admitted.revalidatePolicy();
@@ -483,6 +507,7 @@ function stageCommitCheck(prepared, admitted) {
       verifyDiscovery();
       prepared.recheckStagePackage?.();
       verifyCustody();
+      prepared.revalidateRetiredBake?.();
       observed.verify();
     };
   });
@@ -529,10 +554,7 @@ function recoverStage(root, selected, operation, stage, prepared, admitted, witn
 
 function verifyRetiredBake(selected, prepared, admitted, witness) {
   const context = witness.launch.context;
-  prepared.stageEvidence.observe(witness.closed);
-  evidenceIdentity(prepared.root, witness.closed);
   const data = checkedResult(prepared, selected, 'bake', witness.envelope, { contextFile: context.path, hostContextSha256: context.sha256 });
-  prepared.receiptEvidence.observe(witness.closed);
   stageCommitCheck(prepared, admitted)()();
   return stageResult('bake', prepared, data);
 }
@@ -554,6 +576,8 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
             prepared.revalidateRetainedBake();
             permission?.();
           }
+          prepared.revalidateRetiredBake?.();
+          if (prepared.retainedComposition) prepared.stageEvidence?.verify();
         } catch (error) {
           // The transport has not reached spawn. Close the retained launch
           // intent through the same no-child path as a synchronous spawn failure.
@@ -901,12 +925,14 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
       return nativeOwnership.run(root, selected, operation, async owner => {
         const recovery = stage && owner.previousStagePublication();
         if (recovery) {
-          const prepared = prepare(root, selected, operation, admitted, manifest, parentManifest, info, options, stageEvidence, { recovery });
+          const retiredBake = operation === 'bake' ? owner.previousBakeCompletion({ recoverStage: true }) : undefined;
+          const prepared = prepare(root, selected, operation, admitted, manifest, parentManifest, info, options, stageEvidence, { recovery, retiredBake });
           return recoverStage(root, selected, operation, stage, prepared, admitted, recovery);
         }
         const retiredBake = operation === 'bake' ? owner.previousBakeCompletion() : undefined;
         const recoveredBake = retiredBake && verifyRetiredBake(selected,
-          prepare(root, selected, operation, admitted, manifest, parentManifest, info, options, stageEvidence, { recovery: retiredBake }),
+          prepare(root, selected, operation, admitted, manifest, parentManifest, info, options, stageEvidence,
+            { recovery: retiredBake, retiredBake }),
           admitted, retiredBake);
         let resumed, reservation;
         if (operation === 'init') {
@@ -916,9 +942,8 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
           if (resumed) requireCapability(info, 'validate');
         }
         const nativeOperation = resumed ? 'validate' : operation;
-        const retiredBakeEvidence = retiredBake && [retiredBake.closed, retiredBake.launch.request, retiredBake.launch.context];
         const prepared = prepare(root, selected, nativeOperation, admitted, resumed?.manifest ?? manifest, parentManifest, info, options,
-          stageEvidence, { recoveredBake, retiredBakeEvidence });
+          stageEvidence, { recoveredBake, retiredBake });
         if (initInputs) {
           for (const ref of prepared.scope.values()) initInputs.observe(ref);
           prepared.auditLaunch = ({ context }) => initInputs.observe(context);

@@ -3,7 +3,7 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const crypto = require('node:crypto');
-const { JSON_LIMIT, SHA, equal, fail, fields, evidenceIdentity, projectFile, read, write } = require('./performance-pipeline.cjs');
+const { JSON_LIMIT, SHA, equal, fail, fields, evidenceIdentity, observeFiles, projectFile, read, write } = require('./performance-pipeline.cjs');
 const { assertNoProtectedVoiceIdentity } = require('./performance-voice-handoff.cjs');
 
 const SCHEMA = 'hephaera-performance-operation-owner/v1';
@@ -184,8 +184,8 @@ function unfinishedInitRecovery(root, selected, history) {
   return null;
 }
 
-function retiredNativePublication(root, owner, observed, dispatch) {
-  if (!dispatch || !['failed', 'recoverable'].includes(observed.state)) return null;
+function retiredNativePublication(root, owner, observed, dispatch, allowCompleted = false) {
+  if (!dispatch || !['failed', 'recoverable'].includes(observed.state) && !(allowCompleted && observed.state === 'completed')) return null;
   const name = owner.directory + '/closed.json';
   if (!fs.existsSync(projectFile(root, name))) return null;
   const reference = evidenceIdentity(root, name, JSON_LIMIT, true);
@@ -341,25 +341,69 @@ function acquire(root, selected, operation, initializationSha256, recoverInitRes
         }
       };
     },
-    previousBakeCompletion() {
+    previousBakeCompletion({ recoverStage = false } = {}) {
       if (operation !== 'bake' || launch) invalid();
       const nativeReceipt = selected.output + '/bake-receipt.json';
-      if (fs.existsSync(projectFile(root, selected.host + '/bake-result.json')) || !fs.existsSync(projectFile(root, nativeReceipt))) return;
-      for (const previous of operationHistory(root, history)) {
-        if (previous.value.manifest !== selected.manifest) invalid();
-        if (previous.value.operation !== operation) continue;
-        const retired = outcome(root, previous);
-        if (retired.state === 'completed' || !retired.observation) break;
-        const dispatch = event(root, previous, 'launch');
-        const reference = retiredNativePublication(root, previous, retired, dispatch);
-        if (!reference) continue;
-        const closed = event(root, previous, 'closed', reference);
-        if (!closed.bakeEnvelope) continue;
-        if (!SHA.test(dispatch.stageBuild || '') || closed.bakeEnvelope.data?.bakeReceipt?.path !== nativeReceipt)
-          fail('The retired bake result does not bind the exact native receipt.');
-        return { launch: dispatch, closed: reference, build: dispatch.stageBuild, envelope: closed.bakeEnvelope };
+      if (!recoverStage && fs.existsSync(projectFile(root, selected.host + '/bake-result.json'))) return;
+      const unproven = () => fail('The native bake receipt has no exact retired successful result. Preserve the existing bake files.');
+      function inspect() {
+        if (!equal(latest(root, selected).prior?.ref, owner.ref)) invalid();
+        let replayReceipt, completedWithoutWitness = false;
+        for (const previous of operationHistory(root, history)) {
+          if (previous.value.manifest !== selected.manifest) invalid();
+          if (previous.value.operation !== operation) continue;
+          const retired = outcome(root, previous);
+          if (!retired.observation) invalid();
+          const closed = event(root, previous, 'closed');
+          const envelope = closed?.bakeEnvelope;
+          if (!envelope) {
+            if (retired.state === 'completed') completedWithoutWitness = true;
+            continue;
+          }
+          const receipt = envelope.data?.bakeReceipt, requestId = envelope.requestId;
+          const dispatchRoot = selected.host + '/dispatch/' + requestId;
+          const dispatch = event(root, previous, 'launch');
+          const reference = retiredNativePublication(root, previous, retired, dispatch, true);
+          const context = dispatch?.context?.path;
+          const contextDirectory = dispatchRoot + '/bubo-host/';
+          const contextSuffix = '/host-context.json';
+          if (!reference || !equal(event(root, previous, 'closed', reference), closed)
+              || envelope.schemaVersion !== 'bubo-execution-result/v1' || envelope.apiVersion !== 2
+              || envelope.workflow !== 'model-to-performance' || envelope.operation !== 'bake' || envelope.status !== 'succeeded'
+              || typeof requestId !== 'string' || !requestId.startsWith('perf-') || !TOKEN.test(requestId.slice(5))
+              || !SHA.test(dispatch.stageBuild || '') || dispatch.request?.path !== dispatchRoot + '/request.json'
+              || typeof context !== 'string' || !context.startsWith(contextDirectory) || !context.endsWith(contextSuffix)
+              || !TOKEN.test(context.slice(contextDirectory.length, -contextSuffix.length))
+              || envelope.requestSha256 !== dispatch.request.sha256 || envelope.hostContextSha256 !== dispatch.context.sha256
+              || receipt?.path !== nativeReceipt || !SHA.test(receipt.sha256 || '')
+              || replayReceipt && !equal(replayReceipt, receipt)) unproven();
+          const launchRef = evidenceIdentity(root, previous.directory + '/launch.json', 16384, true);
+          if (!equal(event(root, previous, 'launch', launchRef), dispatch)) unproven();
+          const request = read(root, dispatch.request);
+          if (request.schemaVersion !== 'bubo-performance-request/v1' || request.operation !== 'bake' || request.requestId !== requestId
+              || request.manifest?.path !== selected.manifest) unproven();
+          if (request.bakeReceipt) {
+            if (!equal(request.bakeReceipt, receipt)) unproven();
+            replayReceipt = receipt;
+            continue;
+          }
+          return { owner: previous.ref, alias: previous.directory + '/owner.json', launch: dispatch, launchRef,
+            closed: reference, build: dispatch.stageBuild, envelope };
+        }
+        if (replayReceipt || completedWithoutWitness || recoverStage || fs.existsSync(projectFile(root, nativeReceipt))) unproven();
+        return null;
       }
-      fail('The native bake receipt has no exact retired successful result. Preserve the existing bake files.');
+      const retained = inspect();
+      if (!retained) return;
+      if (!fs.existsSync(projectFile(root, nativeReceipt)))
+        fail('The exact native bake receipt is missing after a successful bake. Restore the original receipt before retrying verification.');
+      const observed = observeFiles(root, 'The original bake owner or launch changed:');
+      for (const ref of [retained.owner, retained.alias, retained.launchRef, retained.closed]) observed.observe(ref);
+      return { ...retained, verify() {
+        observed.verify();
+        if (!equal(inspect(), retained)) fail('The original bake owner or launch changed.');
+        observed.verify();
+      } };
     },
     retainInitReservation(reservation) {
       for (const previous of priorInits()) {
