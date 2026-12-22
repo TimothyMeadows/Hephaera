@@ -674,8 +674,9 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
         const basis = protectedScope(root, selected, admitted, null, parentManifest).scope;
         initBinding = initialization.binding(state, performanceContext(root, selected, admitted, info, basis), info);
         if (linkedResult) {
-          const witness = nativeOwnership.retiredInitResult(root, selected, initBinding.initializationSha256);
-          return initialization.recoverResult(root, selected, state, admitted.recipe, initBinding, witness, verifyAdmission(admitted));
+          return nativeOwnership.run(root, selected, operation, owner =>
+            initialization.recoverResult(root, selected, state, admitted.recipe, initBinding, owner.previousInitPublication(),
+              verifyAdmission(admitted)), initBinding.initializationSha256, { recoverInitResult: true });
         }
       } else ({ admitted, manifest } = nextState(root, selected, info, operation));
       return nativeOwnership.run(root, selected, operation, async owner => {

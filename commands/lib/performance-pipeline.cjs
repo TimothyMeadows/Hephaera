@@ -216,8 +216,9 @@ function retireInterruptedWrite(root, name, publication, value, revalidate) {
     }
     if (!unchanged() || !bytes.equals(serialized)) invalid();
   }, { maximumBytes: JSON_LIMIT });
-  revalidate();
   guard();
+  revalidate();
+  if (!current()) invalid();
   fs.unlinkSync(alias);
   const committed = stat(file);
   if (!sameWrittenMetadata(committed, original) || committed.nlink !== 1n || stat(alias)) invalid();

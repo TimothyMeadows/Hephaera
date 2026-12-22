@@ -477,6 +477,10 @@ test('a killed init resumes from its owned reservation before native creation or
     const afterWrite = phase === 'manifest', afterLink = phase === 'result link';
     await t.test(phase, async sub => {
       const f = fixture(sub);
+      const expiry = '2044-01-01T00:00:00Z';
+      const recoveryRight = afterLink && f.save('models/init-recovery-rights.json',
+        { ...read(f.root, f.briefValue.rights), expiresAt: expiry });
+      if (recoveryRight) f.save(f.brief.path, { ...f.briefValue, rights: recoveryRight });
       const metadata = { ...f.info, executable: process.execPath };
       const options = { root: f.root, task, asset, version, actor: 'smith', brief: f.brief.path };
       const release = f.file('finish-interrupted-run');
@@ -546,7 +550,6 @@ createAdapter({ metadata, execute }).run('init', ${JSON.stringify(options)}).cat
         assert.ok(name);
         const pending = path.join(path.dirname(receipt), name), bytes = fs.readFileSync(receipt);
         const oldMan = identity(f.root, scope.manifest);
-        const claimBefore = fs.readdirSync(f.file(operationFolder));
         const status = await f.later('status');
         assert.equal(status.stage, 'initialization-incomplete');
         assert.equal(status.nativeOperation.state, 'recoverable');
@@ -587,13 +590,70 @@ createAdapter({ metadata, execute }).run('init', ${JSON.stringify(options)}).cat
         assert.equal(fs.statSync(receipt).nlink, 2);
         spy.mock.restore();
 
+        const rightsFile = f.file(recoveryRight.path), rightsBytes = fs.readFileSync(rightsFile);
+        for (const change of ['expiry', 'revocation']) {
+          let scans = 0, date;
+          const finalScan = sub.mock.method(voiceHandoff, 'assertNoProtectedVoiceIdentity', (root, ref) => {
+            const result = guard(root, ref);
+            if (ref.path === scope.host + '/init-result.json' && ++scans === 3) {
+              if (change === 'expiry') date = sub.mock.method(Date, 'now', () => Date.parse(expiry) + 1);
+              else fs.writeFileSync(rightsFile, JSON.stringify({ ...JSON.parse(rightsBytes), allowed: false }));
+            }
+            return result;
+          });
+          await assert.rejects(retry(), /source authorization (?:expired|changed)/i);
+          assert.equal(scans, 3);
+          assert.equal(fs.statSync(receipt).nlink, 2);
+          finalScan.mock.restore();
+          date?.mock.restore();
+          fs.writeFileSync(rightsFile, rightsBytes);
+        }
+
+        const recovery = f.save('interrupt-recovery.cjs', `
+const fs = require('node:fs');
+const { createAdapter } = require(${JSON.stringify(require.resolve('../commands/lib/bubo-performance-adapter.cjs'))});
+const metadata = { verified: () => (${JSON.stringify(metadata)}) };
+const unlink = fs.unlinkSync;
+fs.unlinkSync = file => {
+  if (file === ${JSON.stringify(pending)}) {
+    fs.writeFileSync('recovery-ready', '', { flag: 'wx' });
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 15000);
+    process.exit(88);
+  }
+  return unlink(file);
+};
+createAdapter({ metadata, execute() { throw Error('Recovery must not launch Bubo.'); } })
+  .run('init', ${JSON.stringify(options)}).catch(error => { console.error(error); process.exitCode = 1; });
+`);
+        const claims = () => fs.readdirSync(f.file(operationFolder)).filter(name => /^claim-/.test(name)).length;
+        const beforeConcurrent = claims();
+        const recovering = startTestHost(f.root, f.file(recovery.path));
+        sub.after(async () => {
+          if (recovering.child.exitCode === null && recovering.child.signalCode === null) recovering.child.kill('SIGKILL');
+          await recovering.closed;
+        });
+        await waitUntil(() => {
+          if (recovering.child.exitCode !== null) assert.fail(recovering.errors);
+          return fs.existsSync(f.file('recovery-ready'));
+        }, 'the exclusive initialization recovery claim');
+        assert.equal((await f.later('status')).nativeOperation.state, 'active-host');
+        await assert.rejects(retry(), /ownership is active-host/);
+        assert.equal(claims(), beforeConcurrent + 1);
+        assert.ok(recovering.child.kill('SIGKILL'));
+        await recovering.exited;
+        const interrupted = await f.later('status');
+        assert.equal(interrupted.nativeOperation.state, 'recoverable');
+        assert.equal(fs.statSync(receipt).nlink, 2);
+
         assert.deepEqual(await retry(), { manifest: oldMan, mode: 'directed', stage: 'initialized' });
         assert.deepEqual(fs.readFileSync(receipt), bytes);
         assert.equal(fs.statSync(receipt).nlink, 1);
         assert.equal(fs.existsSync(pending), false);
-        assert.deepEqual(fs.readdirSync(f.file(operationFolder)), claimBefore);
+        assert.equal(claims(), beforeConcurrent + 2);
         assert.equal(fs.readFileSync(f.file('native-operation-log'), 'utf8').trim(), 'init');
-        assert.equal((await f.later('status')).stage, 'initialized');
+        const recovered = await f.later('status');
+        assert.equal(recovered.stage, 'initialized');
+        assert.equal(recovered.nativeOperation.state, 'completed');
         return;
       }
       await waitUntil(() => {

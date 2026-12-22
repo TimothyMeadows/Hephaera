@@ -154,32 +154,16 @@ function describe(root, selected) {
   return null;
 }
 
-function retiredInitResult(root, selected, initializationSha256) {
-  function inspect() {
-    const { prior } = latest(root, selected);
-    const observed = prior && outcome(root, prior);
-    if (prior?.value.operation !== 'init' || prior.value.initializationSha256 !== initializationSha256
-        || observed?.state !== 'recoverable' || !['observed-close', 'native-process-exited'].includes(observed.observation))
-      fail('Retry initialization with the exact retained brief, actor, parent and retired native initialization claim.');
-    const published = event(root, prior, 'init-result-publication');
-    const reservation = event(root, prior, 'init-reservation')?.reservation;
-    const launch = event(root, prior, 'launch');
-    if (!published?.publication || !published.result || !reservation || !launch)
-      fail('A linked initialization result has no exact retired publication witness.');
-    return { owner: prior.ref, observed, launch, reservation, publication: published.publication, result: published.result };
-  }
-  const retained = inspect();
-  return { ...retained, verify() {
-    if (!equal(inspect(), retained)) fail('The retired initialization publication witness changed.');
-  } };
-}
-
-function acquire(root, selected, operation, initializationSha256) {
+function acquire(root, selected, operation, initializationSha256, recoverInitResult) {
   const { folder, prior, attempts } = latest(root, selected);
   const observed = prior && outcome(root, prior);
   if (observed && !observed.observation) fail('Performance operation ownership is ' + observed.state + '; inspect status before retrying.');
   if (operation === 'init' && prior?.value.initializationSha256 && prior.value.initializationSha256 !== initializationSha256)
     fail('Retry initialization with the exact retained brief, actor, parent and protected initialization inputs, scope and native build.');
+  if (recoverInitResult) {
+    const file = fs.lstatSync(projectFile(root, selected.host + '/init-result.json'), { throwIfNoEntry: false });
+    if (!file?.isFile() || file.nlink !== 2) fail('Native performance version already exists or the interrupted receipt changed.');
+  }
   const sequence = (prior?.value.sequence ?? 0) + 1;
   if (sequence > MAX_ATTEMPTS) fail('Performance operation history exceeds its retained attempt bound.');
   const id = crypto.randomUUID(), directory = folder + '/attempt-' + id;
@@ -232,6 +216,29 @@ function acquire(root, selected, operation, initializationSha256) {
       if (operation !== 'init' || !initializationSha256 || !launch || !safeToFinish) invalid();
       recordEvent('init-result-publication', { publication, result });
     },
+    previousInitPublication() {
+      if (!recoverInitResult || operation !== 'init' || launch) invalid();
+      function inspect() {
+        if (!equal(latest(root, selected).prior?.ref, owner.ref)) invalid();
+        for (const previous of priorInits()) {
+          const published = event(root, previous, 'init-result-publication');
+          if (!published) continue;
+          const observed = outcome(root, previous);
+          const reservation = event(root, previous, 'init-reservation')?.reservation;
+          const dispatch = event(root, previous, 'launch');
+          if (previous.value.initializationSha256 !== initializationSha256 || observed.state !== 'recoverable'
+              || !['observed-close', 'native-process-exited'].includes(observed.observation)
+              || !published.publication || !published.result || !reservation || !dispatch)
+            fail('A linked initialization result has no exact retired publication witness.');
+          return { owner: previous.ref, observed, launch: dispatch, reservation, publication: published.publication, result: published.result };
+        }
+        fail('A linked initialization result has no exact retired publication witness.');
+      }
+      const retained = inspect();
+      return { ...retained, verify() {
+        if (!equal(inspect(), retained)) fail('The retired initialization publication witness changed.');
+      } };
+    },
     *initLaunches(reservation) {
       for (const previous of priorInits()) {
         if (!equal(event(root, previous, 'init-reservation')?.reservation, reservation)) continue;
@@ -266,8 +273,8 @@ function acquire(root, selected, operation, initializationSha256) {
   };
 }
 
-async function run(root, selected, operation, work, initializationSha256) {
-  const owner = acquire(root, selected, operation, initializationSha256);
+async function run(root, selected, operation, work, initializationSha256, { recoverInitResult = false } = {}) {
+  const owner = acquire(root, selected, operation, initializationSha256, recoverInitResult);
   let result = 'failed';
   try {
     const output = await work(owner);
@@ -276,4 +283,4 @@ async function run(root, selected, operation, work, initializationSha256) {
   } finally { owner.finish(result); }
 }
 
-module.exports = { describe, retiredInitResult, run };
+module.exports = { describe, run };
