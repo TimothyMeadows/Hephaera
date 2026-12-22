@@ -422,6 +422,7 @@ test('real Bubo registers the closed synthetic provider inventory without launch
 
 test('pre-init speech registers exact takes and tools under shared state without authorizing setup', async t => {
   const { root, save, selectLocal } = fixture(t);
+  const clock = { rate: 24000, length: '120000' };
   const taskRoot = '.hephaera/.cache/tasks/' + task;
   save(taskRoot + '/TASK.md', '# Synthetic speech admission');
   save('MEDIA.md', media);
@@ -437,8 +438,9 @@ test('pre-init speech registers exact takes and tools under shared state without
   const rights = save('inputs/audio-evidence.txt', 'Original synthetic fixture.');
   const dialogueUse = save('inputs/dialogue-use.json', { schemaVersion: 'hephaera-performance-dialogue-use/v1',
     task, purpose, take, allowed: true, evidence: rights });
-  const authorization = save('inputs/speech-analysis.json', { schemaVersion: 'bubo-performance-input-authorization/v1', task,
-    purpose: 'model-to-performance', scope: 'speech-analysis', source: output, expiresAt: '2099-01-01T00:00:00Z', authorized: true });
+  const authorizationValue = { schemaVersion: 'bubo-performance-input-authorization/v1', task,
+    purpose: 'model-to-performance', scope: 'speech-analysis', source: output, expiresAt: '2099-01-01T00:00:00Z', authorized: true };
+  let authorization = save('inputs/speech-analysis.json', authorizationValue);
   const toolRoot = 'tools/audio2face-regression';
   const windows = process.platform === 'win32';
   const worker = save(toolRoot + (windows ? '/bubo-audio2face.exe' : '/bubo-audio2face'), 'isolated fixture transport does not execute this');
@@ -511,9 +513,17 @@ test('pre-init speech registers exact takes and tools under shared state without
   const replacement = save(result.evidence.path, { ...original, forged: true });
   assert.throws(() => verifySpeechProof(root, collect(root, new Map()), replacement, read(root, replacement)), /retained verified speech dispatch/);
 
-  for (const [phase, scope, expired] of [['admission', authorization], ['launch', terms], ['result', authorization], ['launch', authorization, true]]) {
-    const kind = scope === terms ? 'model terms' : 'analysis authority';
-    await t.test('speech ' + phase + ' catches ' + (expired ? 'expiry of ' : 'withdrawal of ') + kind + ' per WAV read', async sub => {
+  const expiryChecks = ['analysis', 'terms'].flatMap(role =>
+    ['open', 'between blocks', 'before EOF'].map(boundary => ['launch', role, boundary, true]));
+  const withdrawals = [['admission', 'analysis', 'between blocks'], ['launch', 'terms', 'before EOF'],
+    ['result', 'analysis', 'between blocks']];
+  for (const [phase, role, boundary, expired] of [...withdrawals, ...expiryChecks]) {
+    const kind = role === 'terms' ? 'model terms' : 'analysis authority';
+    await t.test('speech ' + phase + ' catches ' + (expired ? 'expiry of ' : 'withdrawal of ') + kind + ' at ' + boundary, async sub => {
+      const expiry = '2098-01-01T00:00:00Z', remaining = '2099-01-01T00:00:00Z';
+      authorization = save(authorization.path, { ...authorizationValue, expiresAt: role === 'analysis' ? expiry : remaining });
+      terms = save(terms.path, { ...termsValue, expiresAt: role === 'terms' ? expiry : remaining });
+      const scope = role === 'terms' ? terms : authorization;
       const file = projectFile(root, scope.path), originalGrant = fs.readFileSync(file);
       const approvedWav = projectFile(root, output.path);
       const stat = fs.statSync(approvedWav, { bigint: true });
@@ -523,11 +533,16 @@ test('pre-init speech registers exact takes and tools under shared state without
         const opened = fs.fstatSync(fd, { bigint: true });
         return opened.ino === stat.ino && opened.dev === stat.dev;
       };
-      const { openSync, readFileSync, readSync } = fs;
-      const openedPaths = [], readEvents = [], afterEnd = [];
-      let armed = phase === 'admission', interrupt = false, ended = false, interruptedReads = 0;
+      const { closeSync, openSync, readFileSync, readSync } = fs;
+      const openedPaths = [], readEvents = [], afterEnd = [], physicalReads = [];
+      const positions = new Map();
+      let armed = phase === 'admission', interrupt = false, ended = false;
       const now = Date.now;
-      if (expired) sub.mock.method(Date, 'now', () => ended ? Date.parse('2099-01-01T00:00:00Z') : now());
+      if (expired) sub.mock.method(Date, 'now', () => ended ? Date.parse(expiry) : now());
+      function endAuthority() {
+        if (!expired) fs.appendFileSync(file, ' ');
+        ended = true;
+      }
       atLaunch = () => { if (phase === 'launch') armed = true; };
       afterLaunch = () => { if (phase === 'result') armed = true; };
       sub.after(() => {
@@ -535,11 +550,18 @@ test('pre-init speech registers exact takes and tools under shared state without
         atLaunch = afterLaunch = undefined;
       });
       sub.mock.method(fs, 'openSync', (name, ...args) => {
-        if (armed && selectedPath(name)) {
+        const selected = armed && selectedPath(name);
+        if (selected) {
           openedPaths.push(name);
           if (ended) afterEnd.push('open');
         }
-        return openSync(name, ...args);
+        const fd = openSync(name, ...args);
+        if (selected && interrupt && !ended && boundary === 'open') endAuthority();
+        return fd;
+      });
+      sub.mock.method(fs, 'closeSync', fd => {
+        positions.delete(fd);
+        return closeSync(fd);
       });
       sub.mock.method(fs, 'readFileSync', (file, ...args) => {
         if (armed && (selectedPath(file) || selectedDescriptor(file))) {
@@ -553,11 +575,13 @@ test('pre-init speech registers exact takes and tools under shared state without
         if (!armed || !selectedDescriptor(fd)) return readSync(fd, bytes, offset, length, position);
         readEvents.push('readSync');
         if (ended) afterEnd.push('readSync');
-        const count = readSync(fd, bytes, offset, interrupt && !ended ? Math.min(length, 13) : length, position);
-        if (count > 0 && interrupt && !ended) {
-          interruptedReads++;
-          if (!expired) fs.appendFileSync(file, ' ');
-          ended = true;
+        const start = position ?? (positions.get(fd) ?? 0);
+        const count = readSync(fd, bytes, offset, length, position);
+        if (position == null) positions.set(fd, start + count);
+        if (count > 0) {
+          physicalReads.push({ start, count });
+          const target = boundary === 'before EOF' ? wav.length : 2 * 65536;
+          if (interrupt && !ended && start + count === target) endAuthority();
         }
         return count;
       });
@@ -570,11 +594,19 @@ test('pre-init speech registers exact takes and tools under shared state without
       interrupt = true;
       armed = phase === 'admission';
       const priorLaunches = launches;
-      openedPaths.length = readEvents.length = 0;
-      await assert.rejects(speech(), expired ? /performance source authorization expired/ : /Performance source authorization changed/);
-      assert.equal(interruptedReads, 1);
+      openedPaths.length = readEvents.length = physicalReads.length = 0;
+      await assert.rejects(speech(), error => {
+        assert.match(error.message, expired ? /performance source authorization expired/ : /Performance source authorization changed/);
+        assert.ok(error.message.endsWith(scope.path), 'the selected grant triggered the rejection while the other grant stayed current');
+        return true;
+      });
+      assert.ok(ended);
       assert.deepEqual(afterEnd, []);
-      assert.ok(openedPaths.length > 0 && readEvents.includes('readSync'));
+      assert.ok(openedPaths.length > 0);
+      const wanted = boundary === 'open' ? [] : boundary === 'between blocks' ? [65536, 65536]
+        : [65536, 65536, 65536, wav.length - 3 * 65536];
+      assert.deepEqual(physicalReads.map(read => read.count), wanted);
+      assert.equal(readEvents.length, wanted.length);
       assert.equal(launches - priorLaunches, phase === 'result' ? 1 : 0);
     });
   }

@@ -692,7 +692,8 @@ test('a preset snapshot binds the exact reviewed event head across rejection and
 
 test('dialogue handoff stops reading the selected WAV when the current grant ends', async t => {
   for (const [route, stage] of [['recording', 'open'], ['recording', 'digest'], ['recording', 'header'],
-    ['recording', 'float samples'], ['VOICE', 'status digest'], ['VOICE', 'technical digest']]) {
+    ['recording', 'float samples'], ['recording', 'last float block'], ['VOICE', 'status digest'],
+    ['VOICE', 'status EOF'], ['VOICE', 'technical digest']]) {
     await t.test(route + ' ' + stage, async sub => {
       const f = fixture(sub);
       const preset = route === 'VOICE';
@@ -703,6 +704,7 @@ test('dialogue handoff stops reading the selected WAV when the current grant end
       const selection = f.selection(route, candidate.output, candidate.state, undefined, { rate: 24000, length: String(frames) });
       const grant = path.join(f.root, selection.authorization.path);
       const approved = path.join(f.root, candidate.output.path);
+      const fileBytes = fs.statSync(approved).size;
       const edits = () => fs.appendFileSync(grant, ' ');
       let armed = false, ended = false;
       const descriptors = new Set();
@@ -710,10 +712,13 @@ test('dialogue handoff stops reading the selected WAV when the current grant end
       const selectedPath = name => typeof name === 'string' && path.resolve(name) === approved;
       const open = fs.openSync, read = fs.readSync;
       sub.mock.method(fs, 'openSync', (name, flags, ...rest) => {
-        const fd = open(name, flags, ...rest);
-        if (selectedPath(name)) {
+        const selected = selectedPath(name);
+        if (selected) {
           opens.push(name);
           if (ended) afterEnd.push('open');
+        }
+        const fd = open(name, flags, ...rest);
+        if (selected) {
           descriptors.add(fd);
           if (armed && !ended && stage === 'open') { edits(); ended = true; }
         }
@@ -742,10 +747,15 @@ test('dialogue handoff stops reading the selected WAV when the current grant end
         const match = stage === 'digest' ? stack.includes('hashWavDescriptor')
           : stage === 'header' ? length === 12 && position === 0
             : stage === 'float samples' ? position === 44
-              : stage === 'status digest' ? stack.includes('statusFromState') : stage === 'technical digest' && stack.includes('validateTechnicalReport');
+              : stage === 'last float block' ? position === 44 + 2 * 65536
+                : stage === 'status digest' || stage === 'status EOF' ? stack.includes('statusFromState')
+                  : stage === 'technical digest' && stack.includes('validateTechnicalReport');
         const count = read(fd, bytes, offset, armed && !ended && match && stage.endsWith('digest') ? Math.min(13, length) : length, position);
-        if (count > 0) reads.push({ position, count });
-        if (armed && match && count > 0 && !ended) { edits(); ended = true; }
+        reads.push({ position, count });
+        if (armed && match && count > 0 && !ended && (stage !== 'status EOF' || count === fileBytes)) {
+          edits();
+          ended = true;
+        }
         return count;
       });
       assert.deepEqual(admit(f.root, performance, purpose, selection).output, candidate.output);
@@ -754,6 +764,7 @@ test('dialogue handoff stops reading the selected WAV when the current grant end
         const offsets = [44, 65580, 131116];
         assert.deepEqual(reads.filter(item => offsets.includes(item.position)).map(item => item.position), offsets);
       }
+      if (stage === 'status EOF') assert.ok(reads.some(item => item.count === 0), 'the current VOICE hash reaches a real EOF probe');
       const checkDescriptor = fs.openSync(approved, 'r');
       try { assert.deepEqual(fs.readFileSync(approved), fs.readFileSync(checkDescriptor)); }
       finally { fs.closeSync(checkDescriptor); }
@@ -769,6 +780,7 @@ test('dialogue handoff stops reading the selected WAV when the current grant end
       assert.ok(opens.length > 0);
       if (stage === 'open') assert.deepEqual(reads, []);
       else assert.ok(reads.length > 0);
+      if (stage === 'status EOF') assert.deepEqual(reads, [{ position: null, count: fileBytes }]);
     });
   }
 });
