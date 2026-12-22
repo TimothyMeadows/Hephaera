@@ -67,8 +67,8 @@ jobs:
           node tests/test-bubo-host-context.cjs
           node tests/test-bubo-media-context.cjs
           node tests/test-bubo-splat-context.cjs
-          node tests/test-model-to-performance.cjs
           performance_runtime="$(node -p 'require("./commands/lib/bubo-runtime.cjs").verified().executable')"
+          HEPHAERA_TEST_BUFFERED_BUBO="$performance_runtime" node tests/test-model-to-performance.cjs
           HEPHAERA_TEST_REGISTRATION_BUBO="$performance_runtime" node tests/test-bubo-performance-context.cjs
           node tests/test-performance-gnm-host.cjs
           HEPHAERA_TEST_DIRECTORY_MOVER="$performance_runtime" node tests/test-performance-release.cjs
