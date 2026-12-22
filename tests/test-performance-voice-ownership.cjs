@@ -6,7 +6,7 @@ const { createHash } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { test } = require('node:test');
-const { monitorPathReads, monitorDirectPathReads } = require('./lib/path-read-monitor.cjs');
+const { monitorPathReads, monitorDescriptorReads } = require('./lib/path-read-monitor.cjs');
 const { admit, admitSnapshot, assertNoProtectedVoiceIdentity, assertNoProtectedVoiceReference } = require('../commands/lib/performance-voice-handoff.cjs');
 const { admitBrief, admitDialogue, collect, collectPolicy, identity, importedSpeechSubject, locations, write: writePerformance } =
   require('../commands/lib/performance-pipeline.cjs');
@@ -508,29 +508,46 @@ for (const lane of ['pending ownership', 'direct recording']) {
     }
     const target = path.resolve(f.root, selected.path);
     const cloneWav = path.resolve(f.root, clone.reference.audio.path);
-    const open = fs.openSync, read = fs.readSync;
-    let descriptor, readCount = 0;
-    monitorDirectPathReads(t, file => {
+    const open = fs.openSync, close = fs.closeSync;
+    let descriptor, substituted = false, closed = false, readCount = 0;
+    monitorDescriptorReads(t, fd => {
+      if (fd === descriptor) {
+        readCount++;
+        assert.fail('The tracked WAV descriptor was read.');
+      }
+    }, file => {
       assert.ok(file !== cloneWav && file !== target, 'The private cloning recording bypassed the descriptor read guard.');
     });
+    descriptor = open(path.resolve(f.root, approved.path), 'r');
+    try {
+      assert.throws(() => fs.readFileSync(descriptor, 'utf8'), /The tracked WAV descriptor was read/);
+      assert.throws(() => fs.readSync(descriptor, Buffer.alloc(1)), /The tracked WAV descriptor was read/);
+      assert.equal(readCount, 2);
+    } finally {
+      close(descriptor);
+      descriptor = undefined;
+    }
+    readCount = 0;
     t.mock.method(fs, 'openSync', (file, flags, ...args) => {
       if (path.resolve(file) === cloneWav) assert.fail('The private cloning recording was opened.');
       if (path.resolve(file) !== target) return open(file, flags, ...args);
-      assert.equal(descriptor, undefined);
+      assert.equal(substituted, false);
       fs.renameSync(target, target + '.original');
       fs.linkSync(cloneWav, target);
       descriptor = open(file, flags, ...args);
+      substituted = true;
       return descriptor;
     });
-    t.mock.method(fs, 'readSync', (fd, ...args) => {
+    t.mock.method(fs, 'closeSync', fd => {
+      close(fd);
       if (fd === descriptor) {
-        readCount++;
-        assert.fail('The private alias descriptor was read.');
+        descriptor = undefined;
+        closed = true;
       }
-      return read(fd, ...args);
     });
     assert.throws(() => admit(f.root, performance, purpose, request), /VOICE WAV changed before it could be read/);
-    assert.ok(Number.isInteger(descriptor));
+    assert.equal(substituted, true);
+    assert.equal(closed, true);
     assert.equal(readCount, 0);
   });
 }
