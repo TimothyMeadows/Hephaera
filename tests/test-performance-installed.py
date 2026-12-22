@@ -97,6 +97,8 @@ def fixture(host):
 
 
 def observe_inference_launches(host, base, run, task):
+    operations = ("speech", "poses", "capture")
+    claim_scopes = ("audio2face", "gnm/gnm-head", "gnm/gnm-prediction")
     directory = host / ".hephaera/.cache/tasks" / task / "installed-launch-evidence"
     directory.mkdir()
     hook = directory / "observe.cjs"
@@ -137,7 +139,7 @@ cp.spawn = function (file, args, ...options) {
         guardian = directory.parent / "performance-inference/gpu-guardian"
         return {
             "claims": {entry.relative_to(host).as_posix(): digest(entry)
-                       for provider in ("audio2face", "gnm/gnm-prediction")
+                       for provider in claim_scopes
                        for entry in (provider_root / provider).glob("*/claim-*.json")},
             "guardianJobs": {entry.relative_to(host).as_posix(): digest(entry)
                              for entry in guardian.glob("*/job.json")},
@@ -145,27 +147,29 @@ cp.spawn = function (file, args, ...options) {
 
     baseline = worker_witnesses()
     # A real refused pinned CLI child exercises the observer without authorizing a provider or reading an input.
-    for operation in ("speech", "capture"):
+    for operation in operations:
         run(host, "node", "-e", '''
 const cp = require('node:child_process');
 const child = cp.spawn(process.env.FIXTURE_BUBO_EXE,
   ['model-to-performance', process.argv[1], '--api-version', '2', '--root', process.cwd()], {stdio: 'inherit'});
 child.on('exit', (code, signal) => { process.exitCode = signal ? 1 : code; });
 ''', operation, error="Explicit --host-context required", extra_env=environment("refused-controls"))
-    assert observed("refused-controls") == ["speech", "capture"]
+    assert observed("refused-controls") == list(operations)
     assert worker_witnesses() == baseline
 
     def verify(phases):
         dispatches = {phase: observed(phase) for phase in phases}
-        for phase, operations in dispatches.items():
-            assert operations.count("init") == operations.count("compose") == 1, (phase, operations)
-        launch_dispatches = sum(op in ("speech", "capture") for ops in dispatches.values() for op in ops)
+        for phase, observed_operations in dispatches.items():
+            assert observed_operations.count("init") == observed_operations.count("compose") == 1, (phase, observed_operations)
+        provider_dispatches = sum(op in operations for ops in dispatches.values() for op in ops)
         final = worker_witnesses()
         claim_delta = len(final["claims"].keys() - baseline["claims"].keys())
-        assert launch_dispatches == claim_delta == 0 and final == baseline, (dispatches, baseline, final)
-        return claim_delta, {"dispatches": dispatches, "refusedControls": observed("refused-controls"),
-                             "newGuardianJobs": len(final["guardianJobs"].keys() - baseline["guardianJobs"].keys()),
-                             "trace": trace.relative_to(host).as_posix(), "traceSha256": digest(trace)}
+        assert provider_dispatches == 0, dispatches
+        assert claim_delta == 0 and final == baseline, (baseline, final)
+        return {"dispatches": dispatches, "providerDispatchCount": provider_dispatches,
+                "refusedControls": observed("refused-controls"), "newProviderClaims": claim_delta,
+                "newGuardianJobs": len(final["guardianJobs"].keys() - baseline["guardianJobs"].keys()),
+                "trace": trace.relative_to(host).as_posix(), "traceSha256": digest(trace)}
 
     return environment, verify
 
@@ -260,10 +264,10 @@ def imported_mode_fixtures(host, base, cli, run, task):
     assert value(cap_curves, "lid-left", 6000) == value(mix, "lid-left", 12000) == .6
     assert value(mix, "smile-left", 12000) == .4 and value(revised, "smile-left", 12000) == 0
     assert all(mix[name] == revised[name] for name in ("jaw", "seal", "lid-left"))
-    launches, launch_evidence = verify_launches(("generated", "captured", "hybrid", "smile-revision"))
+    launch_evidence = verify_launches(("generated", "captured", "hybrid", "smile-revision"))
     return {"generated": generated, "captured": captured, "hybrid": hybrid, "smileRevision": revision,
             "sourceExpressionTick": 6000, "dubExpressionTick": 12000,
-            "inferenceLaunches": launches, "inferenceLaunchEvidence": launch_evidence}
+            "inferenceDispatches": launch_evidence["providerDispatchCount"], "inferenceLaunchEvidence": launch_evidence}
 
 
 def native_fixture(host, base, blender, cli, task, *, contact=False, calibration=False):

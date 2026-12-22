@@ -14,6 +14,9 @@ const { admitBrief, identity, read } = require('../commands/lib/performance-pipe
 const { modelReceipt } = require('./lib/model-review-fixture.cjs');
 const { monitorDescriptorReads, monitorPathReads } = require('./lib/path-read-monitor.cjs');
 
+const windowsX64Dispatch = process.platform === 'win32' && process.arch === 'x64';
+const dispatchSkip = windowsX64Dispatch ? false : 'GNM adapter dispatch requires Windows x64. The callback fixtures remain available.';
+
 const task = 'gnm-fixture', version = '2'.repeat(40), sourceRevision = '3'.repeat(40), clock = { rate: 1000, length: '100' };
 const media = '# MEDIA.md\nGenerated from Hephaera media pipeline templates:\n- CLOUD\n- LOCAL\n---\n'
   + ['Pipeline Availability', 'Capability Matrix', 'Destinations And Budgets', 'Rights, Consent, And Provenance', 'Review And Promotion']
@@ -353,7 +356,7 @@ test('initial GNM capture checks both grants during its separate source and prep
   }
 });
 
-test('capture checks current consent and terms before protected launch hashing', { skip: process.platform !== 'win32' }, async t => {
+test('capture checks current consent and terms before protected launch hashing', { skip: dispatchSkip }, async t => {
   for (const role of ['authorization', 'terms']) await t.test(role, async phase => {
     const expiresAt = '2044-01-01T00:00:00Z', expiry = Date.parse(expiresAt);
     let now = expiry - 1, reachedLaunch = false;
@@ -454,7 +457,7 @@ test('capture result monitoring detects optimized reads on descriptors opened be
 });
 
 test('capture stops opening protected inputs when consent or terms expire during native result admission',
-  { skip: process.platform !== 'win32' }, async t => {
+  { skip: dispatchSkip }, async t => {
     for (const role of ['authorization', 'terms']) await t.test(role, async phase => {
       const expiresAt = '2044-01-01T00:00:00Z', expiry = Date.parse(expiresAt);
       let accepting = false;
@@ -756,17 +759,19 @@ process.stdout.write(JSON.stringify({ schemaVersion: 'bubo-execution-result/v1',
   });
 });
 
-for (const operation of ['poses', 'capture']) test(`GNM ${operation} rejects missing native worker identity before retaining a result`, async t => {
+for (const operation of ['poses', 'capture']) test(`GNM ${operation} checks the required worker identity in the result callback`, t => {
   const f = fixture(t, operation, { omitWorkerIdentity: true });
   const admitted = f.admit(), result = f.result(admitted);
   const reason = /differs from its retained native observations/;
   assert.throws(() => checkGnmResult(f.root, f.selected, operation, result, admitted, f.backend), reason);
-  if (process.platform === 'win32') {
-    await assert.rejects(f.run(), reason);
-    const { dispatch } = f.calls[0];
-    for (const name of [operation + '-result.json', 'gnm-provenance.json'])
-      assert.equal(fs.existsSync(f.file(dispatch + '/' + name)), false);
-  }
+});
+
+for (const operation of ['poses', 'capture']) test(`GNM ${operation} retains no adapter result without the worker identity`, { skip: dispatchSkip }, async t => {
+  const f = fixture(t, operation, { omitWorkerIdentity: true });
+  await assert.rejects(f.run(), /differs from its retained native observations/);
+  const { dispatch } = f.calls[0];
+  for (const name of [operation + '-result.json', 'gnm-provenance.json'])
+    assert.equal(fs.existsSync(f.file(dispatch + '/' + name)), false);
 });
 
 for (const operation of ['poses', 'capture']) test(`GNM ${operation} independently verifies original ancestry and registered source revision`, t => {
@@ -800,13 +805,16 @@ for (const operation of ['poses', 'capture']) test(`GNM ${operation} independent
   }
 });
 
-for (const operation of ['poses', 'capture']) test(`GNM ${operation} uses the shared native context and retains fixture provenance`, async t => {
+for (const operation of ['poses', 'capture']) test(`GNM ${operation} rejects adapter dispatch outside Windows`, {
+  skip: process.platform === 'win32' ? 'This fixture exercises the non-Windows platform rejection.' : false
+}, async t => {
   const f = fixture(t, operation);
-  if (process.platform !== 'win32') {
-    await assert.rejects(f.run(), /Windows x64/);
-    assert.equal(f.calls.length, 0);
-    return;
-  }
+  await assert.rejects(f.run(), /Windows x64/);
+  assert.equal(f.calls.length, 0);
+});
+
+for (const operation of ['poses', 'capture']) test(`GNM ${operation} uses the shared native context and retains fixture provenance`, { skip: dispatchSkip }, async t => {
+  const f = fixture(t, operation);
   const data = await f.run();
   assert.equal(data.qualified, false);
   const { request, context, dispatch } = f.calls[0];
@@ -849,7 +857,7 @@ for (const operation of ['poses', 'capture']) test(`GNM ${operation} revalidates
 });
 
 for (const operation of ['poses', 'capture']) test(`GNM ${operation} enforces authority during adapter result commitment`, {
-  skip: process.platform !== 'win32' ? 'The GNM host adapter enables native dispatch on Windows x64 only.' : false
+  skip: dispatchSkip
 }, async t => {
   for (const role of ['source', 'terms']) await t.test(role, async phase => {
     const f = fixture(phase, operation), expiresAt = '2044-01-01T00:00:00Z';
