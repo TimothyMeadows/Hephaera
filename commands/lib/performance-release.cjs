@@ -8,7 +8,7 @@ const runtime = require('./bubo-runtime.cjs');
 const maintenance = require('./installation-maintenance.cjs');
 const modelReview = require('./model-review.cjs');
 const voiceHandoff = require('./performance-voice-handoff.cjs');
-const { requireSettledInitialization, requireSettledStage } = require('./performance-ownership.cjs');
+const { requireSettledInitialization, requireSettledStage, readSettledStage } = require('./performance-ownership.cjs');
 const { BINARY_LIMIT, JSON_LIMIT, SHA, currentExpiry, equal, evidenceIdentity, fail, fields, identity, locationFromManifest, persistedIdentity,
   projectFile, read, rootDirectory, write, observeFiles } = require('./performance-pipeline.cjs');
 
@@ -126,7 +126,7 @@ function priorObservationFingerprint(root, selected, packet) {
 }
 
 function rigObservationFingerprint(root, selected, sha256) {
-  const rig = read(root, requireSettledStage(root, selected, 'rig'));
+  const rig = readSettledStage(root, selected, 'rig');
   if (rig.inspection?.sha256 !== sha256 || !rig.inspection?.path?.startsWith(selected.staging + '/'))
     fail('The retained rig review differs from its version inspection.');
   const inspection = read(root, stagingFile(root, selected, rig.inspection));
@@ -137,7 +137,7 @@ function rigObservationFingerprint(root, selected, sha256) {
 }
 
 async function rigSubject(root, selected, native) {
-  const rig = read(root, requireSettledStage(root, selected, 'rig')), inspection = stagingFile(root, selected, rig.inspection);
+  const rig = readSettledStage(root, selected, 'rig'), inspection = stagingFile(root, selected, rig.inspection);
   const verified = await native.run('prepare-rig', { root, manifest: selected.manifest });
   if (!equal(verified.inspection, inspection) || !equal(verified.rigReceipt, rig.receipt))
     fail('The prepared rig evidence changed before review.');

@@ -139,9 +139,9 @@ function nextState(root, selected, info, operation, observe) {
 }
 
 function stageReceipt(root, selected, name, observe) {
-  const file = nativeOwnership.requireSettledStage(root, selected, name);
-  observe?.(file);
-  return fs.existsSync(projectFile(root, file)) ? read(root, file) : null;
+  const stage = nativeOwnership.requireSettledStage(root, selected, name);
+  observe?.(stage.name);
+  return stage.value ?? (stage.exists ? read(root, stage.reference) : null);
 }
 
 function rigEvidence(root, selected, { inspection, receipt }, bind = ref => evidenceIdentity(root, ref)) {

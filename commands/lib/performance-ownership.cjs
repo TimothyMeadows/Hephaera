@@ -3,7 +3,9 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const crypto = require('node:crypto');
-const { JSON_LIMIT, SHA, equal, fail, fields, evidenceIdentity, observeFiles, projectFile, read, write } = require('./performance-pipeline.cjs');
+const runtime = require('./bubo-runtime.cjs');
+const { JSON_LIMIT, SHA, equal, fail, fields, evidenceIdentity, observeFiles, projectFile, read, reconcileInterruptedWrite,
+  write } = require('./performance-pipeline.cjs');
 const { assertNoProtectedVoiceIdentity } = require('./performance-voice-handoff.cjs');
 
 const SCHEMA = 'hephaera-performance-operation-owner/v1';
@@ -11,6 +13,7 @@ const EVENT = 'hephaera-performance-operation-event/v1';
 const MAX_ATTEMPTS = 8192;
 const TOKEN = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const INDEX = /^claim-([0-9]{6})\.json$/;
+const retirementEvents = ['closed', 'finished'];
 const invalid = () => fail('Performance operation ownership is unverified. Preserve its original files.');
 
 function recordPath(folder, number) {
@@ -115,6 +118,21 @@ function event(root, owner, name, reference) {
   const value = read(root, reference ?? location, name === 'closed' ? JSON_LIMIT : 16384);
   if (value.schemaVersion !== EVENT || value.ownerSha256 !== owner.ref.sha256 || value.event !== name) invalid();
   return value;
+}
+
+function settleRetirementEvent(root, owner, name, current) {
+  const location = owner.directory + '/' + name + '.json';
+  const stat = fs.lstatSync(projectFile(root, location), { bigint: true, throwIfNoEntry: false });
+  if (stat?.nlink !== 2n) return;
+  if (owner.value.host !== os.hostname() || processState(owner.value.pid) !== 'exited') invalid();
+  const witness = evidenceIdentity(root, owner.directory + '/' + name + '-publication.json', JSON_LIMIT, true);
+  const { publication, value } = fields(read(root, witness), ['publication', 'value'], [], 'performance retirement publication');
+  if (value?.schemaVersion !== EVENT || value.ownerSha256 !== owner.ref.sha256 || value.event !== name) invalid();
+  const verify = () => {
+    if (!equal(current().prior?.ref, owner.ref) || processState(owner.value.pid) !== 'exited') invalid();
+    evidenceIdentity(root, witness, JSON_LIMIT);
+  };
+  reconcileInterruptedWrite(root, location, { publication, reconcilesSingleLink: true, arm: verify }, value, verify);
 }
 
 function outcome(root, owner) {
@@ -248,26 +266,73 @@ function requireSettledInitialization(root, selected, history) {
   return selected.host + '/init-result.json';
 }
 
+function readPublishedStage(root, name, publication, result) {
+  const { pending, physical, sha256 } = fields(publication, ['pending', 'physical', 'sha256'], [], 'performance stage publication');
+  const file = projectFile(root, name);
+  const inspect = () => fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
+  const initial = inspect();
+  const matches = entry => entry?.isFile() && entry.nlink === 1n && entry.ino
+    && equal({ device: String(entry.dev), inode: String(entry.ino), birthtimeNs: String(entry.birthtimeNs) }, physical)
+    && initial.size === entry.size && initial.mtimeNs === entry.mtimeNs && initial.ctimeNs === entry.ctimeNs;
+  const changed = () => fail('The settled performance stage result does not match its retained publication: ' + name);
+  const suffix = typeof pending === 'string' && pending.startsWith(name + '.') && pending.slice(name.length + 1);
+  if (!matches(initial) || !SHA.test(sha256 || '') || typeof suffix !== 'string' || !suffix.endsWith('.pending')
+      || !TOKEN.test(suffix.slice(0, -'.pending'.length))) changed();
+  const bytes = Buffer.from(JSON.stringify(result, null, 2) + '\n');
+  if (bytes.length > JSON_LIMIT || BigInt(bytes.length) !== initial.size
+      || crypto.createHash('sha256').update(bytes).digest('hex') !== sha256) changed();
+  const ref = { path: name, sha256 };
+  assertNoProtectedVoiceIdentity(root, ref);
+  if (!matches(inspect())) changed();
+  runtime.regularFile(file, (fd, size) => {
+    const unchanged = () => matches(fs.fstatSync(fd, { bigint: true })) && matches(inspect());
+    assertNoProtectedVoiceIdentity(root, ref);
+    if (size !== bytes.length || !unchanged()) changed();
+    const current = Buffer.alloc(size);
+    for (let offset = 0; offset < size;) {
+      const count = fs.readSync(fd, current, offset, size - offset, null);
+      if (!count) changed();
+      offset += count;
+    }
+    if (!unchanged() || !current.equals(bytes)) changed();
+  }, { maximumBytes: JSON_LIMIT, singleLink: true });
+  return { name, reference: ref, value: result, exists: true };
+}
+
 function requireSettledStage(root, selected, stage) {
   const name = selected.host + '/' + stage + '-result.json';
   const entry = fs.lstatSync(projectFile(root, name), { throwIfNoEntry: false });
-  if (!entry) return name;
   const operation = [...stageNames].find(([, result]) => result === stage)?.[0];
   if (!operation) invalid();
   const incomplete = () => fail('Performance ' + stage + ' receipt is incomplete. Retry ' + operation + ' to settle its exact result.');
-  if (!entry.isFile() || entry.nlink !== 1) incomplete();
-  let unproven = false;
+  if (entry && (!entry.isFile() || entry.nlink !== 1)) incomplete();
+  let recovery, sawCompletion = false, unproven = false;
   for (const { owner, retired } of retirementHistory(root, latest(root, selected), operation)) {
     if (owner.value.manifest !== selected.manifest) invalid();
-    if (retired.state === 'completed') return name;
-    // An interrupted diagnostic or failed recheck can follow an already
-    // settled result. A publication witness marks the attempt that wrote it.
-    if (event(root, owner, 'stage-result-publication')) incomplete();
-    const { successful, unaccounted } = stageClose(root, owner, retired);
-    if (successful || unaccounted) unproven = true;
+    const completed = retired.state === 'completed';
+    if (completed) {
+      sawCompletion = true;
+      recovery ??= event(root, owner, 'stage-result-recovery');
+    }
+    const published = event(root, owner, 'stage-result-publication');
+    if (completed && !published) continue;
+    const { launch, successful, unaccounted } = completed ? {} : stageClose(root, owner, retired);
+    if (!published) {
+      if (successful || unaccounted) unproven = true;
+      continue;
+    }
+    if (recovery && (!equal(recovery.origin, owner.ref) || recovery.resultSha256 !== published.publication?.sha256)) incomplete();
+    if (recovery && !completed && !retiredNativePublication(root, owner, retired, launch)) incomplete();
+    if (completed || recovery) return readPublishedStage(root, name, published.publication, published.result);
+    if (entry) incomplete();
   }
-  if (unproven) incomplete();
-  return name;
+  if (recovery || entry && unproven && !sawCompletion) incomplete();
+  return { name, reference: name, exists: Boolean(entry) };
+}
+
+function readSettledStage(root, selected, stage) {
+  const retained = requireSettledStage(root, selected, stage);
+  return retained.value ?? read(root, retained.reference);
 }
 
 function describe(root, selected) {
@@ -283,6 +348,8 @@ function describe(root, selected) {
 function acquire(root, selected, operation, initializationSha256, recoverInitResult) {
   const history = latest(root, selected);
   const { folder, prior, attempts } = history;
+  if (prior) for (const name of retirementEvents)
+    settleRetirementEvent(root, prior, name, () => latest(root, selected));
   const observed = prior && outcome(root, prior);
   if (observed && !observed.observation) fail('Performance operation ownership is ' + observed.state + '; inspect status before retrying.');
   if (operation === 'init' && prior?.value.initializationSha256 && prior.value.initializationSha256 !== initializationSha256)
@@ -321,7 +388,15 @@ function acquire(root, selected, operation, initializationSha256, recoverInitRes
   let launch, safeToFinish = true;
   const recordEvent = (name, detail) => {
     if (!equal(ownerAt(root, folder, sequence, [directory]).ref, owner.ref)) invalid();
-    return write(root, directory + '/' + name + '.json', { schemaVersion: EVENT, event: name, ownerSha256: owner.ref.sha256, ...detail });
+    const value = { schemaVersion: EVENT, event: name, ownerSha256: owner.ref.sha256, ...detail };
+    const beforeCommit = retirementEvents.includes(name) ? publication => {
+      const witness = write(root, directory + '/' + name + '-publication.json', { publication, value });
+      return () => {
+        if (!equal(ownerAt(root, folder, sequence, [directory]).ref, owner.ref)) invalid();
+        evidenceIdentity(root, witness, JSON_LIMIT);
+      };
+    } : undefined;
+    return write(root, directory + '/' + name + '.json', value, beforeCommit);
   };
   const priorInits = () => initializationHistory(root, selected, history);
   return {
@@ -541,4 +616,5 @@ async function run(root, selected, operation, work, initializationSha256, { reco
   } finally { owner.finish(result); }
 }
 
-module.exports = { describe, canReconcileInitResult, unsettledInitialization, requireSettledInitialization, requireSettledStage, stageName, run };
+module.exports = { describe, canReconcileInitResult, unsettledInitialization, requireSettledInitialization, requireSettledStage, readSettledStage,
+  stageName, run };

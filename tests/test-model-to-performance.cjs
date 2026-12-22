@@ -1265,27 +1265,41 @@ adapter.run('compose', ${JSON.stringify(options)}).catch(error => { console.erro
   await nativeOwnership.run(f.root, f.scope, 'validate', async () => {});
   const savedUnrelatedFinish = f.file('unrelated-finished.json');
   fs.renameSync(unrelatedFinish, savedUnrelatedFinish);
-  assert.equal(nativeOwnership.requireSettledStage(f.root, f.scope, 'composition'), scope.host + '/composition-result.json');
+  assert.equal(nativeOwnership.requireSettledStage(f.root, f.scope, 'composition').name, scope.host + '/composition-result.json');
   fs.renameSync(savedUnrelatedFinish, unrelatedFinish);
-  async function interruptedBake(suffix, stageOptions, stagePublication = false) {
+  async function interruptedBake(suffix, stageOptions, boundary = 'closed', retiredPids = []) {
     const checkpoint = 'bake-checkpoint-' + suffix + '.json';
     const script = f.save('bake-host-' + suffix + '.cjs', `
 const fs = require('node:fs'), path = require('node:path');
 const { createAdapter } = require(${JSON.stringify(require.resolve('../commands/lib/bubo-performance-adapter.cjs'))});
 const adapter = createAdapter({ metadata: { verified: () => (${JSON.stringify(metadata)}) } });
-const unlink = fs.unlinkSync;
-fs.unlinkSync = file => {
-  unlink(file);
-  const stagePublication = ${stagePublication};
-  const canonical = stagePublication ? 'bake-result.json' : 'closed.json';
-  if (path.basename(file).startsWith(canonical + '.') && file.endsWith('.pending')) {
-    const name = path.join(path.dirname(file), canonical);
-    if (!fs.existsSync(name) || !stagePublication && !JSON.parse(fs.readFileSync(name)).bakeEnvelope) return;
-    fs.writeFileSync(${JSON.stringify(checkpoint + '.pending')}, JSON.stringify({ path: path.relative(process.cwd(), name).split(path.sep).join('/') }));
-    fs.renameSync(${JSON.stringify(checkpoint + '.pending')}, ${JSON.stringify(checkpoint)});
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30000);
-  }
-};
+const boundary = ${JSON.stringify(boundary)};
+const retiredPids = ${JSON.stringify(retiredPids)};
+const kill = process.kill;
+process.kill = (pid, signal) => retiredPids.includes(pid) && signal === 0 ? true : kill(pid, signal);
+const afterLink = boundary.endsWith('-link');
+const canonical = boundary.replace(/-link$/, '') + '.json';
+function pause(name, pending) {
+  if (!fs.existsSync(name) || canonical === 'closed.json' && !JSON.parse(fs.readFileSync(name)).bakeEnvelope) return;
+  const location = path.relative(process.cwd(), name).split(path.sep).join('/');
+  fs.writeFileSync(${JSON.stringify(checkpoint + '.pending')}, JSON.stringify({ path: location, pending }));
+  fs.renameSync(${JSON.stringify(checkpoint + '.pending')}, ${JSON.stringify(checkpoint)});
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30000);
+}
+if (afterLink) {
+  const link = fs.linkSync;
+  fs.linkSync = (from, to) => {
+    link(from, to);
+    if (path.basename(to) === canonical) pause(to, from);
+  };
+} else {
+  const unlink = fs.unlinkSync;
+  fs.unlinkSync = file => {
+    unlink(file);
+    if (path.basename(file).startsWith(canonical + '.') && file.endsWith('.pending'))
+      pause(path.join(path.dirname(file), canonical), file);
+  };
+}
 adapter.run('bake', ${JSON.stringify(stageOptions)}).catch(error => { console.error(error); process.exitCode = 1; });
 `);
     const host = startTestHost(f.root, f.file(script.path));
@@ -1297,21 +1311,35 @@ adapter.run('bake', ${JSON.stringify(stageOptions)}).catch(error => { console.er
       if (host.child.exitCode !== null) assert.fail(host.errors);
       return fs.existsSync(f.file(checkpoint)) && read(f.root, checkpoint);
     }, 'the interrupted bake publication');
-    assert.equal(fs.existsSync(f.file(hostReceipt)), stagePublication);
+    assert.equal(fs.existsSync(f.file(hostReceipt)), !boundary.startsWith('closed'));
     assert.ok(host.child.kill('SIGKILL'));
     await host.closed;
-    return { ...read(f.root, closed.path), recordPath: closed.path };
+    return { ...JSON.parse(fs.readFileSync(f.file(closed.path))), recordPath: closed.path, pending: closed.pending };
   }
-  const first = await interruptedBake('first', { ...options, 'rig-review': review.path });
+  const first = await interruptedBake('first', { ...options, 'rig-review': review.path }, 'closed-link');
   const original = identity(f.root, nativeReceipt);
   assert.equal(first.status, 0);
   assert.deepEqual(first.bakeEnvelope.data.bakeReceipt, original);
   const originalStat = fs.statSync(f.file(nativeReceipt), { bigint: true });
   const nativeLog = f.file('bake-native-log');
   const onlyAuthor = () => assert.equal(fs.readFileSync(nativeLog, 'utf8').trim(), 'author');
+  const firstRecord = f.file(first.recordPath), savedPending = f.file('original-close-pending.json');
+  assert.equal(fs.statSync(firstRecord).nlink, 2);
+  fs.renameSync(first.pending, savedPending);
+  fs.copyFileSync(firstRecord, first.pending);
+  const stopWatch = monitorPathReads(t, file => {
+    assert.ok(![firstRecord, first.pending, savedPending].includes(file), 'Unverified retirement aliases must stay unopened.');
+  });
+  await assert.rejects(adapter.run('bake', options), /does not match its retained publication/);
+  onlyAuthor();
+  stopWatch();
+  fs.unlinkSync(first.pending);
+  fs.renameSync(savedPending, first.pending);
   const savedNative = f.file('original-native-receipt');
   fs.renameSync(f.file(nativeReceipt), savedNative);
   await assert.rejects(adapter.run('bake', { ...options, 'rig-review': review.path }), /exact native bake receipt is missing/);
+  assert.equal(fs.statSync(firstRecord).nlink, 1);
+  assert.equal(fs.existsSync(first.pending), false);
   const firstClose = f.file(first.recordPath), originalClose = fs.readFileSync(firstClose);
   const unprovenClose = JSON.parse(originalClose);
   delete unprovenClose.bakeEnvelope;
@@ -1320,9 +1348,11 @@ adapter.run('bake', ${JSON.stringify(stageOptions)}).catch(error => { console.er
   delete unprovenClose.pid;
   fs.writeFileSync(firstClose, JSON.stringify(unprovenClose));
   await assert.rejects(adapter.run('bake', { ...options, 'rig-review': review.path }), /no exact launch and close evidence/);
-  fs.unlinkSync(firstClose);
+  const displacedClose = f.file('original-closed-event.json');
+  fs.writeFileSync(firstClose, originalClose);
+  fs.renameSync(firstClose, displacedClose);
   await assert.rejects(adapter.run('bake', { ...options, 'rig-review': review.path }), /no exact launch and close evidence/);
-  fs.writeFileSync(firstClose, originalClose, { flag: 'wx' });
+  fs.renameSync(displacedClose, firstClose);
   assert.ok(!fs.existsSync(f.file(nativeReceipt)) && !fs.existsSync(f.file(hostReceipt)));
   onlyAuthor();
   fs.renameSync(savedNative, f.file(nativeReceipt));
@@ -1377,7 +1407,7 @@ adapter.run('bake', ${JSON.stringify(stageOptions)}).catch(error => { console.er
   // The fallback composition still has a verified identity even when only the
   // native composition receipt remains in this version.
   fs.renameSync(hostComposition, f.file('prior-host-composition.json'));
-  const unsettled = await interruptedBake('stage-result', options, true);
+  const unsettled = await interruptedBake('stage-result', options, 'bake-result');
   assert.deepEqual(unsettled.receipt, original);
   const canonical = f.file(hostReceipt), saved = f.file('original-stage-receipt.json');
   const stat = fs.statSync(canonical, { bigint: true });
@@ -1440,17 +1470,19 @@ adapter.run('bake', ${JSON.stringify(stageOptions)}).catch(error => { console.er
   fs.unlinkSync(canonical);
   fs.renameSync(saved, canonical);
   const originalOwner = f.file(path.posix.dirname(first.recordPath) + '/owner.json');
-  const originalPid = JSON.parse(fs.readFileSync(originalOwner, 'utf8')).pid, kill = process.kill;
-  const recycledPid = t.mock.method(process, 'kill', (pid, signal) =>
-    [originalPid, publisherPid].includes(pid) && signal === 0 ? true : kill(pid, signal));
-  const recovered = await adapter.run('bake', options);
-  recycledPid.mock.restore();
+  const originalPid = JSON.parse(fs.readFileSync(originalOwner, 'utf8')).pid;
+  const finished = await interruptedBake('finished', options, 'finished-link', [originalPid, publisherPid]);
+  assert.equal(finished.outcome, 'completed');
+  assert.equal(fs.statSync(f.file(finished.recordPath)).nlink, 2);
+  const recovered = await adapter.run('verify-package', options);
+  assert.equal(fs.statSync(f.file(finished.recordPath)).nlink, 1);
+  assert.equal(fs.existsSync(finished.pending), false);
   assert.deepEqual(recovered.bakeReceipt, original);
   assert.equal(fs.statSync(canonical, { bigint: true }).ino, stat.ino);
   assert.equal(fs.statSync(f.file(nativeReceipt), { bigint: true }).ino, originalStat.ino);
   assert.equal(fs.statSync(f.file(nativeReceipt), { bigint: true }).mtimeNs, originalStat.mtimeNs);
   assert.deepEqual(read(f.root, hostReceipt).receipt, original);
-  const nativeOperations = ['author', 'verify', 'verify', 'verify'];
+  const nativeOperations = ['author', 'verify', 'verify', 'verify', 'verify'];
   assert.deepEqual(fs.readFileSync(nativeLog, 'utf8').trim().split('\n'), nativeOperations);
 
   const exists = fs.existsSync;
@@ -1482,6 +1514,15 @@ adapter.run('bake', ${JSON.stringify(stageOptions)}).catch(error => { console.er
   await assert.rejects(lateReceiptLoss.run('bake', { ...options, 'rig-review': review.path }),
     /ENOENT.*bake-receipt\.json|retained bake changed/);
   restoreReceipts();
+  fs.renameSync(canonical, saved);
+  fs.copyFileSync(saved, canonical);
+  const noSettledOpen = monitorPathReads(t, file => {
+    assert.notEqual(file, canonical, 'A foreign completed stage result must stay unopened.');
+  });
+  assert.match((await adapter.run('status', options)).reason, /settled performance stage result does not match/);
+  await assert.rejects(adapter.run('verify-package', options), /settled performance stage result does not match/);
+  noSettledOpen();
+  assert.deepEqual(fs.readFileSync(nativeLog, 'utf8').trim().split('\n'), nativeOperations);
 });
 
 test('a terminated performance host leaves a live native owner protected and admits retry after it exits', async t => {
@@ -2380,9 +2421,36 @@ test('bake requires the exact independently reviewed rig and keeps the Blender s
   const hostBake = scope.host + '/bake-result.json';
   const legacyBake = read(f.root, hostBake);
   delete legacyBake.verification;
+  const modernStage = f.file('modern-bake-result.json'), modernHistory = f.file('modern-operation-history');
+  fs.renameSync(f.file(hostBake), modernStage);
+  fs.renameSync(f.file(operationFolder), modernHistory);
   f.save(hostBake, legacyBake);
   assert.equal((await f.later('status')).stage, 'baked');
   assert.deepEqual((await bake()).bakeReceipt, baked.bakeReceipt);
+  fs.renameSync(f.file(operationFolder), f.file('legacy-operation-history'));
+  fs.unlinkSync(f.file(hostBake));
+  fs.renameSync(modernStage, f.file(hostBake));
+  fs.renameSync(modernHistory, f.file(operationFolder));
+  const originalStageLocation = f.file(hostBake);
+  fs.renameSync(originalStageLocation, modernStage);
+  fs.copyFileSync(modernStage, originalStageLocation);
+  const noForeignRead = monitorPathReads(t, file => assert.notEqual(file, originalStageLocation));
+  const beforeForeign = f.calls.length;
+  assert.match((await f.later('status')).reason, /settled performance stage result does not match/);
+  await assert.rejects(f.later('verify-package'), /settled performance stage result does not match/);
+  assert.equal(f.calls.length, beforeForeign);
+  noForeignRead();
+  fs.unlinkSync(originalStageLocation);
+  fs.renameSync(modernStage, originalStageLocation);
+  const modernStat = fs.statSync(originalStageLocation, { bigint: true });
+  const exactStageBytes = fs.readFileSync(originalStageLocation);
+  const editedStageBytes = Buffer.from(exactStageBytes);
+  editedStageBytes[editedStageBytes.indexOf('rigReview')] = 'R'.charCodeAt(0);
+  fs.writeFileSync(originalStageLocation, editedStageBytes);
+  assert.equal(fs.statSync(originalStageLocation, { bigint: true }).ino, modernStat.ino);
+  await assert.rejects(f.later('verify-package'), /settled performance stage result does not match/);
+  assert.equal(f.calls.length, beforeForeign);
+  fs.writeFileSync(originalStageLocation, exactStageBytes);
   const retainedBytes = fs.readFileSync(f.file(baked.bakeReceipt.path));
   f.save(baked.bakeReceipt.path, { tampered:true });
   await assert.rejects(f.later('verify-package'), /input changed/);
