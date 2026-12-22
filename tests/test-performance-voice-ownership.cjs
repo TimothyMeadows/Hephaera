@@ -2710,6 +2710,21 @@ test('an actual VOICE lifecycle publication retains ownership at the renamed run
   assert.ok(watched.get(path.resolve(f.root, candidate.sibling.path)) > 0, 'the authorized staged take is read');
   for (const ref of [candidate.output, published])
     assert.equal(watched.get(path.resolve(f.root, ref.path)), 0, ref.path);
+
+  const freshPcm = wav(-.625);
+  const recording = f.save('recordings/independent-post-promotion.wav', freshPcm);
+  const grant = f.selection('recording', recording);
+  assert.deepEqual(admit(f.root, performance, purpose, grant).output, recording);
+  const runtimeFile = path.join(f.root, published.path);
+  fs.writeFileSync(runtimeFile, freshPcm);
+  const changed = f.lifecycle.identity(f.root, published.path);
+  assert.equal(changed.sha256, recording.sha256);
+  for (const previous of [published, candidate.output, candidate.sibling]) assert.notEqual(changed.sha256, previous.sha256);
+  const renamed = f.selection('recording', changed);
+  assert.notEqual(renamed.authorization.sha256, grant.authorization.sha256);
+  watched.set(runtimeFile, 0);
+  assert.throws(() => admit(f.root, performance, purpose, renamed), managed);
+  assert.equal(watched.get(runtimeFile), 0, 'the historically managed runtime path stays unopened');
 });
 
 test('incomplete or malformed managed ownership fails closed for a direct recording', async t => {

@@ -2401,6 +2401,7 @@ async function killPublicationWriter(f, destination, grant, stage) {
     fs.linkSync = (from, to) => {
       linkSync(from, to);
       if (stage === 'linked-completion' && to.endsWith('-complete.json')) stop();
+      if (stage === 'linked-receipt' && to.endsWith('-published.json')) stop();
     };
     fs.openSync = (file, ...options) => {
       if (stage === 'before-receipt' && options[0] === 'wx' && typeof file === 'string'
@@ -2410,7 +2411,7 @@ async function killPublicationWriter(f, destination, grant, stage) {
     fs.unlinkSync = file => {
       unlinkSync(file);
       if (stage === 'settled-receipt' && /-published[.]json-[a-f0-9-]{36}[.]pending$/.test(path.basename(file))) stop();
-      if (stage === 'prepared-receipt' && /-published[.]json-[a-f0-9-]{36}[.]pending[.](prepared|witness)[.]json[.][a-f0-9-]{36}[.]pending$/.test(path.basename(file))) stop();
+      if (stage === 'prepared-receipt' && /-published[.]json-[a-f0-9-]{36}[.]pending[.]prepared[.]json[.][a-f0-9-]{36}[.]pending$/.test(path.basename(file))) stop();
     };
     run('promote', args, {
       run: async () => verified,
@@ -2435,11 +2436,13 @@ test('cold publication recovers the exact receipt allocation prepared before its
     const folder = path.join(f.root, f.scope.host, 'promotion');
     const files = fs.readdirSync(folder);
     const pending = path.join(folder, files.find(name => /-published\.json-.+\.pending$/.test(name)));
-    const marker = path.join(folder, files.find(name => /-published\.json-.+\.pending\.(prepared|witness)\.json$/.test(name)));
+    const marker = pending + '.prepared.json';
     const owner = fs.statSync(pending, { bigint: true }), directory = fs.statSync(target, { bigint: true });
     assert.equal(owner.nlink, 1n);
+    assert.ok(files.includes(path.basename(marker)));
     assert.equal(fs.statSync(marker).nlink, 1);
-    assert.ok(!files.some(name => /-(?:published|complete)\.json$/.test(name)));
+    assert.equal(JSON.parse(fs.readFileSync(marker)).schemaVersion, 'hephaera-performance-publication-receipt-preparation/v1');
+    assert.ok(!files.some(name => /-(?:published|complete)\.json$|\.pending\.witness\.json$/.test(name)));
     const move = sub.mock.method(f.adapter, 'moveDirectory');
     if (situation === 'revoked') {
       const file = path.join(f.root, grant.path);
@@ -2483,6 +2486,38 @@ test('cold publication recovers the exact receipt allocation prepared before its
     assert.ok(!fs.existsSync(marker));
     assert.ok(fs.readdirSync(folder).some(name => name.endsWith('-complete.json')));
   });
+});
+
+test('a cold retry preserves a lost issued receipt until its exact witnessed link is restored', async t => {
+  const f = releaseFixture(t), destination = 'assets/models/smith', target = path.join(f.root, destination);
+  const approved = await f.review('reviewer-one');
+  const grant = f.grantFor(destination, (await approved.record()).decision);
+  await killPublicationWriter(f, destination, grant, 'linked-receipt');
+  const folder = path.join(f.root, f.scope.host, 'promotion'), files = fs.readdirSync(folder);
+  const receipt = path.join(folder, files.find(name => name.endsWith('-published.json')));
+  const pending = path.join(folder, files.find(name => /-published\.json-.+\.pending$/.test(name)));
+  const owner = fs.statSync(receipt, { bigint: true }), directory = fs.statSync(target, { bigint: true });
+  assert.equal(owner.nlink, 2n);
+  assert.equal(fs.statSync(pending, { bigint: true }).ino, owner.ino);
+  assert.equal(JSON.parse(fs.readFileSync(pending + '.witness.json')).schemaVersion, 'hephaera-performance-publication-receipt-link/v1');
+  assert.ok(!files.some(name => name.endsWith('.pending.prepared.json') || name.endsWith('-complete.json')));
+  fs.unlinkSync(receipt);
+  const move = t.mock.method(f.adapter, 'moveDirectory');
+  const stop = monitorPathReads(t, file => {
+    assert.notEqual(file, pending, 'an issued pending receipt is not an unattempted preparation');
+  });
+  await assert.rejects(f.promote(destination, grant), /missing despite its original physical link witness/);
+  stop();
+  assert.equal(fs.statSync(pending, { bigint: true }).nlink, 1n);
+  assert.equal(fs.statSync(target, { bigint: true }).ino, directory.ino);
+  assert.ok(!fs.existsSync(receipt));
+  fs.linkSync(pending, receipt);
+  assert.equal((await f.promote(destination, grant)).promoted, true);
+  assert.equal(move.mock.callCount(), 0);
+  assert.equal(fs.statSync(receipt, { bigint: true }).ino, owner.ino);
+  assert.equal(fs.statSync(receipt, { bigint: true }).nlink, 1n);
+  assert.ok(!fs.existsSync(pending));
+  assert.ok(fs.readdirSync(folder).some(name => name.endsWith('-complete.json')));
 });
 
 test('the next host reconciles a witnessed completion pair after its writer is killed', async t => {
