@@ -604,14 +604,15 @@ test('promotion rejects a retained pass event whose real review rejected the can
   const revise = await f.review('reviewer-one', 'revise');
   const event = (await revise.record()).decision;
   const file = path.join(f.root, event.path);
-  fs.writeFileSync(file, JSON.stringify({...JSON.parse(fs.readFileSync(file)), verdict:'pass'}));
+  fs.writeFileSync(file, JSON.stringify({...JSON.parse(fs.readFileSync(file)), verdict:'pass'}, null, 2) + '\n');
   const destination = 'assets/models/smith';
   const grant = f.grantFor(destination, identity(f.root, event.path));
-  await assert.rejects(f.promote(destination, grant), /retained performance review disagrees/);
+  const changedDecision = /Performance input changed: .*\/decisions\/final-model\/000001\.json/;
+  await assert.rejects(f.promote(destination, grant), changedDecision);
   assert.equal(fs.existsSync(path.join(f.root, destination)), false);
-  await assert.rejects(revise.record(), /retained performance review disagrees/);
+  await assert.rejects(revise.record(), changedDecision);
   const fresh = await f.review('reviewer-two', 'pass');
-  await assert.rejects(fresh.record(), /retained performance review disagrees/);
+  await assert.rejects(fresh.record(), changedDecision);
 });
 
 test('promotion rechecks staged inventory and bytes after the renewed native verification', async t => {
