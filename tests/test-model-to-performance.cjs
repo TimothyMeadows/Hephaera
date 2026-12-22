@@ -8,8 +8,9 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { fileURLToPath } = require('node:url');
 const { test } = require('node:test');
-const { monitorPathReads, monitorDirectPathReads } = require('./lib/path-read-monitor.cjs');
+const { monitorPathReads, monitorDirectPathReads, monitorDescriptorReads } = require('./lib/path-read-monitor.cjs');
 const { setTimeout: delay } = require('node:timers/promises');
 const { createAdapter } = require('../commands/lib/bubo-performance-adapter.cjs');
 const { execute: executePerformanceNative } = require('../commands/lib/bubo-host-adapter.cjs');
@@ -2574,34 +2575,43 @@ test('bake requires the exact independently reviewed rig and keeps the Blender s
     for (const boundary of ['recovery', 'launch rehash']) await t.test(`legacy receipt custody is checked before descriptor reads at ${boundary}`, async sub => {
       const copy = f.save('private/admitted-legacy-receipt-copy.txt', fs.readFileSync(canonical));
       const declare = cloneDeclarationFixture(f, copy);
-      const { openSync, readSync, closeSync } = fs;
-      let active = boundary === 'recovery', opened, stateFile, reads = 0;
+      const { openSync, closeSync } = fs;
+      const targets = new Set([canonical, f.file(copy.path)]), descriptors = new Set();
+      let active = boundary === 'recovery', stateFile, declaringOpens = 0, protectedOpens = 0, descriptorReads = 0, directReads = 0;
       if (!active) beforeBakeConsumer = operation => { if (operation === 'bake') active = true; };
       const observeOpen = sub.mock.method(fs, 'openSync', (file, ...args) => {
+        const name = file instanceof URL ? fileURLToPath(file) : Buffer.isBuffer(file) ? file.toString() : file;
+        const resolved = typeof name === 'string' ? path.resolve(name) : name;
+        const tracked = targets.has(resolved);
+        if (tracked && stateFile) protectedOpens++;
         const fd = openSync(file, ...args);
-        if (active && !stateFile && file === canonical) {
-          opened = fd;
+        if (tracked) descriptors.add(fd);
+        if (active && !stateFile && resolved === canonical) {
+          declaringOpens++;
           ({ stateFile } = declare());
         }
         return fd;
       });
-      const observeRead = sub.mock.method(fs, 'readSync', (fd, ...args) => {
-        if (fd === opened) reads++;
-        return readSync(fd, ...args);
+      monitorDescriptorReads(sub, fd => {
+        if (stateFile && descriptors.has(fd)) descriptorReads++;
+      }, file => {
+        if (stateFile && targets.has(file)) directReads++;
       });
       const observeClose = sub.mock.method(fs, 'closeSync', fd => {
-        if (fd === opened) opened = undefined;
+        descriptors.delete(fd);
         return closeSync(fd);
       });
       try {
         await assert.rejects(bake(), /protected VOICE cloning reference/);
         assert.ok(stateFile);
-        assert.equal(reads, 0);
+        assert.equal(declaringOpens, 1);
+        assert.equal(protectedOpens, 0);
+        assert.equal(descriptorReads, 0);
+        assert.equal(directReads, 0);
         assert.equal(f.calls.length, beforeRetry);
       } finally {
         beforeBakeConsumer = () => {};
         observeOpen.mock.restore();
-        observeRead.mock.restore();
         observeClose.mock.restore();
         if (stateFile) {
           const directory = path.dirname(f.file(stateFile));
