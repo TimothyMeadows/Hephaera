@@ -179,9 +179,10 @@ function verifyBlender(root, selection) {
   return { path: executable, sha256: selection.sha256, kind: 'blender' };
 }
 
-function verifyProtectedTool(root, tool) {
+function verifyProtectedTool(root, { tool, inference, registration }) {
   if (tool?.kind === 'blender') verifyBlender(root, tool);
-  if (tool?.kind === 'audio2face' || tool?.kind === 'python') localInference.verifyInferenceTool(root, tool);
+  if (tool?.kind === 'audio2face' || tool?.kind === 'python')
+    localInference.verifyInferenceTool(root, tool, inference?.inventoryFiles ?? registration?.inventoryFiles);
 }
 
 function requireRigDecision(root, selected, ref, fingerprint) {
@@ -296,7 +297,7 @@ function checkedResult(prepared, selected, operation, result, launched) {
   evidenceIdentity(root, { path: launched.contextFile, sha256: launched.hostContextSha256 });
   for (const ref of prepared.scope.values())
     (ref.protectedEvidence ? evidenceIdentity : persistedIdentity)(root, plain(ref), ref.limit);
-  verifyProtectedTool(root, prepared.tool);
+  verifyProtectedTool(root, prepared);
   if (!result.data || typeof result.data !== 'object' || Array.isArray(result.data)) fail('Native performance data envelope is missing.');
   if (prepared.registration)
     return providerRegistration.checkedResult(root, selected, result.data, operation, prepared.registration,
@@ -357,7 +358,7 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
       beforeLaunch(ownership) {
         for (const ref of prepared.scope.values())
           if (ref.protectedEvidence) evidenceIdentity(root, plain(ref), ref.limit);
-        verifyProtectedTool(root, prepared.tool);
+        verifyProtectedTool(root, prepared);
         prepared.revalidateVoice?.();
         prepared.auditLaunch?.({ request: prepared.requestRef,
           context: { path: ownership.contextFile, sha256: ownership.hostContextSha256 } });

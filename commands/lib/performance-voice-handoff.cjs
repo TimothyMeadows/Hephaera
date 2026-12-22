@@ -291,6 +291,14 @@ function assertNoProtectedVoiceReference(root, ref) {
   denyLinkedReference(root, ref);
 }
 
+function assertNoProtectedVoiceReferences(root, refs) {
+  const { assertNoProtected } = voiceOwnership(root);
+  for (const ref of refs) {
+    assertNoProtected(ref);
+    denyLinkedReference(root, ref);
+  }
+}
+
 function assertNoProtectedVoiceDigest(root, digest) {
   voiceOwnership(root).assertNoProtectedDigest(digest);
 }
@@ -512,4 +520,5 @@ function admit(root, task, purpose, audio, maximumBytes) {
   return admitSnapshot(root, task, purpose, audio, maximumBytes).handoff;
 }
 
-module.exports = { admit, admitSnapshot, assertNoProtectedVoiceIdentity, assertNoProtectedVoiceReference, assertNoProtectedVoiceDigest };
+module.exports = { admit, admitSnapshot, assertNoProtectedVoiceIdentity, assertNoProtectedVoiceReference,
+  assertNoProtectedVoiceReferences, assertNoProtectedVoiceDigest };

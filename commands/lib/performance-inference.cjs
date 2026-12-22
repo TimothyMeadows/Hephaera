@@ -5,6 +5,7 @@ const path = require('node:path');
 const runtime = require('./bubo-runtime.cjs');
 const { CACHE, SHA, JSON_LIMIT, TRACK_LIMIT, collect, collectPolicy, budgets, fields, equal, evidenceIdentity, projectFile, currentExpiry,
   read, fail, admitDialogue } = require('./performance-pipeline.cjs');
+const { assertNoProtectedVoiceReferences } = require('./performance-voice-handoff.cjs');
 
 const SPEECH_BACKEND = 'audio2face-3d-regression';
 const MEDIA_STATE = CACHE + '/local-media/shared-state';
@@ -22,7 +23,8 @@ function overlaps(root, left, right) {
   return runtime.within(a, b) || runtime.within(b, a);
 }
 
-function verifyInferenceTool(root, tool) {
+function verifyInferenceTool(root, tool, inventoryFiles) {
+  if (inventoryFiles) assertNoProtectedVoiceReferences(root, inventoryFiles);
   const relative = path.relative(root, tool.path).split(path.sep).join('/');
   evidenceIdentity(root, { path: relative, sha256: tool.sha256 }, WORKER_LIMIT);
   return tool;
@@ -59,6 +61,7 @@ function installedSpeech(root, installation, selected, supplied, add, { offline 
       || typeof model.path !== 'string' || !model.path.endsWith('/model.json')
       || !equal(worker, refs.get(key(worker.path))) || !equal(model, refs.get(key(model.path))))
     fail('The exact Audio2Face model and worker must belong to the installed inventory.');
+  assertNoProtectedVoiceReferences(root, value.files);
   const terms = add(supplied.terms, 'rights');
   const grant = fields(read(root, terms), ['schemaVersion', 'task', 'purpose', 'installation', 'modelId', 'expiresAt', 'authorized',
     'maximumAttempts'], [], 'Audio2Face terms');
@@ -88,7 +91,7 @@ function admitSpeech(root, selected, options) {
       || grant.scope !== 'speech-analysis' || !equal(grant.source, supplied.audio?.output) || grant.authorized !== true || !currentExpiry(grant.expiresAt))
     fail('Speech analysis requires a current grant for the exact authorized WAV take.');
   const installation = add(supplied.installation);
-  const { terms, tool, toolRoot } = installedSpeech(root, installation, selected, supplied, add);
+  const { terms, tool, toolRoot, install } = installedSpeech(root, installation, selected, supplied, add);
   const map = add(supplied.map);
   const mapping = fields(read(root, map), ['schemaVersion', 'bindings'], [], 'Audio2Face channel mapping');
   if (mapping.schemaVersion !== 'bubo-audio2face-map/v1' || !Array.isArray(mapping.bindings) || !mapping.bindings.length || mapping.bindings.length > 512)
@@ -100,7 +103,7 @@ function admitSpeech(root, selected, options) {
       fail('Inference inputs overlap mutable execution state or the immutable installation.');
   }
   const { output: wav, playable: clock } = handoff;
-  return { scope: references, policy, bounds, tool, toolRoot, revalidateVoice,
+  return { scope: references, policy, bounds, tool, toolRoot, inventoryFiles: install.files, revalidateVoice,
     speech: { wav, authorization, installation, terms, map, clock, playableStart: '0', playableEnd: clock.length } };
 }
 

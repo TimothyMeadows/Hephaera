@@ -101,7 +101,7 @@ function admit(root, selected, input, capability, execute) {
       return runtime.samePath(local, directory) || runtime.within(local, directory) || runtime.within(directory, local);
     })) fail('Provider registration cannot overlap a configured read-only asset library.');
   }
-  return { request, scope, policy, bounds, tool, toolRoot, expected, execute, ...authority };
+  return { request, scope, policy, bounds, tool, toolRoot, inventoryFiles: install.files, expected, execute, ...authority };
 }
 
 function checkedResult(root, selected, data, operation, admitted, request, hostContextSha256, build) {

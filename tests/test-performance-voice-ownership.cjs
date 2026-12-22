@@ -946,6 +946,32 @@ test('Audio2Face checks the selected worker role and inventory before opening an
   assert.deepEqual(opened, []);
 });
 
+test('Audio2Face registration checks every non-executable dependency before reading installed bytes', async t => {
+  const f = fixture(t);
+  const target = process.platform === 'win32' ? 'win-x64' : 'linux-x64';
+  const toolRoot = 'tools/speech';
+  const worker = f.save(toolRoot + (target === 'win-x64' ? '/bubo-audio2face.exe' : '/bubo-audio2face'), 'Synthetic worker.');
+  const model = f.save(toolRoot + '/model.json', { fixture: true });
+  const solver = f.save(toolRoot + '/solver.bin', 'Synthetic solver.');
+  const original = f.save(toolRoot + '/sdk.bin', 'Private synthetic cloning transcript.');
+  await f.makeCandidate('consented-cloning', 'speech-sdk-source', .375, { transcript: original });
+  const copied = f.save(toolRoot + '/copied-sdk.bin', 'Private synthetic cloning transcript.');
+  const link = { path: toolRoot + '/linked-sdk.bin', sha256: 'b'.repeat(64) };
+  fs.linkSync(path.join(f.root, original.path), path.join(f.root, link.path));
+  const read = monitorProtectedReads(t, f.root, [worker, original, copied, link]);
+  for (const [member, expectation] of [[original, protectedVoice], [copied, protectedVoice], [link, /single-link file/]]) {
+    const installation = f.save('speech-admin/install.json', { schemaVersion: 'bubo-audio2face-installation/v1',
+      sdkRevision: 'b'.repeat(40), target, profile: 'regression', modelId: 'fixture', toolRoot, worker, model,
+      samplingRate: 16000, files: [worker, model, solver, member] });
+    const terms = f.save('speech-admin/terms.json', { schemaVersion: 'bubo-audio2face-terms/v1', task: performance,
+      purpose: 'local-audio2face-inference', installation, modelId: 'fixture', authorized: true, maximumAttempts: 1,
+      expiresAt: '2099-01-01T00:00:00Z' });
+    assert.throws(() => installedSpeech(f.root, installation, inferenceLocations(performance), { terms },
+      collect(f.root, new Map()), { offline: true }), expectation);
+  }
+  assert.deepEqual(read, []);
+});
+
 test('Audio2Face rechecks the worker after dispatch without opening a substituted protected alias', async t => {
   const f = fixture(t);
   const source = (await f.makeCandidate('consented-cloning', 'worker-recheck-source', .375)).reference.transcript;
@@ -1001,20 +1027,37 @@ function gnmTools(f) {
   const closure = [notices, ...Object.values(models), ...['python312.dll', 'Lib/os.py', 'Lib/encodings/__init__.py',
     'Lib/site-packages/gnm/__init__.py', 'Lib/site-packages/jax/__init__.py',
     'Lib/site-packages/numpy/__init__.py', 'Lib/site-packages/scipy/__init__.py']
-    .map(name => f.save(pythonHome + '/' + name, 'Synthetic dependency.'))];
+    .map(name => f.save(pythonHome + '/' + name, 'Synthetic dependency ' + name + '.'))];
   const omitted = f.save(pythonHome + '/extra.txt', 'Alternate fixture inventory item.');
   let version = 0;
-  function saveRegistration(includeExecutable) {
+  const dependency = closure.find(file => file.path.endsWith('/python312.dll'));
+  function saveRegistration(includeExecutable, installedDependency = dependency) {
     const installation = f.save('gnm-admin/install-' + ++version + '.json', { schemaVersion: 'bubo-gnm-installation/v1',
       sourceRevision, target, backend: id, modelId: 'fixture', pythonVersion: '3.12.1', toolRoot, python,
-      sitePackages: pythonHome + '/Lib/site-packages', notices, models, files: [...closure, includeExecutable ? python : omitted] });
+      sitePackages: pythonHome + '/Lib/site-packages', notices, models,
+      files: [...closure.map(file => file === dependency ? installedDependency : file), includeExecutable ? python : omitted] });
     const terms = f.save('gnm-admin/terms-' + version + '.json', { schemaVersion: 'bubo-gnm-terms/v1', task: performance,
       purpose: 'local-gnm-inference', backend: id, modelId: 'fixture', installation, sharedState: MEDIA_STATE,
       expiresAt: '2099-01-01T00:00:00Z', authorized: true, maximumAttempts: 1 });
     return { installation, terms, backend: id };
   }
-  return { python, backend: { id, operation: 'poses', sourceRevision, target, sharedMediaState: MEDIA_STATE }, saveRegistration };
+  return { python, dependency, backend: { id, operation: 'poses', sourceRevision, target, sharedMediaState: MEDIA_STATE }, saveRegistration };
 }
+
+test('GNM registration checks every non-executable dependency before reading installed bytes', async t => {
+  const f = fixture(t);
+  const { python, dependency, backend, saveRegistration } = gnmTools(f);
+  await f.makeCandidate('consented-cloning', 'gnm-dependency-source', .375, { transcript: dependency });
+  const copied = f.save('tools/gnm/python/copied312.dll', 'Synthetic dependency python312.dll.');
+  const link = { path: 'tools/gnm/python/linked312.dll', sha256: 'c'.repeat(64) };
+  fs.linkSync(path.join(f.root, dependency.path), path.join(f.root, link.path));
+  const read = monitorProtectedReads(t, f.root, [python, dependency, copied, link]);
+  for (const [member, expectation] of [[dependency, protectedVoice], [copied, protectedVoice], [link, /single-link file/]]) {
+    assert.throws(() => installedGnm(f.root, inferenceLocations(performance), saveRegistration(true, member), backend,
+      'poses', collect(f.root, new Map())), expectation);
+  }
+  assert.deepEqual(read, []);
+});
 
 test('GNM checks the Python inventory and refuses a directly selected cloning input before opening it', async t => {
   const f = fixture(t);
@@ -1029,35 +1072,40 @@ test('GNM checks the Python inventory and refuses a directly selected cloning in
   assert.deepEqual(opened, []);
 });
 
-test('GNM rechecks Python after dispatch without opening a substituted cloning input', async t => {
-  const f = fixture(t);
-  const source = (await f.makeCandidate('consented-cloning', 'gnm-python-recheck-source', .375)).reference.transcript;
-  const { python, backend, saveRegistration } = gnmTools(f);
-  const style = f.save('STYLE.md', fs.readFileSync(path.join(__dirname, '..', 'STYLE.md')));
-  const scope = inferenceLocations(performance);
-  f.save(scope.taskRoot + '/TASK.md', '# Synthetic performance fixture');
-  const localSelection = f.save(scope.taskRoot + '/local-selection.json', { schemaVersion: 1, pipeline: 'LOCAL',
-    fallbackPolicy: 'stop', styleContract: 'STYLE.md', styleSha256: style.sha256, selectionSource: 'prompt' });
-  const selection = f.save('gnm-admin/registration.json', { schemaVersion: 'hephaera-performance-registration-selection/v1',
-    ...saveRegistration(true), localSelection, budgets: { timeoutSeconds: 15, maxLogBytes: 16384 } });
-  let opened;
-  const adapter = createAdapter({ lease: (_root, work) => work(), metadata: { verified: () => ({
-    pinned: { revision: 'c'.repeat(40), apiVersion: 2, resourceCatalogSha256: 'd'.repeat(64) },
-    capability: { apiVersions: [2], build: {}, performance: { schemaVersions: { request: 'bubo-performance-request/v1' },
-      operations: ['setup', 'poses'], backends: [backend],
-      providerRegistration: { operation: 'provision', mode: 'verify-existing-local', canDownload: false, canInstall: false,
-        permitsInference: false } } }
-  }) }, async execute(workflow, operation, _options, prepared, _info, _emit, hooks) {
-    const context = f.save(prepared.stateRoot + '/context.json', prepared.context);
-    hooks.beforeLaunch({ hostContextSha256: context.sha256, contextFile: context.path });
-    fs.unlinkSync(path.join(f.root, python.path));
-    fs.linkSync(path.join(f.root, source.path), path.join(f.root, python.path));
-    opened = monitorProtectedReads(t, f.root, [source, python]);
-    return { schemaVersion: 'bubo-execution-result/v1', apiVersion: 2, status: 'succeeded', workflow, operation,
-      requestId: prepared.requestId, requestSha256: prepared.requestRef.sha256, hostContextSha256: context.sha256, data: {} };
-  } });
-  await assert.rejects(adapter.run('setup', { root: f.root, task: performance, selection: selection.path }), /single-link file/);
-  assert.deepEqual(opened, []);
+test('GNM rechecks installed Python and dependencies without opening substituted cloning input', async t => {
+  for (const beforeLaunch of [false, true]) await t.test(beforeLaunch ? 'dependency at launch' : 'Python after dispatch', async sub => {
+    const f = fixture(sub);
+    const source = (await f.makeCandidate('consented-cloning', 'gnm-inventory-recheck-source', .375)).reference.transcript;
+    const { python, dependency, backend, saveRegistration } = gnmTools(f);
+    const member = beforeLaunch ? dependency : python;
+    const style = f.save('STYLE.md', fs.readFileSync(path.join(__dirname, '..', 'STYLE.md')));
+    const scope = inferenceLocations(performance);
+    f.save(scope.taskRoot + '/TASK.md', '# Synthetic performance fixture');
+    const localSelection = f.save(scope.taskRoot + '/local-selection.json', { schemaVersion: 1, pipeline: 'LOCAL',
+      fallbackPolicy: 'stop', styleContract: 'STYLE.md', styleSha256: style.sha256, selectionSource: 'prompt' });
+    const selection = f.save('gnm-admin/registration.json', { schemaVersion: 'hephaera-performance-registration-selection/v1',
+      ...saveRegistration(true), localSelection, budgets: { timeoutSeconds: 15, maxLogBytes: 16384 } });
+    let opened;
+    const adapter = createAdapter({ lease: (_root, work) => work(), metadata: { verified: () => ({
+      pinned: { revision: 'c'.repeat(40), apiVersion: 2, resourceCatalogSha256: 'd'.repeat(64) },
+      capability: { apiVersions: [2], build: {}, performance: { schemaVersions: { request: 'bubo-performance-request/v1' },
+        operations: ['setup', 'poses'], backends: [backend],
+        providerRegistration: { operation: 'provision', mode: 'verify-existing-local', canDownload: false, canInstall: false,
+          permitsInference: false } } }
+    }) }, async execute(workflow, operation, _options, prepared, _info, _emit, hooks) {
+      const context = f.save(prepared.stateRoot + '/context.json', prepared.context);
+      const launch = () => hooks.beforeLaunch({ hostContextSha256: context.sha256, contextFile: context.path });
+      if (!beforeLaunch) launch();
+      fs.unlinkSync(path.join(f.root, member.path));
+      fs.linkSync(path.join(f.root, source.path), path.join(f.root, member.path));
+      opened = monitorProtectedReads(sub, f.root, [source, member]);
+      if (beforeLaunch) launch();
+      return { schemaVersion: 'bubo-execution-result/v1', apiVersion: 2, status: 'succeeded', workflow, operation,
+        requestId: prepared.requestId, requestSha256: prepared.requestRef.sha256, hostContextSha256: context.sha256, data: {} };
+    } });
+    await assert.rejects(adapter.run('setup', { root: f.root, task: performance, selection: selection.path }), /single-link file/);
+    assert.deepEqual(opened, []);
+  });
 });
 
 test('provider result admission checks allocation and protected aliases before opening media evidence', async t => {

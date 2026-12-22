@@ -5,6 +5,7 @@ const runtime = require('./bubo-runtime.cjs');
 const { SHA, JSON_LIMIT, TRACK_LIMIT, fields, equal, currentExpiry, collect, collectPolicy, budgets, evidenceIdentity,
   projectFile, read, fail } = require('./performance-pipeline.cjs');
 const { MEDIA_STATE, overlaps, verifyInferenceTool } = require('./performance-inference.cjs');
+const { assertNoProtectedVoiceReferences } = require('./performance-voice-handoff.cjs');
 
 const backends = Object.freeze({ poses: 'gnm-head', capture: 'gnm-prediction' });
 const ModelId = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}$/;
@@ -64,6 +65,7 @@ function installation(root, selected, supplied, capability, operation, add) {
   if (typeof install.sitePackages !== 'string' || !install.sitePackages.startsWith(pythonHome + '/'))
     fail('GNM site packages must be inside the same standalone installation as Python.');
   projectFile(root, install.sitePackages);
+  assertNoProtectedVoiceReferences(root, install.files);
   return { ref, install, toolRoot };
 }
 
@@ -140,7 +142,8 @@ function admitGnm(root, selected, options, operation, capability) {
     if ([selected.output, selected.host, selected.staging, MEDIA_STATE, toolRoot].some(scope => overlaps(root, scope, item.path)))
       fail('Inference inputs overlap mutable execution state or the immutable installation.');
   }
-  return { scope: refs, policy, bounds, tool, toolRoot, preparation, clock: packet.clock, original: poses ? source : packet.capture.original,
+  return { scope: refs, policy, bounds, tool, toolRoot, inventoryFiles: install.files, preparation,
+    clock: packet.clock, original: poses ? source : packet.capture.original,
     gnm: { backend: value.backend, installation: registration, terms, source, authorization } };
 }
 
