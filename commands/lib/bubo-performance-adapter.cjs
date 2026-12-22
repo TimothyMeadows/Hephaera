@@ -578,7 +578,7 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
         authorization: admitted.authorization, receipt: data.receipt
       }, () => {
         const verifyAuthority = prepared.revalidateAdmission();
-        const verify = () => { verifyAuthority(); resultEvidence.verify(); };
+        const verify = () => { resultEvidence.verify(); verifyAuthority(); };
         verify();
         return verify;
       });

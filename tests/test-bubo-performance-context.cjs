@@ -286,13 +286,15 @@ test('provision binds current authority, dispatch and verified installation acro
     ['fsync', 'terms expiry'], ['link', 'terms expiry'], ['link', 'removed evidence'],
     ['link', 'native receipt'], ['fsync', 'native context'], ['link', 'native context'],
     ['fsync', 'native request'], ['link', 'native request'], ['link', 'installation descriptor'],
-    ['link', 'registered worker'], ['link', 'inventory member'], ['unlink', 'registered worker']]) await t.test(`${source} at ${boundary}`, async checkpoint => {
+    ['link', 'registered worker'], ['link', 'inventory member'], ['unlink', 'registered worker'],
+    ['final inventory scan', 'authorization expiry']]) await t.test(`${source} at ${boundary}`, async checkpoint => {
     const f = registrationFixture(checkpoint);
     const now = Date.now, deadline = now() + 300_000, expiresAt = new Date(deadline).toISOString();
     const terms = source === 'terms expiry' ? f.save('inputs/commit-terms.json', {...f.termsValue, expiresAt}) : f.terms;
     const grant = f.save('inputs/commit-authorization.json', {...f.authorizationValue, terms,
       ...(source === 'authorization expiry' && {expiresAt})});
-    let pending, changed = false;
+    const inventoryPath = projectFile(f.root, 'tools/gnm-head/metadata.json');
+    let pending, changed = false, unlinked = false;
     function change() {
       changed = true;
       const evidence = projectFile(f.root, f.authorizationValue.evidence.path);
@@ -304,9 +306,9 @@ test('provision binds current authority, dispatch and verified installation acro
       if (source === 'native request') fs.appendFileSync(projectFile(f.root, f.calls[0].requestRef.path), ' ');
       if (source === 'installation descriptor') fs.appendFileSync(projectFile(f.root, f.installation.path), ' ');
       if (source === 'registered worker') fs.appendFileSync(projectFile(f.root, f.worker.path), ' ');
-      if (source === 'inventory member') fs.appendFileSync(projectFile(f.root, 'tools/gnm-head/metadata.json'), ' ');
+      if (source === 'inventory member') fs.appendFileSync(inventoryPath, ' ');
     }
-    const open = fs.openSync, sync = fs.fsyncSync, link = fs.linkSync, unlink = fs.unlinkSync;
+    const open = fs.openSync, sync = fs.fsyncSync, link = fs.linkSync, unlink = fs.unlinkSync, stat = fs.lstatSync;
     checkpoint.mock.method(Date, 'now', () => changed && source.endsWith('expiry') ? deadline + 1 : now());
     checkpoint.mock.method(fs, 'openSync', (file, flags, ...args) => {
       const fd = open(file, flags, ...args);
@@ -323,7 +325,15 @@ test('provision binds current authority, dispatch and verified installation acro
     });
     checkpoint.mock.method(fs, 'unlinkSync', file => {
       unlink(file);
-      if (boundary === 'unlink' && path.basename(file).startsWith('registration-result.json.') && !changed) change();
+      if (path.basename(file).startsWith('registration-result.json.')) {
+        unlinked = true;
+        if (boundary === 'unlink' && !changed) change();
+      }
+    });
+    checkpoint.mock.method(fs, 'lstatSync', (file, ...options) => {
+      const result = stat(file, ...options);
+      if (boundary === 'final inventory scan' && unlinked && file === inventoryPath && !changed) change();
+      return result;
     });
     await assert.rejects(f.invoke('provision', f.selection({terms, authorization:grant}), '--execute'),
       /source authorization (?:changed|expired)|receipt changed during host commitment/);
