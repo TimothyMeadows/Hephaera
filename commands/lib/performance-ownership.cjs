@@ -159,11 +159,12 @@ function unfinishedInitRecovery(root, selected, history) {
   for (const owner of initializationHistory(root, selected, history)) {
     const observed = outcome(root, owner);
     if (observed.state === 'completed' || !observed.observation) return null;
-    if (observed.state !== 'recoverable') continue;
-    const recovery = observed.observation === 'interrupted-before-launch';
-    if (!recovery && !['observed-close', 'native-process-exited'].includes(observed.observation)) continue;
+    const failed = observed.state === 'failed';
+    const recovery = (failed || observed.observation === 'interrupted-before-launch')
+      && event(root, owner, 'init-result-recovery');
     const name = recovery ? 'init-result-recovery' : 'init-result-publication';
-    const witness = event(root, owner, name);
+    const witness = recovery || ((failed || ['observed-close', 'native-process-exited'].includes(observed.observation))
+      && event(root, owner, name));
     if (!witness) continue;
     const originSha256 = recovery ? witness.originSha256 : owner.ref.sha256;
     const resultSha256 = recovery ? witness.resultSha256 : witness.publication?.sha256;
@@ -171,6 +172,19 @@ function unfinishedInitRecovery(root, selected, history) {
     return { owner, name, witness, originSha256, resultSha256 };
   }
   return null;
+}
+
+function retiredNativePublication(root, owner, observed, dispatch) {
+  if (!dispatch) return false;
+  if (observed.state === 'recoverable')
+    return ['observed-close', 'native-process-exited'].includes(observed.observation);
+  if (observed.state !== 'failed') return false;
+  // A returned failure can occur after native success when final receipt
+  // validation rejects a changed name or source. Prove the original closure.
+  const closed = event(root, owner, 'closed'), child = event(root, owner, 'child');
+  return closed?.state === 'started' && closed.spawned === true && validPid(closed.pid)
+    && closed.status === 0 && closed.signal === null && equal(closed.context, dispatch.context)
+    && (!child || child.pid === closed.pid && equal(child.context, dispatch.context));
 }
 
 function canReconcileInitResult(root, selected) {
@@ -271,9 +285,9 @@ function acquire(root, selected, operation, initializationSha256, recoverInitRes
           const observed = outcome(root, previous);
           const reservation = event(root, previous, 'init-reservation')?.reservation;
           const dispatch = event(root, previous, 'launch');
-          if (previous.value.initializationSha256 !== initializationSha256 || observed.state !== 'recoverable'
-              || !['observed-close', 'native-process-exited'].includes(observed.observation)
-              || !published.publication || !published.result || !reservation || !dispatch)
+          if (previous.value.initializationSha256 !== initializationSha256
+              || !retiredNativePublication(root, previous, observed, dispatch)
+              || !published.publication || !published.result || !reservation)
             fail('A linked initialization result has no exact retired publication witness.');
           if (interruptedRecovery && (interruptedRecovery.originSha256 !== previous.ref.sha256
               || interruptedRecovery.resultSha256 !== published.publication.sha256))

@@ -487,9 +487,12 @@ test('an intact legacy version still admits its exact original recipe', async t 
 });
 
 test('a killed init resumes from its owned reservation before native creation or recovers the verified manifest', async t => {
-  for (const phase of ['reservation', 'manifest', 'result link', 'original result unlink']) {
-    const afterWrite = phase === 'manifest', afterLink = phase === 'result link';
-    const afterOriginalUnlink = phase === 'original result unlink';
+  for (const phase of ['reservation', 'manifest', 'result link', 'original result unlink', 'returned receipt failure',
+    'manifest at recovery unlink', 'rights at recovery unlink', 'VOICE at recovery unlink']) {
+    const retireMutation = phase.endsWith('at recovery unlink') && phase.split(' ')[0];
+    const afterWrite = phase === 'manifest', afterLink = phase === 'result link' || Boolean(retireMutation);
+    const returnedFailure = phase === 'returned receipt failure';
+    const afterOriginalUnlink = phase === 'original result unlink' || returnedFailure;
     await t.test(phase, async sub => {
       const f = fixture(sub);
       const expiry = '2044-01-01T00:00:00Z';
@@ -553,7 +556,12 @@ if (${afterOriginalUnlink}) {
   const unlink = fs.unlinkSync;
   fs.unlinkSync = file => {
     unlink(file);
-    if (path.basename(file).startsWith('init-result.json.') && file.endsWith('.pending')) process.exit(86);
+    if (path.basename(file).startsWith('init-result.json.') && file.endsWith('.pending')) {
+      if (!${returnedFailure}) process.exit(86);
+      const committed = path.join(path.dirname(file), 'init-result.json');
+      fs.renameSync(committed, committed + '.original');
+      fs.copyFileSync(committed + '.original', committed);
+    }
   };
 }
 createAdapter({ metadata, execute }).run('init', ${JSON.stringify(options)}).catch(error => { console.error(error); process.exitCode = 1; });
@@ -566,7 +574,8 @@ createAdapter({ metadata, execute }).run('init', ${JSON.stringify(options)}).cat
       });
       if (afterOriginalUnlink) {
         await host.exited;
-        assert.equal(host.child.exitCode, 86, host.errors);
+        assert.equal(host.child.exitCode, returnedFailure ? 1 : 86, host.errors);
+        if (returnedFailure) assert.match(host.errors, /Pending or committed performance metadata changed/);
         const receipt = f.file(scope.host + '/init-result.json');
         assert.equal(fs.statSync(receipt).nlink, 1);
         const initialized = identity(f.root, scope.manifest);
@@ -576,8 +585,10 @@ createAdapter({ metadata, execute }).run('init', ${JSON.stringify(options)}).cat
           assert.fail('Single-link recovery must not launch Bubo');
         } }).run('init', options);
         const foreign = receipt + '.original';
-        fs.renameSync(receipt, foreign);
-        fs.copyFileSync(foreign, receipt);
+        if (!returnedFailure) {
+          fs.renameSync(receipt, foreign);
+          fs.copyFileSync(foreign, receipt);
+        }
         const open = fs.openSync;
         const spy = sub.mock.method(fs, 'openSync', (file, ...args) => {
           assert.notEqual(file, receipt, 'the unresolved original publication receipt must stay unopened');
@@ -585,7 +596,7 @@ createAdapter({ metadata, execute }).run('init', ${JSON.stringify(options)}).cat
         });
         const interrupted = await f.later('status');
         assert.equal(interrupted.stage, 'initialization-incomplete');
-        assert.equal(interrupted.nativeOperation.state, 'recoverable');
+        assert.equal(interrupted.nativeOperation.state, returnedFailure ? 'failed' : 'recoverable');
         await assert.rejects(f.later('compose'), /Retry init with the exact retained inputs/);
         await assert.rejects(f.init({ version: 'take-02', 'parent-manifest': scope.manifest }), /Retry init with the exact retained inputs/);
         assert.equal(claims(), 1);
@@ -617,6 +628,44 @@ createAdapter({ metadata, execute }).run('init', ${JSON.stringify(options)}).cat
         assert.match(status.reason, /recover the interrupted receipt/);
         assert.equal(fs.statSync(receipt).nlink, 2);
         const retry = changes => createAdapter({ metadata: { verified: () => metadata } }).run('init', { ...options, ...changes });
+
+        if (retireMutation) {
+          const changedFile = f.file(retireMutation === 'manifest' ? scope.manifest : recoveryRight.path);
+          const original = fs.readFileSync(changedFile);
+          const unlink = fs.unlinkSync, guard = voiceHandoff.assertNoProtectedVoiceIdentity;
+          let removed = false;
+          const retire = sub.mock.method(fs, 'unlinkSync', file => {
+            unlink(file);
+            if (file !== pending) return;
+            removed = true;
+            if (retireMutation === 'manifest') fs.appendFileSync(changedFile, ' ');
+            if (retireMutation === 'rights') fs.writeFileSync(changedFile, JSON.stringify({ ...JSON.parse(original), allowed: false }));
+          });
+          const protectedVoice = sub.mock.method(voiceHandoff, 'assertNoProtectedVoiceIdentity', (root, ref) => {
+            if (removed && retireMutation === 'VOICE' && ref.path === scope.host + '/init-result.json')
+              throw new Error('Synthetic VOICE rejection during alias retirement');
+            return guard(root, ref);
+          });
+          await assert.rejects(retry(), {
+            manifest: /interrupted initialization evidence changed.*manifest/,
+            rights: /source authorization changed/,
+            VOICE: /VOICE rejection during alias retirement/
+          }[retireMutation]);
+          assert.equal(removed, true);
+          assert.equal(fs.existsSync(pending), false);
+          assert.equal(fs.statSync(receipt).nlink, 1);
+          retire.mock.restore();
+          protectedVoice.mock.restore();
+          const unsettled = await f.later('status');
+          assert.equal(unsettled.stage, 'initialization-incomplete');
+          assert.equal(unsettled.nativeOperation.state, 'failed');
+          fs.writeFileSync(changedFile, original);
+          await assert.rejects(f.later('validate'), /Retry init with the exact retained inputs/);
+          assert.deepEqual(await retry(), { manifest: oldMan, mode: 'directed', stage: 'initialized' });
+          assert.equal((await f.later('status')).nativeOperation.state, 'completed');
+          assert.equal(fs.readFileSync(f.file('native-operation-log'), 'utf8').trim(), 'init');
+          return;
+        }
 
         const open = fs.openSync;
         let reads = 0;

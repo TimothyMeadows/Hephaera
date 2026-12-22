@@ -199,17 +199,17 @@ function reconcileInterruptedWrite(root, name, witness, value, revalidate) {
   if (!original?.isFile() || !linked && !(witness.reconcilesSingleLink && original.nlink === 1n)
       || original.size !== BigInt(serialized.length)
       || !equal(writtenPhysical(original), physical) || !current()) invalid();
-  const guard = () => {
+  const guard = unchanged => {
     const { assertNoProtectedVoiceIdentity } = require('./performance-voice-handoff.cjs');
     assertNoProtectedVoiceIdentity(root, { path: name, sha256 });
     assertNoProtectedVoiceIdentity(root, { path: pending, sha256 });
-    if (!current()) invalid();
+    if (!unchanged()) invalid();
   };
-  guard();
+  guard(current);
   runtime.regularFile(file, (fd, size) => {
     const unchanged = () => sameWrittenState(fs.fstatSync(fd, { bigint: true }), original) && current();
     if (!unchanged() || size !== serialized.length) invalid();
-    guard();
+    guard(current);
     const bytes = Buffer.alloc(size);
     for (let offset = 0; offset < size;) {
       const count = fs.readSync(fd, bytes, offset, size - offset, null);
@@ -219,12 +219,16 @@ function reconcileInterruptedWrite(root, name, witness, value, revalidate) {
     if (!unchanged() || !bytes.equals(serialized)) invalid();
   }, { maximumBytes: JSON_LIMIT });
   witness.arm();
-  guard();
+  guard(current);
   revalidate();
   if (!current()) invalid();
   if (linked) fs.unlinkSync(alias);
   const committed = stat(file);
   if (!sameWrittenMetadata(committed, original) || committed.nlink !== 1n || stat(alias)) invalid();
+  const settled = () => sameWrittenState(stat(file), committed) && !stat(alias);
+  guard(settled);
+  revalidate();
+  if (!settled()) invalid();
 }
 
 function writeWithCommitCheck(root, name, file, pending, bytes, beforeCommit) {
