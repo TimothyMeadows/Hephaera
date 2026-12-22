@@ -10,7 +10,8 @@ const { generate } = require('../commands/lib/engine-contract.cjs');
 const { createAdapter } = require('../commands/lib/bubo-performance-adapter.cjs');
 const { parse } = require('../commands/lib/model-to-performance-command.cjs');
 const { MEDIA_STATE, locations } = require('../commands/lib/performance-inference.cjs');
-const { admitGnm, checkGnmResult, gnmDispatchBinding, rejectCopiedNativeTrack, rejectPrivateProducerMetadata } = require('../commands/lib/performance-gnm-inference.cjs');
+const { admitGnm, checkGnmResult, gnmDispatchBinding, installedGnm, rejectCopiedNativeTrack, rejectPrivateProducerMetadata,
+  rejectPrivateProducerInventory } = require('../commands/lib/performance-gnm-inference.cjs');
 const { admitBrief, identity, read, locations: performanceLocations } = require('../commands/lib/performance-pipeline.cjs');
 const { modelReceipt } = require('./lib/model-review-fixture.cjs');
 const { monitorDescriptorReads, monitorPathReads, observeMethod } = require('./lib/path-read-monitor.cjs');
@@ -1503,6 +1504,71 @@ test('the GNM adapter publishes a bound outcome before its provenance link', {
   assert.equal(fs.existsSync(f.file(call.dispatch + '/gnm-provenance.json')), false);
   assert.doesNotThrow(() => f.admit());
   assert.throws(artBrief(f, 'capture', result.track), /requires its committed native provenance/);
+});
+
+test('GNM inventory custody admits exact retained inventory and inspects the task index only once for the batch', t => {
+  const f = fixture(t, 'poses');
+  const { admitted, data } = retainOlderDispatch(f, 'poses');
+  const { workerTrack } = read(f.root, data.evidence);
+  const copy = f.save('tools/unrelated/copied-worker.bin', fs.readFileSync(f.file(workerTrack.path), 'utf8'));
+  const probe = Array.from({ length: 48 }, (_, index) => f.save('tools/probe/dependency-' + index, 'Independent dependency ' + index));
+  const tasks = f.file('.hephaera/.cache/tasks');
+  const opendir = fs.opendirSync;
+  let scans = 0;
+  observeMethod(t, fs, 'opendirSync', (file, ...args) => {
+    if (file === tasks) {
+      const caller = new Error().stack.split('\n').find(frame => /(?:performance-gnm-inference|bubo-runtime)\.cjs/.test(frame));
+      if (caller?.includes('boundedEntries')) scans++;
+    }
+    return opendir(file, ...args);
+  });
+  const readFiles = new Set([f.file(workerTrack.path), f.file(copy.path), ...probe.map(ref => f.file(ref.path))]);
+  const accesses = [];
+  monitorPathReads(t, file => { if (readFiles.has(file)) accesses.push(file); });
+  assert.ok(fs.readFileSync(f.file(copy.path), 'utf8').length > 0);
+  assert.deepEqual(accesses, [f.file(copy.path)]);
+  accesses.length = 0;
+  assert.doesNotThrow(() => rejectPrivateProducerInventory(f.root, [...f.installValue.files, ...probe], admitted.gnm.installation));
+  assert.equal(scans, 1);
+  assert.deepEqual(accesses, []);
+  assert.throws(() => rejectPrivateProducerInventory(f.root, [copy], admitted.gnm.installation), /Private GNM producer data/);
+  assert.equal(scans, 2);
+  assert.deepEqual(accesses, []);
+  assert.deepEqual(f.admit().gnm, admitted.gnm);
+  assert.deepEqual(accesses, []);
+});
+
+test('GNM installation refuses a copied native worker before hashing its proposed executable', t => {
+  const f = fixture(t, 'poses');
+  const { data } = retainOlderDispatch(f, 'poses');
+  const { workerTrack } = read(f.root, data.evidence);
+  const oldRoot = f.installValue.toolRoot, toolRoot = 'tools/alternate-gnm';
+  function alternate(ref, bytes) {
+    return f.save(ref.path.replace(oldRoot, toolRoot), bytes ?? 'Independent fixture: ' + ref.path);
+  }
+  const files = f.installValue.files.map(ref => alternate(ref));
+  const byPath = new Map(files.map(ref => [ref.path, ref]));
+  const map = ref => byPath.get(ref.path.replace(oldRoot, toolRoot));
+  const normal = { ...f.installValue, toolRoot, python: map(f.installValue.python), notices: map(f.installValue.notices), files,
+    sitePackages: f.installValue.sitePackages.replace(oldRoot, toolRoot),
+    models: Object.fromEntries(Object.entries(f.installValue.models).map(([name, ref]) => [name, map(ref)])) };
+  function verify(value, name) {
+    const installation = f.save('inputs/' + name + '-installation.json', value);
+    const terms = f.save('inputs/' + name + '-terms.json', { ...f.termsValue, installation });
+    return installedGnm(f.root, f.selected, { backend: f.backend.id, installation, terms }, f.backend, 'poses',
+      (ref, _kind, limit) => identity(f.root, ref, limit));
+  }
+  const target = f.file(normal.python.path), privateWorker = f.file(workerTrack.path);
+  const reads = [];
+  monitorPathReads(t, file => { if (file === target || file === privateWorker) reads.push(file); });
+  assert.doesNotThrow(() => verify(normal, 'independent'));
+  assert.ok(reads.includes(target));
+  const copiedPython = alternate(f.installValue.python, fs.readFileSync(privateWorker, 'utf8'));
+  assert.equal(copiedPython.sha256, workerTrack.sha256);
+  const copied = { ...normal, python: copiedPython, files: normal.files.map(ref => ref.path === copiedPython.path ? copiedPython : ref) };
+  reads.length = 0;
+  assert.throws(() => verify(copied, 'copied-worker'), /Private GNM producer data cannot supply a provider inventory entry/);
+  assert.deepEqual(reads, [], 'the private worker and its proposed executable copy remain unopened');
 });
 
 function removeAttemptFiles(f, relative) {

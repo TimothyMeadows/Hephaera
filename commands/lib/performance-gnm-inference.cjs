@@ -4,9 +4,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const runtime = require('./bubo-runtime.cjs');
 const { CACHE, SHA, JSON_LIMIT, TRACK_LIMIT, fields, equal, currentExpiry, collect, collectPolicy, budgets, evidenceIdentity,
-  projectFile, read, fail, observeAuthorizations, protectProducerMetadata } = require('./performance-pipeline.cjs');
+  projectFile, read, fail, observeAuthorizations, protectProducerMetadata, protectProducerInventory } = require('./performance-pipeline.cjs');
 const { MEDIA_STATE, locations, overlaps, verifyInferenceTool } = require('./performance-inference.cjs');
-const { assertNoProtectedVoiceReferences } = require('./performance-voice-handoff.cjs');
 
 const backends = Object.freeze({ poses: 'gnm-head', capture: 'gnm-prediction' });
 const ModelId = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}$/;
@@ -77,7 +76,6 @@ function installation(root, supplied, capability, operation, add) {
   if (typeof install.sitePackages !== 'string' || !install.sitePackages.startsWith(pythonHome + '/'))
     fail('GNM site packages must be inside the same standalone installation as Python.');
   projectFile(root, install.sitePackages);
-  assertNoProtectedVoiceReferences(root, install.files);
   return { ref, install, toolRoot };
 }
 
@@ -97,6 +95,7 @@ function installedGnm(root, selected, value, capability, operation, add) {
   const terms = add(value.terms, 'rights');
   const expiresAt = currentTerms(root, terms, selected.task, value.backend, admitted.install.modelId, admitted.ref);
   const { python } = admitted.install;
+  protectProducerInventory(root, admitted.install.files, { gnmInstallation: admitted.ref });
   const tool = verifyInferenceTool(root, { path: projectFile(root, python.path), sha256: python.sha256, kind: 'python' });
   return { ...admitted, tool, terms, expiresAt };
 }
@@ -375,7 +374,7 @@ function authenticatedDispatch(root, producer, { directory, id, proof, outcomes 
   return { proof: declaration, request: binding.request, references, installation, attempt, operation, inputRoles };
 }
 
-function checkRetainedHostTracks(root, producer, digest, budget, reject, { onRecord, onUnresolvedRecord, onAuthenticated } = {}) {
+function checkRetainedHostTracks(root, producer, matchesDigest, budget, reject, { onRecord, onUnresolvedRecord, onAuthenticated } = {}) {
   const identities = new Map(), unresolved = new Map();
   for (const dispatch of retainedHostDispatches(root, producer, budget)) {
     const records = [dispatch.proof, ...Object.values(dispatch.outcomes)].filter(Boolean);
@@ -384,7 +383,7 @@ function checkRetainedHostTracks(root, producer, digest, budget, reject, { onRec
       for (const ref of [record.track, record.workerTrack]) {
         // Damaged control metadata can reserve an exact digest, but cannot
         // establish that another digest is unrelated to a private attempt.
-        if (digest && ref?.sha256 === digest) reject();
+        if (matchesDigest(ref?.sha256)) reject();
       }
     }
     let reason;
@@ -476,7 +475,7 @@ function nativeTrackCustody(root, base) {
     trackCustody: completed || pending, workerCustody: completed || pending || hasObservation };
 }
 
-function readNativeTrackCustody(root, producer, retained, files, identities, digest, reject) {
+function readNativeTrackCustody(root, producer, retained, files, identities, matchesDigest, reject) {
   const { claim, options } = authenticateRetainedAttempt(root, producer, retained, reject);
   const { trackPath, workerPath, receiptPath, pendingPath, observation, completed, pending, hasObservation } = files;
   function matchesClaim(record) {
@@ -496,7 +495,7 @@ function readNativeTrackCustody(root, producer, retained, files, identities, dig
     // An incomplete declaration can reserve an exact matching digest. Only
     // a bound, complete declaration can exclude another artifact.
     const record = read(root, pendingPath, JSON_LIMIT, options);
-    if (record?.track?.sha256 === digest || record?.workerTrack?.sha256 === digest) reject();
+    if (matchesDigest(record?.track?.sha256) || matchesDigest(record?.workerTrack?.sha256)) reject();
     if (knownPendingTrack(record, path.posix.dirname(trackPath)) && matchesClaim(record)) custody = record;
   }
   const trackDigest = custody?.track.sha256 ?? identities.get(trackPath);
@@ -504,19 +503,20 @@ function readNativeTrackCustody(root, producer, retained, files, identities, dig
   const observationReference = exactRef(custody?.observations, observation) ? custody.observations : observation;
   const observed = hasObservation ? read(root, observationReference, 2 * MB, options)?.workerTrackSha256 : undefined;
   const observedDigest = typeof observed === 'string' && SHA.test(observed) ? observed : undefined;
-  if ([trackDigest, workerDigest, observedDigest].includes(digest)) reject();
+  if ([trackDigest, workerDigest, observedDigest].some(matchesDigest)) reject();
   const confirmedWorker = workerDigest && observedDigest && workerDigest !== observedDigest ? undefined : workerDigest ?? observedDigest;
   return { trackDigest, confirmedWorker };
 }
 
+const physicalKey = name => process.platform === 'win32' ? name.toLowerCase() : name;
+
 function rejectPrivateProducerMetadata(root, reference, allowed) {
   const ref = typeof reference === 'string' ? { path: reference } : reference;
-  const physical = name => process.platform === 'win32' ? name.toLowerCase() : name;
   const file = projectFile(root, ref.path);
   const candidate = fs.lstatSync(file, { throwIfNoEntry: false, bigint: true });
   const reject = () => fail('Private GNM producer data cannot supply performance metadata.');
   if (nativeAttemptFile.test(ref.path) || candidate?.nlink > 1n) reject();
-  const budget = { entries: 65536 };
+  const matchesDigest = digest => Boolean(ref.sha256 && digest === ref.sha256);
   function reserve(artifact, producer, operation, role) {
     // Admit only the same protected input in its declared role. A copy at a
     // different path, or reuse as grant, selection or other metadata, is denied.
@@ -524,21 +524,67 @@ function rejectPrivateProducerMetadata(root, reference, allowed) {
         && (allowed.task === producer.task || role === 'installation')
         && artifact.path === ref.path
         && (ref.sha256 === artifact.sha256 || role === 'selection' && !ref.sha256)) return;
-    if (physical(artifact.path) === physical(ref.path) || ref.sha256 && ref.sha256 === artifact.sha256) reject();
+    if (physicalKey(artifact.path) === physicalKey(ref.path) || matchesDigest(artifact.sha256)) reject();
     // Without both byte identities, an equal-size file could be a renamed
     // copy. Check the filesystem identity and size without opening either body.
     if (!candidate || ref.sha256 && artifact.sha256) return;
     const owned = fs.lstatSync(projectFile(root, artifact.path), { throwIfNoEntry: false, bigint: true });
     if (owned?.isFile() && (candidate.size === owned.size || candidate.dev === owned.dev && candidate.ino === owned.ino)) reject();
   }
+  checkProtectedInputs(root, { reject, reserve, matchesDigest, pathOnly: !ref.sha256,
+    matchesSize: size => candidate?.size === size,
+    reserveInventory: (_registration, files) => files.forEach(file => reserve(file)) });
+}
+
+function rejectPrivateProducerInventory(root, references, allowedInstallation) {
+  if (!references.length) return;
+  const reject = () => fail('Private GNM producer data cannot supply a provider inventory entry.');
+  const paths = new Set(), digests = new Set(), sizes = new Set();
+  const candidates = references.map(ref => {
+    if (!exactRef(ref, ref?.path) || nativeAttemptFile.test(ref.path)) reject();
+    const stat = fs.lstatSync(projectFile(root, ref.path), { throwIfNoEntry: false, bigint: true });
+    if (stat?.nlink > 1n) reject();
+    paths.add(physicalKey(ref.path));
+    digests.add(ref.sha256);
+    if (stat?.isFile()) sizes.add(stat.size);
+    return { ref, size: stat?.isFile() ? stat.size : undefined };
+  });
+  const matchesDigest = digest => digests.has(digest);
+  const unresolvedSizes = new Set(), approved = new Set();
+  function reserve(artifact) {
+    if (paths.has(physicalKey(artifact.path)) || matchesDigest(artifact.sha256)) reject();
+    if (artifact.sha256) return;
+    const owned = fs.lstatSync(projectFile(root, artifact.path), { throwIfNoEntry: false, bigint: true });
+    if (owned?.isFile() && sizes.has(owned.size)) unresolvedSizes.add(owned.size);
+  }
+  function reserveInventory(registration, files) {
+    if (!equal(registration, allowedInstallation)) {
+      for (const file of files) reserve(file);
+      return;
+    }
+    const installed = new Map(files.map(file => [physicalKey(file.path), file]));
+    const installedDigests = new Set(files.map(file => file.sha256));
+    for (const { ref } of candidates) {
+      const owned = installed.get(physicalKey(ref.path));
+      if (equal(owned, ref)) approved.add(ref);
+      else if (owned || installedDigests.has(ref.sha256)) reject();
+    }
+  }
+  // Each retained producer and installation is scanned once for the whole inventory.
+  checkProtectedInputs(root, { reject, reserve, matchesDigest, matchesSize: size => sizes.has(size), reserveInventory });
+  for (const { ref, size } of candidates) if (unresolvedSizes.has(size) && !approved.has(ref)) reject();
+}
+
+function checkProtectedInputs(root, { reject, reserve, matchesDigest, matchesSize, pathOnly, reserveInventory }) {
+  const budget = { entries: 65536 };
   const installations = new Map();
   for (const task of boundedEntries(root, CACHE + '/tasks', budget)) {
     if (!task.isDirectory() || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(task.name)) continue;
     const producer = locations(task.name), declared = new Map();
-    const { identities, unresolved } = checkRetainedHostTracks(root, producer, ref.sha256, budget, reject, {
+    const { identities, unresolved } = checkRetainedHostTracks(root, producer, matchesDigest, budget, reject, {
       onRecord(record) {
         for (const artifact of [record.track, record.workerTrack, record.evidence]) {
-          if (exactRef(artifact, artifact?.path) && ref.sha256 === artifact.sha256) reject();
+          if (exactRef(artifact, artifact?.path) && matchesDigest(artifact.sha256)) reject();
         }
       },
       onUnresolvedRecord(record) {
@@ -571,9 +617,9 @@ function rejectPrivateProducerMetadata(root, reference, allowed) {
       function needsLegacyDigest(name, custody) {
         const artifact = declared.get(name);
         const owned = custody && !artifact && fs.lstatSync(projectFile(root, name), { throwIfNoEntry: false, bigint: true });
-        if (custody && !artifact && (!owned?.isFile() || candidate?.size === owned.size)) {
+        if (custody && !artifact && (!owned?.isFile() || matchesSize(owned.size))) {
           // A path alone cannot exclude a copy of a surviving private archive.
-          if (!ref.sha256) {
+          if (pathOnly) {
             if (owned?.isFile()) reject();
             fail('Private GNM producer data cannot supply performance metadata. Restore the original GNM artifact or its authenticated host declaration before using a path-only input.');
           }
@@ -589,7 +635,7 @@ function rejectPrivateProducerMetadata(root, reference, allowed) {
       if (unknownTrackDigest || unknownWorkerDigest) {
         // Recover typed copy custody under the original current producer grants
         // without opening either the committed native track or the worker track.
-        const { trackDigest, confirmedWorker } = readNativeTrackCustody(root, producer, retained, files, identities, ref.sha256, reject);
+        const { trackDigest, confirmedWorker } = readNativeTrackCustody(root, producer, retained, files, identities, matchesDigest, reject);
         if (unknownTrackDigest && !trackDigest || unknownWorkerDigest && !confirmedWorker) reject();
       }
       if (!retained) continue;
@@ -608,8 +654,8 @@ function rejectPrivateProducerMetadata(root, reference, allowed) {
         || install.files.length < 12 || install.files.length > 32768) reject();
     for (const artifact of install.files) {
       if (!exactRef(artifact, artifact?.path) || typeof install.toolRoot !== 'string' || !artifact.path.startsWith(install.toolRoot + '/')) reject();
-      reserve(artifact);
     }
+    reserveInventory(registration, install.files);
   }
 }
 
@@ -617,10 +663,11 @@ function rejectCopiedNativeTrack(root, ref) {
   const size = fs.statSync(projectFile(root, ref.path)).size;
   const budget = { entries: 65536 };
   const reject = reason => fail(reason ?? originalTrackRequired);
+  const matchesDigest = digest => Boolean(ref.sha256 && digest === ref.sha256);
   for (const task of boundedEntries(root, CACHE + '/tasks', budget)) {
     if (!task.isDirectory() || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(task.name)) continue;
     const producer = locations(task.name);
-    const { identities, unresolved } = checkRetainedHostTracks(root, producer, ref.sha256, budget, reject);
+    const { identities, unresolved } = checkRetainedHostTracks(root, producer, matchesDigest, budget, reject);
     if (unresolved.size) reject(unresolved.values().next().value);
     const attempts = producer.output + '/gnm/attempts';
     for (const attempt of boundedEntries(root, attempts, budget)) {
@@ -640,7 +687,7 @@ function rejectCopiedNativeTrack(root, ref) {
           && !ambiguous(workerPath, ownedWorker, workerCustody)) continue;
       if (!workerCustody) reject();
       const retained = retainedAttemptClaim(root, producer, base, attempt.name, budget, reject);
-      const { trackDigest, confirmedWorker } = readNativeTrackCustody(root, producer, retained, files, identities, ref.sha256, reject);
+      const { trackDigest, confirmedWorker } = readNativeTrackCustody(root, producer, retained, files, identities, matchesDigest, reject);
       // Exact digests exclude unrelated native files. An equal-size body without
       // an established identity is ambiguous and stays unread.
       if (ambiguous(trackPath, trackDigest, trackCustody) || ambiguous(workerPath, confirmedWorker, workerCustody))
@@ -747,4 +794,4 @@ function requireGnmProvenance(root, ref, kind, add, rights) {
 }
 
 module.exports = { backends, installedGnm, admitGnm, checkGnmResult, gnmResultEvidence, gnmDispatchBinding, rejectWorkerTrack, rejectCopiedNativeTrack, rejectPrivateProducerMetadata,
-  isNativeGnmTrackPath, requireGnmProvenance };
+  rejectPrivateProducerInventory, isNativeGnmTrackPath, requireGnmProvenance };
