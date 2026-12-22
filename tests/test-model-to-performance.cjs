@@ -2422,15 +2422,23 @@ test('bake requires the exact independently reviewed rig and keeps the Blender s
   const legacyBake = read(f.root, hostBake);
   delete legacyBake.verification;
   const modernStage = f.file('modern-bake-result.json'), modernHistory = f.file('modern-operation-history');
-  fs.renameSync(f.file(hostBake), modernStage);
-  fs.renameSync(f.file(operationFolder), modernHistory);
-  f.save(hostBake, legacyBake);
-  assert.equal((await f.later('status')).stage, 'baked');
-  assert.deepEqual((await bake()).bakeReceipt, baked.bakeReceipt);
-  fs.renameSync(f.file(operationFolder), f.file('legacy-operation-history'));
-  fs.unlinkSync(f.file(hostBake));
-  fs.renameSync(modernStage, f.file(hostBake));
-  fs.renameSync(modernHistory, f.file(operationFolder));
+  async function withLegacyBake(value, check) {
+    fs.renameSync(f.file(hostBake), modernStage);
+    fs.renameSync(f.file(operationFolder), modernHistory);
+    f.save(hostBake, value);
+    try { await check(); }
+    finally {
+      if (fs.existsSync(f.file(operationFolder)))
+        fs.renameSync(f.file(operationFolder), f.file('legacy-operation-history-' + crypto.randomUUID()));
+      fs.unlinkSync(f.file(hostBake));
+      fs.renameSync(modernStage, f.file(hostBake));
+      fs.renameSync(modernHistory, f.file(operationFolder));
+    }
+  }
+  await withLegacyBake(legacyBake, async () => {
+    assert.equal((await f.later('status')).stage, 'baked');
+    assert.deepEqual((await bake()).bakeReceipt, baked.bakeReceipt);
+  });
   const originalStageLocation = f.file(hostBake);
   fs.renameSync(originalStageLocation, modernStage);
   fs.copyFileSync(modernStage, originalStageLocation);
@@ -2473,15 +2481,12 @@ test('bake requires the exact independently reviewed rig and keeps the Blender s
       ...decision, reviewer: alternateReviewer.id,
       modelReview: { ...decision.modelReview, reviewer: alternateReviewer }
     });
-    const retained = f.file(scope.host + '/bake-result.json');
-    const original = fs.readFileSync(retained);
-    fs.writeFileSync(retained, JSON.stringify({ ...JSON.parse(original), rigReview: alternate }));
-    try {
+    await withLegacyBake({ ...read(f.root, hostBake), rigReview: alternate }, async () => {
       const before = f.calls.length;
       for (const operation of ['verify-package', 'export'])
         await assert.rejects(cli(operation), /baked inventory differs from the exact rig approval/);
       assert.equal(f.calls.length, before);
-    } finally { fs.writeFileSync(retained, original); }
+    });
   });
   await t.test('bake consumers leave protected authored and portable files unread before native execution', async sub => {
     require('../commands/lib/media-pipeline-contract.cjs').generate({ root: f.root, domain: 'VOICE', inline: true });
