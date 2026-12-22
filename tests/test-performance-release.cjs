@@ -1128,8 +1128,12 @@ test('unsuccessful current publication witnesses are retired so an exact retry c
 });
 
 test('publication keeps original and final composition evidence current through receipt and completion', async t => {
-  for (const source of ['native composition receipt', 'host composition result']) for (const selected of ['original', 'final']) {
-    for (const boundary of ['receipt preparation', 'completion link']) await t.test(`${source} / ${selected} / ${boundary}`, async sub => {
+  const cases = ['native composition receipt', 'host composition result'].flatMap(source =>
+    ['original', 'final'].flatMap(selected => ['receipt preparation', 'completion link'].map(boundary => ({ source, selected, boundary }))));
+  cases.push({ source: 'native composition receipt', selected: 'original', boundary: 'completion link', replaceOutput: true });
+  for (const { source, selected, boundary, replaceOutput } of cases) {
+    const name = `${source} / ${selected} / ${boundary}` + (replaceOutput ? ' / unrelated runtime directory' : '');
+    await t.test(name, async sub => {
       const f = releaseFixture(sub), destination = 'assets/models/smith', target = path.join(f.root, destination);
       const sourcePath = source === 'native composition receipt' ? f.scope.staging + '/composition/receipt.json' : f.scope.host + '/compose-result.json';
       const order = ['original', 'staged', 'final'];
@@ -1141,6 +1145,9 @@ test('publication keeps original and final composition evidence current through 
       const grant = f.grantFor(destination, (await approved.record()).decision);
       const { run } = f.adapter;
       const invocations = [], afterChange = [];
+      const held = path.join(f.root, 'retained-runtime'), unrelated = path.join(target, 'other.txt');
+      const unrelatedBytes = Buffer.from('Another fixture owns these bytes.');
+      let originalOutputOwner, unrelatedOwner;
       let changed = false;
       sub.mock.method(f.adapter, 'run', async (...args) => {
         const native = await run(...args);
@@ -1151,7 +1158,18 @@ test('publication keeps original and final composition evidence current through 
         return { ...native, revalidateSource() {
           bound.rechecks++;
           if (changed) afterChange.push(invocation);
-          identity(f.root, bound.admitted);
+          try { identity(f.root, bound.admitted); }
+          catch (error) {
+            if (replaceOutput && changed && invocation === selected) {
+              originalOutputOwner = fs.statSync(target, { bigint: true });
+              fs.renameSync(target, held);
+              fs.mkdirSync(target);
+              fs.writeFileSync(unrelated, unrelatedBytes, { flag: 'wx' });
+              unrelatedOwner = fs.statSync(target, { bigint: true });
+              assert.notEqual(unrelatedOwner.ino, originalOutputOwner.ino);
+            }
+            throw error;
+          }
         } };
       });
       const { linkSync } = fs;
@@ -1170,17 +1188,34 @@ test('publication keeps original and final composition evidence current through 
       await assert.rejects(f.promote(destination, grant), error => error.message.includes(composed.path));
       assert.ok(changed);
       assert.deepEqual(afterChange, selected === 'original' ? ['original'] : ['original', 'final']);
-      assert.deepEqual(move.mock.calls.map(call => call.arguments[2].action), ['publish', 'withdraw']);
-      assert.equal(fs.existsSync(target), false);
+      assert.deepEqual(move.mock.calls.map(call => call.arguments[2].action), replaceOutput ? ['publish'] : ['publish', 'withdraw']);
       const history = path.join(f.root, f.scope.host, 'promotion');
-      assert.ok(!fs.readdirSync(history).some(name => /-(?:published|complete)\.json$/.test(name)));
+      const noReceipts = () => assert.ok(!fs.readdirSync(history).some(name => /-(?:published|complete)\.json$/.test(name)));
+      noReceipts();
+      function assertUnrelatedOutput() {
+        assert.ok(unrelatedOwner && originalOutputOwner);
+        assert.equal(fs.statSync(target, { bigint: true }).ino, unrelatedOwner.ino);
+        assert.equal(fs.statSync(held, { bigint: true }).ino, originalOutputOwner.ino);
+        assert.deepEqual(fs.readdirSync(target), ['other.txt']);
+        assert.deepEqual(fs.readFileSync(unrelated), unrelatedBytes);
+        assert.deepEqual(fs.readdirSync(held).sort(), ['bindings.json', 'package.json', 'performance.glb']);
+      }
+      if (replaceOutput) assertUnrelatedOutput();
+      else assert.equal(fs.existsSync(target), false);
       link.mock.restore();
       fs.writeFileSync(absolute, original);
       changed = false;
       invocations.length = 0;
-      assert.equal((await f.promote(destination, grant)).promoted, true);
-      assert.deepEqual(invocations.map(item => item.invocation), order);
-      assert.ok(invocations.every(item => item.rechecks > 0));
+      if (replaceOutput) {
+        await assert.rejects(f.promote(destination, grant), /retained physical publication ownership/);
+        assertUnrelatedOutput();
+        noReceipts();
+        assert.deepEqual(move.mock.calls.map(call => call.arguments[2].action), ['publish']);
+      } else {
+        assert.equal((await f.promote(destination, grant)).promoted, true);
+        assert.deepEqual(invocations.map(item => item.invocation), order);
+        assert.ok(invocations.every(item => item.rechecks > 0));
+      }
     });
   }
 });
