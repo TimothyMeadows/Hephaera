@@ -1077,6 +1077,63 @@ test('restart ignores an earlier malformed intent for the same destination with 
   assert.equal(fs.readFileSync(prior, 'utf8'), 'unrelated malformed intent for an older physical stage');
 });
 
+test('an unavailable historical owner does not block recovery of a separate exact move', async t => {
+  const f = releaseFixture(t);
+  const review = await f.review('reviewer-one');
+  const destination = 'assets/models/smith';
+  const initial = f.grantFor(destination, (await review.record()).decision);
+  const index = path.join(f.root, f.scope.host, 'promotion-destinations', path.posix.basename(destination));
+  const move = f.adapter.moveDirectory;
+  let hold = false;
+  const interrupted = t.mock.method(f.adapter, 'moveDirectory', async (...args) => {
+    if (args[2].action === 'withdraw' && hold) throw new Error('Fixture cleanup interrupted.');
+    const result = await move(...args);
+    if (args[2].action === 'publish' && result === 'moved') throw new Error('Fixture process interrupted.');
+    return result;
+  });
+  await assert.rejects(f.promote(destination, initial), /process interrupted/);
+  const [entry] = fs.readdirSync(index);
+  const earlier = JSON.parse(fs.readFileSync(path.join(index, entry), 'utf8'));
+  fs.unlinkSync(path.join(f.root, earlier.ownership.path));
+  const authority = JSON.parse(fs.readFileSync(path.join(f.root, initial.path), 'utf8'));
+  const renewed = f.save(f.scope.host + '/alternative-authority.json', authority);
+  hold = true;
+  await assert.rejects(f.promote(destination, renewed), /cleanup interrupted/);
+  interrupted.mock.restore();
+  fs.writeFileSync(path.join(f.root, renewed.path), JSON.stringify({ ...authority, authorized:false }));
+  await assert.rejects(f.promote(destination, renewed), /Promotion authorization is stale/);
+  assert.equal(fs.existsSync(path.join(f.root, destination)), false);
+});
+
+test('locked recovery can withdraw an interrupted publication after initialization evidence is lost', async t => {
+  for (const missing of ['init-result', 'changed manifest']) {
+    await t.test(missing, async t => {
+      const { f, grant, destination, directory, receiptRef } = await interruptCompletion(t);
+      fs.unlinkSync(path.join(f.root, receiptRef.path));
+      if (missing === 'init-result') fs.unlinkSync(path.join(f.root, f.scope.host, 'init-result.json'));
+      else fs.appendFileSync(path.join(f.root, f.manifest.path), ' ');
+      await assert.rejects(f.promote(destination, grant), /Initialize the performance version|Performance input changed/);
+      assert.equal(fs.existsSync(directory), false);
+    });
+  }
+});
+
+test('runtime verification cannot substitute the retained initialization result before final admission', async t => {
+  const f = releaseFixture(t);
+  const review = await f.review('reviewer-one');
+  const destination = 'assets/models/smith';
+  const grant = f.grantFor(destination, (await review.record()).decision);
+  const init = path.join(f.root, f.scope.host, 'init-result.json');
+  const run = f.adapter.run;
+  t.mock.method(f.adapter, 'run', async operation => {
+    const value = await run(operation);
+    fs.writeFileSync(init, JSON.stringify({ ...JSON.parse(fs.readFileSync(init, 'utf8')), requestId:'foreign-receipt' }));
+    return value;
+  });
+  await assert.rejects(f.promote(destination, grant), /Performance input changed.*init-result\.json/);
+  assert.equal(fs.existsSync(path.join(f.root, destination)), false);
+});
+
 test('a retry that detects drift never withdraws a completed publication or replaces its receipt', async t => {
   const f = releaseFixture(t);
   const accepted = await f.review('reviewer-one');
@@ -1546,6 +1603,31 @@ test('receipt commitment rechecks physical ownership when authority validation s
   assert.ok(replacement);
   assert.equal(fs.statSync(target, {bigint:true}).ino, replacement);
   assert.ok(!fs.readdirSync(publication).some(name => /-(published|complete)\.json$/.test(name)));
+});
+
+test('a destination changed during first receipt admission never gets a durable link', async t => {
+  const f = releaseFixture(t);
+  const approved = await f.review('reviewer-one');
+  const destination = 'assets/models/smith';
+  const grant = f.grantFor(destination, (await approved.record()).decision);
+  const target = path.join(f.root, destination);
+  const revalidate = f.adapter.revalidatePublication;
+  let validations = 0;
+  t.mock.method(f.adapter, 'revalidatePublication', (...args) => {
+    revalidate(...args);
+    if (++validations === 2) fs.writeFileSync(path.join(target, 'performance.glb'), 'replacement during first admission');
+  });
+  const link = fs.linkSync;
+  let linked = false;
+  t.mock.method(fs, 'linkSync', (from, to) => {
+    if (to.endsWith('-published.json')) linked = true;
+    return link(from, to);
+  });
+  await assert.rejects(f.promote(destination, grant), /Published performance inventory changed|Performance input changed/);
+  assert.equal(validations, 2);
+  assert.equal(linked, false);
+  assert.equal(fs.existsSync(target), false);
+  assert.equal(fs.readFileSync(path.join(recoveryOutput(target), 'performance.glb'), 'utf8'), 'replacement during first admission');
 });
 
 test('final publication rechecks file membership and change metadata after hashing', async t => {

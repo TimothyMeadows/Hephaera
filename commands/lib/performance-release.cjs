@@ -144,8 +144,10 @@ function retainedBrief(root, state) {
 }
 
 async function runtimeSubject(root, selected, nativeAdapter, evidence) {
+  const initialization = taskFile(root, selected, selected.host + '/init-result.json');
   const native = await nativeAdapter.run('verify-package', { root, manifest: selected.manifest });
   if (native.valid !== true) fail('Native verification must pass before runtime review.');
+  retainedTaskFile(root, selected, initialization);
   const verification = stagingFile(root, selected, native.verification);
   const candidate = portable(root, selected, native);
   const state = read(root, selected.host + '/state.json');
@@ -156,7 +158,7 @@ async function runtimeSubject(root, selected, nativeAdapter, evidence) {
   const observed = observedRuntime(root, selected, evidence, candidate, native, state, brief);
   const packet = { schemaVersion: 'hephaera-performance-runtime-review/v1', manifest: native.manifest, package: candidate.ref,
     verification, evidence: observed.ref, qualification: observed.value.qualification, observedChecksPassed: observed.passed };
-  return { native, candidate, observed, packet, state };
+  return { native, candidate, observed, packet, state, initialization };
 }
 
 function putPacket(root, selected, packet) {
@@ -487,6 +489,15 @@ function verifyPublicationOwner(owner, intentRef, intent) {
     fail('The retained publication directory differs from its staged physical owner.');
 }
 
+function possiblePublicationOwner(root, selected, value) {
+  try {
+    return publicationOwner(root, typeof value === 'string' ? taskFile(root, selected, value) : retainedTaskFile(root, selected, value));
+  } catch {
+    // An unreadable or changed historical record conveys no withdrawal authority.
+    return null;
+  }
+}
+
 function retainedPublicationOwner(root, ownershipFolder, intentRef, intent, target) {
   const folder = projectFile(root, ownershipFolder);
   let requiresPhysicalOwner = intent.ownershipVersion === 2;
@@ -660,8 +671,8 @@ async function reconcilePublication(root, selected, destination, native) {
     const candidate = record.ownership?.path;
     if (typeof candidate !== 'string' || !candidate.startsWith(history) || !ownerPattern.test(candidate.slice(history.length))
         || path.posix.basename(candidate) !== name) fail('The publication destination index has an invalid ownership path.');
-    const owner = publicationOwner(root, retainedTaskFile(root, selected, record.ownership));
-    if (matchesLive(owner)) {
+    const owner = possiblePublicationOwner(root, selected, record.ownership);
+    if (owner && matchesLive(owner)) {
       if (!equal(record.intent, owner.intent)) fail('The publication destination index names a different intent.');
       matches.push(owner);
     }
@@ -676,8 +687,8 @@ async function reconcilePublication(root, selected, destination, native) {
       const names = fs.readdirSync(projectFile(root, parent));
       if (names.length > 1024) fail('Performance directory ownership history exceeds its recovery bound.');
       for (const name of names.filter(entry => ownerEntryName.test(entry))) {
-        const owner = publicationOwner(root, taskFile(root, selected, parent + '/' + name));
-        if (matchesLive(owner)) matches.push(owner);
+        const owner = possiblePublicationOwner(root, selected, parent + '/' + name);
+        if (owner && matchesLive(owner)) matches.push(owner);
       }
     }
   }
@@ -732,6 +743,7 @@ function publishedReceipt(root, selected, intent, owner, { recoverExistingOnly =
   try {
     if (!equal(read(root, pending), intent) || !sameEntry(fileStat(pendingFile), receiptOwner))
       fail('The pending performance publication receipt changed.');
+    checkInventory(root, intent.destination, intent.output, failure, owner, true);
     fs.linkSync(pendingFile, receipt);
     linked = true;
     if (!sameEntry(fileStat(receipt), receiptOwner)) fail('The publication receipt was replaced while committing.');
@@ -776,6 +788,9 @@ async function promote(root, selected, options, nativeAdapter) {
 
 async function publish(root, selected, options, nativeAdapter, retainRecovery) {
   const destination = options.destination;
+  if (!fileStat(projectFile(root, selected.host + '/init-result.json')))
+    fail('Initialize the performance version before recording or publishing its evidence.');
+  initializedManifest(root, selected);
   const last = latest(root, selected, 'final-model');
   if (last?.value.verdict !== 'pass') fail('Promotion requires the current passing final model review.');
   const evidence = read(root, retainedTaskFile(root, selected, last.value.evidence), undefined, singleLink);
@@ -837,8 +852,9 @@ async function publish(root, selected, options, nativeAdapter, retainRecovery) {
     cleanOwned(root, owner.stagePath, owner.stageOwner, owner.files, output);
     const reverified = await runtimeSubject(root, selected, nativeAdapter, packet.evidence);
     if (!equal(packet, reverified.packet) || !equal(current.candidate.items, reverified.candidate.items)
+        || !equal(current.initialization, reverified.initialization)
         || !equal(state.policy, reverified.state.policy)) fail('Candidate or policy changed while publishing performance.');
-    const exactInit = nativeAdapter.revalidatePublication(root, selected, reverified.state, reverified.packet.manifest);
+    nativeAdapter.revalidatePublication(root, selected, reverified.state, reverified.packet.manifest, current.initialization);
     function checkCommit() {
       const latestDecision = latest(root, selected, 'final-model');
       if (!equal(last.ref, latestDecision?.ref)) fail('Model review changed while publishing performance.');
@@ -849,7 +865,7 @@ async function publish(root, selected, options, nativeAdapter, retainRecovery) {
       if (!equal(stateAtCommit, reverified.state)) fail('Host performance state changed while publishing performance.');
       const observed = observedRuntime(root, selected, packet.evidence, reverified.candidate, reverified.native,
         reverified.state, brief);
-      nativeAdapter.revalidatePublication(root, selected, stateAtCommit, reverified.packet.manifest, exactInit);
+      nativeAdapter.revalidatePublication(root, selected, stateAtCommit, reverified.packet.manifest, current.initialization);
       promotionGrant(root, selected, grant, destination, { ...reverified, observed }, last);
     }
     const receipt = publishedReceipt(root, selected, intent, owner, { isCompleted: () => isCompleted(owner), checkCommit });
@@ -894,7 +910,8 @@ async function publish(root, selected, options, nativeAdapter, retainRecovery) {
       identity(root, { path: stagePath + '/' + name, sha256: file.sha256 }, BINARY_LIMIT);
     }
     const renewed = await runtimeSubject(root, selected, nativeAdapter, packet.evidence);
-    if (!equal(packet, renewed.packet) || !equal(current.candidate.items, renewed.candidate.items)) fail('Candidate changed while staging promotion.');
+    if (!equal(packet, renewed.packet) || !equal(current.candidate.items, renewed.candidate.items)
+        || !equal(current.initialization, renewed.initialization)) fail('Candidate changed while staging promotion.');
     promotionGrant(root, selected, grant, destination, renewed, last);
     if (!equal(last.ref, latest(root, selected, 'final-model')?.ref)) fail('Model review changed while staging promotion.');
     retainedTaskFile(root, selected, last.value.evidence);
@@ -931,6 +948,8 @@ async function publish(root, selected, options, nativeAdapter, retainRecovery) {
 async function run(operation, options, native) {
   const root = rootDirectory(options.root), selected = locationFromManifest(options.manifest);
   const initialization = selected.host + '/init-result.json';
+  if (operation === 'promote' && fileStat(projectFile(root, selected.host + '/promotion')))
+    return withReleaseLock(root, selected, () => promote(root, selected, options, native));
   if (!fs.existsSync(projectFile(root, initialization))) fail('Initialize the performance version before recording or publishing its evidence.');
   initializedManifest(root, selected);
   return withReleaseLock(root, selected, () => {
