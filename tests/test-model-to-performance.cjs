@@ -9,6 +9,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
+const { monitorPathReads, monitorDirectPathReads } = require('./lib/path-read-monitor.cjs');
 const { setTimeout: delay } = require('node:timers/promises');
 const { createAdapter } = require('../commands/lib/bubo-performance-adapter.cjs');
 const { execute: executePerformanceNative } = require('../commands/lib/bubo-host-adapter.cjs');
@@ -627,10 +628,8 @@ createAdapter({ metadata, execute }).run('init', ${JSON.stringify(options)}).cat
           const witness = f.file(owned.attempt + '/init-result-publication.json');
           const bytes = fs.readFileSync(witness);
           fs.unlinkSync(witness);
-          const open = fs.openSync;
-          const unopened = sub.mock.method(fs, 'openSync', (file, ...args) => {
+          const unopened = monitorPathReads(sub, file => {
             assert.notEqual(file, receipt, 'A missing publication witness must fence the receipt before opening it');
-            return open(file, ...args);
           });
           const status = await f.later('status');
           assert.equal(status.stage, 'initialization-incomplete');
@@ -641,7 +640,7 @@ createAdapter({ metadata, execute }).run('init', ${JSON.stringify(options)}).cat
           await assert.rejects(retry(), /exact retired publication witness is unavailable/);
           assert.equal(claims(), 1);
           assert.equal(f.calls.length, 0);
-          unopened.mock.restore();
+          unopened();
           fs.writeFileSync(witness, bytes, { flag: 'wx' });
           assert.deepEqual(await retry(), { manifest: initialized, mode: 'directed', stage: 'initialized' });
           assert.equal((await f.later('status')).nativeOperation.state, 'completed');
@@ -654,10 +653,8 @@ createAdapter({ metadata, execute }).run('init', ${JSON.stringify(options)}).cat
           fs.renameSync(receipt, foreign);
           fs.copyFileSync(foreign, receipt);
         }
-        const open = fs.openSync;
-        const spy = sub.mock.method(fs, 'openSync', (file, ...args) => {
+        const spy = monitorPathReads(sub, file => {
           assert.notEqual(file, receipt, 'the unresolved original publication receipt must stay unopened');
-          return open(file, ...args);
         });
         const interrupted = await f.later('status');
         assert.equal(interrupted.stage, 'initialization-incomplete');
@@ -667,7 +664,7 @@ createAdapter({ metadata, execute }).run('init', ${JSON.stringify(options)}).cat
         assert.equal(claims(), 1);
         await assert.rejects(retry(), /does not match its retained publication/);
         assert.equal((await f.later('status')).stage, 'initialization-incomplete');
-        spy.mock.restore();
+        spy();
         fs.unlinkSync(receipt);
         fs.renameSync(foreign, receipt);
         assert.deepEqual(await retry(), { manifest: initialized, mode: 'directed', stage: 'initialized' });
@@ -702,15 +699,13 @@ createAdapter({ metadata, execute }).run('init', ${JSON.stringify(options)}).cat
           if (damagedClose === 'missing') fs.unlinkSync(closeFile);
           else fs.writeFileSync(closeFile, JSON.stringify({ ...closure,
             status: damagedClose === 'failed' ? 1 : null, signal: damagedClose === 'signaled' ? 'SIGKILL' : null }));
-          const open = fs.openSync;
-          const spy = sub.mock.method(fs, 'openSync', (file, ...args) => {
+          const spy = monitorPathReads(sub, file => {
             assert.ok(file !== receipt && file !== pending, 'invalid closure must leave both receipt names unopened');
-            return open(file, ...args);
           });
           await assert.rejects(retry(), /has no exact retired publication witness/);
           assert.equal((await f.later('status')).stage, 'initialization-incomplete');
           assert.equal(fs.statSync(receipt).nlink, 2);
-          spy.mock.restore();
+          spy();
           fs.writeFileSync(closeFile, closeBytes);
           assert.deepEqual(await retry(), { manifest: oldMan, mode: 'directed', stage: 'initialized' });
           assert.equal((await f.later('status')).nativeOperation.state, 'completed');
@@ -770,11 +765,9 @@ createAdapter({ metadata, execute }).run('init', ${JSON.stringify(options)}).cat
           return;
         }
 
-        const open = fs.openSync;
         let reads = 0;
-        const spy = sub.mock.method(fs, 'openSync', (file, ...args) => {
+        const spy = monitorPathReads(sub, file => {
           if (file === receipt || file === pending) reads++;
-          return open(file, ...args);
         });
         await assert.rejects(retry({ actor: 'different' }), /exact retained brief, actor/);
         const manifestFile = f.file(scope.manifest), manifestBytes = fs.readFileSync(manifestFile);
@@ -801,7 +794,7 @@ createAdapter({ metadata, execute }).run('init', ${JSON.stringify(options)}).cat
         protect.mock.restore();
         assert.equal(reads, 0);
         assert.equal(fs.statSync(receipt).nlink, 2);
-        spy.mock.restore();
+        spy();
 
         const rightsFile = f.file(recoveryRight.path), rightsBytes = fs.readFileSync(rightsFile);
         const authoredTrack = f.file(f.recipeValue.sources[0].track.path), authoredBytes = fs.readFileSync(authoredTrack);
@@ -897,9 +890,8 @@ createAdapter({ metadata, execute() { throw Error('Recovery must not launch Bubo
         const originalReceipt = receipt + '.original';
         fs.renameSync(receipt, originalReceipt);
         fs.copyFileSync(originalReceipt, receipt);
-        const monitorCopy = sub.mock.method(fs, 'openSync', (file, ...args) => {
+        const monitorCopy = monitorPathReads(sub, file => {
           assert.notEqual(file, receipt, 'an unrelated single-link copy must stay unopened');
-          return open(file, ...args);
         });
         await assert.rejects(retry(), /does not match its retained publication/);
         const foreign = await f.later('status');
@@ -915,7 +907,7 @@ createAdapter({ metadata, execute() { throw Error('Recovery must not launch Bubo
           unreconciled);
         assert.equal(f.calls.length, 0);
         assert.equal(claims(), beforeConcurrent + 3);
-        monitorCopy.mock.restore();
+        monitorCopy();
         fs.unlinkSync(receipt);
         fs.renameSync(originalReceipt, receipt);
 
@@ -975,14 +967,12 @@ createAdapter({ metadata, execute() { throw Error('Recovery must not launch Bubo
         fs.renameSync(manifestFile, f.file(scope.output + '/.init-' + 'a'.repeat(32) + '.json'));
         fs.linkSync(f.file(outside.path), manifestFile);
         let opened = false;
-        const open = fs.openSync;
-        const monitor = sub.mock.method(fs, 'openSync', (file, ...args) => {
+        const monitor = monitorPathReads(sub, file => {
           if (file === manifestFile) opened = true;
-          return open(file, ...args);
         });
         await assert.rejects(retry(), /single.link/);
         assert.equal(opened, false);
-        monitor.mock.restore();
+        monitor();
         fs.unlinkSync(manifestFile);
         f.save(scope.manifest, { ...JSON.parse(oldManifest), recipe: f.briefValue.recipe });
         await assert.rejects(retry(), /existing native manifest differs/);
@@ -1115,16 +1105,14 @@ adapter.run('prepare-rig', ${JSON.stringify(options)}).catch(error => { console.
   fs.renameSync(checkpoint.pending, ownedAlias);
   fs.copyFileSync(receipt, checkpoint.pending);
   let opens = 0;
-  const open = fs.openSync;
-  const spy = t.mock.method(fs, 'openSync', (file, ...args) => {
+  const spy = monitorPathReads(t, file => {
     if ([receipt, checkpoint.pending, ownedAlias].includes(file)) opens++;
-    return open(file, ...args);
   });
   await assert.rejects(adapter.run('prepare-rig', options), /does not match its retained publication/);
   assert.equal(opens, 0);
   assert.equal(fs.existsSync(checkpoint.pending), true);
   assert.equal(fs.existsSync(ownedAlias), true);
-  spy.mock.restore();
+  spy();
   fs.unlinkSync(checkpoint.pending);
   fs.renameSync(ownedAlias, checkpoint.pending);
 
@@ -1244,11 +1232,9 @@ adapter.run('bake', ${JSON.stringify(stageOptions)}).catch(error => { console.er
 
   const composition = f.file(composed.composition.path), retainedComposition = f.file('original-composition.json');
   const unrelated = f.save('private/alternate-composition.json', fs.readFileSync(composition));
-  const open = fs.openSync;
-  const unopened = t.mock.method(fs, 'openSync', (file, ...args) => {
+  const unopened = monitorPathReads(t, file => {
     assert.ok(!fs.existsSync(retainedComposition) || ![composition, f.file(unrelated.path)].includes(file),
       'A multiply linked composition receipt must stay unopened.');
-    return open(file, ...args);
   });
   const substituteComposition = () => {
     fs.renameSync(composition, retainedComposition);
@@ -1269,7 +1255,7 @@ adapter.run('bake', ${JSON.stringify(stageOptions)}).catch(error => { console.er
   await assert.rejects(lateComposition.run('bake', options), /single.link/);
   onlyAuthor();
   restoreComposition();
-  unopened.mock.restore();
+  unopened();
 
   const bindings = read(f.root, original).authoredBindings;
   const bytes = fs.readFileSync(f.file(bindings.path));
@@ -1299,11 +1285,9 @@ adapter.run('bake', ${JSON.stringify(stageOptions)}).catch(error => { console.er
   fs.renameSync(canonical, saved);
   fs.copyFileSync(saved, canonical);
   assert.notEqual(fs.statSync(canonical, { bigint: true }).ino, stat.ino);
-  const openSync = fs.openSync;
   let opens = 0;
-  const spy = t.mock.method(fs, 'openSync', (file, ...args) => {
+  const spy = monitorPathReads(t, file => {
     if (file === canonical || file === f.file(nativeReceipt)) opens++;
-    return openSync(file, ...args);
   });
   const status = await adapter.run('status', options);
   assert.equal(status.stage, 'stale');
@@ -1313,7 +1297,7 @@ adapter.run('bake', ${JSON.stringify(stageOptions)}).catch(error => { console.er
   await assert.rejects(adapter.run('bake', options), /does not match its retained publication/);
   assert.equal(opens, 0);
   assert.equal(fs.readFileSync(nativeLog, 'utf8').trim().split('\n').length, 4);
-  spy.mock.restore();
+  spy();
   fs.unlinkSync(canonical);
   fs.renameSync(saved, canonical);
   const recovered = await adapter.run('bake', options);
@@ -1432,16 +1416,14 @@ test('native ownership rejects a claim with a private alias before opening the f
   fs.mkdirSync(impostor, { recursive: true });
   fs.linkSync(f.file(source.path), claim);
   fs.writeFileSync(path.join(impostor, 'owner.json'), '{}');
-  const open = fs.openSync;
   let attempts = 0;
-  const spy = t.mock.method(fs, 'openSync', function (file, ...args) {
+  const spy = monitorPathReads(t, file => {
     if (file === claim) attempts++;
-    return open.call(this, file, ...args);
   });
   try {
     assert.equal(describe(f.root, scope).state, 'unverified');
     assert.equal(attempts, 0);
-  } finally { spy.mock.restore(); }
+  } finally { spy(); }
 });
 
 test('interrupted launch without a known child stays indeterminate and keeps its history', async t => {
@@ -1514,6 +1496,9 @@ test('model-use evidence rejects hard links before reading and rechecks immediat
   const guard = voiceHandoff.assertNoProtectedVoiceReference;
   const open = fs.openSync, readBytes = fs.readSync;
   let openEvidence = 0, swappedDescriptor, readSwappedDescriptor = false, linkAtOpen = false;
+  monitorDirectPathReads(t, file => {
+    assert.notEqual(file, evidence, 'Model-use evidence must use the guarded descriptor.');
+  });
   t.mock.method(fs, 'openSync', (file, ...args) => {
     if (file !== evidence) return open(file, ...args);
     openEvidence++;
@@ -1681,10 +1666,8 @@ test('contact measurement rejects unallocated package, curves and report paths b
   const unallocatedReport = f.save(scope.taskRoot + '/unallocated-report.json', { fixture: true });
   const protectedPaths = new Set([foreign, differentAttempt, alternateCurves, unallocatedReport].map(ref => path.resolve(f.file(ref.path))));
   const opened = [];
-  const original = fs.openSync;
-  t.mock.method(fs, 'openSync', (name, ...args) => {
-    if (protectedPaths.has(path.resolve(name))) opened.push(name);
-    return original(name, ...args);
+  monitorPathReads(t, name => {
+    if (protectedPaths.has(name)) opened.push(name);
   });
 
   function admit(packageRef, curveRef) {
@@ -2004,11 +1987,10 @@ test('initialization withdraws its receipt when an unchanged authored track beco
   const copy = f.save('private/authored-copy.txt', original);
   const declare = cloneDeclarationFixture(f, copy);
   const canonical = f.file(scope.host + '/init-result.json');
-  const unlink = fs.unlinkSync, open = fs.openSync;
+  const unlink = fs.unlinkSync;
   let stateFile, openedAfterDeclaration = 0;
-  t.mock.method(fs, 'openSync', (file, ...args) => {
+  const stopMonitoring = monitorPathReads(t, file => {
     if (stateFile && (file === track || file === f.file(copy.path))) openedAfterDeclaration++;
-    return open(file, ...args);
   });
   t.mock.method(fs, 'unlinkSync', file => {
     unlink(file);
@@ -2021,6 +2003,7 @@ test('initialization withdraws its receipt when an unchanged authored track beco
   assert.equal(fs.existsSync(canonical), false);
   const after = fs.statSync(track, { bigint: true });
   for (const field of ['dev', 'ino', 'size', 'mtimeNs', 'ctimeNs', 'nlink']) assert.equal(after[field], before[field]);
+  stopMonitoring();
   assert.deepEqual(fs.readFileSync(track), original);
 });
 
@@ -2070,11 +2053,9 @@ test('retained stage writes withdraw their new receipt when native evidence or c
     }
     const retained = f.file(scope.host + '/' + stage + '-result.json');
     const unlink = fs.unlinkSync;
-    const open = fs.openSync;
     let changed = false, openedAfterDeclaration = 0;
-    const readCheck = sub.mock.method(fs, 'openSync', (file, ...args) => {
+    const readCheck = monitorPathReads(sub, file => {
       if (custody && stateFile && [artifactFile, f.file(transcript.path)].includes(file)) openedAfterDeclaration++;
-      return open(file, ...args);
     });
     const mutation = sub.mock.method(fs, 'unlinkSync', file => {
       unlink(file);
@@ -2095,7 +2076,7 @@ test('retained stage writes withdraw their new receipt when native evidence or c
     assert.ok(changed);
     assert.equal(fs.existsSync(retained), false);
     mutation.mock.restore();
-    readCheck.mock.restore();
+    readCheck();
     assert.equal((await f.later('status')).mode, 'directed');
     assert.ok(fs.existsSync(artifactFile));
     if (custody) {
@@ -2253,10 +2234,9 @@ test('bake requires the exact independently reviewed rig and keeps the Blender s
         const activate = () => { ({ stateFile } = declare()); };
         if (boundary === 'preflight') activate();
         else beforeBakeConsumer = actual => { if (actual === operation) activate(); };
-        const start = f.calls.length, open = fs.openSync;
-        const spy = checkpoint.mock.method(fs, 'openSync', (file, ...args) => {
+        const start = f.calls.length;
+        const spy = monitorPathReads(checkpoint, file => {
           if (stateFile && (file === original || file === f.file(copy.path))) protectedOpens++;
-          return open(file, ...args);
         });
         try {
           await assert.rejects(cli(operation), /protected VOICE cloning reference/);
@@ -2265,7 +2245,7 @@ test('bake requires the exact independently reviewed rig and keeps the Blender s
           assert.equal(protectedOpens, 0);
         } finally {
           beforeBakeConsumer = () => {};
-          spy.mock.restore();
+          spy();
           if (stateFile) {
             const declaration = path.dirname(f.file(stateFile));
             fs.renameSync(declaration, f.file(`private/retained-${operation}-${boundary}-custody`));
@@ -2513,7 +2493,7 @@ test('bake requires the exact independently reviewed rig and keeps the Blender s
       const original = fs.readFileSync(authored);
       const privateCopy = f.save('private/published-blend-copy.txt', original);
       const declare = cloneDeclarationFixture(f, privateCopy);
-      const link = fs.linkSync, hash = runtimeFiles.hash, open = fs.openSync;
+      const link = fs.linkSync, hash = runtimeFiles.hash;
       const start = f.calls.length;
       let linked = false, stateFile, openedAfterDeclaration = 0;
       phase.mock.method(fs, 'linkSync', (from, to) => {
@@ -2525,9 +2505,8 @@ test('bake requires the exact independently reviewed rig and keeps the Blender s
         if (linked && !stateFile && name === f.file(distribution.path)) ({ stateFile } = declare());
         return digest;
       });
-      phase.mock.method(fs, 'openSync', (name, ...options) => {
+      monitorPathReads(phase, name => {
         if (stateFile && name === authored) openedAfterDeclaration++;
-        return open(name, ...options);
       });
       try {
         await assert.rejects(cli('promote', '--destination', destination, '--authorization', grant.path),

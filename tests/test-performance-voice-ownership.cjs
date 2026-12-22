@@ -6,6 +6,7 @@ const { createHash } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { test } = require('node:test');
+const { monitorPathReads, monitorDirectPathReads } = require('./lib/path-read-monitor.cjs');
 const { admit, admitSnapshot, assertNoProtectedVoiceIdentity, assertNoProtectedVoiceReference } = require('../commands/lib/performance-voice-handoff.cjs');
 const { admitBrief, admitDialogue, collect, collectPolicy, identity, importedSpeechSubject, locations, write: writePerformance } =
   require('../commands/lib/performance-pipeline.cjs');
@@ -273,17 +274,22 @@ function fixture(t) {
 function monitorProtectedReads(t, root, references) {
   const paths = new Set(references.map(ref => path.resolve(root, ref.path)));
   const opened = [];
-  const open = fs.openSync;
-  t.mock.method(fs, 'openSync', (file, flags, ...args) => {
-    const reading = typeof flags === 'number' ? !(flags & fs.constants.O_WRONLY) : !['w', 'wx'].includes(flags);
-    if (reading && paths.has(path.resolve(file))) {
+  monitorPathReads(t, file => {
+    if (paths.has(file)) {
       opened.push(file);
       throw new Error('Synthetic clone source access attempted.');
     }
-    return open(file, flags, ...args);
   });
   return opened;
 }
+
+test('the private-input read monitor catches explicit opens and direct UTF-8 path reads', t => {
+  const target = __filename;
+  const opened = monitorProtectedReads(t, path.dirname(target), [{ path: path.basename(target) }]);
+  assert.throws(() => fs.openSync(target, 'r'), /Synthetic clone source access attempted/);
+  assert.throws(() => fs.readFileSync(target, 'utf8'), /Synthetic clone source access attempted/);
+  assert.deepEqual(opened, [target, target]);
+});
 
 test('rejected and stale VOICE candidates retain ownership at custom source paths and byte-identical copies', async t => {
   const f = fixture(t);
@@ -489,6 +495,9 @@ for (const lane of ['pending ownership', 'direct recording']) {
     const cloneWav = path.resolve(f.root, clone.reference.audio.path);
     const open = fs.openSync, read = fs.readSync;
     let descriptor, readCount = 0;
+    monitorDirectPathReads(t, file => {
+      assert.ok(file !== cloneWav && file !== target, 'The private cloning recording bypassed the descriptor read guard.');
+    });
     t.mock.method(fs, 'openSync', (file, flags, ...args) => {
       if (path.resolve(file) === cloneWav) assert.fail('The private cloning recording was opened.');
       if (path.resolve(file) !== target) return open(file, flags, ...args);
@@ -515,11 +524,9 @@ test('a standalone recording hashes and validates its approved sample clock on o
   const f = fixture(t);
   const approved = f.save('recordings/approved.wav', wav(.125));
   const request = f.selection('recording', approved);
-  const open = fs.openSync;
   let opens = 0;
-  t.mock.method(fs, 'openSync', (file, ...args) => {
-    if (path.resolve(file) === path.resolve(f.root, approved.path)) opens++;
-    return open(file, ...args);
+  monitorPathReads(t, file => {
+    if (file === path.resolve(f.root, approved.path)) opens++;
   });
   assert.deepEqual(admit(f.root, performance, purpose, request).playable, clock);
   assert.equal(opens, 1);
@@ -786,18 +793,16 @@ test('VOICE reserves genuine lifecycle headers at admission and rejects retained
       if (order === 'clone first') entryNames.reverse();
       const entries = new Map(fs.readdirSync(voiceDirectory, { withFileTypes: true }).map(entry => [entry.name, entry]));
       assert.deepEqual([...entries.keys()].sort(), [...entryNames].sort());
-      const opendir = fs.opendirSync, open = fs.openSync;
+      const opendir = fs.opendirSync;
       let headersOpened = 0;
       t.mock.method(fs, 'opendirSync', (folder, ...args) => {
         if (path.resolve(folder) !== voiceDirectory) return opendir(folder, ...args);
         const stream = entryNames.map(name => entries.get(name));
         return { readSync: () => stream.shift() ?? null, closeSync() {} };
       });
-      t.mock.method(fs, 'openSync', (file, ...args) => {
-        const resolved = path.resolve(file);
-        assert.notEqual(resolved, originalEvent, 'An event opened before ownership was established.');
-        if (resolved === target) headersOpened++;
-        return open(file, ...args);
+      monitorPathReads(t, file => {
+        assert.notEqual(file, originalEvent, 'An event opened before ownership was established.');
+        if (file === target) headersOpened++;
       });
 
       assert.throws(() => admit(f.root, performance, purpose, selection), /Retained VOICE cloning input overlaps a managed lifecycle asset header/);

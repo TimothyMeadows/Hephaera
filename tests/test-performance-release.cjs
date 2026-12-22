@@ -8,6 +8,7 @@ const { createHash, randomUUID } = require('node:crypto');
 const os = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
+const { monitorPathReads, monitorDirectPathReads } = require('./lib/path-read-monitor.cjs');
 const runtimeFiles = require('../commands/lib/bubo-runtime.cjs');
 const voiceHandoff = require('../commands/lib/performance-voice-handoff.cjs');
 const mediaState = require('../commands/lib/media-pipeline-state.cjs');
@@ -77,10 +78,8 @@ test('historical rig review refuses a protected inspection alias before opening'
   const inspection = path.join(f.root, f.inspection.path);
   fs.unlinkSync(inspection);
   fs.linkSync(path.join(f.root, alternative.path), inspection);
-  const open = fs.openSync;
-  t.mock.method(fs, 'openSync', (file, ...args) => {
+  monitorPathReads(t, file => {
     assert.notEqual(file, inspection, 'a historical rig inspection alias must stay unopened');
-    return open(file, ...args);
   });
   assert.throws(() => latest(f.root, f.scope, 'rig'), /single-link/);
 });
@@ -400,10 +399,8 @@ test('portable evidence refuses private aliases before opening any package membe
       const alias = path.join(f.root, f.save('private/capture.bin', 'fixture').path);
       fs.unlinkSync(candidate);
       fs.linkSync(alias, candidate);
-      const open = fs.openSync;
-      t.mock.method(fs, 'openSync', (file, ...args) => {
+      monitorPathReads(t, file => {
         assert.notEqual(file, candidate, 'a staged private alias must stay unopened');
-        return open(file, ...args);
       });
       await assert.rejects(f.review('fixture-runtime-reviewer'), /single-link/);
     });
@@ -551,6 +548,9 @@ test('an observation replaced with a private hard link during open is rejected b
   const privateFile = path.join(f.root, f.save(f.scope.host + '/private-build.txt', 'Synthetic private input.').path);
   const open = fs.openSync, read = fs.readSync, close = fs.closeSync;
   let substituted, privateDescriptor;
+  monitorDirectPathReads(t, name => {
+    assert.ok(name !== file && name !== privateFile, 'The private alias probe requires a guarded descriptor.');
+  });
   t.mock.method(fs, 'openSync', (name, ...args) => {
     if (name === file && !substituted) {
       substituted = true;
@@ -577,7 +577,7 @@ test('a hard link introduced after the VOICE ownership check is rejected before 
   const f = releaseFixture(t);
   const name = f.observations.build.path, file = path.join(f.root, name);
   const privateFile = path.join(f.root, f.save(f.scope.host + '/private-input.txt', 'Synthetic private input.').path);
-  const guard = voiceHandoff.assertNoProtectedVoiceReference, open = fs.openSync;
+  const guard = voiceHandoff.assertNoProtectedVoiceReference;
   let substituted = false;
   t.mock.method(voiceHandoff, 'assertNoProtectedVoiceReference', (root, ref) => {
     guard(root, ref);
@@ -587,9 +587,8 @@ test('a hard link introduced after the VOICE ownership check is rejected before 
       fs.linkSync(privateFile, file);
     }
   });
-  t.mock.method(fs, 'openSync', (name, ...args) => {
+  monitorPathReads(t, name => {
     assert.notEqual(name, file, 'the read boundary must independently exclude hard links');
-    return open(name, ...args);
   });
   await assert.rejects(f.review('fixture-reviewer'), /single-link file/);
   assert.equal(substituted, true);
@@ -602,10 +601,8 @@ test('review refuses a hard-linked existing digest-named runtime packet before r
   const privateFile = path.join(f.root, f.scope.host, 'private-packet.json');
   fs.renameSync(packet, privateFile);
   fs.linkSync(privateFile, packet);
-  const open = fs.openSync;
-  t.mock.method(fs, 'openSync', (file, ...args) => {
+  monitorPathReads(t, file => {
     assert.notEqual(file, packet, 'existing runtime packets must pass the VOICE ownership check first');
-    return open(file, ...args);
   });
   await assert.rejects(f.review('fixture-reviewer-two'), /single-link file/);
 });
@@ -628,10 +625,8 @@ test('automated recording refuses a hard-linked existing digest-named model deci
   const privateFile = path.join(f.root, f.scope.host, 'private-decision.json');
   fs.renameSync(decision, privateFile);
   fs.linkSync(privateFile, decision);
-  const open = fs.openSync;
-  t.mock.method(fs, 'openSync', (file, ...args) => {
+  monitorPathReads(t, file => {
     assert.notEqual(file, decision, 'existing automated decisions must pass the VOICE ownership check first');
-    return open(file, ...args);
   });
   await assert.rejects(runReviewLoop(f.root, initial, f.native, session), /single-link file/);
 });
@@ -1401,13 +1396,11 @@ test('the next host reconciles a witnessed completion pair after its writer is k
   const move = t.mock.method(f.adapter, 'moveDirectory', () => { throw new Error('Reconciliation must not move output.'); });
 
   fs.renameSync(witness, witness + '.saved');
-  const open = fs.openSync;
-  const unopened = t.mock.method(fs, 'openSync', (file, ...rest) => {
+  const unopened = monitorPathReads(t, file => {
     assert.ok(file !== canonical && file !== alias, 'An unwitnessed completion pair must remain unopened.');
-    return open(file, ...rest);
   });
   await assert.rejects(f.promote(destination, grant), /single.link/);
-  unopened.mock.restore();
+  unopened();
   assert.equal(fs.statSync(canonical, {bigint:true}).nlink, 2n);
   fs.renameSync(witness + '.saved', witness);
 
@@ -1535,15 +1528,13 @@ test('an interrupted genuine publication pair recovers under current evidence wi
 
   const move = t.mock.method(f.adapter, 'moveDirectory', () => { throw new Error('Retained output must stay in place.'); });
   fs.renameSync(witness, witness + '.retained');
-  const open = fs.openSync;
-  const unopened = t.mock.method(fs, 'openSync', (file, ...args) => {
+  const unopened = monitorPathReads(t, file => {
     assert.ok(file !== receipt && file !== pending, 'Unwitnessed receipts must remain unopened.');
-    return open(file, ...args);
   });
   await assert.rejects(f.promote(destination, grant), /exact retained link witness/);
   assert.equal(fs.statSync(receipt).nlink, 2);
   assert.ok(!fs.existsSync(completion));
-  unopened.mock.restore();
+  unopened();
   fs.renameSync(witness + '.retained', witness);
 
   const witnessDigest = createHash('sha256').update(fs.readFileSync(witness)).digest('hex');
@@ -1552,12 +1543,11 @@ test('an interrupted genuine publication pair recovers under current evidence wi
     if (ref?.sha256 === witnessDigest) throw new Error('Fixture protects only the exact witness digest.');
     return guard(root, ref);
   });
-  const guardsBeforeOpen = t.mock.method(fs, 'openSync', (file, ...args) => {
+  const guardsBeforeOpen = monitorPathReads(t, file => {
     assert.ok(![receipt, pending, witness].includes(file), 'A digest-protected recovery witness must not be opened.');
-    return open(file, ...args);
   });
   await assert.rejects(f.promote(destination, grant), /protects only the exact witness digest/);
-  guardsBeforeOpen.mock.restore();
+  guardsBeforeOpen();
   protectedWitness.mock.restore();
   assert.equal(fs.statSync(receipt).nlink, 2);
   assert.ok(!fs.existsSync(completion));
@@ -1575,6 +1565,7 @@ test('an interrupted genuine publication pair recovers under current evidence wi
   const authorization = path.join(f.root, grant.path), granted = fs.readFileSync(authorization);
   const read = fs.readSync;
   let linkedReceiptDescriptor, revokedWhileReading = false;
+  const open = fs.openSync;
   const trackReceipt = t.mock.method(fs, 'openSync', (file, ...args) => {
     const fd = open(file, ...args);
     if (file === receipt) linkedReceiptDescriptor = fd;
@@ -2188,11 +2179,9 @@ test('release does not open actual retained records declared as VOICE cloning tr
       }
       const protectedPath = declareReleaseTranscript(f, name);
       assert.equal(fs.statSync(protectedPath).nlink, 1);
-      const open = fs.openSync;
       let opened = 0;
-      t.mock.method(fs, 'openSync', (file, ...args) => {
-        if (path.resolve(file) === protectedPath) opened++;
-        return open(file, ...args);
+      monitorPathReads(t, file => {
+        if (file === protectedPath) opened++;
       });
       await assert.rejects(f.promote(destination, grant), /protected VOICE cloning reference/);
       assert.equal(opened, 0);
@@ -2202,11 +2191,10 @@ test('release does not open actual retained records declared as VOICE cloning tr
 
 test('an exact protected publication receipt remains unopened and cannot trigger withdrawal', async t => {
   const { f, grant, destination, directory, receiptRef, inode } = await interruptCompletion(t);
-  const receipt = declareReleaseTranscript(f, receiptRef.path), open = fs.openSync;
+  const receipt = declareReleaseTranscript(f, receiptRef.path);
   let opened = 0;
-  t.mock.method(fs, 'openSync', (file, ...args) => {
-    if (path.resolve(file) === receipt) opened++;
-    return open(file, ...args);
+  monitorPathReads(t, file => {
+    if (file === receipt) opened++;
   });
   const move = t.mock.method(f.adapter, 'moveDirectory', () => { throw new Error('A protected receipt cannot authorize withdrawal.'); });
   await assert.rejects(f.promote(destination, grant), /protected VOICE cloning reference/);
@@ -2220,11 +2208,10 @@ test('runtime inventory verification never opens a published file selected as a 
   const { f, grant, destination, directory, receiptRef, inode } = await interruptCompletion(t);
   const runtimeFile = destination + '/performance.glb';
   fs.writeFileSync(path.join(f.root, runtimeFile), 'Owned synthetic clone transcript occupying an existing runtime file.');
-  const protectedFile = declareReleaseTranscript(f, runtimeFile), open = fs.openSync;
+  const protectedFile = declareReleaseTranscript(f, runtimeFile);
   let opened = 0;
-  t.mock.method(fs, 'openSync', (file, ...args) => {
-    if (path.resolve(file) === protectedFile) opened++;
-    return open(file, ...args);
+  monitorPathReads(t, file => {
+    if (file === protectedFile) opened++;
   });
   const move = t.mock.method(f.adapter, 'moveDirectory', () => { throw new Error('An existing exact receipt preserves the output.'); });
   await assert.rejects(f.promote(destination, grant), /protected VOICE cloning reference/);
@@ -2245,6 +2232,9 @@ test('staging never reads a protected alias substituted for the source or newly 
       const protectedFile = declareReleaseTranscript(f, privateInput.path);
       const open = fs.openSync, close = fs.closeSync, readBytes = fs.readSync;
       let changed, stagedFd, stagedFile, protectedFd, reads = 0;
+      monitorDirectPathReads(t, file => {
+        if (file === protectedFile || file === changed) reads++;
+      });
       t.mock.method(fs, 'openSync', (file, flags, ...args) => {
         if (site === 'source descriptor' && !changed && file === source
             && fs.existsSync(path.join(f.root, 'assets/models'))
@@ -2288,11 +2278,10 @@ test('withdrawal cleanup keeps a changed owned file protected by its original ru
   const accepted = await f.review('reviewer-one'), destination = 'assets/models/smith';
   const grant = f.grantFor(destination, (await accepted.record()).decision);
   const runtimeFile = destination + '/performance.glb', absolute = path.join(f.root, runtimeFile);
-  const open = fs.openSync, move = f.adapter.moveDirectory;
+  const move = f.adapter.moveDirectory;
   let declared = false, recoveryFile, opened = 0;
-  t.mock.method(fs, 'openSync', (file, ...args) => {
+  monitorPathReads(t, file => {
     if (declared && (file === absolute || file === recoveryFile)) opened++;
-    return open(file, ...args);
   });
   t.mock.method(f.adapter, 'moveDirectory', async (...args) => {
     const request = args[2], result = await move(...args);
@@ -2417,10 +2406,8 @@ test('an extra link makes completed receipt verification fail without opening th
   const receipt = path.join(f.root, promoted.receipt.path);
   const alias = receipt + '.stale';
   fs.linkSync(receipt, alias);
-  const open = fs.openSync;
-  t.mock.method(fs, 'openSync', (file, ...args) => {
+  monitorPathReads(t, file => {
     assert.notEqual(file, receipt, 'a multiple-link receipt must be refused before opening');
-    return open(file, ...args);
   });
   const move = t.mock.method(f.adapter, 'moveDirectory', () => { throw new Error('Completed output must stay in place.'); });
   await assert.rejects(f.promote(destination, grant), /publication receipt must have a single link/);
@@ -2633,6 +2620,10 @@ test('private publication receipt names are checked before initial and cleanup r
         const originalGuard = voiceHandoff.assertNoProtectedVoiceIdentity;
         const pendingMarker = /-published\.json-[a-f0-9-]{36}\.pending$/;
         let pending, receipt, protectedPath, reads = 0, rejected = 0;
+        function countProtectedRead(file) {
+          if (protectedPath && (file === pending || file === receipt)) reads++;
+        }
+        monitorDirectPathReads(t, countProtectedRead);
         const relative = absolute => path.relative(f.root, absolute).split(path.sep).join('/');
         function protect() { protectedPath = relative(protectedName === 'receipt' ? receipt : pending); }
         t.mock.method(voiceHandoff, 'assertNoProtectedVoiceIdentity', (root, ref) => {
@@ -2644,7 +2635,7 @@ test('private publication receipt names are checked before initial and cleanup r
           }
         });
         t.mock.method(fs, 'openSync', (file, flags, ...args) => {
-          if (protectedPath && (file === pending || file === receipt)) reads++;
+          countProtectedRead(file);
           const fd = originalOpen(file, flags, ...args);
           if (typeof file === 'string' && flags === 'wx' && pendingMarker.test(file)) {
             pending = file;
@@ -2676,7 +2667,7 @@ test('cleanup preserves ambiguous publication receipt links without opening them
   const accepted = await f.review('reviewer-one');
   const destination = 'assets/models/smith';
   const grant = f.grantFor(destination, (await accepted.record()).decision);
-  const originalOpen = fs.openSync, originalLink = fs.linkSync;
+  const originalLink = fs.linkSync;
   const privateAlias = path.join(f.root, f.scope.host, 'retained-private-voice.txt');
   let pending, receipt;
   t.mock.method(fs, 'linkSync', (from, to) => {
@@ -2687,10 +2678,9 @@ test('cleanup preserves ambiguous publication receipt links without opening them
       originalLink(from, privateAlias);
     }
   });
-  t.mock.method(fs, 'openSync', (file, ...args) => {
+  monitorPathReads(t, file => {
     assert.ok(!receipt || (file !== receipt && file !== pending && file !== privateAlias),
       'unexplained receipt links must remain unopened');
-    return originalOpen(file, ...args);
   });
   await assert.rejects(f.promote(destination, grant), /publication receipt must have a single link/);
   for (const file of [pending, receipt, privateAlias]) assert.equal(fs.statSync(file).nlink, 3);
@@ -2771,7 +2761,7 @@ test('oversized owned receipt pairs recover by metadata without opening protecte
       const approved = await f.review('reviewer-one');
       const destination = 'assets/models/smith';
       const grant = f.grantFor(destination, (await approved.record()).decision);
-      const link = fs.linkSync, open = fs.openSync;
+      const link = fs.linkSync;
       const length = JSON_LIMIT + 1;
       let pending, receipt, original, enlarged = false;
       t.mock.method(fs, 'linkSync', (from, to) => {
@@ -2792,9 +2782,8 @@ test('oversized owned receipt pairs recover by metadata without opening protecte
         fs.truncateSync(receipt, length);
         enlarged = true;
       });
-      t.mock.method(fs, 'openSync', (file, ...args) => {
+      monitorPathReads(t, file => {
         assert.ok(!enlarged || (file !== pending && file !== receipt), 'an oversized receipt must remain unopened');
-        return open(file, ...args);
       });
       await assert.rejects(f.promote(destination, grant), protectedBy === 'none'
         ? /publication receipt must have a single link/ : /protected VOICE cloning reference/);
@@ -2830,7 +2819,7 @@ test('receipt acceptance rechecks an unchanged receipt registered as VOICE durin
   const grant = f.grantFor(destination, (await approved.record()).decision);
   const target = path.join(f.root, destination);
   const grantFile = path.join(f.root, grant.path);
-  const link = fs.linkSync, open = fs.openSync, hash = runtimeFiles.hash;
+  const link = fs.linkSync, hash = runtimeFiles.hash;
   let receipt, protectedNow = false, snapshot;
   t.mock.method(fs, 'linkSync', (from, to) => {
     link(from, to);
@@ -2846,9 +2835,8 @@ test('receipt acceptance rechecks an unchanged receipt registered as VOICE durin
     }
     return digest;
   });
-  t.mock.method(fs, 'openSync', (file, ...args) => {
+  monitorPathReads(t, file => {
     assert.ok(!protectedNow || file !== receipt, 'a newly protected receipt must stay unopened');
-    return open(file, ...args);
   });
   await assert.rejects(f.promote(destination, grant), /protected VOICE cloning reference/);
   assert.ok(protectedNow);
@@ -2900,9 +2888,8 @@ test('release retries recover a killed lock writer and keep unrelated pending fi
         const other = lock + '.' + randomUUID() + '.pending';
         fs.writeFileSync(other, 'unrelated temporary content', { flag: 'wx' });
         const open = fs.openSync;
-        t.mock.method(fs, 'openSync', (file, ...args) => {
+        monitorPathReads(t, file => {
           assert.ok(file !== other && file !== stopped.from, 'recovery opens only the verified canonical record');
-          return open(file, ...args);
         });
         assert.equal((await f.call('review')).subject, f.revision);
         const unrelated = open(other, 'r');
@@ -2930,10 +2917,8 @@ test('release recovery leaves protected and unexplained lock aliases unopened', 
       if (kind === 'unrelated second link') fs.writeFileSync(alias, 'unrelated pending data', {flag:'wx'});
       else fs.linkSync(file, alias);
       if (kind !== 'protected pair') fs.linkSync(file, unrelated);
-      const open = fs.openSync;
-      t.mock.method(fs, 'openSync', (candidate, ...args) => {
+      monitorPathReads(t, candidate => {
         assert.ok(candidate !== file && candidate !== alias && candidate !== unrelated, 'unexplained or protected links must stay unopened');
-        return open(candidate, ...args);
       });
       await assert.rejects(f.call('review'), kind === 'protected pair' ? /protected VOICE cloning reference/ : /release lock record changed/);
       assert.equal(fs.statSync(file).nlink, kind === 'third link' ? 3 : 2);
@@ -2950,7 +2935,7 @@ test('receipt acceptance protects an unchanged bindings member registered as VOI
   const grant = f.grantFor(destination, (await approved.record()).decision);
   const target = path.join(f.root, destination);
   const grantFile = path.join(f.root, grant.path), member = path.join(target, 'bindings.json');
-  const link = fs.linkSync, open = fs.openSync, hash = runtimeFiles.hash;
+  const link = fs.linkSync, hash = runtimeFiles.hash;
   let receipt, protectedNow = false, snapshot;
   t.mock.method(fs, 'linkSync', (from, to) => {
     link(from, to);
@@ -2965,10 +2950,9 @@ test('receipt acceptance protects an unchanged bindings member registered as VOI
     }
     return digest;
   });
-  t.mock.method(fs, 'openSync', (file, ...args) => {
-    assert.ok(!protectedNow || typeof file !== 'string' || path.basename(file) !== 'bindings.json',
+  monitorPathReads(t, file => {
+    assert.ok(!protectedNow || path.basename(file) !== 'bindings.json',
       'a newly protected inventory member must stay unopened during acceptance and withdrawal');
-    return open(file, ...args);
   });
   await assert.rejects(f.promote(destination, grant), /protected VOICE cloning reference/);
   assert.ok(protectedNow);
@@ -3007,8 +2991,12 @@ test('voiced publication rechecks runtime ownership after the final WAV header r
     link(from, to);
     if (to.endsWith('-published.json')) receipt = to;
   });
+  function expectUnprotected(file) {
+    if (declared && typeof file === 'string') assert.notEqual(path.basename(file), 'bindings.json');
+  }
+  monitorDirectPathReads(t, expectUnprotected);
   t.mock.method(fs, 'openSync', (name, ...args) => {
-    if (declared && typeof name === 'string') assert.notEqual(path.basename(name), 'bindings.json');
+    expectUnprotected(name);
     const fd = open(name, ...args);
     if (insideFinalRead && name === absoluteAudio) wavDescriptor = fd;
     return fd;
@@ -3083,8 +3071,12 @@ test('publication withdraws a runtime member registered as VOICE during the fina
     if (receipt && refs[0]?.path.endsWith('-published.json')) pastInitialCustodyCheck = true;
     return result;
   });
-  t.mock.method(fs, 'openSync', (file, ...args) => {
+  function expectUnprotected(file) {
     if (declared && typeof file === 'string') assert.notEqual(path.basename(file), 'bindings.json');
+  }
+  monitorDirectPathReads(t, expectUnprotected);
+  t.mock.method(fs, 'openSync', (file, ...args) => {
+    expectUnprotected(file);
     const fd = open(file, ...args);
     if (receipt && pastInitialCustodyCheck && file === style && !declared) {
       originalMember = fs.statSync(runtimeMember, { bigint: true });
@@ -3145,10 +3137,8 @@ test('review decisions recover before and after a killed writer links its record
       }
       const unrelated = canonical + '.' + randomUUID() + '.pending';
       fs.writeFileSync(unrelated, 'unrelated decision data', { flag: 'wx' });
-      const open = fs.openSync;
-      t.mock.method(fs, 'openSync', (file, ...args) => {
+      monitorPathReads(t, file => {
         assert.ok(file !== unrelated && file !== pending, 'the decision reader opens only the verified canonical record');
-        return open(file, ...args);
       });
       const existing = latest(f.root, f.scope, 'rig');
       assert.equal(existing?.value.verdict, checkpoint === 'after link' ? 'revise' : undefined);
@@ -3183,10 +3173,8 @@ test('a linked legacy decision with no pre-link content binding remains unopened
   const ref = f.save(name, { previous: null, evidence, subject: f.revision, reviewer, verdict: 'pass' });
   const canonical = path.join(f.root, ref.path), pending = canonical + '.' + randomUUID() + '.pending';
   fs.linkSync(canonical, pending);
-  const open = fs.openSync;
-  t.mock.method(fs, 'openSync', (file, ...args) => {
+  monitorPathReads(t, file => {
     assert.ok(file !== canonical && file !== pending, 'legacy recovery cannot read an unbound decision pair');
-    return open(file, ...args);
   });
   await assert.rejects(f.call('record', { kind: 'rig', reviewer, evidence: evidence.path }), /original expected content binding/);
   assert.equal(fs.statSync(canonical).nlink, 2);
@@ -3232,10 +3220,8 @@ test('an interrupted decision cannot read a protected VOICE transcript under a d
   assert.equal(identity(f.root, copied).sha256, decision.sha256);
   assert.equal(declareReleaseTranscript(f, copied), transcript);
   let opens = 0;
-  const open = fs.openSync;
-  t.mock.method(fs, 'openSync', (file, ...args) => {
+  monitorPathReads(t, file => {
     if (file === canonical || file === pending || file === transcript) opens++;
-    return open(file, ...args);
   });
   await assert.rejects(f.call('record', options), /protected VOICE cloning reference/);
   assert.equal(opens, 0);
