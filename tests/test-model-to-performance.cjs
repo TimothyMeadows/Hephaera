@@ -166,7 +166,7 @@ function fixture(t, response = {}, capability = true, beforeNativeLaunch = () =>
       const request = read(root, options.get('request'));
       const context = save(prepared.stateRoot + (operation === 'bake'
         ? '/bubo-host/' + crypto.randomUUID() + '/host-context.json' : '/context.json'), prepared.context);
-      beforeNativeLaunch(operation);
+      beforeNativeLaunch(operation, { prepared, context });
       hooks.beforeLaunch({ hostContextSha256: context.sha256, contextFile: context.path });
       calls.push({ workflow, operation, request, context: prepared.context });
       let data;
@@ -2284,11 +2284,12 @@ test('unrelated retained native speech tracks are identified without opening the
 
 test('imported speech and capture retain source authority during admission and protected launch', async t => {
   for (const kind of ['speech', 'capture']) {
-    for (const scenario of ['decode withdrawal', 'decode expiry', 'partial decode withdrawal', 'partial decode expiry',
+    for (const scenario of ['hash withdrawal', 'hash expiry', 'partial hash withdrawal', 'partial hash expiry',
+      'decode withdrawal', 'decode expiry', 'partial decode withdrawal', 'partial decode expiry',
       'launch withdrawal', 'launch expiry', 'current']) {
       await t.test(kind + ' ' + scenario, async t => {
-        let launching = false;
-        const f = fixture(t, {}, true, () => { launching = true; });
+        let launching = false, launchSnapshot;
+        const f = fixture(t, {}, true, (_operation, snapshot) => { launching = true; launchSnapshot = snapshot; });
         const track = f.save('inputs/imported-track.json', { ...f.trackValue, kind });
         const grant = { schemaVersion: 'bubo-performance-input-authorization/v1', task, purpose: 'model-to-performance',
           scope: kind === 'speech' ? 'speech-animation' : 'capture-retarget', source: track,
@@ -2329,12 +2330,14 @@ test('imported speech and capture retain source authority during admission and p
           if (typeof target !== 'string' || path.resolve(target) !== file) return fd;
           opens++;
           if (launching) launchOpens++;
-          if (!invalidated && (scenario.startsWith('decode') && opens === 2 || scenario.startsWith('launch') && launchOpens === 1)) invalidate();
+          if (!invalidated && (scenario.startsWith('hash') && opens === 1 || scenario.startsWith('decode') && opens === 2
+              || scenario.startsWith('launch') && launchOpens === 1)) invalidate();
           return fd;
         });
         const nativeRead = fs.readSync;
         t.mock.method(fs, 'readSync', (fd, buffer, offset, length, position) => {
-          if (invalidated || !scenario.startsWith('partial') || opens !== 2 || !trackDescriptor(fd))
+          const expectedPass = scenario.includes('hash') ? 1 : 2;
+          if (invalidated || !scenario.startsWith('partial') || opens !== expectedPass || !trackDescriptor(fd))
             return nativeRead(fd, buffer, offset, length, position);
           partialReadBytes = nativeRead(fd, buffer, offset, Math.min(length, 24), position);
           if (partialReadBytes > 0) invalidate();
@@ -2348,11 +2351,21 @@ test('imported speech and capture retain source authority during admission and p
         if (scenario === 'current') {
           assert.equal((await f.init()).stage, 'initialized');
           assert.equal(f.calls.length, 1);
-          assert.equal(f.calls[0].context.references.find(ref => ref.path === track.path).kind, 'input');
+          const registered = launchSnapshot.prepared.scope.get(track.path);
+          assert.deepEqual({ path: registered.path, sha256: registered.sha256, kind: registered.kind }, { ...track, kind: 'input' });
+          assert.equal(registered.protectedEvidence, true);
+          assert.equal(typeof registered.assertReadAuthority, 'function');
+          registered.assertReadAuthority();
+          const contextBytes = fs.readFileSync(f.file(launchSnapshot.context.path));
+          assert.equal(crypto.createHash('sha256').update(contextBytes).digest('hex'), launchSnapshot.context.sha256);
+          assert.deepEqual(JSON.parse(contextBytes).references.filter(ref => ref.path === track.path), [{ ...track, kind: 'input' }]);
           assert.ok(launchOpens > 0 && reads > 0);
         } else {
           await assert.rejects(f.init(), /Performance source authorization changed|performance source authorization expired/);
-          assert.ok(invalidated && reads > 0, 'the initial admitted descriptor must have supplied actual bytes');
+          assert.ok(invalidated);
+          if (scenario.startsWith('hash')) assert.equal(reads, 0);
+          else assert.ok(reads > 0, 'the admitted descriptor must have supplied actual bytes');
+          if (scenario.includes('hash')) assert.equal(opens, 1);
           if (scenario.includes('decode')) assert.equal(opens, 2);
           assert.equal(partialReadBytes, scenario.startsWith('partial') ? 24 : 0);
           assert.equal(launchOpens, scenario.startsWith('launch') ? 1 : 0);
