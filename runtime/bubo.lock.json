@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "repository": "https://github.com/TimothyMeadows/Bubo.git",
   "path": "runtime/bubo",
-  "revision": "91952560b886bdc4a12b5445901523da06879af3",
+  "revision": "60883c1140359e7657ec22e54310d8e5ae90d596",
   "apiVersion": 2,
-  "resourceCatalogSha256": "d4a93c80b4e93a9923d89f392b57880861e7d50c644bd0de6aa6baaa1491d901",
+  "resourceCatalogSha256": "b3c7aac9c4dd2308a7285c1eec3f5f3619eebc14c6ed8be8d8c0e6e90f7d3b74",
   "buildReceipt": "artifacts/bubo/build-info.json",
   "trackingIssue": "https://github.com/TimothyMeadows/Hephaera/issues/256",
   "acceptedPrerequisite": {
@@ -180,6 +180,16 @@
         "reviewedHead": "0a89c48610be55c7693fe4ca787515756464c8a2",
         "mergedRevision": "91952560b886bdc4a12b5445901523da06879af3",
         "requiredCi": 50949389212
+      },
+      "enginePlayback": {
+        "pullRequest": "https://github.com/TimothyMeadows/Bubo/pull/73",
+        "mergedRevision": "a3eda64b97c10c5312a3a9814fcc26800f10b978"
+      },
+      "boundedLive": {
+        "pullRequest": "https://github.com/TimothyMeadows/Bubo/pull/74",
+        "reviewedHead": "b584285602b3e46ffaaf29dfe08905eb87c0cfda",
+        "mergedRevision": "60883c1140359e7657ec22e54310d8e5ae90d596",
+        "requiredCi": 51131873764
       }
     }
   }
