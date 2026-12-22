@@ -1048,19 +1048,23 @@ function publicationPair(root, intent, owner, expected, snapshot, separator) {
   return { verify, matches, settle };
 }
 
-function settledReceiptWitness(root, intent, owner, expected, snapshot) {
+function publicationReceiptWitnesses(root, expected) {
   const receipt = projectFile(root, expected.path);
-  const directory = path.posix.dirname(expected.path);
   const prefix = path.posix.basename(expected.path) + '-';
   const suffix = new RegExp('^' + uuid + '\\.pending\\.witness\\.json$');
   const names = fs.readdirSync(path.dirname(receipt))
     .filter(name => name.startsWith(prefix) && suffix.test(name.slice(prefix.length)));
   if (names.length > 512) fail('The publication receipt witness history exceeds its bound.');
+  return names.map(name => path.posix.dirname(expected.path) + '/' + name);
+}
+
+function settledReceiptWitness(root, intent, owner, expected, snapshot, witnesses) {
+  if (!owner) return undefined;
+  const receipt = projectFile(root, expected.path);
   const unchanged = () => {
     if (!sameChangeState(fileStat(receipt), snapshot)) fail('The retained publication receipt changed.');
   };
-  for (const name of names) {
-    const witnessPath = directory + '/' + name;
+  for (const witnessPath of witnesses) {
     const pending = { path: witnessPath.slice(0, -'.witness.json'.length), sha256: expected.sha256 };
     if (fileStat(projectFile(root, pending.path))) continue;
     const recheck = rememberEvidence(root, [witnessPath, pending.path], 'The retained publication link witness changed.');
@@ -1095,10 +1099,11 @@ function hasPublicationReceipt(root, expected, intent, owner) {
     return pair.matches();
   }
   if (snapshot.nlink !== 1n) return false;
-  const recheck = owner?.dispatchBound ? settledReceiptWitness(root, intent, owner, expected, snapshot) : undefined;
+  const witnesses = publicationReceiptWitnesses(root, expected);
+  const recheck = settledReceiptWitness(root, intent, owner, expected, snapshot, witnesses);
   // An unproven but size-compatible public receipt may be a replacement.
   // Preserve it and its destination without treating it as accepted.
-  if (owner?.dispatchBound && !recheck)
+  if ((owner?.dispatchBound || witnesses.length) && !recheck)
     return snapshot.size === BigInt(Buffer.byteLength(JSON.stringify(intent, null, 2) + '\n'));
   voiceHandoff.assertNoProtectedVoiceReference(root, expected);
   try {
@@ -1156,16 +1161,20 @@ function readRecoveryIndex(root, file) {
 }
 
 function originalPublicationMove(root, selected, intent, owner) {
+  // The independently recorded destination entry can identify a modern owner whose flags were removed.
   const file = recoveryIndexPath(selected, intent, owner);
-  if (!fileStat(projectFile(root, file))) {
-    if (owner.dispatchBound) fail('The original publication dispatch binding is missing.');
-    return undefined;
+  if (fileStat(projectFile(root, file))) {
+    const entry = readRecoveryIndex(root, file);
+    if (!equal(entry.intent, owner.intent) || !equal(entry.ownership, owner.ref))
+      fail('The retained publication index differs from its exact physical owner.');
+    if (entry.moveEvidence) {
+      if (!owner.dispatchBound) fail('The retained publication owner lost its recorded dispatch binding.');
+      return entry.moveEvidence;
+    }
   }
-  const entry = readRecoveryIndex(root, file);
-  if (!equal(entry.intent, owner.intent) || !equal(entry.ownership, owner.ref))
-    fail('The retained publication index differs from its exact physical owner.');
-  if (owner.dispatchBound && !entry.moveEvidence) fail('The original publication dispatch binding is missing.');
-  return entry.moveEvidence;
+  if (owner.dispatchBound) fail('The original publication dispatch binding is missing.');
+  return fileStat(projectFile(root, moveEvidencePath(owner)))
+    ? admittedMoveEvidence(root, selected, intent, owner).ref : undefined;
 }
 
 function recoveryIndexPath(selected, intent, owner) {
@@ -1250,8 +1259,10 @@ function publishedReceipt(root, selected, intent, owner, { recoverExistingOnly =
   function verifyReceipt(snapshot) {
     if (snapshot.nlink !== 1n) fail('The publication receipt must have a single link.');
     if (snapshot.size !== BigInt(bytes.length)) fail('Performance input changed: ' + expected.path);
-    const recheck = owner?.dispatchBound ? settledReceiptWitness(root, intent, owner, expected, snapshot) : undefined;
-    if (owner?.dispatchBound && !recheck) fail('The retained publication receipt requires its original physical link witness.');
+    const witnesses = publicationReceiptWitnesses(root, expected);
+    const recheck = settledReceiptWitness(root, intent, owner, expected, snapshot, witnesses);
+    if ((owner?.dispatchBound || witnesses.length) && !recheck)
+      fail('The retained publication receipt requires its original physical link witness.');
     const ref = evidenceIdentity(root, expected, JSON_LIMIT, false, { assertReadAuthority: recheck });
     verifyReceiptEvidence();
     recheck?.();
@@ -1564,13 +1575,13 @@ async function publish(root, selected, options, nativeAdapter, retainRecovery) {
     }
     function checkLedger() {
       const checkRecords = rememberEvidence(root, [intentRef, owner?.ref, completion && completionPath,
-        owner?.dispatchBound && { path: recoveryIndexPath(selected, intent, owner) }],
+        owner && { path: recoveryIndexPath(selected, intent, owner) }],
         'The original publication ledger changed during final publication checks.');
       retainedTaskFile(root, selected, intentRef);
       if (owner) retainedTaskFile(root, selected, owner.ref);
       if (completion && !equal(publicationCompletion(root, completionPath, intentRef), completion))
         fail('The completed publication evidence changed.');
-      if (owner?.dispatchBound && !equal(originalPublicationMove(root, selected, intent, owner), moveEvidence))
+      if (owner && !equal(originalPublicationMove(root, selected, intent, owner), moveEvidence))
         fail('The original publication dispatch binding changed.');
       const dispatch = moveEvidence ? admittedMoveEvidence(root, selected, intent, owner, moveEvidence) : undefined;
       const authority = promotionGrant(root, selected, grant, destination, { ...reverified, observed: observedAtCommit }, last);
@@ -1619,6 +1630,7 @@ async function publish(root, selected, options, nativeAdapter, retainRecovery) {
     if (!intentRef) fail('The runtime destination already exists.');
     const { owner: retained, requiresPhysicalOwner } = retainedPublicationOwner(root, ownershipFolder, intentRef, intent, targetStat);
     if (!retained && requiresPhysicalOwner) fail('The runtime destination differs from its retained physical publication ownership.');
+    const retainedMove = retained ? originalPublicationMove(root, selected, intent, retained) : undefined;
     const historicalReceipt = previouslyReceipted
       && (!retained?.initialization || (current.native.rigApproval && !retained.rigApproval));
     if (completion || !retained || historicalReceipt) {
@@ -1629,14 +1641,13 @@ async function publish(root, selected, options, nativeAdapter, retainRecovery) {
       if ((retained?.dispatchBound || retained?.rigApproval)
           && !equal(retained.rigApproval ?? null, current.native.rigApproval ?? null))
         fail('The retained publication belongs to a different performance rig approval.');
-      const moveEvidence = retained?.dispatchBound ? originalPublicationMove(root, selected, intent, retained) : undefined;
       const receipt = publishedReceipt(root, selected, intent, retained, {
-        recoverExistingOnly: true, ...publicationChecks(current, retained, moveEvidence)
+        recoverExistingOnly: true, ...publicationChecks(current, retained, retainedMove)
       });
       if (completion && !equal(completion.receipt, receipt)) fail('The completed publication receipt changed.');
       return { promoted: true, destination, output, receipt };
     }
-    const { ref: attempt } = admittedMoveEvidence(root, selected, intent, retained, originalPublicationMove(root, selected, intent, retained));
+    const { ref: attempt } = admittedMoveEvidence(root, selected, intent, retained, retainedMove);
     retainRecovery(intent, retained, attempt);
     return finish(retained, current.state, attempt);
   }

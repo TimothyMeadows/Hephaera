@@ -2078,6 +2078,71 @@ test('the next host reconciles a witnessed completion pair after its writer is k
   assert.equal(move.mock.callCount(), 0);
 });
 
+test('an edited modern owner cannot revive an unfinished publication as historical v2', async t => {
+  for (const retained of ['original destination index', 'edited destination index', 'original dispatch sidecar', 'original receipt witness']) {
+    await t.test(retained, async t => {
+      const f = releaseFixture(t), destination = 'assets/models/smith', target = path.join(f.root, destination);
+      const approved = await f.review('reviewer-one');
+      const grant = f.grantFor(destination, (await approved.record()).decision);
+      await killPublicationWriter(f, destination, grant, 'settled-receipt');
+      const publication = path.join(f.root, f.scope.host, 'promotion');
+      const names = fs.readdirSync(publication);
+      const receipt = path.join(publication, names.find(name => name.endsWith('-published.json')));
+      const witness = path.join(publication, names.find(name => name.includes('-published.json-')
+        && name.endsWith('.pending.witness.json')));
+      const held = path.join(f.root, f.scope.host, 'authentic-before-owner-downgrade.json');
+      const ownerDirectory = path.join(publication, names.find(name => name.endsWith('-ownership')));
+      const ownerName = fs.readdirSync(ownerDirectory).find(name => name.endsWith('.json') && !name.endsWith('.move.json'));
+      const ownerPath = path.join(ownerDirectory, ownerName);
+      const index = path.join(f.root, f.scope.host, 'promotion-destinations', 'smith', ownerName);
+      const indexed = JSON.parse(fs.readFileSync(index, 'utf8'));
+      const sidecar = path.join(f.root, indexed.moveEvidence.path);
+      const original = fs.statSync(receipt, { bigint:true });
+      const output = fs.statSync(target, { bigint:true });
+      const bytes = fs.readFileSync(receipt);
+      const { dispatchBound, initialization, ...archived } = JSON.parse(fs.readFileSync(ownerPath, 'utf8'));
+      assert.equal(dispatchBound, true);
+      assert.ok(initialization);
+      assert.equal(original.nlink, 1n);
+      assert.deepEqual(JSON.parse(fs.readFileSync(witness, 'utf8')).ownership, indexed.ownership);
+      fs.writeFileSync(ownerPath, JSON.stringify(archived));
+      if (retained === 'edited destination index')
+        fs.writeFileSync(index, JSON.stringify({ ...indexed, ownership: identity(f.root, indexed.ownership.path) }));
+      if (retained === 'original dispatch sidecar' || retained === 'original receipt witness') fs.unlinkSync(index);
+      if (retained === 'original receipt witness') fs.unlinkSync(sidecar);
+      fs.renameSync(receipt, held);
+      fs.copyFileSync(held, receipt, fs.constants.COPYFILE_EXCL);
+      const foreign = fs.statSync(receipt, { bigint:true });
+      assert.notEqual(foreign.ino, original.ino);
+
+      const reads = [], unlinks = [];
+      const monitor = monitorPathReads(t, file => { if (file === receipt || file === held) reads.push(file); });
+      const unlink = fs.unlinkSync;
+      t.mock.method(fs, 'unlinkSync', file => {
+        if (file === receipt || file === held) unlinks.push(file);
+        return unlink(file);
+      });
+      const move = t.mock.method(f.adapter, 'moveDirectory', () => { throw new Error('Cannot move the retained publication.'); });
+      const failure = {
+        'original destination index': /retained publication index differs from its exact physical owner/,
+        'edited destination index': /retained publication owner lost its recorded dispatch binding/,
+        'original dispatch sidecar': /native publication evidence names another physical owner/i,
+        'original receipt witness': /retained publication receipt requires its original physical link witness/
+      };
+      await assert.rejects(f.promote(destination, grant), failure[retained]);
+      monitor();
+      assert.deepEqual(reads, []);
+      assert.deepEqual(unlinks, []);
+      assert.equal(move.mock.callCount(), 0);
+      assert.equal(fs.statSync(receipt, { bigint:true }).ino, foreign.ino);
+      assert.equal(fs.statSync(held, { bigint:true }).ino, original.ino);
+      assert.deepEqual([fs.readFileSync(receipt), fs.readFileSync(held)], [bytes, bytes]);
+      assert.equal(fs.statSync(target, { bigint:true }).ino, output.ino);
+      assert.ok(!fs.readdirSync(publication).some(name => name.endsWith('-complete.json')));
+    });
+  }
+});
+
 test('completed publication requires recorded dispatch evidence and can still read historical ownership', async t => {
   const f = releaseFixture(t);
   const approved = await f.review('reviewer-one');
@@ -2094,11 +2159,12 @@ test('completed publication requires recorded dispatch evidence and can still re
   await assert.rejects(f.promote(destination, grant), /ENOENT|move\.json/);
   assert.deepEqual(fs.readFileSync(target), original);
 
-  // Recreate historical v2 ownership from before an original dispatch was required.
+  // Recreate archived v2 ownership and receipts from before dispatch and receipt witnesses.
   const ownerName = member.replace(/\.move\.json$/, '.json');
   const ownerFile = path.join(owners, ownerName);
-  const { dispatchBound, ...legacyOwner } = JSON.parse(fs.readFileSync(ownerFile, 'utf8'));
+  const { dispatchBound, initialization, ...legacyOwner } = JSON.parse(fs.readFileSync(ownerFile, 'utf8'));
   assert.equal(dispatchBound, true);
+  assert.ok(initialization);
   fs.writeFileSync(ownerFile, JSON.stringify(legacyOwner));
   const ownership = identity(f.root, path.relative(f.root, ownerFile).split(path.sep).join('/'));
   const index = path.join(f.root, f.scope.host, 'promotion-destinations', 'smith', ownerName);
@@ -2107,6 +2173,11 @@ test('completed publication requires recorded dispatch evidence and can still re
   const completion = path.join(f.root, result.receipt.path.replace(/-published\.json$/, '-complete.json'));
   const value = JSON.parse(fs.readFileSync(completion, 'utf8'));
   fs.writeFileSync(completion, JSON.stringify({ ...value, ownership }));
+  const receiptPrefix = path.basename(result.receipt.path) + '-';
+  for (const name of fs.readdirSync(publication).filter(name => name.startsWith(receiptPrefix)
+    && name.endsWith('.pending.witness.json'))) fs.unlinkSync(path.join(publication, name));
+  assert.deepEqual(await f.promote(destination, grant), result);
+  fs.unlinkSync(index);
   assert.deepEqual(await f.promote(destination, grant), result);
   assert.equal(move.mock.callCount(), 0);
 });
