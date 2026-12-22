@@ -379,8 +379,10 @@ function rejectCopiedNativeTrack(root, ref) {
       let custody;
       if (completed) {
         custody = read(root, receiptPath, JSON_LIMIT, options);
-        if (custody.schemaVersion !== 'bubo-performance-gnm/v1' || !matchesClaim(custody) || !exactRef(custody.track, trackPath))
+        if (custody.schemaVersion !== 'bubo-performance-gnm/v1' || !exactRef(custody.track, trackPath))
           fail('Retained GNM provenance is invalid.');
+        if (!matchesClaim(custody))
+          fail('Retained GNM provenance does not bind the selected source, model and protected request.');
         if (custody.workerTrack && !exactRef(custody.workerTrack, workerPath))
           fail('Retained GNM worker provenance is invalid.');
       } else if (pending) {
