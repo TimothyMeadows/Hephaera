@@ -9,7 +9,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { fileURLToPath } = require('node:url');
-const { test } = require('node:test');
+const { test: nodeTest } = require('node:test');
 const { monitorPathReads, monitorDescriptorReads } = require('./lib/path-read-monitor.cjs');
 const { setTimeout: delay } = require('node:timers/promises');
 const { createAdapter } = require('../commands/lib/bubo-performance-adapter.cjs');
@@ -24,6 +24,42 @@ const nativeOwnership = require('../commands/lib/performance-ownership.cjs');
 const voiceHandoff = require('../commands/lib/performance-voice-handoff.cjs');
 const { admit } = voiceHandoff;
 const speechInference = require('../commands/lib/performance-inference.cjs');
+
+// The filesystem and native ownership fixtures individually fit the default V8
+// heap. Run the longer groups apart so closed fixtures can release their heap.
+const partitions = new Map([
+  ['general', 'Performance host workflows'],
+  ['publication', 'Performance publication and dialogue custody'],
+  ['ownership', 'Performance first-bake ownership and stage receipts'],
+  ['bake', 'Performance retained bake verification']
+]);
+const partition = process.env.HEPHAERA_MODEL_TEST_PARTITION;
+const focused = process.execArgv.some(arg => /^--test-(?:name|skip)-pattern(?:=|$)/.test(arg));
+
+if (partition !== undefined && !partitions.has(partition)) throw new Error('Unknown performance test partition: ' + partition);
+if (partition === undefined && !focused) {
+  for (const [group, label] of partitions) nodeTest(label, t => {
+    const env = { ...process.env, HEPHAERA_MODEL_TEST_PARTITION: group };
+    delete env.NODE_TEST_CONTEXT;
+    const child = spawnSync(process.execPath, ['--test', '--test-reporter=tap', __filename],
+      { env, encoding:'utf8', maxBuffer:2 * 1024 * 1024, windowsHide:true });
+    assert.ifError(child.error);
+    assert.equal(child.status, 0, child.stdout + child.stderr);
+    assert.match(child.stdout, /^# tests [1-9][0-9]*$/m, 'the isolated test group must execute tests');
+    for (const line of child.stdout.split(/\r?\n/))
+      if (/^# (?:tests|pass|fail|skipped) |# SKIP\b/.test(line)) t.diagnostic(line.trim().replace(/^# /, ''));
+  });
+  return;
+}
+
+function isolatedTest(group, ...args) {
+  assert.ok(partitions.has(group), 'Each test must belong to a defined partition.');
+  if (partition === undefined || partition === group) return nodeTest(...args);
+}
+
+function test(...args) {
+  return isolatedTest('general', ...args);
+}
 
 const task = 'forge-line', asset = 'smith', version = 'take-01', purpose = 'Animate the forge reaction';
 const scope = locations(task, asset, version);
@@ -2662,7 +2698,7 @@ test('calibration admits exact prepared rig evidence without changing the workfl
   await assert.rejects(cli(planRef.path), /exact Blender source, build and result/);
 });
 
-test('publication verifies the staged candidate, source deadlines and policy files at receipt commitment', async t => {
+isolatedTest('publication', 'publication verifies the staged candidate, source deadlines and policy files at receipt commitment', async t => {
   const early = '2044-01-01T00:00:00Z', late = '2099-01-01T00:00:00Z';
   const cases = [
     { name: 'default engine before link', change: 'engine', afterLink: false },
@@ -2824,7 +2860,7 @@ function approvedRecordingFixture(f, { outputPath = 'inputs/approved-recording.w
   return output;
 }
 
-test('the real host routes keep voiced runtime evidence guarded through review and promotion', async t => {
+isolatedTest('publication', 'the real host routes keep voiced runtime evidence guarded through review and promotion', async t => {
   for (const boundary of ['retained package verification', 'runtime observation', 'publication revalidation', 'current grant']) {
     await t.test(boundary, async phase => {
       let active, invalid = false, armed = false;
@@ -3051,7 +3087,7 @@ test('initialization withdraws its receipt when an unchanged authored track beco
   assert.deepEqual(fs.readFileSync(track), original);
 });
 
-test('a sibling rig rejection stops first bake launch, result acceptance and receipt commitment', async t => {
+isolatedTest('ownership', 'a sibling rig rejection stops first bake launch, result acceptance and receipt commitment', async t => {
   const childScript = `
 const assert = require('node:assert/strict'), fs = require('node:fs'), path = require('node:path'), crypto = require('node:crypto');
 const bake = ${fixtureBake.toString()};
@@ -3244,7 +3280,7 @@ process.stdout.write(JSON.stringify({ schemaVersion: 'bubo-execution-result/v1',
   }
 });
 
-test('retained stage writes withdraw their new receipt when native evidence or custody changes at unlink', async t => {
+isolatedTest('ownership', 'retained stage writes withdraw their new receipt when native evidence or custody changes at unlink', async t => {
   const cases = [
     { name: 'curves', operation: 'compose', stage: 'composition', artifact: (_root, data) => data.curves.path },
     { name: 'rig inspection', operation: 'prepare-rig', stage: 'rig', artifact: (_root, data) => data.inspection.path },
@@ -3357,7 +3393,7 @@ test('composition rechecks engine discovery after the final approved recording r
   assert.equal((await f.later('compose', manifest.path)).stage, 'composed');
 });
 
-test('bake requires the exact independently reviewed rig and keeps the Blender selection immutable', async t => {
+isolatedTest('bake', 'bake requires the exact independently reviewed rig and keeps the Blender selection immutable', async t => {
   let mutateContactResult = data => data;
   let beforeBakeConsumer = () => {};
   let afterBakeConsumer = () => {};
