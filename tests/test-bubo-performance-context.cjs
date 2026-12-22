@@ -14,7 +14,7 @@ const { MEDIA_STATE, readVerifiedSpeechReceipt } = require('../commands/lib/perf
 const { assertCommandRoot, parse, run } = require('../commands/lib/model-to-performance-command.cjs');
 const providerRegistration = require('../commands/lib/performance-registration.cjs');
 const bufferedPlayback = require('../commands/lib/performance-stream.cjs');
-const { monitorPathReads } = require('./lib/path-read-monitor.cjs');
+const { monitorPathReads, observeMethod } = require('./lib/path-read-monitor.cjs');
 const { reviewedLocalPreset } = require('./lib/performance-inferred-live-voice-fixture.cjs');
 
 const task = 'context-test', asset = 'actor';
@@ -70,7 +70,7 @@ function observeProtectedReads(t, watch, onEvent = () => {}, limit = () => undef
   function watched(name) {
     return typeof name === 'string' && watch.has(path.resolve(name)) ? path.resolve(name) : descriptors.get(name);
   }
-  t.mock.method(fs, 'openSync', (name, flags, ...args) => {
+  observeMethod(t, fs, 'openSync', (name, flags, ...args) => {
     const reading = typeof flags === 'number' ? (flags & fs.constants.O_WRONLY) === 0
       : (flags ?? 'r').startsWith('r') || flags?.includes('+');
     const fd = openSync(name, flags, ...args);
@@ -81,19 +81,19 @@ function observeProtectedReads(t, watch, onEvent = () => {}, limit = () => undef
     }
     return fd;
   });
-  t.mock.method(fs, 'readSync', (fd, bytes, offset, length, position) => {
+  observeMethod(t, fs, 'readSync', (fd, bytes, offset, length, position) => {
     const file = watched(fd);
     const count = readSync(fd, bytes, offset, file ? Math.min(length, limit(file) ?? length) : length, position);
     if (file) record(file, 'readSync', count);
     return count;
   });
-  t.mock.method(fs, 'readFileSync', (name, ...args) => {
+  observeMethod(t, fs, 'readFileSync', (name, ...args) => {
     const result = readFileSync(name, ...args);
     const file = watched(name);
     if (file) record(file, 'readFileSync', Buffer.byteLength(result));
     return result;
   });
-  t.mock.method(fs, 'closeSync', fd => {
+  observeMethod(t, fs, 'closeSync', fd => {
     descriptors.delete(fd);
     return closeSync(fd);
   });
@@ -859,25 +859,41 @@ test('pre-init speech registers exact takes and tools under shared state without
   assert.equal(calls.at(-1).request.speech.backend, undefined);
   assert.equal(read(root, defaulted.evidence).backend, regression);
   const previousCalls = calls.length;
+  function diffusionFixture(directory, sdkRevision = regressionInstallation.sdkRevision) {
+    const fixtureRoot = 'tools/' + directory;
+    const files = regressionInstallation.files.map(ref => {
+      const name = path.posix.basename(ref.path);
+      return save(fixtureRoot + '/' + name, { fixture: directory, name });
+    });
+    return { ...regressionInstallation, profile: 'diffusion', sdkRevision, toolRoot: fixtureRoot,
+      worker: files[0], model: files[1], files, identityIndex: 1, cadence: { numerator: 30000, denominator: 1001 } };
+  }
+  const diffusionInstallation = diffusionFixture('audio2face-diffusion');
+  const pendingInstallation = save('inputs/unadvertised-diffusion-installation.json', diffusionInstallation);
+  const pendingTerms = save('inputs/unadvertised-diffusion-terms.json', { ...termsValue, installation: pendingInstallation,
+    expiresAt: '2099-01-01T00:00:00Z' });
+  const pendingSelection = { backend: diffusion, installation: pendingInstallation, terms: pendingTerms };
   const privateReads = [];
-  const watched = new Set([output, installation, terms, worker].map(ref => projectFile(root, ref.path)));
+  const watched = new Set([output, pendingInstallation, pendingTerms, ...regressionInstallation.files, ...diffusionInstallation.files]
+    .map(ref => projectFile(root, ref.path)));
   const monitor = monitorPathReads(t, file => {
     if (watched.has(file)) privateReads.push(file);
   });
   try {
-    await assert.rejects(speech({ backend: diffusion }), /provider is unavailable: audio2face-3d-diffusion/);
+    for (const file of watched) assert.ok(fs.readFileSync(file).length > 0);
+    assert.deepEqual(new Set(privateReads), watched);
+    privateReads.length = 0;
+    await assert.rejects(speech(pendingSelection), /provider is unavailable: audio2face-3d-diffusion/);
     advertised.push({ id: diffusion, operation: 'stream' });
-    await assert.rejects(speech({ backend: diffusion }), /provider is unavailable: audio2face-3d-diffusion/);
+    await assert.rejects(speech(pendingSelection), /provider is unavailable: audio2face-3d-diffusion/);
     assert.deepEqual(privateReads, []);
   } finally { monitor(); }
   advertised = [{ id: regression, operation: 'speech' }, { id: diffusion, operation: 'speech' }];
   await assert.rejects(speech({ backend: diffusion }), /pinned Audio2Face diffusion worker/);
 
-  const diffusionInstallation = { ...regressionInstallation, profile: 'diffusion',
-    identityIndex: 1, cadence: { numerator: 30000, denominator: 1001 } };
-  const install = (value, bindTerms = true) => {
-    installation = save('inputs/diffusion-installation.json', value);
-    if (bindTerms) terms = save('inputs/diffusion-terms.json', { ...termsValue, installation, expiresAt: '2099-01-01T00:00:00Z' });
+  const install = (value, bindTerms = true, label = 'diffusion') => {
+    installation = save('inputs/' + label + '-installation.json', value);
+    if (bindTerms) terms = save('inputs/' + label + '-terms.json', { ...termsValue, installation, expiresAt: '2099-01-01T00:00:00Z' });
   };
   install(diffusionInstallation);
   await assert.rejects(speech({ backend: undefined }), /pinned Audio2Face regression worker/);
@@ -919,7 +935,8 @@ test('pre-init speech registers exact takes and tools under shared state without
   receiptOverrides = undefined;
   const a2eProfile = 'audio2emotion-v2.2';
   const releaseRevision = 'ce1358310179ed7f6b6ea63fe4fa9de5694c1b87', sdkRevision = '1ca0f02535ed774f5dbcd724a31cd486368dc783';
-  install({ ...diffusionInstallation, sdkRevision });
+  const conditionedSpeechInstallation = diffusionFixture('audio2face-conditioned-diffusion', sdkRevision);
+  install(conditionedSpeechInstallation, true, 'conditioned-speech');
   const conditioningRoot = 'tools/voice-conditioning';
   const conditioningModel = save(conditioningRoot + '/model.json', { fixture: 'mock local model, never loaded' });
   const sourceNetwork = { path: conditioningRoot + '/network.onnx',
@@ -963,7 +980,7 @@ test('pre-init speech registers exact takes and tools under shared state without
   const selectedResult = await speech({ backend: diffusion, conditioning });
   const selectedDispatch = calls.at(-1);
   assert.deepEqual(calls.at(-1).request.speech.conditioning, conditioning);
-  assert.deepEqual(calls.at(-1).context.roots.tools, [toolRoot, conditioningRoot]);
+  assert.deepEqual(calls.at(-1).context.roots.tools, [conditionedSpeechInstallation.toolRoot, conditioningRoot]);
   assert.ok(calls.at(-1).context.references.some(ref => ref.path === conditioningTerms.path && ref.sha256 === conditioningTerms.sha256
     && ref.kind === 'rights'));
   assert.ok(calls.at(-1).context.references.some(ref => ref.path === conditioningInstallation.path && ref.sha256 === conditioningInstallation.sha256
@@ -1036,7 +1053,7 @@ test('pre-init speech registers exact takes and tools under shared state without
     const result = await speech(expiresDuringRead);
     const brief = receivingBrief(result), file = projectFile(root, result.track.path);
     let armed = false, interruption;
-    sub.mock.method(Date, 'now', () => interruption ? expiry : expiry - 1);
+    observeMethod(sub, Date, 'now', () => interruption ? expiry : expiry - 1);
     const events = observeProtectedReads(sub, new Set([file]), event => {
       if (armed && event.count > 0 && !interruption) interruption = event;
     }, () => 32);
@@ -1061,7 +1078,7 @@ test('pre-init speech registers exact takes and tools under shared state without
       opens = 0;
     };
     sub.after(() => { afterResult = undefined; });
-    sub.mock.method(Date, 'now', () => interruption ? expiry : expiry - 1);
+    observeMethod(sub, Date, 'now', () => interruption ? expiry : expiry - 1);
     const events = observeProtectedReads(sub, watch, event => {
       if (event.file !== target) return;
       if (event.kind === 'open') opens++;
@@ -1081,8 +1098,8 @@ test('pre-init speech registers exact takes and tools under shared state without
   const filename = projectFile(root, output.path);
   const { openSync, readSync, closeSync } = fs;
   afterResult = refs => { reply = refs; };
-  t.mock.method(Date, 'now', () => reachedWav ? expiry : expiry - 1);
-  t.mock.method(fs, 'openSync', (file, ...args) => {
+  observeMethod(t, Date, 'now', () => reachedWav ? expiry : expiry - 1);
+  observeMethod(t, fs, 'openSync', (file, ...args) => {
     const descriptor = openSync(file, ...args);
     if (reply && file === filename) {
       reachedWav = true;
@@ -1091,12 +1108,12 @@ test('pre-init speech registers exact takes and tools under shared state without
     if (reply && [reply.track, reply.evidence].some(ref => file === projectFile(root, ref.path))) nativeOpens.push(file);
     return descriptor;
   });
-  t.mock.method(fs, 'readSync', (descriptor, ...args) => {
+  observeMethod(t, fs, 'readSync', (descriptor, ...args) => {
     const count = readSync(descriptor, ...args);
     if (descriptors.has(descriptor)) wavBytes += count;
     return count;
   });
-  t.mock.method(fs, 'closeSync', descriptor => {
+  observeMethod(t, fs, 'closeSync', descriptor => {
     closeSync(descriptor);
     descriptors.delete(descriptor);
   });
