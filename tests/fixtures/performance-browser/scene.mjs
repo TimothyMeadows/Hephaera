@@ -52,6 +52,16 @@ function worldPoseError(node, expected) {
   return Math.max(...node.matrixWorld.elements.map((actual, index) => Math.abs(actual - expected[index])));
 }
 
+function checkedRendererIdentity(gl) {
+  check(gl instanceof WebGL2RenderingContext, 'WebGL2 unavailable');
+  const debug = gl.getExtension('WEBGL_debug_renderer_info');
+  const identity = debug && gl.getParameter(debug.UNMASKED_RENDERER_WEBGL);
+  check(identity && (software ? /swiftshader/i.test(identity)
+    : !/software|swiftshader|llvmpipe|basic.render/i.test(identity)),
+  software ? 'Expected SwiftShader WebGL2' : 'Expected hardware WebGL2');
+  return identity;
+}
+
 function openAudioContext(sampleRate) {
   const context = new AudioContext({sampleRate, sinkId:{type:'none'}});
   if (context.sinkId?.type !== 'none') {
@@ -139,6 +149,7 @@ window.exerciseBakedActor = async packageSha256 => {
   }
   const drawCloseUp = () => draw([0.2, 1.51, 1.32], [0, 1.51, 0]);
   const gl = renderer.getContext();
+  const rendererIdentity = checkedRendererIdentity(gl);
   function readFrame() {
     const pixels = new Uint8Array(gl.drawingBufferWidth * gl.drawingBufferHeight * 4);
     gl.readPixels(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
@@ -350,7 +361,8 @@ window.exerciseBakedActor = async packageSha256 => {
     output.disconnect();
     void context.close();
   }, {once:true});
-  return {fixtureOnly:true, actualWebAudio:true, acousticCapture:false, audioOutput, audioSinkType:context.sinkId.type, bodyClip:body.name,
+  return {fixtureOnly:true, renderer:rendererIdentity, actualWebAudio:true, acousticCapture:false,
+    audioOutput, audioSinkType:context.sinkId.type, bodyClip:body.name,
     peakWink, oppositeWink, jawTravel, bodyPoseError, sampleTick:resumed.tick,
     pausedTick, pausedWink:pausedPose, pausedDriftSamples, pausedFrames, pausedVisibleWinkPixels,
     resumed:{phaseStartTick:middleTick, phaseEndTick, outputTick:resumed.outputTick, expectedWink:resumedExpected,
@@ -360,12 +372,7 @@ window.exerciseBakedActor = async packageSha256 => {
 
 async function main() {
   const gl = document.createElement('canvas').getContext('webgl2', {preserveDrawingBuffer: true});
-  check(gl, 'WebGL2 unavailable');
-  const debug = gl.getExtension('WEBGL_debug_renderer_info');
-  const rendererIdentity = debug && gl.getParameter(debug.UNMASKED_RENDERER_WEBGL);
-  check(rendererIdentity && (software ? /swiftshader/i.test(rendererIdentity)
-    : !/software|swiftshader|llvmpipe|basic.render/i.test(rendererIdentity)),
-  software ? 'Expected SwiftShader WebGL2' : 'Expected hardware WebGL2');
+  const rendererIdentity = checkedRendererIdentity(gl);
   const renderer = new THREE.WebGLRenderer({canvas:gl.canvas, context:gl});
   renderer.setSize(width, height);
   renderer.setClearColor(0x10202a);

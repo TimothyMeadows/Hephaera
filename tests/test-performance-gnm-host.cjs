@@ -57,9 +57,9 @@ function fixture(t, operation, { omitWorkerIdentity = false } = {}) {
   const termsValue = { schemaVersion: 'bubo-gnm-terms/v1', task, purpose: 'local-gnm-inference', backend: backendId, modelId: 'fixture',
     installation, sharedState: MEDIA_STATE, expiresAt: '2099-01-01T00:00:00Z', authorized: true, maximumAttempts: 2 };
   const terms = save('inputs/terms.json', termsValue);
-  const original = save('private/original.mp4', 'synthetic receiving fixture only');
-  const rgb = save('private/prepared.npy', 'synthetic receiving fixture only');
-  const timeline = save('private/timeline.json', { fixture: true });
+  const original = save('private/original.mp4', 'synthetic original video bytes');
+  const rgb = save('private/prepared.npy', 'synthetic prepared RGB bytes');
+  const timeline = save('private/timeline.json', { fixture: 'prepared timeline' });
   const performer = 'fixture-performer';
   const capture = { original, rgb, timeline, performer, accelerator: 'cpu', preset: 'edge_xxs', minimumLandmarks: 450, captureEyes: true, maximumGapMs: 80 };
   const pose = { label: 'WINK_LEFT', seed: '23', cue: [{ tick: '0', value: 0 }, { tick: '100', value: 0 }] };
@@ -157,9 +157,18 @@ test('protected capture checks the exact original, prepared provenance and conse
   const ready = f.admit();
   assert.equal(ready.scope.get(ready.gnm.authorization.path).kind, 'consent');
   assert.deepEqual(ready.original, f.original);
-  const forged = f.save('private/prep-swapped.json', { ...f.prep, decoder: 'Synthetic fixture', performer: 'other-person' });
+  const alternate = {
+    original: f.save('private/other-original.mp4', 'different original video bytes'),
+    rgb: f.save('private/other-prepared.npy', 'different prepared RGB bytes'),
+    timeline: f.save('private/other-timeline.json', { fixture: 'different prepared timeline' }),
+  };
+  const substitutions = Object.entries(alternate).map(([field, ref]) => [field,
+    f.save(`private/prep-swapped-${field}.json`, { ...f.prep, [field]: ref }),
+  ]);
   const expired = f.save('inputs/expired.json', { ...f.grant, expiresAt: '2000-01-01T00:00:00Z' });
-  const protectedPaths = new Set([f.original, f.prep.rgb, f.prep.timeline].map(ref => f.file(ref.path)));
+  const protectedInputs = [f.original, f.prep.rgb, f.prep.timeline, ...Object.values(alternate)];
+  assert.equal(new Set(protectedInputs.map(ref => ref.sha256)).size, protectedInputs.length);
+  const protectedPaths = new Set(protectedInputs.map(ref => f.file(ref.path)));
   const descriptors = new Map();
   const opens = [], descriptorReads = [], directPathReads = [];
   const open = fs.openSync, close = fs.closeSync;
@@ -195,7 +204,9 @@ test('protected capture checks the exact original, prepared provenance and conse
   opens.length = descriptorReads.length = directPathReads.length = 0;
 
   for (const [label, changes, expected] of [
-    ['mismatched preparation', { capturePreparation: forged }, /consented original, performer and decoding evidence/],
+    ...substitutions.map(([field, preparation]) => [
+      `mismatched ${field} preparation`, { capturePreparation: preparation }, /consented original, performer and decoding evidence/,
+    ]),
     ['expired consent', { authorization: expired }, /GNM source authority/],
   ]) {
     for (const file of protectedPaths) assert.ok(fs.lstatSync(file).isFile(), `${label} needs a present capture file`);

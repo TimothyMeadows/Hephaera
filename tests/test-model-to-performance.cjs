@@ -1782,15 +1782,18 @@ test('exact upstream acceptance, bare path rejection and the transition fence pr
 });
 
 test('model-use evidence rejects hard links before reading and rechecks immediately before native launch', async t => {
-  let linkAtLaunch = false, privateReference = true;
+  let linkAtLaunch = false, launchLinkCreated = false, privateReference = true;
   const f = fixture(t, {}, true, () => {
-    if (linkAtLaunch) fs.linkSync(evidence, alias);
+    if (linkAtLaunch) {
+      fs.linkSync(evidence, alias);
+      launchLinkCreated = true;
+    }
   });
   const evidence = f.file(f.evidence.path), alias = f.file('models/evidence-alias.txt');
   const guard = voiceHandoff.assertNoProtectedVoiceReference;
   const { openSync, closeSync } = fs;
   const targets = new Set([evidence, alias]), substitutedDescriptors = new Set();
-  let openEvidence = 0, directReads = 0, descriptorReads = 0, linkAtOpen = false;
+  let openEvidence = 0, launchOpens = 0, directReads = 0, descriptorReads = 0, linkAtOpen = false;
   monitorDescriptorReads(t, fd => {
     if (substitutedDescriptors.has(fd)) descriptorReads++;
   }, file => {
@@ -1800,9 +1803,10 @@ test('model-use evidence rejects hard links before reading and rechecks immediat
     const name = file instanceof URL ? fileURLToPath(file) : Buffer.isBuffer(file) ? file.toString() : file;
     if (typeof name !== 'string' || !targets.has(path.resolve(name))) return openSync(file, ...args);
     openEvidence++;
+    if (launchLinkCreated) launchOpens++;
     if (linkAtOpen && !fs.existsSync(alias)) fs.linkSync(evidence, alias);
     const fd = openSync(file, ...args);
-    if (linkAtOpen) substitutedDescriptors.add(fd);
+    if (linkAtOpen || launchLinkCreated) substitutedDescriptors.add(fd);
     return fd;
   });
   t.mock.method(fs, 'closeSync', fd => {
@@ -1831,6 +1835,9 @@ test('model-use evidence rejects hard links before reading and rechecks immediat
   linkAtOpen = false;
   linkAtLaunch = true;
   await assert.rejects(f.init(), /single.link/);
+  assert.equal(launchLinkCreated, true);
+  assert.equal(launchOpens, 0, 'The launch recheck must reject the linked evidence before opening it.');
+  assert.equal(descriptorReads, 0, 'The launch recheck must reject the linked evidence before reading it.');
   assert.equal(f.calls.length, 0);
   assert.equal((await f.later('status')).stage, 'initialization-incomplete');
   assert.equal(directReads, 0, 'Model-use evidence must never be read directly by path.');

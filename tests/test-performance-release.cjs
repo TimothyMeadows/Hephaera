@@ -1554,7 +1554,7 @@ test('an interrupted genuine publication pair recovers under current evidence wi
   stopBeforeUnlink.mock.restore();
   const directory = path.join(f.root, destination), witness = pending + '.witness.json';
   const directoryInode = fs.statSync(directory, { bigint: true }).ino;
-  const receiptInode = fs.statSync(receipt, { bigint: true }).ino;
+  const { dev: receiptDevice, ino: receiptInode } = fs.statSync(receipt, { bigint: true });
   assert.equal(fs.statSync(receipt).nlink, 2);
   assert.equal(fs.statSync(pending, { bigint: true }).ino, receiptInode);
   assert.ok(fs.statSync(witness).isFile());
@@ -1598,24 +1598,32 @@ test('an interrupted genuine publication pair recovers under current evidence wi
   assert.ok(!fs.existsSync(completion));
 
   const authorization = path.join(f.root, grant.path), granted = fs.readFileSync(authorization);
-  const read = fs.readSync;
-  let linkedReceiptDescriptor, revokedWhileReading = false;
-  const open = fs.openSync;
+  const { openSync, closeSync, readSync } = fs;
+  const linkedReceiptDescriptors = new Set();
+  let revokedWhileReading = false;
   const trackReceipt = t.mock.method(fs, 'openSync', (file, ...args) => {
-    const fd = open(file, ...args);
-    if (file === receipt) linkedReceiptDescriptor = fd;
+    const fd = openSync(file, ...args);
+    if (file === receipt) linkedReceiptDescriptors.add(fd);
     return fd;
   });
+  const trackClose = t.mock.method(fs, 'closeSync', fd => {
+    linkedReceiptDescriptors.delete(fd);
+    return closeSync(fd);
+  });
   const revokeWhileReading = t.mock.method(fs, 'readSync', (fd, ...args) => {
-    const count = read(fd, ...args);
-    if (fd === linkedReceiptDescriptor && !revokedWhileReading) {
-      revokedWhileReading = true;
-      fs.writeFileSync(authorization, granted.toString('utf8').replace('"authorized": true', '"authorized": false'));
+    const count = readSync(fd, ...args);
+    if (count > 0 && linkedReceiptDescriptors.has(fd) && !revokedWhileReading) {
+      const { dev, ino } = fs.fstatSync(fd, { bigint: true });
+      if (dev === receiptDevice && ino === receiptInode) {
+        revokedWhileReading = true;
+        fs.writeFileSync(authorization, granted.toString('utf8').replace('"authorized": true', '"authorized": false'));
+      }
     }
     return count;
   });
   await assert.rejects(f.promote(destination, grant), /Performance input changed: .*\/publish-smith\.json/);
   revokeWhileReading.mock.restore();
+  trackClose.mock.restore();
   trackReceipt.mock.restore();
   assert.equal(revokedWhileReading, true);
   assert.equal(fs.statSync(receipt).nlink, 2);
