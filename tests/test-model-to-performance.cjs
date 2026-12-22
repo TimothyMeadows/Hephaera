@@ -1260,6 +1260,13 @@ adapter.run('compose', ${JSON.stringify(options)}).catch(error => { console.erro
   const composed = await adapter.run('compose', options);
   assert.equal(composed.stage, 'composed');
   assert.equal(fs.readFileSync(f.file('compose-native-log'), 'utf8').trim(), 'compose');
+  await nativeOwnership.run(f.root, f.scope, 'inspect', async () => {});
+  const unrelatedFinish = f.file(nativeOwnership.describe(f.root, f.scope).attempt + '/finished.json');
+  await nativeOwnership.run(f.root, f.scope, 'validate', async () => {});
+  const savedUnrelatedFinish = f.file('unrelated-finished.json');
+  fs.renameSync(unrelatedFinish, savedUnrelatedFinish);
+  assert.equal(nativeOwnership.requireSettledStage(f.root, f.scope, 'composition'), scope.host + '/composition-result.json');
+  fs.renameSync(savedUnrelatedFinish, unrelatedFinish);
   async function interruptedBake(suffix, stageOptions, stagePublication = false) {
     const checkpoint = 'bake-checkpoint-' + suffix + '.json';
     const script = f.save('bake-host-' + suffix + '.cjs', `
@@ -1310,6 +1317,9 @@ adapter.run('bake', ${JSON.stringify(stageOptions)}).catch(error => { console.er
   delete unprovenClose.bakeEnvelope;
   fs.writeFileSync(firstClose, JSON.stringify(unprovenClose));
   await assert.rejects(adapter.run('bake', { ...options, 'rig-review': review.path }), /no exact retired successful result/);
+  delete unprovenClose.pid;
+  fs.writeFileSync(firstClose, JSON.stringify(unprovenClose));
+  await assert.rejects(adapter.run('bake', { ...options, 'rig-review': review.path }), /no exact launch and close evidence/);
   fs.unlinkSync(firstClose);
   await assert.rejects(adapter.run('bake', { ...options, 'rig-review': review.path }), /no exact launch and close evidence/);
   fs.writeFileSync(firstClose, originalClose, { flag: 'wx' });
@@ -1379,7 +1389,9 @@ adapter.run('bake', ${JSON.stringify(stageOptions)}).catch(error => { console.er
   const publisherPid = JSON.parse(fs.readFileSync(path.join(path.dirname(witnessFile), 'owner.json'), 'utf8')).pid;
 
   const savedWitness = f.file('original-stage-publication.json');
+  const publisherClose = path.join(path.dirname(witnessFile), 'closed.json'), savedPublisherClose = f.file('original-publisher-close.json');
   fs.renameSync(witnessFile, savedWitness);
+  fs.renameSync(publisherClose, savedPublisherClose);
   const originalOpen = fs.openSync;
   const unopenedStage = t.mock.method(fs, 'openSync', (file, ...args) => {
     assert.notEqual(file, canonical, 'An unsettled host receipt without its witness must stay unopened.');
@@ -1387,6 +1399,8 @@ adapter.run('bake', ${JSON.stringify(stageOptions)}).catch(error => { console.er
   });
   await assert.rejects(adapter.run('bake', options), /no exact retired publication witness/);
   await assert.rejects(adapter.run('verify-package', options), /bake receipt is incomplete/);
+  fs.renameSync(savedPublisherClose, publisherClose);
+  await assert.rejects(adapter.run('bake', options), /no exact retired publication witness/);
   unopenedStage.mock.restore();
   fs.renameSync(savedWitness, witnessFile);
   const incomplete = JSON.parse(originalWitness);
