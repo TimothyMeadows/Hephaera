@@ -2235,7 +2235,7 @@ test('bake requires the exact independently reviewed rig and keeps the Blender s
       return fd;
     });
     try {
-      await assert.rejects(cli('verify-package'), /Retained bake evidence changed before native verification|rig review changed/);
+      await assert.rejects(cli('verify-package'), /Retained bake evidence changed before native verification: .*\/decisions\/rig/);
       assert.equal(inserted, true);
       assert.equal(f.calls.length, start);
     } finally {
