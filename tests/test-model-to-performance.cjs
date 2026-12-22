@@ -2316,6 +2316,7 @@ test('imported speech and capture retain source authority during admission and p
 
         const file = f.file(track.path), stat = fs.statSync(file, { bigint: true }), now = Date.now, open = fs.openSync;
         let invalidated = false, opens = 0, launchOpens = 0, reads = 0, postWithdrawalReads = 0, partialReadBytes = 0;
+        let directReads = 0, postWithdrawalDirectReads = 0;
         function invalidate() {
           invalidated = true;
           if (scenario.endsWith('withdrawal')) fs.writeFileSync(f.file(authorization.path), JSON.stringify({ ...grant, authorized: false }));
@@ -2347,6 +2348,10 @@ test('imported speech and capture retain source authority during admission and p
           if (!trackDescriptor(fd)) return;
           if (invalidated) postWithdrawalReads++;
           else reads++;
+        }, candidate => {
+          if (candidate !== file) return;
+          if (invalidated) postWithdrawalDirectReads++;
+          else directReads++;
         });
         if (scenario === 'current') {
           assert.equal((await f.init()).stage, 'initialized');
@@ -2360,6 +2365,10 @@ test('imported speech and capture retain source authority during admission and p
           assert.equal(crypto.createHash('sha256').update(contextBytes).digest('hex'), launchSnapshot.context.sha256);
           assert.deepEqual(JSON.parse(contextBytes).references.filter(ref => ref.path === track.path), [{ ...track, kind: 'input' }]);
           assert.ok(launchOpens > 0 && reads > 0);
+          const beforeDirect = directReads;
+          const control = fs.readFileSync(file, 'utf8');
+          assert.equal(crypto.createHash('sha256').update(control).digest('hex'), track.sha256);
+          assert.equal(directReads, beforeDirect + 1, 'the monitor observes an optimized UTF-8 read by path');
         } else {
           await assert.rejects(f.init(), /Performance source authorization changed|performance source authorization expired/);
           assert.ok(invalidated);
@@ -2370,6 +2379,7 @@ test('imported speech and capture retain source authority during admission and p
           assert.equal(partialReadBytes, scenario.startsWith('partial') ? 24 : 0);
           assert.equal(launchOpens, scenario.startsWith('launch') ? 1 : 0);
           assert.equal(postWithdrawalReads, 0);
+          assert.equal(postWithdrawalDirectReads, 0);
           assert.equal(f.calls.length, 0);
           assert.equal(fs.existsSync(f.file(scope.host + '/init-result.json')), false);
         }
