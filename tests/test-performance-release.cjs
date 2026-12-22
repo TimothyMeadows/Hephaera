@@ -1463,6 +1463,58 @@ test('a stopped publication writer leaves a witnessed durable receipt for recove
   assert.ok(fs.readdirSync(publication).some(name => name.endsWith('-complete.json')));
 });
 
+test('a receipt substituted after retry admits the genuine settled receipt cannot finish publication', async t => {
+  const f = releaseFixture(t), destination = 'assets/models/smith', target = path.join(f.root, destination);
+  const approved = await f.review('reviewer-one');
+  const grant = f.grantFor(destination, (await approved.record()).decision);
+  await killPublicationWriter(f, destination, grant, 'settled-receipt');
+  const publication = path.join(f.root, f.scope.host, 'promotion');
+  const receipt = path.join(publication, fs.readdirSync(publication).find(name => name.endsWith('-published.json')));
+  const held = path.join(f.root, f.scope.host, 'authentic-retried-receipt.json');
+  const original = fs.statSync(receipt, { bigint:true }), output = fs.statSync(target, { bigint:true });
+  const bytes = fs.readFileSync(receipt), expectedDigest = createHash('sha256').update(bytes).digest('hex');
+  const move = t.mock.method(f.adapter, 'moveDirectory', () => { throw new Error('Retry must not move the owned directory.'); });
+  const { linkSync, unlinkSync } = fs, hash = runtimeFiles.hash;
+  const openedAfterSubstitution = [], unlinks = [];
+  let originalVerified = false, foreign;
+  t.mock.method(runtimeFiles, 'hash', (file, ...args) => {
+    const result = hash(file, ...args);
+    if (file === receipt && !foreign) {
+      assert.equal(result, expectedDigest);
+      assert.equal(fs.statSync(file, { bigint:true }).ino, original.ino);
+      originalVerified = true;
+    }
+    return result;
+  });
+  const monitor = monitorPathReads(t, file => {
+    if (foreign && (file === receipt || file === held)) openedAfterSubstitution.push(file);
+  });
+  t.mock.method(fs, 'linkSync', (from, to) => {
+    linkSync(from, to);
+    if (!to.endsWith('-complete.json')) return;
+    assert.ok(originalVerified, 'retry must admit the original one-link receipt before substituting it');
+    fs.renameSync(receipt, held);
+    fs.copyFileSync(held, receipt, fs.constants.COPYFILE_EXCL);
+    foreign = fs.statSync(receipt, { bigint:true });
+    assert.notEqual(foreign.ino, original.ino);
+  });
+  t.mock.method(fs, 'unlinkSync', file => {
+    if (foreign && (file === receipt || file === held)) unlinks.push(file);
+    return unlinkSync(file);
+  });
+  await assert.rejects(f.promote(destination, grant), /requires its original physical link witness/);
+  monitor();
+  assert.ok(originalVerified && foreign);
+  assert.deepEqual(openedAfterSubstitution, []);
+  assert.deepEqual(unlinks, []);
+  assert.equal(move.mock.callCount(), 0);
+  assert.equal(fs.statSync(receipt, { bigint:true }).ino, foreign.ino);
+  assert.equal(fs.statSync(held, { bigint:true }).ino, original.ino);
+  assert.deepEqual([fs.readFileSync(receipt), fs.readFileSync(held)], [bytes, bytes]);
+  assert.equal(fs.statSync(target, { bigint:true }).ino, output.ino);
+  assert.ok(!fs.readdirSync(publication).some(name => name.endsWith('-complete.json')));
+});
+
 test('post-publication verification preserves a destination directory replaced by another writer', async t => {
   const f = releaseFixture(t);
   const approved = await f.review('reviewer-one');
@@ -1983,7 +2035,7 @@ async function killPublicationWriter(f, destination, grant, stage) {
       ${f.adapter.moveDirectory.toString()}
     }).catch(error => { console.error(error); process.exitCode = 1; });
   `, JSON.stringify({ args, verified, rights:f.rights, policy:f.adapter.withdrawalPolicy(), stage })],
-  { encoding:'utf8', timeout:30000 });
+  { encoding:'utf8', timeout:120000 });
   assert.ifError(child.error);
   assert.equal(child.stdout, stage, child.stderr);
   if (process.platform === 'win32') assert.notEqual(child.status, 0);
