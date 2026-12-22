@@ -191,7 +191,7 @@ function admitDialogue(root, task, purpose, audio, maximumBytes, verifyScope) {
       add(ref.file, ref.kind, ref.limit, false, options);
     }
   }
-  return { handoff: initial.handoff, revalidateVoice, registerReferences };
+  return { handoff: initial.handoff, revalidateVoice, registerReferences, assertReadAuthority: initial.assertReadAuthority };
 }
 
 function locations(task, asset, version) {

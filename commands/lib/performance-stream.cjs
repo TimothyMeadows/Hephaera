@@ -64,11 +64,11 @@ function admit(root, selected, selection, profile) {
     sessionFiles.verify();
     if (!currentExpiry(initialExpiry)) rejectAdmission();
   }
-  add(value.face, 'input', FACE_LIMIT, false, { assertReadAuthority: assertSessionAuthority });
   const dialogue = admitDialogue(root, selected.task, PURPOSE, supplied.audio, VOICE_LIMIT, assertSessionAuthority);
   const { handoff } = dialogue;
   if (!equal(handoff.output, value.wav) || BigInt(value.playableEnd) > BigInt(handoff.playable.length))
     fail('The buffered interval must belong to the selected authorized dialogue take.');
+  add(value.face, 'input', FACE_LIMIT, false, { assertReadAuthority: dialogue.assertReadAuthority });
   dialogue.registerReferences(add);
   assertSessionAuthority();
   function revalidateVoice() {
