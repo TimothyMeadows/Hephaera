@@ -3187,6 +3187,44 @@ test('calibration admits exact prepared rig evidence without changing the workfl
   await assert.rejects(cli(planRef.path), /ordered hold windows/);
   alter = data => ({ ...data, evidence: f.save(data.evidence.path, { ...read(f.root, data.evidence), runtimeBuildSha256: '6'.repeat(64) }) });
   await assert.rejects(cli(planRef.path), /exact Blender source, build and result/);
+
+  await t.test('private fixture tracks stay unopened in caller-selected policy, diagnostic and review roles', async sub => {
+    const producer = speechInference.locations('authoring-metadata-producer');
+    const bytes = Buffer.from(JSON.stringify({ ...f.trackValue, kind: 'speech' }) + ' '.repeat(120000));
+    const retainedTrack = f.save(producer.output + '/audio2face/attempts/' + 'b'.repeat(32) + '/speech-track.json', bytes);
+    const copiedTrack = f.save(scope.taskRoot + '/reviews/retained-track.json', bytes);
+    const taskPolicy = scope.taskRoot + '/TASK.md';
+    const ordinaryPolicy = fs.readFileSync(f.file(taskPolicy));
+    f.save(taskPolicy, bytes);
+    const protectedPaths = [retainedTrack.path, copiedTrack.path, taskPolicy].map(f.file);
+    const physical = protectedPaths.map(file => fs.statSync(file, { bigint: true }));
+    const observed = [];
+    monitorPathReads(sub, file => { if (protectedPaths.includes(file)) observed.push(file); });
+    monitorDescriptorReads(sub, fd => {
+      const stats = fs.fstatSync(fd, { bigint: true });
+      if (physical.some(item => item.dev === stats.dev && item.ino === stats.ino)) observed.push(fd);
+    });
+    const priorCalls = f.calls.length;
+    const rejected = /private native track cannot serve as performance metadata/;
+    try {
+      await assert.rejects(f.later('inspect'), rejected);
+    } finally {
+      fs.writeFileSync(f.file(taskPolicy), ordinaryPolicy);
+      const restored = physical.pop();
+      assert.ok(restored);
+      protectedPaths.pop();
+    }
+    for (const evidence of [retainedTrack, copiedTrack]) {
+      await assert.rejects(cli(evidence.path), rejected);
+      const command = (operation, ...options) => run([operation, '--root', f.root, '--manifest', initialized.manifest.path, ...options], f.native);
+      await assert.rejects(command('contact-qa', '--probes', evidence.path), rejected);
+      await assert.rejects(command('bake', '--rig-review', evidence.path), rejected);
+    }
+    await assert.rejects(run(['record', '--root', f.root, '--manifest', initialized.manifest.path,
+      '--kind', 'rig', '--reviewer', 'fixture-reviewer', '--evidence', copiedTrack.path], f.native), rejected);
+    assert.deepEqual(observed, []);
+    assert.equal(f.calls.length, priorCalls);
+  });
 });
 
 isolatedTest('publication', 'publication verifies the staged candidate, source deadlines and policy files at receipt commitment', async t => {
