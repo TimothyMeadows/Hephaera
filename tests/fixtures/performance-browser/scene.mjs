@@ -32,6 +32,26 @@ function check(condition, message) {
   if (!condition) throw new Error(message);
 }
 
+function sampleWorldPose(root, clip, name) {
+  const reference = root.clone(true);
+  const node = reference.getObjectByName(name);
+  check(node && clip.tracks.length, 'Expected a named body transform and a populated clip');
+  const tracks = clip.tracks.map(track => ({
+    binding: THREE.PropertyBinding.create(reference, track.name),
+    interpolant: track.createInterpolant()
+  }));
+  return time => {
+    for (const {binding, interpolant} of tracks) binding.setValue(interpolant.evaluate(time), 0);
+    node.updateWorldMatrix(true, false);
+    return node.matrixWorld.elements.slice();
+  };
+}
+
+function worldPoseError(node, expected) {
+  node.updateWorldMatrix(true, false);
+  return Math.max(...node.matrixWorld.elements.map((actual, index) => Math.abs(actual - expected[index])));
+}
+
 function openAudioContext(sampleRate) {
   const context = new AudioContext(software ? {sampleRate, sinkId:{type:'none'}} : {sampleRate});
   if (software && context.sinkId?.type !== 'none') {
@@ -92,11 +112,15 @@ window.exerciseBakedActor = async packageSha256 => {
   const resolveNode = threeGltfNodeResolver(imported);
   const clip = imported.animations.find(item => item.name === bindings.clip);
   const body = imported.animations.find(item => item.name === bindings.bodyClip);
+  const hand = imported.scene.getObjectByName('HandR');
+  const sampleHand = sampleWorldPose(imported.scene, body, hand.name);
+  const initialHand = sampleHand(0.25);
+  const laterHand = sampleHand(0.75);
   const bodyMixer = new THREE.AnimationMixer(imported.scene);
   bodyMixer.clipAction(body).play();
   bodyMixer.setTime(0.25);
-  const hand = imported.scene.getObjectByName('HandR');
-  const handPosition = hand.position.clone();
+  check(worldPoseError(hand, initialHand) < 0.00001 && worldPoseError(hand, laterHand) > 0.0001,
+    'ForgeIdle did not present the expected moving body pose');
   const renderer = new THREE.WebGLRenderer({preserveDrawingBuffer:true});
   renderer.setSize(640, 360);
   renderer.setClearColor(0x172431);
@@ -155,7 +179,11 @@ window.exerciseBakedActor = async packageSha256 => {
   const peakWink = winkMesh.morphTargetInfluences[wink.targetIndex];
   const oppositeWink = oppositeMesh.morphTargetInfluences[opposite.targetIndex];
   const jawTravel = restJaw.angleTo(jawBone.quaternion);
-  check(peakWink - oppositeWink > 0.3 && jawTravel > 0.15 && handPosition.equals(hand.position),
+  check(worldPoseError(hand, initialHand) < 0.00001, 'Facial presentation changed the current ForgeIdle world pose');
+  bodyMixer.setTime(0.75);
+  controller.present();
+  const bodyPoseError = worldPoseError(hand, laterHand);
+  check(peakWink - oppositeWink > 0.3 && jawTravel > 0.15 && bodyPoseError < 0.00001,
     'Baked actor lost asymmetric wink, jaw or preserved body');
   draw([0.2, 1.51, 1.32], [0, 1.51, 0]);
   window.useBakedGameplayCamera = () => draw([2.9, 2.4, 4.1], [0, 0.9, 0]);
@@ -176,7 +204,8 @@ window.exerciseBakedActor = async packageSha256 => {
     void context.close();
   }, {once:true});
   return {fixtureOnly:true, actualWebAudio:true, acousticCapture:false, audioOutput, bodyClip:body.name,
-    peakWink, oppositeWink, jawTravel, sampleTick:presentedTick, pausedDriftSamples:Math.abs(pausedAudio.tick - presentedTick)};
+    peakWink, oppositeWink, jawTravel, bodyPoseError, sampleTick:presentedTick,
+    pausedDriftSamples:Math.abs(pausedAudio.tick - presentedTick)};
 };
 
 async function main() {
@@ -214,10 +243,22 @@ async function main() {
       mesh.material = material;
       mesh.morphTargetInfluences[1] = 0.45;
     }
+    const idle = loaded.animations.find(clip => clip.name === 'BodyIdle');
+    const turned = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), Math.PI / 2);
+    const bodyClip = new THREE.AnimationClip(idle.name, idle.duration, [...idle.tracks,
+      new THREE.QuaternionKeyframeTrack('Body.quaternion', [0, 0.5, 1], [0, 0, 0, 1, ...turned.toArray(), 0, 0, 0, 1])
+    ]);
+    const prop = new THREE.Object3D();
+    prop.name = 'BodyProp';
+    prop.position.y = 0.3;
+    body.add(prop);
+    const sampleProp = sampleWorldPose(object, bodyClip, prop.name);
     const bodyMixer = new THREE.AnimationMixer(object);
-    bodyMixer.clipAction(loaded.animations.find(clip => clip.name === 'BodyIdle')).play();
-    bodyMixer.setTime(0.25);
-    const initialBody = body.position.x;
+    bodyMixer.clipAction(bodyClip).play();
+    let bodyTime = 0.25;
+    bodyMixer.setTime(bodyTime);
+    check(worldPoseError(prop, sampleProp(bodyTime)) < 0.00001 && worldPoseError(prop, sampleProp(0.375)) > 0.01,
+      'The synthetic body and its animated parent transform were not applied');
     scene.add(object);
     const performance = makeThreePerformance(manifest, transport ? {assetId:'diagnostic', start:0} : null, resolve);
     const controller = bindPerformance({
@@ -225,7 +266,12 @@ async function main() {
       rigFingerprint:fingerprint, resolveNode:resolve, audio:transport, releaseMs:0
     });
     await controller.prepare();
-    return {controller, meshes, bodyPreserved: () => body.position.x === initialBody,
+    return {controller, meshes,
+      presentBodyAt(time) {
+        bodyTime = time;
+        bodyMixer.setTime(time);
+      },
+      bodyPreserved: () => worldPoseError(prop, sampleProp(bodyTime)) < 0.00001,
       async dispose() {
         await controller.dispose();
         bodyMixer.stopAllAction();
@@ -266,7 +312,10 @@ async function main() {
     check(JSON.stringify(seek) === JSON.stringify(baseline), 'Paused seek did not restore both pixels');
     await left.controller.resume();
     clock = {state: 'playing', tick: 12000};
-    observe();
+    for (const item of actors) item.presentBodyAt(0.375);
+    const resumed = observe();
+    check(JSON.stringify(resumed) === JSON.stringify(wink), 'Resumed playback did not reproduce the visible wink');
+    check(actors.every(item => item.bodyPreserved()), 'Resumed facial playback changed an animated parent or prop');
     await left.controller.interrupt();
     const interrupted = observe();
     check(JSON.stringify(interrupted) === JSON.stringify(baseline), 'Interruption did not restore neutral');
@@ -276,7 +325,7 @@ async function main() {
     while (window.performanceFixture.capture) await new Promise(resolve => setTimeout(resolve, 25));
     window.performanceFixture = {result:{
       chromium: navigator.userAgent, renderer: rendererIdentity, width, height,
-      baseline, wink, seek, interrupted, actorCount: actors.length,
+      baseline, wink, seek, resumed, interrupted, actorCount: actors.length,
       scope: software ? 'Synthetic GLB and test sample-clock port rendered with SwiftShader'
         : 'Synthetic GLB and test sample-clock port rendered on physical WebGL2'
     }};

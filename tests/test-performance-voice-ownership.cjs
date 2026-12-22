@@ -1657,7 +1657,10 @@ const speechCommitFailures = [
   ['recording in pending VOICE at proof commitment', managed],
   ['changed native track at proof commitment', /Protected performance receipt evidence changed.*speech-track\.json/]
 ];
-for (const [failure, expected] of speechCommitFailures) test('speech receipt rejects ' + failure, async t => {
+const speechCommitPlatform = ['win32', 'linux'].includes(process.platform);
+for (const [failure, expected] of speechCommitFailures) test('speech receipt rejects ' + failure, {
+  skip: speechCommitPlatform ? false : 'Audio2Face speech execution is supported on Windows and Linux.'
+}, async t => {
   const f = fixture(t);
   const recordingConflict = failure === 'recording in pending VOICE at proof commitment';
   const changedTrack = failure === 'changed native track at proof commitment';
