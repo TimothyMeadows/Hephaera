@@ -200,16 +200,30 @@ function decision(root, selected, options, subject) {
   return { evidence, value };
 }
 
-function decisions(root, selected, kind) {
+const decisionName = /^[0-9]{6}\.json$/;
+const decisionPendingName = new RegExp('^([0-9]{6}\\.json)\\.' + uuid + '\\.pending$');
+
+function decisions(root, selected, kind, recover = false) {
   const folder = selected.host + '/decisions/' + kind;
   const directory = projectFile(root, folder);
   const entries = fs.existsSync(directory) ? fs.readdirSync(directory).sort() : [];
-  if (entries.length > 512) fail('This version exceeded its retained review bound.');
+  const names = entries.filter(name => decisionName.test(name));
+  if (names.length > 512 || entries.length > 1536) fail('This version exceeded its retained review bound.');
+  const pending = new Map();
+  for (const name of entries) {
+    if (decisionName.test(name)) continue;
+    const canonical = decisionPendingName.exec(name)?.[1];
+    if (!canonical) fail('Performance review history has a gap or unknown entry.');
+    if (!pending.has(canonical)) pending.set(canonical, []);
+    pending.get(canonical).push(name);
+  }
+  const linked = [];
   let previous = null;
-  return entries.map((item, index) => {
+  const history = names.map((item, index) => {
     if (item !== String(index + 1).padStart(6, '0') + '.json') fail('Performance review history has a gap or unknown entry.');
-    const ref = evidenceIdentity(root, folder + '/' + item, undefined, true);
-    const value = fields(read(root, ref), ['previous', 'evidence', 'subject', 'reviewer', 'verdict'], [], 'retained performance review');
+    const record = readReleaseRecord(root, folder, item, pending, 'review record');
+    const { ref } = record;
+    const value = fields(record.value, ['previous', 'evidence', 'subject', 'reviewer', 'verdict'], [], 'retained performance review');
     const digest = typeof value.subject === 'string' ? value.subject.slice(kind.length + 1) : '';
     if (!equal(value.previous, previous) || value.subject !== kind + '/' + digest || !SHA.test(digest || '')
         || !['pass', 'revise'].includes(value.verdict)) fail('Performance review history changed.');
@@ -219,9 +233,16 @@ function decisions(root, selected, kind) {
     fields(value.evidence, ['path', 'sha256'], [], 'retained performance evidence identity');
     const { value: recorded } = decision(root, selected, { reviewer: value.reviewer, evidence: value.evidence }, subject);
     verifyRetainedDecision({ value }, subject, recorded);
+    if (record.retire) linked.push(record);
     previous = ref;
     return { ref, value, subject, packet };
   });
+  // Only a caller holding the per-asset release lock can retire an interrupted writer's verified link.
+  for (const record of linked) {
+    if (recover) record.retire();
+    else record.recheck();
+  }
+  return history;
 }
 
 function initializedManifest(root, selected) {
@@ -247,7 +268,7 @@ function* reviewAncestors(root, selected) {
   }
 }
 
-function requireRevisedContent(root, selected, subject, history) {
+function requireRevisedContent(root, selected, subject, history, recover = false) {
   function requireChange(scope, entries) {
     for (const item of entries) {
       if (item.value.verdict !== 'revise') continue;
@@ -261,7 +282,7 @@ function requireRevisedContent(root, selected, subject, history) {
   requireChange(selected, history);
   const checked = new Set([selected.version]);
   for (const scope of reviewAncestors(root, selected)) {
-    requireChange(scope, decisions(root, scope, subject.kind));
+    requireChange(scope, decisions(root, scope, subject.kind, recover));
     checked.add(scope.version);
   }
   const siblings = fs.readdirSync(projectFile(root, path.posix.dirname(selected.host)), { withFileTypes: true });
@@ -273,7 +294,7 @@ function requireRevisedContent(root, selected, subject, history) {
       const init = taskFile(root, scope, scope.host + '/init-result.json');
       const initialized = retainedTaskFile(root, scope, read(root, init, undefined, singleLink).manifest);
       if (initialized.path !== scope.manifest) fail('A reviewed performance version lost its exact initialization.');
-      requireChange(scope, decisions(root, scope, subject.kind));
+      requireChange(scope, decisions(root, scope, subject.kind, recover));
     }
   }
 }
@@ -282,11 +303,11 @@ const releaseLockName = /^[0-9]{8}(?:\.done)?\.json$/;
 const releaseLockPendingName = new RegExp('^([0-9]{8}(?:\\.done)?\\.json)\\.' + uuid + '\\.pending$');
 const releaseLockSlot = index => String(index).padStart(8, '0');
 
-function readReleaseLockRecord(root, folder, name, pending, expected) {
+function readReleaseRecord(root, folder, name, pending, label, expected) {
   const record = folder + '/' + name;
   const file = projectFile(root, record);
   const entry = fileStat(file);
-  const changed = () => fail('Performance release lock record changed: ' + name);
+  const changed = () => fail('Performance ' + label + ' changed: ' + name);
   if (!entry?.isFile()) changed();
   if (entry.nlink === 1n) {
     const ref = evidenceIdentity(root, record, undefined, true);
@@ -324,7 +345,10 @@ function readReleaseLockRecord(root, folder, name, pending, expected) {
   guard(sha256);
   const value = JSON.parse(bytes.toString('utf8'));
   if (!bytes.equals(serialized(expected ?? value)) || !current()) changed();
-  return { ref: { path: record, sha256 }, value, retire() {
+  return { ref: { path: record, sha256 }, value, recheck() {
+    guard(sha256);
+    if (!current()) changed();
+  }, retire() {
     guard(sha256);
     if (current()) fs.unlinkSync(aliasFile);
     const committed = fileStat(file);
@@ -373,13 +397,13 @@ async function claimReleaseLock(root, folder, work) {
   let prior = null;
   if (claimNames.length) {
     const head = releaseLockSlot(claimNames.length);
-    const claim = readReleaseLockRecord(root, folder, head + '.json', pending);
+    const claim = readReleaseRecord(root, folder, head + '.json', pending, 'release lock record');
     prior = claim.ref;
     const owner = releaseLockOwner(claim.value, folder, claimNames.length);
     const done = head + '.done.json';
     const expected = { owner: prior };
     const completion = fileStat(projectFile(root, folder + '/' + done))
-      ? readReleaseLockRecord(root, folder, done, pending, expected) : null;
+      ? readReleaseRecord(root, folder, done, pending, 'release lock record', expected) : null;
     if (completion && !equal(completion.value, expected)) fail('Performance release lock completion changed.');
     if (!completion || claim.retire || completion.retire) {
       if (owner.host !== os.hostname()) {
@@ -437,8 +461,8 @@ async function record(root, selected, options, native) {
   const { evidence, value } = decision(root, selected, options, subject);
   if (options.kind === 'final-model' && value.decision === 'approved' && !subject.observedChecksPassed)
     fail('A final pass requires successful runtime checks.');
-  const history = decisions(root, selected, options.kind);
-  if (value.decision === 'approved') requireRevisedContent(root, selected, subject, history);
+  const history = decisions(root, selected, options.kind, true);
+  if (value.decision === 'approved') requireRevisedContent(root, selected, subject, history, true);
   const retained = history.find(item => equal(item.value.evidence, evidence));
   if (retained) {
     verifyRetainedDecision(retained, subject, value);
@@ -450,7 +474,8 @@ async function record(root, selected, options, native) {
   if (history.some(item => item.value.reviewer === value.reviewer)) fail('Each review update requires a new independent invocation.');
   const name = String(history.length + 1).padStart(6, '0') + '.json';
   const ref = write(root, selected.host + '/decisions/' + options.kind + '/' + name,
-    { previous: history.at(-1)?.ref ?? null, evidence, subject: subject.subject, reviewer: value.reviewer, verdict: value.modelReview.verdict });
+    { previous: history.at(-1)?.ref ?? null, evidence, subject: subject.subject, reviewer: value.reviewer, verdict: value.modelReview.verdict },
+    () => {});
   return { decision: ref, subject: subject.subject, verdict: value.modelReview.verdict };
 }
 
@@ -1050,7 +1075,7 @@ async function publish(root, selected, options, nativeAdapter, retainRecovery) {
   if (!fileStat(projectFile(root, selected.host + '/init-result.json')))
     fail('Initialize the performance version before recording or publishing its evidence.');
   initializedManifest(root, selected);
-  const last = latest(root, selected, 'final-model');
+  const last = latestRetainedDecision(root, selected, 'final-model', true);
   if (last?.value.verdict !== 'pass') fail('Promotion requires the current passing final model review.');
   const evidence = read(root, retainedTaskFile(root, selected, last.value.evidence), undefined, singleLink);
   const { ref: reviewed, packet } = runtimeReviewPacket(root, selected, evidence.reviewedRuntimePath);
@@ -1259,15 +1284,19 @@ async function run(operation, options, native) {
   });
 }
 
-function latest(root, selected, kind) {
-  const history = decisions(root, selected, kind);
+function latestRetainedDecision(root, selected, kind, recover) {
+  const history = decisions(root, selected, kind, recover);
   const last = history.at(-1);
   if (last?.value.verdict === 'pass') {
     const observationsFingerprint = last.packet ? priorObservationFingerprint(root, selected, last.packet)
       : rigObservationFingerprint(root, selected, last.subject.fingerprint);
-    requireRevisedContent(root, selected, { ...last.subject, observationsFingerprint }, history);
+    requireRevisedContent(root, selected, { ...last.subject, observationsFingerprint }, history, recover);
   }
   return last && { ref: last.ref, value: last.value };
+}
+
+function latest(root, selected, kind) {
+  return latestRetainedDecision(root, selected, kind, false);
 }
 
 function assertRigRevision(root, selected, fingerprint) {

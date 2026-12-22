@@ -2663,3 +2663,90 @@ test('receipt acceptance protects an unchanged bindings member registered as VOI
   const preserved = fs.statSync(path.join(recoveryOutput(target), 'bindings.json'), { bigint: true });
   for (const field of ['ino', 'size', 'mtimeNs', 'nlink']) assert.equal(preserved[field], snapshot[field]);
 });
+
+test('review decisions recover before and after a killed writer links its record', async t => {
+  const { setTimeout: sleep } = require('node:timers/promises');
+  for (const checkpoint of ['before link', 'after link']) {
+    await t.test(checkpoint, async t => {
+      const data = { schemaVersion: 'bubo-performance-blender-inspection/v1', rigFingerprint: 'a'.repeat(64),
+        input: { path: 'assets/actor.blend', sha256: 'b'.repeat(64) } };
+      const f = fixture(t, { inspectionData: data });
+      const reviewer = 'reviewer-one';
+      const rejection = f.evidence('revise', reviewer);
+      const recordOptions = { kind: 'rig', reviewer, evidence: rejection.path };
+      const name = f.scope.host + '/decisions/rig/000001.json';
+      const canonical = path.join(f.root, name), signal = path.join(f.root, 'decision-checkpoint.json');
+      const options = { root: f.root, manifest: f.scope.manifest, ...recordOptions };
+      const request = { options, inspection: f.native.inspect(), canonical, signal, checkpoint,
+        release: require.resolve('../commands/lib/performance-release.cjs') };
+      const child = spawn(process.execPath, ['-e', `
+        const fs = require('node:fs');
+        const { options, inspection, canonical, signal, checkpoint, release } = JSON.parse(process.argv[1]);
+        const link = fs.linkSync;
+        fs.linkSync = (from, to) => {
+          if (to !== canonical) return link(from, to);
+          if (checkpoint === 'after link') link(from, to);
+          fs.writeFileSync(signal + '.tmp', from);
+          fs.renameSync(signal + '.tmp', signal);
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
+        };
+        require(release).run('record', options, { run: async () => inspection })
+          .catch(error => { console.error(error); process.exitCode = 1; });
+      `, JSON.stringify(request)], { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true });
+      let diagnostic = '';
+      child.stderr.on('data', chunk => { diagnostic += chunk.toString(); });
+      const closed = once(child, 'close');
+      let pending;
+      try {
+        for (let tries = 0; tries < 500 && child.exitCode === null && !fs.existsSync(signal); tries++) await sleep(10);
+        assert.ok(fs.existsSync(signal), 'Node did not reach the decision write checkpoint. ' + diagnostic);
+        pending = fs.readFileSync(signal, 'utf8');
+        assert.equal(fs.statSync(pending).nlink, checkpoint === 'before link' ? 1 : 2);
+      } finally {
+        child.kill('SIGKILL');
+        await closed;
+      }
+      const unrelated = canonical + '.' + randomUUID() + '.pending';
+      fs.writeFileSync(unrelated, 'unrelated decision data', { flag: 'wx' });
+      const open = fs.openSync;
+      t.mock.method(fs, 'openSync', (file, ...args) => {
+        assert.ok(file !== unrelated && file !== pending, 'the decision reader opens only the verified canonical record');
+        return open(file, ...args);
+      });
+      const existing = latest(f.root, f.scope, 'rig');
+      assert.equal(existing?.value.verdict, checkpoint === 'after link' ? 'revise' : undefined);
+      assert.equal(fs.statSync(pending).nlink, checkpoint === 'before link' ? 1 : 2);
+      if (checkpoint === 'before link') assert.equal((await f.call('record', recordOptions)).verdict, 'revise');
+
+      const branch = { sharedRoot: f.root, parentManifest: f.manifest };
+      const fixed = fixture(t, { ...branch, version: 'line-v2', inspectionData: { ...data, rigFingerprint: 'c'.repeat(64) } });
+      const pass = fixed.evidence('pass', 'corrected-reviewer');
+      assert.equal((await fixed.call('record', {kind:'rig', reviewer:'corrected-reviewer', evidence:pass.path})).verdict, 'pass');
+      const retried = await f.call('record', recordOptions);
+      assert.equal(retried.verdict, 'revise');
+      assert.equal(retried.decision.path, name);
+      if (existing) assert.deepEqual(retried.decision, existing.ref);
+      assert.equal(await fs.promises.readFile(unrelated, 'utf8'), 'unrelated decision data');
+      assert.equal(fs.existsSync(pending), checkpoint === 'before link');
+      assert.equal(fs.statSync(canonical).nlink, 1);
+      assert.equal(fs.existsSync(path.join(path.dirname(canonical), '000002.json')), false);
+
+      const copied = fixture(t, { ...branch, version: 'line-v3', inspectionData: data });
+      const copiedPass = copied.evidence('pass', 'copied-reviewer');
+      await assert.rejects(copied.call('record', {kind:'rig', reviewer:'copied-reviewer', evidence:copiedPass.path}), /changed exact subject/);
+    });
+  }
+});
+
+test('an interrupted decision pair cannot retire its alias when the retained verdict contradicts independent evidence', async t => {
+  const f = fixture(t);
+  const reviewer = 'reviewer-one';
+  const evidence = f.evidence('revise', reviewer);
+  const name = f.scope.host + '/decisions/rig/000001.json';
+  const ref = f.save(name, { previous: null, evidence, subject: f.revision, reviewer, verdict: 'pass' });
+  const canonical = path.join(f.root, ref.path), pending = canonical + '.' + randomUUID() + '.pending';
+  fs.linkSync(canonical, pending);
+  await assert.rejects(f.call('record', { kind: 'rig', reviewer, evidence: evidence.path }), /retained performance review disagrees/);
+  assert.equal(fs.statSync(canonical).nlink, 2);
+  assert.equal(fs.statSync(pending).nlink, 2);
+});
