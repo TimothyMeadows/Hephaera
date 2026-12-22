@@ -545,6 +545,8 @@ if (operation === 'init') {
   if (operation !== 'validate' || hash(fs.readFileSync(request.manifest.path)) !== request.manifest.sha256) throw Error('Wrong recovery request');
   if (!context.references.some(ref => ref.path === JSON.parse(fs.readFileSync(request.manifest.path)).recipe.path))
     throw Error('Recovery did not register the exact recipe snapshot');
+  if (fs.existsSync('mutate-retired-context'))
+    fs.appendFileSync(fs.readFileSync('mutate-retired-context', 'utf8'), '\\n');
   data = { stage: 'initialized', mode: 'directed', manifest: request.manifest, valid: true };
 }
 const result = { schemaVersion: 'bubo-execution-result/v1', apiVersion: 2, workflow: 'model-to-performance', operation,
@@ -923,9 +925,11 @@ createAdapter({ metadata, execute() { throw Error('Recovery must not launch Bubo
         if (host.child.exitCode !== null) assert.fail(host.errors);
         return fs.existsSync(f.file('interrupt-ready'));
       }, 'the selected initialization window');
+      let originalLaunch;
       if (afterWrite) {
         const active = (await f.later('status')).nativeOperation;
         await waitUntil(() => fs.existsSync(f.file(active.attempt + '/child.json')), 'the real child PID receipt');
+        originalLaunch = read(f.root, active.attempt + '/launch.json');
       }
       assert.equal(fs.existsSync(f.file(scope.manifest)), afterWrite);
       assert.ok(host.child.kill('SIGKILL'));
@@ -974,6 +978,34 @@ createAdapter({ metadata, execute() { throw Error('Recovery must not launch Bubo
         fs.unlinkSync(manifestFile);
         fs.renameSync(f.file(scope.output + '/.init-' + 'a'.repeat(32) + '.json'), manifestFile);
         physicalBefore = fs.statSync(manifestFile, { bigint: true });
+
+        const originalContext = f.file(originalLaunch.context.path);
+        const contextBytes = fs.readFileSync(originalContext);
+        f.save('mutate-retired-context', originalLaunch.context.path);
+        await assert.rejects(retry(), /interrupted initialization input changed.*host-context\.json/);
+        assert.equal(fs.existsSync(f.file(scope.host + '/init-result.json')), false);
+        fs.writeFileSync(originalContext, contextBytes);
+        fs.unlinkSync(f.file('mutate-retired-context'));
+
+        const recoveryWriter = f.save('interrupt-recovered-init.cjs', `
+const fs = require('node:fs');
+const { createAdapter } = require(${JSON.stringify(require.resolve('../commands/lib/bubo-performance-adapter.cjs'))});
+const link = fs.linkSync;
+fs.linkSync = (source, target) => {
+  link(source, target);
+  if (target.endsWith('init-result.json')) process.exit(89);
+};
+createAdapter({ metadata: { verified: () => (${JSON.stringify(metadata)}) } }).run('init', ${JSON.stringify(options)})
+  .catch(error => { console.error(error); process.exitCode = 1; });
+`);
+        const recovery = startTestHost(f.root, f.file(recoveryWriter.path));
+        await recovery.closed;
+        assert.equal(recovery.child.exitCode, 89, recovery.errors);
+        const resultPath = f.file(scope.host + '/init-result.json');
+        fs.appendFileSync(originalContext, '\n');
+        await assert.rejects(retry(), /Performance input changed.*host-context\.json/);
+        assert.equal(fs.statSync(resultPath).nlink, 2);
+        fs.writeFileSync(originalContext, contextBytes);
       }
       const result = await retry();
       assert.equal(result.stage, 'initialized');
@@ -981,9 +1013,10 @@ createAdapter({ metadata, execute() { throw Error('Recovery must not launch Bubo
       const retained = read(f.root, scope.host + '/init-result.json');
       assert.deepEqual(retained.manifest, result.manifest);
       const calls = fs.readFileSync(f.file('native-operation-log'), 'utf8').trim().split('\n');
-      assert.deepEqual(calls, afterWrite ? ['init', 'validate'] : ['init']);
+      assert.deepEqual(calls, afterWrite ? ['init', 'validate', 'validate'] : ['init']);
       if (afterWrite) {
-        assert.ok(retained.recoveredFrom.path.endsWith('/request.json'));
+        assert.deepEqual(retained.recoveredFrom, originalLaunch.request);
+        assert.deepEqual(retained.recoveredContext, originalLaunch.context);
         assert.deepEqual(fs.readFileSync(f.file(scope.manifest)), oldManifest);
         const current = fs.statSync(f.file(scope.manifest), { bigint: true });
         assert.equal(current.ino, physicalBefore.ino);

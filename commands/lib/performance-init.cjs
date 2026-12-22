@@ -107,28 +107,32 @@ function reserve(root, selected, state, sourceRecipe, binding, owner) {
   return { ...reservation, reference };
 }
 
-function pendingManifest(root, selected, admitted, parentManifest, reservation, owner, contextForRequest) {
+function matchingInitLaunch(root, selected, parentManifest, reservation, launch, contextForRequest) {
+  const requestName = launch.request?.path, contextName = launch.context?.path;
+  const prefix = selected.host + '/dispatch/perf-';
+  if (typeof requestName !== 'string' || !requestName.startsWith(prefix) || !requestName.endsWith('/request.json')
+      || !UUID.test(requestName.slice(prefix.length, -'/request.json'.length))
+      || typeof contextName !== 'string' || !contextName.startsWith(path.posix.dirname(requestName) + '/'))
+    fail('An earlier initialization launch escaped its exact dispatch.');
+  const request = readEvidence(root, evidenceIdentity(root, launch.request));
+  if (request.operation !== 'init') return false;
+  const expectedRequest = { schemaVersion: 'bubo-performance-request/v1', operation: 'init',
+    requestId: path.posix.basename(path.posix.dirname(requestName)), output: selected.output,
+    recipe: reservation.nativeRecipe, ...(parentManifest && { parentManifest }) };
+  const context = readEvidence(root, evidenceIdentity(root, launch.context));
+  return equal(request, expectedRequest) && equal(context, contextForRequest(launch.request, reservation.nativeRecipe));
+}
+
+function pendingManifest(root, selected, admitted, parentManifest, reservation, owner, contextForRequest, observe) {
   const native = entry(root, selected.output);
   if (!native) return null;
   if (!native.isDirectory()) fail('The reserved native initialization path is occupied by a foreign file.');
-  function matches(launch) {
-    const requestName = launch.request?.path, contextName = launch.context?.path;
-    const prefix = selected.host + '/dispatch/perf-';
-    if (typeof requestName !== 'string' || !requestName.startsWith(prefix) || !requestName.endsWith('/request.json')
-        || !UUID.test(requestName.slice(prefix.length, -'/request.json'.length))
-        || typeof contextName !== 'string' || !contextName.startsWith(path.posix.dirname(requestName) + '/'))
-      fail('An earlier initialization launch escaped its exact dispatch.');
-    const request = readEvidence(root, launch.request);
-    if (request.operation !== 'init') return false;
-    const expectedRequest = { schemaVersion: 'bubo-performance-request/v1', operation: 'init',
-      requestId: path.posix.basename(path.posix.dirname(requestName)), output: selected.output,
-      recipe: reservation.nativeRecipe, ...(parentManifest && { parentManifest }) };
-    const context = readEvidence(root, launch.context);
-    return equal(request, expectedRequest) && equal(context, contextForRequest(launch.request));
-  }
   let approved;
   for (const launch of owner.initLaunches(reservation.reference)) {
-    if (matches(launch)) { approved = launch; break; }
+    if (matchingInitLaunch(root, selected, parentManifest, reservation, launch, contextForRequest)) {
+      approved = launch;
+      break;
+    }
   }
   if (!approved) fail('The native initialization output has no matching retired launch for this exact reservation.');
   const contents = fs.opendirSync(projectFile(root, selected.output));
@@ -143,7 +147,11 @@ function pendingManifest(root, selected, admitted, parentManifest, reservation, 
 
   const manifest = evidenceIdentity(root, selected.manifest, MANIFEST_LIMIT, true);
   validateManifest(root, selected, manifest, admitted.brief.mode, parentManifest, reservation);
-  return { manifest, launch: approved.request };
+  for (const ref of [approved.request, approved.context]) {
+    observe(ref);
+    evidenceIdentity(root, ref);
+  }
+  return { manifest, launch: approved };
 }
 
 function validateManifest(root, selected, manifest, mode, parentManifest, reservation) {
@@ -158,8 +166,10 @@ function validateManifest(root, selected, manifest, mode, parentManifest, reserv
     fail('The existing native manifest differs from the exact protected initialization.');
 }
 
-function recoverResult(root, selected, state, recipe, binding, witness, revalidateAdmission, admittedInputs, revalidatePolicy) {
-  const result = fields(witness.result, ['manifest', 'requestId', 'reservation'], ['recoveredFrom'], 'interrupted initialization result');
+function recoverResult(root, selected, state, recipe, binding, owner, revalidateAdmission, admittedInputs, revalidatePolicy, contextForRequest) {
+  const witness = owner.previousInitPublication();
+  const result = fields(witness.result, ['manifest', 'requestId', 'reservation'],
+    ['recoveredFrom', 'recoveredContext'], 'interrupted initialization result');
   const invalid = () => fail('The interrupted result differs from the exact reserved initialization.');
   if (result.manifest?.path !== selected.manifest || !equal(result.reservation, witness.reservation)
       || result.reservation?.path !== selected.host + '/init-reservation.json'
@@ -186,6 +196,13 @@ function recoverResult(root, selected, state, recipe, binding, witness, revalida
   if (result.recoveredFrom
       ? launch.operation !== 'validate' || !equal(launch.manifest, result.manifest)
       : launch.operation !== 'init' || launch.output !== selected.output || !equal(launch.recipe, reservation.nativeRecipe)) invalid();
+  if (result.recoveredFrom) {
+    const original = [...owner.initLaunches(result.reservation)].find(candidate => equal(candidate.request, result.recoveredFrom));
+    if (!original || result.recoveredContext && !equal(original.context, result.recoveredContext)) invalid();
+    observe(original.request);
+    observe(original.context);
+    if (!matchingInitLaunch(root, selected, state.parentManifest, reservation, original, contextForRequest)) invalid();
+  } else if (result.recoveredContext) invalid();
   observe(result.manifest);
   boundRecipe(root, selected, recipe, result.reservation, result.manifest, observe);
   validateManifest(root, selected, result.manifest, state.mode, state.parentManifest, reservation);

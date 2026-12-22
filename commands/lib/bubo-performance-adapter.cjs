@@ -823,6 +823,12 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
       stageEvidence?.observe(taskPolicy);
       evidenceIdentity(root, taskPolicy, JSON_LIMIT, true);
       let admitted, manifest, parentManifest, state, initBinding;
+      function contextForInit(request, nativeRecipe) {
+        const original = { ...admitted, nativeRecipe };
+        const { scope, add } = protectedScope(root, selected, original, null, parentManifest);
+        add(request);
+        return performanceContext(root, selected, original, info, scope);
+      }
       if (operation === 'init') {
         const existing = fs.lstatSync(projectFile(root, selected.host + '/init-result.json'), { throwIfNoEntry: false });
         const interruptedResult = existing?.isFile()
@@ -852,8 +858,8 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
         initBinding = initialization.binding(state, performanceContext(root, selected, admitted, info, basis), info);
         if (interruptedResult) {
           return nativeOwnership.run(root, selected, operation, owner =>
-            initialization.recoverResult(root, selected, state, admitted.recipe, initBinding, owner.previousInitPublication(),
-              verifyAdmission(admitted), initInputs, admitted.revalidatePolicy),
+            initialization.recoverResult(root, selected, state, admitted.recipe, initBinding, owner,
+              verifyAdmission(admitted), initInputs, admitted.revalidatePolicy, contextForInit),
           initBinding.initializationSha256, { recoverInitResult: true });
         }
       } else ({ admitted, manifest } = nextState(root, selected, info, operation, stageEvidence?.observe));
@@ -871,11 +877,7 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
         if (operation === 'init') {
           reservation = initialization.reserve(root, selected, state, admitted.recipe, initBinding, owner);
           admitted.nativeRecipe = reservation.nativeRecipe;
-          resumed = initialization.pendingManifest(root, selected, admitted, parentManifest, reservation, owner, request => {
-            const { scope, add } = protectedScope(root, selected, admitted, null, parentManifest);
-            add(request);
-            return performanceContext(root, selected, admitted, info, scope);
-          });
+          resumed = initialization.pendingManifest(root, selected, admitted, parentManifest, reservation, owner, contextForInit, initInputs.observe);
           if (resumed) requireCapability(info, 'validate');
         }
         const nativeOperation = resumed ? 'validate' : operation;
@@ -895,10 +897,9 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
               || !equal(data.manifest, resumed.manifest))) fail('Native validation did not accept the exact initialized manifest.');
           initInputs.observe(data.manifest);
           initInputs.observe(reservation.reference);
-          if (resumed) initInputs.observe(resumed.launch);
           initialization.boundRecipe(root, selected, admitted.recipe, reservation.reference, data.manifest, initInputs.observe);
           const result = { manifest: data.manifest, requestId: prepared.requestId, reservation: reservation.reference,
-            ...(resumed && { recoveredFrom: resumed.launch }) };
+            ...(resumed && { recoveredFrom: resumed.launch.request, recoveredContext: resumed.launch.context }) };
           write(root, selected.host + '/init-result.json', result, publication => {
             const recheck = prepared.revalidateAdmission?.();
             owner.retainInitPublication(publication, result);
