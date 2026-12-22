@@ -800,28 +800,54 @@ test('runtime review and final decision commitments recheck dialogue before and 
 });
 
 test('runtime review and recording retire a new link when an observation changes', async t => {
-  for (const operation of ['review', 'record']) await t.test(operation, async t => {
-    const f = releaseFixture(t, { voiced:true, recording:true });
-    expiringRecording(t, f);
-    const existing = operation === 'record' && await f.review('reviewer-one');
-    const directory = path.join(f.root, f.scope.host, operation === 'review' ? 'runtime-review' : 'decisions/final-model');
-    const playback = path.join(f.root, f.observations.artifacts.playbackLog.path);
-    const { linkSync } = fs;
-    let rejectedPath;
-    t.mock.method(fs, 'linkSync', (from, to) => {
-      linkSync(from, to);
-      if (path.dirname(to) === directory && /^(?:[a-f0-9]{64}|000001)\.json$/.test(path.basename(to))) {
-        rejectedPath = to;
-        fs.appendFileSync(playback, 'Playback evidence changed after the link.');
+  for (const operation of ['review', 'record']) {
+    for (const boundary of ['before link', 'after link']) await t.test(operation + ' ' + boundary, async t => {
+      const f = releaseFixture(t, { voiced:true, recording:true });
+      expiringRecording(t, f);
+      const first = await f.review('reviewer-one'), original = await first.record();
+      const replay = f.save(f.scope.host + '/second-playbackLog.json', { fixture:'another full playback' });
+      const evidence = f.save(f.scope.host + '/second-runtime.json', { ...f.observations,
+        artifacts:{ ...f.observations.artifacts, playbackLog:replay } });
+      const review = () => f.review('reviewer-two', 'pass', evidence.path);
+      const next = operation === 'record' && await review();
+      const directories = ['runtime-review', 'decisions/final-model'].map(name => path.join(f.root, f.scope.host, name));
+      const directory = directories[operation === 'review' ? 0 : 1];
+      const retained = [original.decision.path, first.exact.reviewedRuntimePath,
+        ...(next ? [next.exact.reviewedRuntimePath] : [])].map(name => path.join(f.root, name));
+      const previous = retained.map(file => fs.readFileSync(file));
+      const names = folder => fs.readdirSync(folder).filter(name => /^(?:[a-f0-9]{64}|[0-9]{6})\.json$/.test(name)).sort();
+      const previousNames = directories.map(names);
+      const { openSync, fsyncSync, linkSync } = fs;
+      let pending, changed = false, linked = false;
+      function alterPlayback() {
+        fs.appendFileSync(path.join(f.root, replay.path), 'Playback evidence changed during commitment.');
+        changed = true;
       }
+      t.mock.method(fs, 'openSync', (file, ...args) => {
+        const fd = openSync(file, ...args);
+        if (typeof file === 'string' && args[0] === 'wx+' && path.dirname(file) === directory && file.endsWith('.pending'))
+          pending = fd;
+        return fd;
+      });
+      t.mock.method(fs, 'fsyncSync', fd => {
+        fsyncSync(fd);
+        if (boundary === 'before link' && !changed && fd === pending) alterPlayback();
+      });
+      t.mock.method(fs, 'linkSync', (from, to) => {
+        linkSync(from, to);
+        if (path.dirname(to) === directory && /^(?:[a-f0-9]{64}|000002)\.json$/.test(path.basename(to))) {
+          linked = true;
+          if (boundary === 'after link') alterPlayback();
+        }
+      });
+      await assert.rejects(next ? next.record() : review(), /Runtime observation evidence changed during review commitment.*second-playbackLog/);
+      assert.ok(changed);
+      assert.equal(linked, boundary === 'after link');
+      assert.deepEqual(directories.map(names), previousNames);
+      assert.deepEqual(retained.map(file => fs.readFileSync(file)), previous);
+      assert.deepEqual(latest(f.root, f.scope, 'final-model').ref, original.decision);
     });
-    await assert.rejects(existing ? existing.record() : f.review('reviewer-one'),
-      /Runtime observation evidence changed during review commitment.*playbackLog/);
-    assert.ok(rejectedPath);
-    assert.equal(fs.existsSync(rejectedPath), false);
-    if (existing) assert.ok(fs.existsSync(path.join(f.root, existing.exact.reviewedRuntimePath)));
-    assert.equal(latest(f.root, f.scope, 'final-model'), undefined);
-  });
+  }
 });
 
 test('losing dialogue authority during fresh publication completion withdraws the exact owned output', async t => {
@@ -885,6 +911,59 @@ test('losing dialogue authority during fresh publication completion withdraws th
       assert.ok(fs.readdirSync(publication).some(name => name.endsWith('-intent.json')));
     });
   }
+});
+
+test('completion preserves a byte-identical publication receipt with a foreign physical identity', async t => {
+  for (const boundary of ['before completion link', 'after completion link']) await t.test(boundary, async t => {
+    const f = releaseFixture(t, { voiced:true, recording:true, publishedAudio:true });
+    const accepted = await f.review('reviewer-one'), destination = 'assets/models/smith';
+    const grant = f.grantFor(destination, (await accepted.record()).decision);
+    const target = path.join(f.root, destination), publication = path.join(f.root, f.scope.host, 'promotion');
+    const held = path.join(f.root, f.scope.host, 'original-published-receipt.json');
+    const { openSync, fsyncSync, linkSync, unlinkSync } = fs;
+    const unlinks = [];
+    let pending, receipt, original, foreign, outputOwner, bytes, linked = false;
+    function substitute() {
+      receipt = path.join(publication, fs.readdirSync(publication).find(name => name.endsWith('-published.json')));
+      bytes = fs.readFileSync(receipt);
+      original = fs.statSync(receipt, { bigint:true });
+      outputOwner = fs.statSync(target, { bigint:true });
+      fs.renameSync(receipt, held);
+      fs.copyFileSync(held, receipt, fs.constants.COPYFILE_EXCL);
+      foreign = fs.statSync(receipt, { bigint:true });
+      assert.notEqual(foreign.ino, original.ino);
+      assert.equal(foreign.nlink, 1n);
+    }
+    t.mock.method(fs, 'openSync', (file, ...args) => {
+      const fd = openSync(file, ...args);
+      if (typeof file === 'string' && args[0] === 'wx+' && /-complete\.json\.[a-f0-9-]+\.pending$/.test(file)) pending = fd;
+      return fd;
+    });
+    t.mock.method(fs, 'fsyncSync', fd => {
+      fsyncSync(fd);
+      if (boundary === 'before completion link' && fd === pending && !foreign) substitute();
+    });
+    t.mock.method(fs, 'linkSync', (from, to) => {
+      linkSync(from, to);
+      if (to.endsWith('-complete.json')) {
+        linked = true;
+        if (boundary === 'after completion link') substitute();
+      }
+    });
+    t.mock.method(fs, 'unlinkSync', file => {
+      if (foreign && (file === receipt || file === held)) unlinks.push(file);
+      return unlinkSync(file);
+    });
+    await assert.rejects(f.promote(destination, grant), /new publication receipt changed before completion/);
+    assert.ok(foreign);
+    assert.equal(linked, boundary === 'after completion link');
+    assert.deepEqual(unlinks, []);
+    assert.equal(fs.statSync(receipt, { bigint:true }).ino, foreign.ino);
+    assert.equal(fs.statSync(held, { bigint:true }).ino, original.ino);
+    assert.deepEqual([fs.readFileSync(receipt), fs.readFileSync(held)], [bytes, bytes]);
+    assert.equal(fs.statSync(target, { bigint:true }).ino, outputOwner.ino);
+    assert.ok(!fs.readdirSync(publication).some(name => name.endsWith('-complete.json')));
+  });
 });
 
 test('every supplied runtime observation is checked for clone protection before hashing', async t => {

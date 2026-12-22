@@ -1329,7 +1329,13 @@ function publishedReceipt(root, selected, intent, owner, { recoverExistingOnly =
     const recorded = fileStat(receipt);
     if (!sameEntry(recorded, receiptOwner)) fail('The publication receipt was replaced while retiring its pending link.');
     const verified = verifyReceipt(recorded);
-    onNewReceipt?.(discardReceipt);
+    onNewReceipt?.({
+      discard: discardReceipt,
+      verify() {
+        if (!sameChangeState(fileStat(receipt), recorded))
+          fail('The new publication receipt changed before completion.');
+      }
+    });
     return verified;
   } catch (error) {
     if (linked && !isCompleted()) discardReceipt();
@@ -1531,24 +1537,26 @@ async function publish(root, selected, options, nativeAdapter, retainRecovery) {
         || !equal(current.initialization, reverified.initialization)
         || !equal(current.native.rigApproval, reverified.native.rigApproval)
         || !equal(state.policy, reverified.state.policy)) fail('Candidate or policy changed while publishing performance.');
-    let discardNewReceipt, rejectedAtCompletion = false;
+    let newReceipt, rejectedAtCompletion = false;
     const receipt = publishedReceipt(root, selected, intent, owner, {
       isCompleted: () => isCompleted(owner), ...publicationChecks(reverified, owner, moveEvidence),
-      onNewReceipt(discard) { discardNewReceipt = discard; }
+      onNewReceipt(issued) { newReceipt = issued; }
     });
     try {
       completePublication(root, completionPath, intent, owner, receipt, () => {
         try {
+          newReceipt?.verify();
           publishedReceipt(root, selected, intent, owner, {
             recoverExistingOnly: true, ...publicationChecks(reverified, owner, moveEvidence)
           });
+          newReceipt?.verify();
         } catch (error) {
           rejectedAtCompletion = true;
           throw error;
         }
       });
     } catch (error) {
-      if (rejectedAtCompletion && discardNewReceipt && !isCompleted(owner)) discardNewReceipt();
+      if (rejectedAtCompletion && newReceipt && !isCompleted(owner)) newReceipt.discard();
       throw error;
     }
     return { promoted: true, destination, output, receipt };
