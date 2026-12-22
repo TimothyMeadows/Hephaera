@@ -858,8 +858,12 @@ function hasPublicationReceipt(root, expected, intent) {
   if (snapshot.nlink === 2n) {
     // Preserve an unresolved possible receipt without opening a multi-link file.
     // Only the active transaction's full recovery path can accept the pair.
+    const alias = pendingReceiptAlias(root, expected, snapshot);
+    if (!alias) return false;
+    voiceHandoff.assertNoProtectedVoiceIdentity(root, expected);
+    voiceHandoff.assertNoProtectedVoiceIdentity(root, { path: alias, sha256: expected.sha256 });
     const size = Buffer.byteLength(JSON.stringify(intent, null, 2) + '\n');
-    return snapshot.size === BigInt(size) && Boolean(pendingReceiptAlias(root, expected, snapshot));
+    return snapshot.size === BigInt(size);
   }
   if (snapshot.nlink !== 1n) return false;
   voiceHandoff.assertNoProtectedVoiceReference(root, expected);

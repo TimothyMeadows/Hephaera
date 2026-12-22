@@ -1614,6 +1614,8 @@ async function legacyPublication(t) {
   f.save(prefix + '-intent.json', historical);
   fs.unlinkSync(path.join(f.root, receiptRef.path));
   fs.unlinkSync(modernIntentPath);
+  for (const name of files.filter(name => name.startsWith(transaction + '-published.json-') && name.endsWith('.pending.witness.json')))
+    fs.unlinkSync(path.join(publication, name));
   for (const name of fs.readdirSync(modernOwnerPath)) fs.unlinkSync(path.join(modernOwnerPath, name));
   fs.rmdirSync(modernOwnerPath);
   return { f, grant, destination, directory, inode, publication, transaction, historicalReceipt, prefix };
