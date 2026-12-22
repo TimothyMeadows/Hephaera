@@ -9,6 +9,8 @@ const contracts = require('./media-pipeline-contract.cjs');
 const engines = require('./engine-contract.cjs');
 const CACHE = '.hephaera/.cache', ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/, SHA = /^[a-f0-9]{64}$/;
 const MAX_EVENTS = 4096;
+const ASSET_HEADER_PATH = /(?:^|\/)\.hephaera\/\.cache\/tasks\/[a-z0-9][a-z0-9._-]{0,79}\/media\/(?:audio|music|voice)\/[a-f0-9]{64}\/[a-z0-9][a-z0-9._-]{0,79}\/asset\.json$/i;
+const isLifecycleHeaderPath = name => typeof name === 'string' && ASSET_HEADER_PATH.test(name);
 const GENERATION_FIELDS = ['provider','request','workspace','mediaState','controls','policyReferences'];
 const fail = message => { throw new Error(message); };
 const canonical = value => JSON.stringify(runtime.canonical(value));
@@ -114,12 +116,22 @@ function init(options) {
   return {stateFile,asset:assetRecord};
 }
 const lifecycleReadOptions = options => options.singleLink === true ? {singleLink:true,maximumBytes:1048576} : undefined;
+function lifecycleRecord(root, nameOrRef, readOptions, guardMetadata) {
+  guardMetadata?.(nameOrRef);
+  const name = typeof nameOrRef === 'string' ? nameOrRef : nameOrRef?.path;
+  const file = runtime.projectPath(root,name), canonicalPath = relative(root,file);
+  if (typeof nameOrRef !== 'string' && (canonicalPath !== name || !SHA.test(nameOrRef?.sha256 || '')))
+    fail('Lifecycle reference is noncanonical or changed.');
+  const {value,sha256} = runtime.jsonWithIdentity(file,1048576,readOptions);
+  if (typeof nameOrRef !== 'string' && nameOrRef.sha256 !== sha256) fail('Lifecycle reference is noncanonical or changed.');
+  const ref = {path:canonicalPath,sha256};
+  guardMetadata?.(ref);
+  if (!value || typeof value !== 'object' || Array.isArray(value)) fail('Lifecycle JSON must be an object.');
+  return {ref,value};
+}
 function loadHeader(options) {
   const readOptions = lifecycleReadOptions(options), root = project(options.root);
-  options.guardMetadata?.(options.stateFile);
-  const ref = identity(root,options.stateFile,readOptions);
-  options.guardMetadata?.(ref);
-  const asset = document(root,ref.path,readOptions);
+  const {ref,value:asset} = lifecycleRecord(root,options.stateFile,readOptions,options.guardMetadata);
   if (asset.schemaVersion !== 'hephaera-media-asset/v1' || !SHA.test(asset.policySha256 || '')
       || statePath(asset) !== ref.path || nativeId(asset) !== asset.nativeRequestId) fail('Invalid asset identity or state ownership.');
   return {root,stateFile:ref.path,identity:ref,asset,directory:path.posix.dirname(ref.path)};
@@ -146,14 +158,17 @@ function load(options) {
       const expected = String(index+1).padStart(6,'0')+'.json';
       if (files[index] !== expected) fail('Incomplete or unexpected lifecycle event; inspect retained state.');
       const name = directory+'/events/'+files[index];
-      options.guardMetadata?.(name);
-      const event = document(root,name,readOptions);
+      const {ref:eventRef,value:event} = lifecycleRecord(root,name,readOptions,options.guardMetadata);
       if (event.schemaVersion !== 'hephaera-media-event/v1' || event.sequence !== index+1 || event.assetSha256 !== ref.sha256
           || event.previousSha256 !== previous || !['dispatch-started','dispatch-failed','dispatch-returned','candidate','technical','review','promotion-started','promotion-completed','promotion-failed'].includes(event.kind))
         fail('Lifecycle event chain or asset identity changed.');
-      options.guardMetadata?.(name);
-      previous = identity(root,name,readOptions).sha256; events.push(event);
+      previous = eventRef.sha256; events.push(event);
     }
+  }
+  if (options.bindEventHead === true) {
+    const next = String(events.length+1).padStart(6,'0')+'.json';
+    if (fs.existsSync(runtime.projectPath(root,directory+'/events/'+next))) fail('Lifecycle event chain changed during guarded reads.');
+    return {...header,events,eventHeadSha256:previous};
   }
   return {...header,events};
 }
@@ -223,8 +238,9 @@ function mutate(options,action) {
   const initial = load(options);
   return lock(initial.root,initial.directory,() => { const state=load(options); return action(state,fresh(state)); });
 }
-function status(options) {
-  const state = load(options), observed = observe(state, options.singleLink === true ? {singleLink:true} : undefined, options.guardReference);
+function status(options) { return statusFromState(load(options),options); }
+function statusFromState(state, options) {
+  const observed = observe(state, options.singleLink === true ? {singleLink:true} : undefined, options.guardReference);
   const content = latest(state,'review',data=>data.kind==='content');
   const technical = latest(state,'technical'), promoted=latest(state,'promotion-completed');
   const promotionStarted=latest(state,'promotion-started'),promotionFailed=latest(state,'promotion-failed');
@@ -499,5 +515,5 @@ function promotionTransaction(options,action) {
       }});
   });
 }
-module.exports={init,loadHeader,load,status,nativeId,statePath,nativeRequest,dispatch,recordCandidate,recordTechnical,recordReview,
+module.exports={init,loadHeader,load,status,statusFromState,isLifecycleHeaderPath,nativeId,statePath,nativeRequest,dispatch,recordCandidate,recordTechnical,recordReview,
   admitHandoff,admitPromotion,engineIdentity,identity,promotionTransaction,mediaReviewSubject};

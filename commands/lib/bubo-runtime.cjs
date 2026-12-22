@@ -70,7 +70,7 @@ function hash(file, options) {
     return digest.digest('hex');
   }, options);
 }
-function json(file, maximumBytes = 8 * 1024 * 1024, options) {
+function jsonBytes(file, maximumBytes, options) {
   if (!Number.isSafeInteger(maximumBytes) || maximumBytes < 1 || maximumBytes > 8 * 1024 * 1024) fail('Invalid JSON byte limit.');
   return regularFile(file, (fd, size) => {
     if (size > maximumBytes) fail('Missing or oversized JSON: ' + file);
@@ -81,8 +81,15 @@ function json(file, maximumBytes = 8 * 1024 * 1024, options) {
       if (total > size) fail('JSON grew while it was being read.');
     }
     if (total !== size) fail('JSON shrank while it was being read.');
-    return JSON.parse(bytes.subarray(0, total).toString('utf8'));
+    return bytes.subarray(0, total);
   }, options);
+}
+function json(file, maximumBytes = 8 * 1024 * 1024, options) {
+  return JSON.parse(jsonBytes(file, maximumBytes, options).toString('utf8'));
+}
+function jsonWithIdentity(file, maximumBytes, options) {
+  const bytes = jsonBytes(file, maximumBytes, options);
+  return {value:JSON.parse(bytes.toString('utf8')),sha256:crypto.createHash('sha256').update(bytes).digest('hex')};
 }
 function canonical(value) {
   if (Array.isArray(value)) return value.map(canonical);
@@ -158,5 +165,5 @@ function main(args) {
   if (args.length === 2 && args[0] === 'resource') { console.log(resource(args[1])); return; }
   fail('Use bubo-runtime.cjs verify | resource RESOURCE_RELATIVE_PATH.');
 }
-module.exports = { BASE, dependency, verified, resource, projectPath, components, syntax, hash, json, run, git, native, canonical, within, samePath };
+module.exports = { BASE, dependency, verified, resource, projectPath, components, syntax, hash, json, jsonWithIdentity, run, git, native, canonical, within, samePath };
 if (require.main === module) { try { main(process.argv.slice(2)); } catch (error) { console.error(error.message); process.exitCode = 1; } }

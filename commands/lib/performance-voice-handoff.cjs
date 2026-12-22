@@ -89,7 +89,7 @@ function denyLinkedReference(root, ref) {
 
 function voiceOwnership(root, currentBytes = false) {
   const managed = identityIndex(), protectedInputs = identityIndex(), declaredCloneInputs = identityIndex();
-  const directories = new Set(), states = new Map(), headers = [], cloneStates = [], currentOutputs = new Map();
+  const directories = new Set(), states = new Map(), stateRefs = [], cloneStates = [], currentOutputs = new Map();
   const pendingRoots = new Set();
   let entries = 0;
   function admitScanMetadata(ref) {
@@ -138,9 +138,13 @@ function voiceOwnership(root, currentBytes = false) {
         const stateFile = assetFolder + '/' + version.name + '/asset.json';
         const header = media.loadHeader({ root, stateFile, singleLink: true, guardMetadata: admitScanMetadata });
         if (header.asset.domain !== 'VOICE' || !voice.modalities.includes(header.asset.modality)) voiceMetadataError();
-        headers.push(header);
+        stateRefs.push(header.identity);
         if (header.asset.modality === 'consented-cloning') {
-          keepFiles(header.asset.references, declaredCloneInputs.add);
+          keepFiles(header.asset.references, ref => {
+            if (media.isLifecycleHeaderPath(ref?.path))
+              fail('Retained VOICE cloning input overlaps a managed lifecycle asset header.');
+            declaredCloneInputs.add(ref);
+          });
           cloneStates.push(header.asset);
         }
       }
@@ -163,8 +167,8 @@ function voiceOwnership(root, currentBytes = false) {
 
   // Clone declarations can refer to an existing lifecycle event. Establish
   // the full protected set before opening any event in any state.
-  for (const header of headers) {
-    const state = media.load({ root, stateFile: header.identity, singleLink: true, guardMetadata: admitScanMetadata });
+  for (const stateFile of stateRefs) {
+    const state = media.load({ root, stateFile, singleLink: true, guardMetadata: admitScanMetadata });
     states.set(state.stateFile, state.identity.sha256);
     const staging = storedPath(state.asset.stagingRoot);
     directories.add(staging);
@@ -274,9 +278,12 @@ function voiceOwnership(root, currentBytes = false) {
   return { assertNoProtected, assertNoProtectedDigest, assertUnmanaged };
 }
 
+function assertNoProtectedVoiceIdentity(root, ref) {
+  if (ref != null) voiceOwnership(root).assertNoProtected(ref);
+}
+
 function assertNoProtectedVoiceReference(root, ref) {
-  if (ref == null) return;
-  voiceOwnership(root).assertNoProtected(ref);
+  assertNoProtectedVoiceIdentity(root, ref);
   denyLinkedReference(root, ref);
 }
 
@@ -440,7 +447,8 @@ function preset(root, task, purpose, audio, maximumBytes) {
   }
   assertNoProtected(audio.state);
   const stateRef = persistedIdentity(root, audio.state, JSON_LIMIT, singleLink);
-  const lifecycle = { root, stateFile: stateRef, singleLink: true, guardMetadata: assertNoProtected, guardReference: assertNoProtected };
+  const lifecycle = { root, stateFile: stateRef, singleLink: true, bindEventHead: true,
+    guardMetadata: assertNoProtected, guardReference: assertNoProtected };
   const state = media.load(lifecycle);
   if (state.asset.domain !== 'VOICE') fail('The selected state is not a VOICE asset.');
   // Existing validators traverse cloning reference files. Keep those bytes
@@ -453,14 +461,14 @@ function preset(root, task, purpose, audio, maximumBytes) {
   const references = grantFor(root, task, purpose, audio, assertNoProtected);
   const brief = selectedMetadata(state.asset.brief);
   if (brief.kind !== state.asset.modality) fail('The selected VOICE brief differs from the state modality.');
-  const status = media.status(lifecycle);
+  const status = media.statusFromState(state, lifecycle);
   if (status.stale.length) fail('The selected VOICE take has stale evidence.');
   const latest = (kind, select = () => true) => [...state.events].reverse().find(event => event.kind === kind && select(event.data))?.data;
   const candidate = latest('candidate');
   const technicalEvent = latest('technical');
   const contentEvent = latest('review', data => data.kind === 'content');
-  if (!candidate || technicalEvent?.status !== 'passed' || contentEvent?.verdict !== 'accepted'
-      || technicalEvent.assetSha256 !== status.assetSha256 || contentEvent.assetSha256 !== status.assetSha256)
+  if (!candidate || status.technical !== 'passed' || status.contentReview !== 'accepted'
+      || technicalEvent?.assetSha256 !== status.assetSha256 || contentEvent?.assetSha256 !== status.assetSha256)
     fail('Current VOICE technical and independent content decisions are required.');
   if (!candidate.outputs.some(output => equal(output, audio.output))) fail('The selected file is not an exact reviewed output of this VOICE take.');
   const technical = selectedMetadata(technicalEvent.evidence);
@@ -479,6 +487,9 @@ function preset(root, task, purpose, audio, maximumBytes) {
   const mediaRefs = [stateRef, state.asset.brief, technicalEvent.evidence, contentEvent.evidence, content.sourceEvidence];
   const clock = playable({ rate: measurement.sampleRate, length: String(measurement.frames) });
   const output = verifyWavClock(root, audio.output, clock, maximumBytes);
+  const current = media.load(lifecycle);
+  if (current.eventHeadSha256 !== state.eventHeadSha256 || current.events.length !== state.events.length)
+    fail('The VOICE lifecycle changed during handoff. Verify the current technical and content decisions.');
   return { schemaVersion: 'hephaera-performance-voice-handoff/v1', kind: 'VOICE', state: stateRef,
     asset: state.asset.asset, version: state.asset.version, output, language: ident(measurement.voice?.language, 'language'),
     playable: clock, references: [...references, ...mediaRefs.map(file => ({ file, kind: 'review', limit: JSON_LIMIT })),
@@ -491,4 +502,4 @@ function admit(root, task, purpose, audio, maximumBytes = BINARY_LIMIT) {
   fail('Select an explicitly approved recording or an exact reviewed VOICE output.');
 }
 
-module.exports = { admit, assertNoProtectedVoiceReference, assertNoProtectedVoiceDigest };
+module.exports = { admit, assertNoProtectedVoiceIdentity, assertNoProtectedVoiceReference, assertNoProtectedVoiceDigest };

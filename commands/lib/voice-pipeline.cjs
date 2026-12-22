@@ -3,6 +3,7 @@
 // VOICE policy only. Bubo owns model identities, decoding and synthesis.
 const fs=require('fs'),path=require('path'),{TextDecoder}=require('util');
 const runtime=require('./bubo-runtime.cjs'),evidence=require('./media-audio-evidence.cjs');
+const {isLifecycleHeaderPath}=require('./media-pipeline-state.cjs');
 const {SHA,ID,fail,same,object,fields,text,number,typed,read,readIdentity,nested,originalIdentity,candidateData}=evidence;
 const domain='VOICE',modalities=['preset-speech','consented-cloning'],backends=['qwen3-tts-customvoice','qwen3-tts-base'];
 const languages=new Set('chinese english french german italian japanese korean portuguese russian spanish'.split(' '));
@@ -47,9 +48,16 @@ function acceptance(brief,{root}={}){
   localIdentity({path:approval.sharedStateRoot,sha256:'0'.repeat(64)},'shared acceptance state root');
 }
 function referenceSet(brief){return brief.request.items.map(item=>({itemId:item.id,...item.voice.reference}));}
+function requireCloneSource(ref,historicalRoot){
+  if(isLifecycleHeaderPath(ref.path)||(historicalRoot&&isLifecycleHeaderPath(historicalRoot+'/'+ref.path)))
+    fail('VOICE cloning sources cannot use a managed lifecycle asset header.');
+}
 function cloningAuthority(brief,{root,task,requireGeneration=false}={}){
   if(brief.kind!=='consented-cloning'){if(brief.localUse!==undefined)fail('Preset speech does not accept cloning local-use evidence.');return;}
-  localIdentity(brief.localUse,'purpose-bound local-use evidence');if(!root)return;
+  localIdentity(brief.localUse,'purpose-bound local-use evidence');requireCloneSource(brief.localUse);
+  for(const item of brief.request.items)
+    for(const ref of Object.values(item.voice.reference))requireCloneSource(ref,brief.historicalRoot);
+  if(!root)return;
   const original=ref=>originalIdentity(root,ref,brief.historicalRoot),referenceTask=requireGeneration?task:undefined;
   let observedTask=null,scope=null;
   for(const item of brief.request.items){
@@ -65,14 +73,15 @@ function cloningAuthority(brief,{root,task,requireGeneration=false}={}){
     text(rights.owner,'recording rights owner',160);text(consent.speaker,'consenting speaker assertion',160);
     if(rights.schemaVersion!=='bubo-voice-reference-rights/v1'||consent.schemaVersion!=='bubo-voice-consent/v1'||!ID.test(rights.task||'')||consent.task!==rights.task||(referenceTask&&rights.task!==referenceTask)||rights.recordingRightsConfirmed!==true||consent.speakerRightsConfirmed!==true||consent.consentGranted!==true||!['local-voice-cloning','local-voice-cloning-qa'].includes(consent.scope))fail('Current reference-bound native rights and local consent scope are required.');
     same(rights.audio,refs.audio,'Recording rights audio');same(rights.transcript,refs.transcript,'Recording rights transcript');same(consent.audio,refs.audio,'Native consent audio');same(consent.transcript,refs.transcript,'Native consent transcript');
-    localIdentity(consent.sourceEvidence,'recorded human consent source');distinct([...Object.values(refs),consent.sourceEvidence]);readIdentity(root,original(consent.sourceEvidence));
+    localIdentity(consent.sourceEvidence,'recorded human consent source');distinct([...Object.values(refs),consent.sourceEvidence]);
+    requireCloneSource(consent.sourceEvidence,brief.historicalRoot);readIdentity(root,original(consent.sourceEvidence));
     if(consent.scope==='local-voice-cloning-qa'&&brief.request.acceptance?.case!=='consented-cloning')fail('QA-only native consent requires its actual matching bounded cloning acceptance case.');
     if(observedTask!==null&&(observedTask!==rights.task||scope!==consent.scope))fail('Complete cloning references must share their declared task and local-use scope.');observedTask=rights.task;scope=consent.scope;
   }
   const assertion=read(root,brief.localUse).value,keys=['schemaVersion','task','purpose','scope','references','generationAllowed','sourceEvidence'];fields(assertion,keys,keys,'purpose-bound local use');
   if(assertion.schemaVersion!=='hephaera-voice-local-use/v1'||assertion.task!==observedTask||assertion.purpose!==brief.purpose||assertion.scope!==scope||typeof assertion.generationAllowed!=='boolean'||(requireGeneration&&(assertion.task!==task||assertion.generationAllowed!==true)))fail('Exact current task/purpose/scope local-use generation authority is required.');
   same(assertion.references,referenceSet(brief),'Complete ordered local-use reference set');localIdentity(assertion.sourceEvidence,'local-use human source');
-  distinct([brief.localUse,assertion.sourceEvidence]);
+  distinct([brief.localUse,assertion.sourceEvidence]);requireCloneSource(assertion.sourceEvidence);
   for(const item of brief.request.items)for(const ref of Object.values(item.voice.reference))distinct([brief.localUse,assertion.sourceEvidence,original(ref)]);
   readIdentity(root,assertion.sourceEvidence);
 }

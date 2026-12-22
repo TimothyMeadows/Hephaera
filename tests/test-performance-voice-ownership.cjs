@@ -5,7 +5,7 @@ const { createHash } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { test } = require('node:test');
-const { admit, assertNoProtectedVoiceReference } = require('../commands/lib/performance-voice-handoff.cjs');
+const { admit, assertNoProtectedVoiceIdentity, assertNoProtectedVoiceReference } = require('../commands/lib/performance-voice-handoff.cjs');
 const { admitBrief, collect, importedSpeechSubject, locations } = require('../commands/lib/performance-pipeline.cjs');
 const { canonical } = require('../commands/lib/bubo-runtime.cjs');
 const { createAdapter } = require('../commands/lib/bubo-performance-adapter.cjs');
@@ -186,6 +186,12 @@ function fixture(t) {
     };
     const brief = save('voice-admin/' + name + '-brief.json', selected);
     const staging = shared.staging ?? '.art-staging/custom-takes/' + name;
+    if (shared.legacyDeclaration) {
+      // Reproduce a retained state from before VOICE reserved lifecycle headers.
+      const { stateFile } = lifecycle.init({ root, task, domain: 'VOICE', modality: kind, asset: name, version: 'v1',
+        brief: brief.path, stagingRoot: staging });
+      return { reference, stateFile };
+    }
     const initialized = await coordinator.run(voice, ['init', '--root', root, '--task', task, '--asset', name,
       '--version', 'v1', '--brief', brief.path, '--staging-root', staging]);
     if (shared.pending) return { stateFile: initialized.stateFile, brief, staging };
@@ -405,6 +411,90 @@ test('a domain-reviewed preset take hands off exact audio, language and sample c
   assert.deepEqual(snapshot(), before);
 });
 
+test('preset handoff rejects a real independent rejection appended while validating the dialogue grant', async t => {
+  const f = fixture(t);
+  const candidate = await f.makeCandidate('preset-speech', 'late-rejection', .25, { native: true, reviewable: true });
+  await f.acceptPreset(candidate);
+  const request = f.selection('VOICE', candidate.output, candidate.state);
+  assert.deepEqual(admit(f.root, performance, purpose, request).output, candidate.output);
+  const grant = path.resolve(f.root, request.authorization.path);
+  const original = fs.openSync;
+  let appended = false;
+  t.mock.method(fs, 'openSync', (file, ...args) => {
+    if (!appended && path.resolve(file) === grant) {
+      appended = true;
+      f.review(candidate, 'content', 'rejected');
+    }
+    return original(file, ...args);
+  });
+
+  assert.throws(() => admit(f.root, performance, purpose, request), /VOICE lifecycle changed during handoff/);
+  assert.equal(appended, true);
+  assert.equal(f.lifecycle.status({ root: f.root, stateFile: candidate.stateFile }).contentReview, 'rejected');
+});
+
+test('lifecycle header and event snapshots keep the hash and record from one guarded descriptor', async t => {
+  for (const kind of ['header', 'event']) {
+    await t.test(kind, async t => {
+      const f = fixture(t);
+      const candidate = await f.makeCandidate('preset-speech', 'lifecycle-descriptor', .25);
+      f.review(candidate, 'content', 'rejected');
+      const options = { root: f.root, stateFile: candidate.state, singleLink: true, bindEventHead: true };
+      const initial = f.lifecycle.load(options);
+      const relative = kind === 'header' ? candidate.stateFile : initial.directory + '/events/000001.json';
+      const target = path.resolve(f.root, relative);
+      const original = kind === 'header' ? initial.asset : initial.events[0];
+      const field = kind === 'header' ? 'createdAt' : 'recordedAt';
+      const replacement = f.save('voice-admin/replacement-' + kind + '.json', { ...original, [field]: '2026-01-01T00:00:00Z' });
+      const open = fs.openSync, close = fs.closeSync;
+      let descriptor, swapped = false;
+      t.mock.method(fs, 'openSync', (file, ...args) => {
+        const fd = open(file, ...args);
+        if (!swapped && path.resolve(file) === target) descriptor = fd;
+        return fd;
+      });
+      t.mock.method(fs, 'closeSync', fd => {
+        close(fd);
+        if (!swapped && fd === descriptor) {
+          swapped = true;
+          fs.renameSync(path.resolve(f.root, replacement.path), target);
+        }
+      });
+
+      const snapshot = kind === 'header' ? f.lifecycle.loadHeader(options) : f.lifecycle.load(options);
+      assert.equal(swapped, true);
+      assert.deepEqual(snapshot.asset, initial.asset);
+      assert.deepEqual(snapshot.identity, initial.identity);
+      if (kind === 'event') {
+        assert.deepEqual(snapshot.events, initial.events);
+        assert.equal(snapshot.eventHeadSha256, initial.eventHeadSha256);
+      }
+      assert.equal(f.lifecycle.identity(f.root, relative).sha256, replacement.sha256);
+      assert.throws(() => f.lifecycle.load(options), /Lifecycle (reference is noncanonical or changed|event chain or asset identity changed)/);
+    });
+  }
+});
+
+test('guarded chain observation detects a new decision appended during the event reads', async t => {
+  const f = fixture(t);
+  const candidate = await f.makeCandidate('preset-speech', 'appended-event', .25);
+  const initial = f.lifecycle.load({ root: f.root, stateFile: candidate.stateFile });
+  const event = path.resolve(f.root, initial.directory + '/events/000001.json');
+  const open = fs.openSync;
+  let appended = false;
+  t.mock.method(fs, 'openSync', (file, ...args) => {
+    if (!appended && path.resolve(file) === event) {
+      appended = true;
+      f.review(candidate, 'content', 'rejected');
+    }
+    return open(file, ...args);
+  });
+  assert.throws(() => f.lifecycle.load({ root: f.root, stateFile: candidate.state, bindEventHead: true, singleLink: true }),
+    /Lifecycle event chain changed during guarded reads/);
+  assert.equal(appended, true);
+  assert.equal(f.lifecycle.status({ root: f.root, stateFile: candidate.stateFile }).contentReview, 'rejected');
+});
+
 test('preset handoff leaves a protected transcript unopened when final review evidence lacks a digest', async t => {
   const f = fixture(t);
   const clone = await f.makeCandidate('consented-cloning', 'malformed-review-source', .375);
@@ -472,6 +562,53 @@ test('the ownership scan rejects protected VOICE aliases at metadata paths befor
       const opened = monitorProtectedReads(t, f.root, [transcript, { path: alias }]);
       assert.throws(() => admit(f.root, performance, purpose, selection), /single-link file/);
       assert.deepEqual(opened, []);
+    });
+  }
+});
+
+test('VOICE reserves genuine lifecycle headers at admission and rejects retained overlaps in either scan order', async t => {
+  for (const order of ['clone first', 'header first']) {
+    await t.test(order, async t => {
+      const f = fixture(t);
+      const original = await f.makeCandidate('preset-speech', 'genuine-header', .25);
+      const lifecycle = f.lifecycle.load({ root: f.root, stateFile: original.stateFile });
+      assert.equal(lifecycle.asset.schemaVersion, 'hephaera-media-asset/v1');
+      const target = path.resolve(f.root, original.stateFile);
+      assert.equal(fs.statSync(target).nlink, 1);
+      const denied = monitorProtectedReads(t, f.root, [original.state]);
+      await assert.rejects(f.makeCandidate('consented-cloning', 'rejected-header-source', .375,
+        { transcript: original.state }), /cannot use a managed lifecycle asset header/);
+      assert.deepEqual(denied, []);
+      t.mock.restoreAll();
+
+      const legacy = await f.makeCandidate('consented-cloning', 'saved-header-source', .375,
+        { transcript: original.state, legacyDeclaration: true });
+      assert.deepEqual(legacy.reference.transcript, original.state);
+      const selection = f.selection('recording', f.save('recordings/standalone.wav', wav(.125)));
+      const assetFolder = file => path.posix.dirname(path.posix.dirname(file));
+      const sourceFolder = assetFolder(original.stateFile), cloneFolder = assetFolder(legacy.stateFile);
+      const voiceDirectory = path.resolve(f.root, path.posix.dirname(sourceFolder));
+      const originalEvent = path.resolve(f.root, lifecycle.directory + '/events/000001.json');
+      const entryNames = [path.posix.basename(sourceFolder), path.posix.basename(cloneFolder)];
+      if (order === 'clone first') entryNames.reverse();
+      const entries = new Map(fs.readdirSync(voiceDirectory, { withFileTypes: true }).map(entry => [entry.name, entry]));
+      assert.deepEqual([...entries.keys()].sort(), [...entryNames].sort());
+      const opendir = fs.opendirSync, open = fs.openSync;
+      let headersOpened = 0;
+      t.mock.method(fs, 'opendirSync', (folder, ...args) => {
+        if (path.resolve(folder) !== voiceDirectory) return opendir(folder, ...args);
+        const stream = entryNames.map(name => entries.get(name));
+        return { readSync: () => stream.shift() ?? null, closeSync() {} };
+      });
+      t.mock.method(fs, 'openSync', (file, ...args) => {
+        const resolved = path.resolve(file);
+        assert.notEqual(resolved, originalEvent, 'An event opened before ownership was established.');
+        if (resolved === target) headersOpened++;
+        return open(file, ...args);
+      });
+
+      assert.throws(() => admit(f.root, performance, purpose, selection), /Retained VOICE cloning input overlaps a managed lifecycle asset header/);
+      assert.equal(headersOpened, order === 'clone first' ? 0 : 1);
     });
   }
 });
@@ -621,7 +758,12 @@ test('the protected VOICE hook rejects an actual hard link under a task-local ob
   const alias = '.hephaera/.cache/tasks/' + performance + '/runtime-evidence/observations.json';
   fs.mkdirSync(path.dirname(path.join(f.root, alias)), { recursive: true });
   fs.linkSync(path.join(f.root, transcript.path), path.join(f.root, alias));
-  const opened = monitorProtectedReads(t, f.root, [transcript, { path: alias }]);
+  const unrelated = f.save('diagnostic-fixture/receipt.json', { fixture: true });
+  fs.linkSync(path.join(f.root, unrelated.path), path.join(f.root, 'diagnostic-fixture/pending.json'));
+  const opened = monitorProtectedReads(t, f.root, [transcript, { path: alias }, unrelated]);
+  assert.throws(() => assertNoProtectedVoiceIdentity(f.root, { path: alias, sha256: transcript.sha256 }), protectedVoice);
+  assert.doesNotThrow(() => assertNoProtectedVoiceIdentity(f.root, unrelated));
+  assert.throws(() => assertNoProtectedVoiceReference(f.root, unrelated), /requires a single-link file/);
   assert.throws(() => assertNoProtectedVoiceReference(f.root, alias), /requires a single-link file/);
   assert.throws(() => assertNoProtectedVoiceReference(f.root, { path: alias, sha256: transcript.sha256 }), /private VOICE|protected VOICE/);
   assert.deepEqual(opened, []);
