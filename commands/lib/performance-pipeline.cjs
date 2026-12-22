@@ -480,15 +480,9 @@ function registerTrack(root, selected, source, add, rights, ancestry, protectDia
     const expectedReceipt = path.posix.dirname(sourceRef.path) + '/receipt.json';
     const supplied = Array.isArray(ancestry) && ancestry.find(ref => ref?.path === expectedReceipt);
     if (!supplied) fail('An Audio2Face attempt track requires its retained verified speech dispatch.');
-    // Verify private ancestry before the first track read. The normal audio
-    // handoff still registers that proof in its original dispatch order.
-    rights.observe(supplied);
+    // Check producer authority before reading private ancestry or track bytes.
     const verify = collect(root, new Map());
-    const receiptRef = verify(supplied, 'review', JSON_LIMIT, false, readOptions);
-    const receipt = readEvidence(root, receiptRef, JSON_LIMIT, readOptions);
-    if (receipt.schemaVersion !== 'bubo-performance-speech/v1' || !equal(receipt.track, sourceRef))
-      fail('An Audio2Face attempt track requires its retained verified speech dispatch.');
-    speech.verifySpeechProof(root, verify, receiptRef, receipt, rights);
+    speech.readVerifiedSpeechReceipt(root, verify, supplied, sourceRef, rights);
   }
   const ref = add(sourceRef, 'input', TRACK_LIMIT, false, readOptions);
   const track = fields(read(root, ref, TRACK_LIMIT, readOptions), ['schemaVersion', 'kind', 'clock', 'channels'], [], 'native source track');
@@ -515,7 +509,7 @@ function importedSpeechSubject({ track, original, clock, playableStart, playable
   return 'imported-speech/' + digest;
 }
 
-function speechAncestry(root, add, sources, receipts, audio, rights) {
+function speechAncestry(root, add, sources, receipts, audio, rights, addNative = add) {
   const relevant = sources.filter(source => source.kind === 'speech');
   if (!relevant.length && receipts === undefined) return;
   if (!audio || !Array.isArray(receipts) || receipts.length !== relevant.length)
@@ -524,9 +518,19 @@ function speechAncestry(root, add, sources, receipts, audio, rights) {
   const linked = new Set();
   const readOptions = { assertReadAuthority: rights.verify };
   for (const item of receipts) {
-    rights.observe(item);
-    const ref = add(item, 'review', JSON_LIMIT, false, readOptions);
-    const receipt = read(root, ref, JSON_LIMIT, readOptions);
+    const native = inference.isNativeSpeechReceiptPath(item?.path);
+    let receipt;
+    if (native) {
+      const selected = relevant.find(({ ref }) => inference.isNativeSpeechTrackPath(ref.path)
+        && item.path === path.posix.dirname(ref.path) + '/receipt.json');
+      if (!selected || linked.has(selected.ref.path))
+        fail('Native speech ancestry requires its exact Audio2Face track and retained verified speech dispatch.');
+      receipt = inference.readVerifiedSpeechReceipt(root, addNative, item, selected.ref, rights);
+    } else {
+      rights.observe(item);
+      const ref = add(item, 'review', JSON_LIMIT, false, readOptions);
+      receipt = read(root, ref, JSON_LIMIT, readOptions);
+    }
     const track = relevant.find(source => equal(source.ref, receipt.track));
     if (!track || linked.has(track.ref.path) || !equal(receipt.original, audio.output) || !equal(receipt.clock, audio.playable)
         || receipt.playableStart !== '0' || receipt.playableEnd !== audio.playable.length)
@@ -537,8 +541,7 @@ function speechAncestry(root, add, sources, receipts, audio, rights) {
         'modelReview'], [], 'imported speech ancestry');
       add(receipt.evidence, 'review');
       modelReview.requirePass(receipt.modelReview, importedSpeechSubject(receipt), undefined, receipt.reviewer);
-    } else if (receipt.schemaVersion === 'bubo-performance-speech/v1') inference.verifySpeechProof(root, add, ref, receipt, rights);
-    else fail('Unknown speech ancestry evidence format.');
+    } else if (!native) fail('Unknown speech ancestry evidence format.');
     linked.add(track.ref.path);
   }
 }

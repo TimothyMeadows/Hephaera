@@ -121,7 +121,7 @@ function isUnqualifiedSpeechResult(data) {
 }
 
 function matchesSpeechReceipt(receipt, input, track) {
-  return receipt.schemaVersion === 'bubo-performance-speech/v1' && receipt.backend === SPEECH_BACKEND
+  return receipt?.schemaVersion === 'bubo-performance-speech/v1' && receipt.backend === SPEECH_BACKEND
     && equal(receipt.track, track) && equal(receipt.original, input?.wav) && equal(receipt.clock, input?.clock)
     && equal(receipt.authorization, input?.authorization) && equal(receipt.terms, input?.terms)
     && equal(receipt.installation, input?.installation) && equal(receipt.map, input?.map)
@@ -155,6 +155,10 @@ function isNativeSpeechTrackPath(name) {
   return typeof name === 'string' && nativeTrackPath.test(name);
 }
 
+function isNativeSpeechReceiptPath(name) {
+  return typeof name === 'string' && nativeReceiptPath.test(name.toLowerCase());
+}
+
 function nativeProofPath(receipt) {
   const match = nativeReceiptPath.exec(receipt.path);
   if (!match) fail('Native speech ancestry must use a retained verified speech dispatch.');
@@ -169,13 +173,12 @@ function retainSpeech(write, root, data, prepared, launched, pinned, result) {
   });
 }
 
-function verifySpeechProof(root, add, receiptRef, receipt, rights = observeAuthorizations(root)) {
+function verifySpeechProducer(root, add, receiptRef, track, rights) {
   const proofPath = nativeProofPath(receiptRef);
   const readOptions = { assertReadAuthority: rights.verify };
   function readOriginal(ref, kind, limit = JSON_LIMIT) {
     return read(root, add(ref, kind, limit, false, readOptions), limit, readOptions);
   }
-  rights.observe(receiptRef);
   rights.observe(proofPath);
   let proofRef;
   try { proofRef = add(proofPath, 'review', JSON_LIMIT, true, readOptions); }
@@ -187,7 +190,7 @@ function verifySpeechProof(root, add, receiptRef, receipt, rights = observeAutho
     ['schemaVersion', 'requestId', 'request', 'context', 'pinned', 'result', 'evidence', 'track'], [], 'verified speech dispatch');
   const producer = locations(nativeReceiptPath.exec(receiptRef.path)[1]);
   if (proof.schemaVersion !== 'hephaera-performance-verified-speech/v1' || !requestIdentity.test(proof.requestId || '')
-      || !equal(proof.evidence, receiptRef) || !equal(proof.track, receipt.track)
+      || !equal(proof.evidence, receiptRef) || !equal(proof.track, track)
       || proof.pinned?.apiVersion !== 2 || !/^[a-f0-9]{40}$/.test(proof.pinned?.revision || '') || !SHA.test(proof.pinned?.resourceCatalogSha256 || ''))
     fail('Native speech ancestry differs from its retained verified speech dispatch.');
   const dispatch = producer.host + '/dispatch/' + proof.requestId;
@@ -201,9 +204,8 @@ function verifySpeechProof(root, add, receiptRef, receipt, rights = observeAutho
   if (request.schemaVersion !== 'bubo-performance-request/v1' || request.operation !== 'speech' || request.requestId !== proof.requestId
       || context.schemaVersion !== 'bubo-host-context/v1' || context.projectRoot !== root || context.task !== producer.task || context.roots?.state !== producer.output
       || context.roots?.mediaState !== MEDIA_STATE || context.policy?.pipeline !== 'LOCAL'
-      || !matchesSpeechReceipt(receipt, request.speech, proof.track)
       || !isUnqualifiedSpeechResult(output) || output.requestId !== proof.requestId
-      || !equal(output.evidence, receiptRef) || !equal(output.track, receipt.track) || !equal(output.pinned, proof.pinned)
+      || !equal(output.evidence, receiptRef) || !equal(output.track, proof.track) || !equal(output.pinned, proof.pinned)
       || !Array.isArray(context.references))
     fail('Native speech ancestry differs from the verified take, request or protected context.');
   const { wav, installation, map, authorization, terms } = fields(request.speech,
@@ -236,6 +238,19 @@ function verifySpeechProof(root, add, receiptRef, receipt, rights = observeAutho
   if (install.schemaVersion !== 'bubo-audio2face-installation/v1' || install.profile !== 'regression' || install.modelId !== policy.modelId)
     fail('Current Audio2Face producer terms must cover the exact installed model.');
   rights.verify();
+  return request.speech;
+}
+
+function readVerifiedSpeechReceipt(root, add, receiptRef, track, rights) {
+  const speech = verifySpeechProducer(root, add, receiptRef, track, rights);
+  const readOptions = { assertReadAuthority: rights.verify };
+  rights.observe(receiptRef);
+  const verified = add(receiptRef, 'review', JSON_LIMIT, false, readOptions);
+  const receipt = read(root, verified, JSON_LIMIT, readOptions);
+  if (!matchesSpeechReceipt(receipt, speech, track))
+    fail('Native speech ancestry differs from the verified take, request or protected context.');
+  rights.verify();
+  return receipt;
 }
 
 function isNativeTrack(root, file) {
@@ -263,7 +278,7 @@ function isNativeTrack(root, file) {
     const dispatch = location.host + '/dispatch';
     // A committed outcome can outlive the native attempt and still claim the
     // track bytes. A damaged outcome cannot clear that claim. Only the full
-    // provenance checked by verifySpeechProof can authorize reuse.
+    // producer provenance and native receipt can authorize reuse.
     const dispatchTracks = new Map();
     for (const entry of entries(dispatch)) {
       if (!entry.isDirectory() || !requestIdentity.test(entry.name)) continue;
@@ -289,13 +304,12 @@ function isNativeTrack(root, file) {
     for (const id of ids) {
       const trackPath = attempts + '/' + id + '/speech-track.json';
       const candidateDigests = dispatchTracks.get(trackPath) ?? new Set();
-      const nativeReceipt = attempts + '/' + id + '/receipt.json';
+      // The host dispatch identifies the reserved bytes without opening the
+      // producer's private native receipt during unrelated file-role checks.
       const hostReceipt = verified + '/' + id + '.json';
-      for (const [name, schema] of [[nativeReceipt, 'bubo-performance-speech/v1'],
-        [hostReceipt, 'hephaera-performance-verified-speech/v1']]) {
-        if (!fs.existsSync(projectFile(root, name))) continue;
-        const proof = read(root, name);
-        if (proof.schemaVersion !== schema || proof.track?.path !== trackPath
+      if (fs.existsSync(projectFile(root, hostReceipt))) {
+        const proof = read(root, hostReceipt);
+        if (proof.schemaVersion !== 'hephaera-performance-verified-speech/v1' || proof.track?.path !== trackPath
             || typeof proof.track.sha256 !== 'string' || !SHA.test(proof.track.sha256))
           fail('Retained native speech provenance is invalid.');
         if (proof.track.sha256 === file.sha256) return true;
@@ -315,4 +329,4 @@ function isNativeTrack(root, file) {
 }
 
 module.exports = { MEDIA_STATE, SPEECH_BACKEND, locations, overlaps, installedSpeech, verifyInferenceTool, admitSpeech, checkSpeechResult,
-  retainSpeech, verifySpeechProof, isNativeSpeechTrackPath, isNativeTrack };
+  retainSpeech, readVerifiedSpeechReceipt, isNativeSpeechReceiptPath, isNativeSpeechTrackPath, isNativeTrack };
