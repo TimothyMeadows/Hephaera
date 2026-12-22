@@ -10,7 +10,7 @@ const { generate } = require('../commands/lib/engine-contract.cjs');
 const { createAdapter } = require('../commands/lib/bubo-performance-adapter.cjs');
 const { parse } = require('../commands/lib/model-to-performance-command.cjs');
 const { MEDIA_STATE, locations } = require('../commands/lib/performance-inference.cjs');
-const { admitGnm, checkGnmResult, rejectPrivateProducerMetadata } = require('../commands/lib/performance-gnm-inference.cjs');
+const { admitGnm, checkGnmResult, rejectCopiedNativeTrack, rejectPrivateProducerMetadata } = require('../commands/lib/performance-gnm-inference.cjs');
 const { admitBrief, identity, read, locations: performanceLocations } = require('../commands/lib/performance-pipeline.cjs');
 const { modelReceipt } = require('./lib/model-review-fixture.cjs');
 const { monitorDescriptorReads, monitorPathReads, observeMethod } = require('./lib/path-read-monitor.cjs');
@@ -934,7 +934,8 @@ test('captured GNM track copies cannot supply direction or a different track-use
   verifyPrivateReadMonitor(monitored, observed);
   for (const copy of copies) for (const role of ['direction', 'authorization']) {
     const bad = artBriefDocuments(f, 'capture', independent, undefined, undefined, { receiver, direction, [role]: copy });
-    await assert.rejects(native.run(bad), /original GNM track with its committed native provenance|private native track cannot serve/);
+    await assert.rejects(native.run(bad),
+      /original GNM track with its committed native provenance|private native track cannot serve|Private GNM producer data cannot supply performance metadata/);
     assertProtectedFixtureUntouched(observed);
     assert.deepEqual(native.calls, []);
     assert.equal(fs.existsSync(native.resultFile), false);
@@ -1428,8 +1429,10 @@ test('damaged capture provenance alone reserves both exact track copies after na
   fs.unlinkSync(f.file(outcome.path));
   assert.equal(fs.existsSync(f.file(outcome.path)), false);
   removeAttemptFiles(f, path.posix.dirname(data.track.path));
-  for (const copy of copies)
-    assert.throws(artBrief(f, 'capture', copy), /original GNM track with its committed native provenance/);
+  for (const copy of copies) {
+    assert.throws(() => rejectCopiedNativeTrack(f.root, copy), /original GNM track with its committed native provenance/);
+    assert.throws(artBrief(f, 'capture', copy), /differs from its retained verified dispatch/);
+  }
   const independent = f.save('inputs/independent-capture.json', { ...read(f.root, copies[0]),
     channels: [{ id: 'blink.left', neutral: 0, keys: [{ tick: '50', value: .2 }] }] });
   assert.throws(artBrief(f, 'capture', independent), /differs from its retained verified dispatch/);

@@ -19,6 +19,7 @@ const nativeTrackPath = /^\.hephaera\/\.cache\/tasks\/([a-z0-9][a-z0-9_-]{0,63})
 const nativeAttemptFile = /^\.hephaera\/\.cache\/tasks\/[a-z0-9][a-z0-9_-]{0,63}\/performance-inference\/gnm\/attempts\/[a-f0-9]{32}\//i;
 const contextFile = /^(?:context\.json|bubo-host\/[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\/host-context\.json)$/;
 const proofName = 'gnm-provenance.json';
+const originalTrackRequired = 'Use the original GNM track with its committed native provenance.';
 
 function installationDocument(root, ref, options) {
   return fields(read(root, ref, 8 * MB, options),
@@ -457,7 +458,7 @@ function rejectPrivateProducerMetadata(root, reference) {
         installations.set(installation.path + ':' + installation.sha256, installation);
       }
     });
-    if (unresolved.size) reject();
+    if (unresolved.size) fail(unresolved.values().next().value ?? originalTrackRequired);
     const attempts = producer.output + '/gnm/attempts';
     for (const attempt of boundedEntries(root, attempts, budget)) {
       if (!attempt.isDirectory() || !/^[a-f0-9]{32}$/.test(attempt.name)) continue;
@@ -490,7 +491,7 @@ function rejectPrivateProducerMetadata(root, reference) {
 function rejectCopiedNativeTrack(root, ref) {
   const size = fs.statSync(projectFile(root, ref.path)).size;
   const budget = { entries: 65536 };
-  const reject = reason => fail(reason ?? 'Use the original GNM track with its committed native provenance.');
+  const reject = reason => fail(reason ?? originalTrackRequired);
   for (const task of boundedEntries(root, CACHE + '/tasks', budget)) {
     if (!task.isDirectory() || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(task.name)) continue;
     const producer = locations(task.name);
