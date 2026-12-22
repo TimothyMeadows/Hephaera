@@ -834,6 +834,84 @@ test('provider result admission checks allocation and protected aliases before o
   }
 });
 
+function linkedReceipt(root, source, name) {
+  const destination = path.join(root, name);
+  fs.mkdirSync(path.dirname(destination), { recursive: true });
+  fs.linkSync(path.join(root, source.path), destination);
+  return { path: name, sha256: source.sha256 };
+}
+
+test('buffered closure rejects misplaced and protected outcome and start receipts before opening them', async t => {
+  const f = fixture(t);
+  const buffered = require('../commands/lib/performance-stream.cjs');
+  const transcript = (await f.makeCandidate('consented-cloning', 'buffered-receipt-privacy', .375)).reference.transcript;
+  const selected = buffered.locations(performance);
+  const prefix = selected.output + '/buffered-live/';
+  const ticket = { session: '00000000-0000-4000-8000-000000000001', generation: 1 };
+  const open = f.save('buffered-fixture/open.json', { fixture: true });
+  const stream = { ticket, intervalLength: 24n, request: { open } };
+  const request = f.save('buffered-fixture/request.json', { stream: stream.request });
+  const contextSha256 = 'c'.repeat(64);
+  const progress = { queued: '24', handedToPlayback: '24', presented: '24' };
+  const result = { stage: 'buffered-session-ended', profile: 'prepared-mono-pcm', terminal: 'closed', ticket, progress };
+  const writeOutcome = (attempt, started) => f.save(prefix + attempt + '/outcome.json', {
+    schemaVersion: 'bubo-buffered-live-outcome/v1', started, terminal: 'closed', outcome: { terminal: 'closed', ticket, progress }
+  });
+  const exact = 'a'.repeat(32), misplaced = 'b'.repeat(32), protectedStart = 'd'.repeat(32);
+  const started = f.save(prefix + exact + '/started.json', { schemaVersion: 'bubo-buffered-live-attempt/v1',
+    request, open, ticket, hostContextSha256: contextSha256 });
+  const good = writeOutcome(exact, started);
+  const wrongStart = writeOutcome(misplaced, transcript);
+  const aliasOutcome = linkedReceipt(f.root, transcript, prefix + 'e'.repeat(32) + '/outcome.json');
+  const aliasStart = linkedReceipt(f.root, transcript, prefix + protectedStart + '/started.json');
+  const protectedResult = writeOutcome(protectedStart, aliasStart);
+  const opened = monitorProtectedReads(t, f.root, [transcript, aliasOutcome, aliasStart]);
+  const check = evidence => buffered.checkedResult(f.root, selected, { ...result, evidence }, stream, request, contextSha256);
+
+  assert.deepEqual(check(good), { ...result, evidence: good });
+  assert.throws(() => check(transcript), /different session or private evidence location/);
+  assert.throws(() => check(wrongStart), /start receipt escaped its allocated private evidence location/);
+  assert.throws(() => check(aliasOutcome), protectedVoice);
+  assert.throws(() => check(protectedResult), protectedVoice);
+  assert.deepEqual(opened, []);
+});
+
+test('GNM and Audio2Face registration receipts reject exact-path protected aliases before opening them', async t => {
+  const f = fixture(t);
+  const registration = require('../commands/lib/performance-registration.cjs');
+  const transcript = (await f.makeCandidate('consented-cloning', 'registration-receipt-privacy', .375)).reference.transcript;
+  const selected = registration.locations(performance);
+  const mode = 'verify-existing-local';
+  const contextSha256 = 'c'.repeat(64), build = { cliSha256: 'd'.repeat(64) };
+  const runtimeBuildSha256 = createHash('sha256').update(JSON.stringify(build)).digest('hex');
+  const cases = [];
+  for (const backend of ['gnm-head', SPEECH_BACKEND]) {
+    const prefix = 'registration-fixture/' + backend;
+    const installation = f.save(prefix + '/installation.json', { fixture: true });
+    const terms = f.save(prefix + '/terms.json', { fixture: true });
+    const notices = [f.save(prefix + '/notice.txt', 'Synthetic registration notice')];
+    const expiry = '2099-01-01T00:00:00Z';
+    const inventory = { backend, target: 'win-x64', modelId: 'fixture', sourceRevision: 'a'.repeat(40),
+      installation, terms, notices, termsExpiresAt: expiry, closedBytesVerified: true, smokeTested: false, qualified: false };
+    const admitted = { execute: true, request: { backend }, expected: inventory, authorizationExpiresAt: expiry };
+    const request = f.save(prefix + '/registered-request.json', { backend, installation, terms });
+    const substitutedRequest = f.save(prefix + '/substituted-request.json', { backend, installation, terms, fixture: 2 });
+    const receiptPath = ref => selected.output + '/provider-registrations/' + backend + '/' + ref.sha256 + '/receipt.json';
+    const receipt = f.save(receiptPath(request), { schemaVersion: 'bubo-performance-provider-registration/v1', mode,
+      task: selected.task, request, hostContextSha256: contextSha256, runtimeBuildSha256, inventory, recordedAt: '2026-01-01T00:00:00Z' });
+    const alias = linkedReceipt(f.root, transcript, receiptPath(substitutedRequest));
+    cases.push({ admitted, request, substitutedRequest, receipt, alias, result: { operation: 'provision', stage: 'installation-registered', mode, inventory } });
+  }
+  const opened = monitorProtectedReads(t, f.root, [transcript, ...cases.map(item => item.alias)]);
+  for (const { admitted, request, substitutedRequest, receipt, alias, result } of cases) {
+    const check = (req, evidence) => registration.checkedResult(f.root, selected, { ...result, receipt: evidence },
+      'provision', admitted, req, contextSha256, build);
+    assert.deepEqual(check(request, receipt), { ...result, receipt });
+    assert.throws(() => check(substitutedRequest, alias), protectedVoice);
+  }
+  assert.deepEqual(opened, []);
+});
+
 function blenderBrief(f, tool) {
   const asset = 'actor', version = 'v1', selected = { task: performance, asset, version, ...locations(performance, asset, version) };
   f.save('STYLE.md', fs.readFileSync(path.join(__dirname, '..', 'STYLE.md')));

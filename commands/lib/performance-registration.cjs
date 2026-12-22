@@ -3,7 +3,7 @@
 const crypto = require('node:crypto');
 const runtime = require('./bubo-runtime.cjs');
 const { CACHE, JSON_LIMIT, BINARY_LIMIT, collect, collectPolicy, budgets, currentExpiry, fields, equal, fail,
-  persistedIdentity, read, projectFile } = require('./performance-pipeline.cjs');
+  evidenceIdentity, read, readEvidence, projectFile } = require('./performance-pipeline.cjs');
 const { MEDIA_STATE, SPEECH_BACKEND, installedSpeech, overlaps } = require('./performance-inference.cjs');
 const { backends, installedGnm } = require('./performance-gnm-inference.cjs');
 const { assertNoProtectedVoiceReference } = require('./performance-voice-handoff.cjs');
@@ -114,8 +114,8 @@ function checkedResult(root, selected, data, operation, admitted, request, hostC
   if (!admitted.execute) return data;
   const receiptPath = selected.output + '/provider-registrations/' + admitted.request.backend + '/' + request.sha256 + '/receipt.json';
   if (data.receipt?.path !== receiptPath) fail('Native registration receipt escaped its exact request scope.');
-  const receipt = persistedIdentity(root, data.receipt);
-  const value = fields(read(root, receipt), ['schemaVersion', 'mode', 'task', 'request', 'hostContextSha256',
+  const receipt = evidenceIdentity(root, data.receipt);
+  const value = fields(readEvidence(root, receipt), ['schemaVersion', 'mode', 'task', 'request', 'hostContextSha256',
     'runtimeBuildSha256', 'inventory', 'recordedAt'], [], 'provider registration receipt');
   const recordedAt = Date.parse(value.recordedAt);
   const runtimeBuildSha256 = crypto.createHash('sha256').update(JSON.stringify(build)).digest('hex');

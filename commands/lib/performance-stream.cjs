@@ -2,7 +2,7 @@
 
 const path = require('node:path');
 const voice = require('./performance-voice-handoff.cjs');
-const { CACHE, collect, collectPolicy, budgets, fields, equal, persistedIdentity, currentExpiry, read, fail } =
+const { CACHE, collect, collectPolicy, budgets, fields, equal, evidenceIdentity, currentExpiry, read, readEvidence, fail } =
   require('./performance-pipeline.cjs');
 
 const PURPOSE = 'model-to-performance-buffered-live';
@@ -57,11 +57,12 @@ function admit(root, selected, selection, profile) {
 
 function checkedResult(root, selected, data, stream, requestRef, contextSha256) {
   fields(data, ['stage', 'profile', 'terminal', 'evidence'], ['ticket', 'progress'], 'buffered playback result');
-  const evidence = persistedIdentity(root, data.evidence), folder = path.posix.dirname(evidence.path);
+  const evidencePath = data.evidence?.path;
+  const folder = typeof evidencePath === 'string' ? path.posix.dirname(evidencePath) : '';
   const prefix = selected.output + '/buffered-live/';
   if (data.stage !== 'buffered-session-ended' || data.profile !== 'prepared-mono-pcm'
       || !['closed', 'canceled', 'disconnected'].includes(data.terminal) || !folder.startsWith(prefix)
-      || !/^[a-f0-9]{32}$/.test(folder.slice(prefix.length)) || evidence.path !== folder + '/outcome.json'
+      || !/^[a-f0-9]{32}$/.test(folder.slice(prefix.length)) || evidencePath !== folder + '/outcome.json'
       || (data.terminal !== 'disconnected' || data.ticket !== undefined) && !equal(data.ticket, stream.ticket))
     fail('Buffered playback returned a different session or private evidence location.');
   if (data.ticket !== undefined) {
@@ -73,12 +74,15 @@ function checkedResult(root, selected, data, stream, requestRef, contextSha256) 
     if (data.terminal === 'closed' && progress.presented !== String(stream.intervalLength))
       fail('Buffered playback closed before the exact playable endpoint.');
   } else if (data.progress !== undefined) fail('Unconnected buffered playback cannot report presented samples.');
-  const outcome = read(root, evidence);
-  const started = persistedIdentity(root, outcome.started);
-  const intent = read(root, started);
+  const evidence = evidenceIdentity(root, data.evidence);
+  const outcome = readEvidence(root, evidence);
+  if (outcome.started?.path !== folder + '/started.json')
+    fail('Buffered playback start receipt escaped its allocated private evidence location.');
+  const started = evidenceIdentity(root, outcome.started);
+  const intent = readEvidence(root, started);
   if (outcome.schemaVersion !== 'bubo-buffered-live-outcome/v1' || outcome.terminal !== data.terminal
       || outcome.outcome?.terminal !== data.terminal || !equal(outcome.outcome.ticket, data.ticket)
-      || !equal(outcome.outcome.progress, data.progress) || started.path !== folder + '/started.json'
+      || !equal(outcome.outcome.progress, data.progress)
       || intent.schemaVersion !== 'bubo-buffered-live-attempt/v1' || !equal(intent.request, requestRef)
       || !equal(intent.open, stream.request.open) || !equal(intent.ticket, stream.ticket) || intent.hostContextSha256 !== contextSha256)
     fail('Buffered playback closure does not bind the exact request, admitted take and protected context.');
