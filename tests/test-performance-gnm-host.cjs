@@ -12,6 +12,7 @@ const { MEDIA_STATE, locations } = require('../commands/lib/performance-inferenc
 const { admitGnm, checkGnmResult } = require('../commands/lib/performance-gnm-inference.cjs');
 const { admitBrief, identity, read } = require('../commands/lib/performance-pipeline.cjs');
 const { modelReceipt } = require('./lib/model-review-fixture.cjs');
+const { monitorDescriptorReads } = require('./lib/path-read-monitor.cjs');
 
 const task = 'gnm-fixture', version = '2'.repeat(40), sourceRevision = '3'.repeat(40), clock = { rate: 1000, length: '100' };
 const media = '# MEDIA.md\nGenerated from Hephaera media pipeline templates:\n- CLOUD\n- LOCAL\n---\n'
@@ -157,10 +158,50 @@ test('protected capture checks the exact original, prepared provenance and conse
   assert.equal(ready.scope.get(ready.gnm.authorization.path).kind, 'consent');
   assert.deepEqual(ready.original, f.original);
   const forged = f.save('private/prep-swapped.json', { ...f.prep, decoder: 'Synthetic fixture', performer: 'other-person' });
-  assert.throws(() => f.admit({ capturePreparation: forged }), /consented original, performer and decoding evidence/);
   const expired = f.save('inputs/expired.json', { ...f.grant, expiresAt: '2000-01-01T00:00:00Z' });
-  fs.unlinkSync(f.file(f.original.path));
-  assert.throws(() => f.admit({ authorization: expired }), /GNM source authority/);
+  const protectedPaths = new Set([f.original, f.prep.rgb, f.prep.timeline].map(ref => f.file(ref.path)));
+  const descriptors = new Map();
+  const opens = [], descriptorReads = [], directPathReads = [];
+  const open = fs.openSync, close = fs.closeSync;
+  t.mock.method(fs, 'openSync', (file, ...args) => {
+    if (protectedPaths.has(file)) opens.push(file);
+    const fd = open(file, ...args);
+    if (protectedPaths.has(file)) descriptors.set(fd, file);
+    return fd;
+  });
+  t.mock.method(fs, 'closeSync', fd => {
+    descriptors.delete(fd);
+    return close(fd);
+  });
+  monitorDescriptorReads(t, fd => {
+    if (descriptors.has(fd)) descriptorReads.push(descriptors.get(fd));
+  }, file => {
+    if (protectedPaths.has(file)) directPathReads.push(file);
+  });
+
+  for (const file of protectedPaths) {
+    fs.readFileSync(file, 'utf8');
+    const fd = fs.openSync(file, 'r');
+    try {
+      assert.equal(fs.readSync(fd, Buffer.alloc(1)), 1);
+    } finally {
+      fs.closeSync(fd);
+    }
+  }
+  assert.deepEqual(new Set(opens), protectedPaths, 'positive control for protected path opens');
+  assert.deepEqual(new Set(descriptorReads), protectedPaths, 'positive control for protected descriptor reads');
+  assert.deepEqual(new Set(directPathReads), protectedPaths, 'positive control for protected direct path reads');
+  opens.length = descriptorReads.length = directPathReads.length = 0;
+
+  for (const [label, changes, expected] of [
+    ['mismatched preparation', { capturePreparation: forged }, /consented original, performer and decoding evidence/],
+    ['expired consent', { authorization: expired }, /GNM source authority/],
+  ]) {
+    assert.throws(() => f.admit(changes), expected);
+    assert.deepEqual(opens, [], `${label} must reject before opening capture files`);
+    assert.deepEqual(descriptorReads, [], `${label} must reject before reading capture descriptors`);
+    assert.deepEqual(directPathReads, [], `${label} must reject before direct reads of capture files`);
+  }
 });
 
 test('GNM host refuses stale shared terms, alternate model closure, and mismatched returned ancestry', t => {
