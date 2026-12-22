@@ -455,8 +455,10 @@ function registerTrack(root, selected, source, add, rights, ancestry, protectDia
   if (source.authorization) {
     const authorization = fields(source.authorization, ['path', 'sha256'], [], 'track-use authorization identity');
     protectDialogue(authorization);
-    if (authorization.sha256 === sourceRef.sha256 || speech.isNativeSpeechTrackPath(authorization.path) || gnm.isNativeGnmTrackPath(authorization.path))
+    if (authorization.sha256 === sourceRef.sha256 || speech.isNativeSpeechTrackPath(authorization.path)
+        || gnm.isNativeGnmTrackPath(authorization.path) || speech.isNativeTrack(root, authorization))
       fail('A private native track cannot serve as a track-use grant.');
+    gnm.rejectCopiedNativeTrack(root, authorization);
     rights.observe(authorization);
     const grant = fields(readEvidence(root, authorization),
       ['schemaVersion', 'task', 'purpose', 'scope', 'source', 'expiresAt', 'authorized'], [], 'track-use grant');
@@ -547,7 +549,7 @@ function admitBrief(root, name, selected, operation, observe) {
   const { assertDialogueMetadata } = require('./performance-voice-handoff.cjs');
   let dialogueRef;
   function protectDialogue(value) {
-    if (dialogueRef) assertDialogueMetadata(value, dialogueRef);
+    assertDialogueMetadata(value, dialogueRef);
   }
   function addAuthorized(value, ...options) {
     observe?.(value);
@@ -594,8 +596,23 @@ function admitBrief(root, name, selected, operation, observe) {
   const recipe = add(brief.recipe), data = fields(read(root, recipe),
     ['schemaVersion', 'mode', 'rig', 'clock', 'frameRate', 'sources'], [], 'native recipe');
   if (data.schemaVersion !== 'bubo-performance-recipe/v1' || data.mode !== brief.mode) fail('Native recipe mode must bind the brief.');
-  const rig = add(data.rig);
   if (!Array.isArray(data.sources) || data.sources.length > 16) fail('Performance recipe requires a bounded source-track list.');
+  const trackRefs = data.sources.map(source => fields(source?.track, ['path', 'sha256'], [], 'source track identity'));
+  const metadata = [data.rig, brief.direction].filter(Boolean);
+  const physical = value => typeof value === 'string' && process.platform === 'win32' ? value.toLowerCase() : value;
+  for (const ref of metadata) {
+    if (trackRefs.some(track => physical(track.path) === physical(ref.path) || track.sha256 === ref.sha256))
+      fail('A performance source track cannot also supply rig or direction metadata.');
+  }
+  const gnm = require('./performance-gnm-inference.cjs');
+  const speech = require('./performance-inference.cjs');
+  for (const ref of metadata) {
+    protectDialogue(ref);
+    if (gnm.isNativeGnmTrackPath(ref.path) || speech.isNativeSpeechTrackPath(ref.path) || speech.isNativeTrack(root, ref))
+      fail('A private native track cannot serve as performance metadata.');
+    gnm.rejectCopiedNativeTrack(root, ref);
+  }
+  const rig = add(data.rig);
   const sources = data.sources.map(source => registerTrack(root, selected, source, add, rights, brief.speechAncestry, protectDialogue));
   const kinds = sources.map(source => source.kind);
   const required = { directed: ['authored'], generated: ['speech'], captured: ['capture'], hybrid: ['speech', 'capture'] }[brief.mode];

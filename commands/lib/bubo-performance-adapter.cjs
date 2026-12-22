@@ -888,7 +888,11 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
     let subject = null, authoring;
     if (options.manifest) subject = stateDetail(root, locationFromManifest(options.manifest));
     if (options.brief) {
-      const brief = read(root, options.brief), rights = readEvidence(root, brief.rights);
+      const { assertDialogueMetadata } = require('./performance-voice-handoff.cjs');
+      assertDialogueMetadata(options.brief);
+      const brief = read(root, options.brief);
+      assertDialogueMetadata(brief.rights, brief.audio?.output);
+      const rights = readEvidence(root, brief.rights);
       const task = ident(rights.task, 'task'), asset = ident(rights.asset, 'asset');
       const admitted = admitBrief(root, options.brief, { task, asset }, operation);
       subject = { brief: admitted.briefRef, mode: admitted.brief.mode, task, asset, engine: admitted.policy.engine.effectiveEngine };

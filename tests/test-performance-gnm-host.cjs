@@ -109,7 +109,7 @@ function fixture(t, operation, { omitWorkerIdentity = false, beforeLaunch, befor
     admit: (changes = {}) => admitGnm(root, selected, config(changes), operation, backend), run: changes => adapter.run(operation, config(changes)) };
 }
 
-function artBrief(f, operation, track, trackScope) {
+function artBrief(f, operation, track, trackScope, selectedRig) {
   const asset = 'actor', purpose = 'Animate the synthetic character.';
   const model = f.save('inputs/actor.glb', 'Synthetic accepted actor.');
   const evidence = f.save('inputs/actor-rights-evidence.json', { syntheticOnly: true });
@@ -119,7 +119,7 @@ function artBrief(f, operation, track, trackScope) {
   const accepted = f.save('inputs/actor-review.json', { schemaVersion: 'hephaera-performance-source-acceptance/v1',
     kind: 'source-model', source: model, decision: 'approved', human: false, reviewer, reason: 'Synthetic test approval.',
     modelReview: modelReceipt('source-model/' + model.sha256, reviewer, true) });
-  const rig = f.save('inputs/actor-rig.json', { schemaVersion: 'bubo-face-rig/v1', channels: [] });
+  const rig = selectedRig ?? f.save('inputs/actor-rig.json', { schemaVersion: 'bubo-face-rig/v1', channels: [] });
   const mode = operation === 'poses' ? 'directed' : 'captured';
   const grant = f.save('inputs/retarget.json', { schemaVersion: 'bubo-performance-input-authorization/v1',
     task, purpose: 'model-to-performance', scope: trackScope ?? 'capture-retarget', source: track, expiresAt: '2099-01-01T00:00:00Z', authorized: true });
@@ -1126,6 +1126,7 @@ test('surviving pending native digests reserve the canonical and worker copies a
   const folder = path.posix.dirname(data.track.path), job = read(f.root, data.evidence);
   const pendingPath = folder + '/receipt.pending.json';
   const canonical = f.save('inputs/copied-pending-canonical.json', fs.readFileSync(f.file(data.track.path), 'utf8'));
+  const canonicalAsRig = f.save('inputs/copied-pending-canonical-as-rig.json', fs.readFileSync(f.file(data.track.path), 'utf8'));
   const raw = f.save('inputs/copied-pending-worker.json', fs.readFileSync(f.file(job.workerTrack.path), 'utf8'));
   const independent = f.save('inputs/independent-pending-track.json', { ...read(f.root, canonical),
     channels: [{ id: 'blink.left', neutral: 0, keys: [{ tick: '50', value: .2 }] }] });
@@ -1144,13 +1145,14 @@ test('surviving pending native digests reserve the canonical and worker copies a
   for (const file of originals) fs.unlinkSync(file);
   assert.deepEqual(fs.readdirSync(f.file(folder)), ['receipt.pending.json']);
   const accesses = [];
-  const watched = new Set([...originals, ...[canonical, raw].map(ref => f.file(ref.path))]);
+  const watched = new Set([...originals, ...[canonical, canonicalAsRig, raw].map(ref => f.file(ref.path))]);
   const stopWatching = monitorPathReads(t, file => { if (watched.has(file)) accesses.push(file); });
   const copiedCanonical = () => artBrief(f, 'poses', canonical)();
   const copiedWorker = () => artBrief(f, 'poses', raw)();
   assert.throws(copiedCanonical, rejectCopy);
   assert.throws(copiedWorker, rejectCopy);
   for (const copy of [canonical, raw]) assert.throws(artBrief(f, 'poses', copy, 'speech-animation'), rejectCopy);
+  for (const rig of [canonical, canonicalAsRig]) assert.throws(artBrief(f, 'poses', canonical, undefined, rig), /cannot also supply rig/);
 
   const damaged = { ...pending, workerRequest: { ...pending.workerRequest, path: 'inputs/unrelated.json' } };
   f.save(pendingPath, damaged);

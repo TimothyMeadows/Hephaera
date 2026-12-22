@@ -432,4 +432,5 @@ function requireGnmProvenance(root, ref, kind, add, rights) {
   return readOptions;
 }
 
-module.exports = { backends, installedGnm, admitGnm, checkGnmResult, gnmResultEvidence, rejectWorkerTrack, isNativeGnmTrackPath, requireGnmProvenance };
+module.exports = { backends, installedGnm, admitGnm, checkGnmResult, gnmResultEvidence, rejectWorkerTrack, rejectCopiedNativeTrack,
+  isNativeGnmTrackPath, requireGnmProvenance };
