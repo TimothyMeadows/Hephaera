@@ -2390,9 +2390,9 @@ test('a canonical Audio2Face track stays unopened until its grant and original s
       { evidence: nativeReceipt, track }, { requestId, requestRef: nativeRequest },
       { contextFile: nativeContext.path, hostContextSha256: nativeContext.sha256 }, pinned, nativeResult);
   }
-  function updateBrief(auth, ancestry = [receipt], selectedTrack = track, rig = f.recipeValue.rig) {
+  function updateBrief(auth, ancestry = [receipt], selectedTrack = track) {
     const recipe = f.save('inputs/receiving-native-speech-recipe.json', { ...f.recipeValue, mode: 'generated',
-      rig, sources: [{ track: selectedTrack, authorization: auth }] });
+      sources: [{ track: selectedTrack, authorization: auth }] });
     f.save(f.brief.path, { ...f.briefValue, mode: 'generated', recipe, speechAncestry: ancestry,
       audio: { kind: 'recording', ...take, authorization: use } });
   }
@@ -2409,9 +2409,8 @@ test('a canonical Audio2Face track stays unopened until its grant and original s
     const state = fs.fstatSync(fd, { bigint: true });
     if (signatures.some(physical => state.dev === physical.dev && state.ino === physical.ino)) descriptorReads.push(fd);
   }, file => { if (candidates.includes(file)) directReads.push(file); });
-  async function rejectUnread(grant, diagnostic, ancestry, selectedTrack, rig) {
+  async function expectUnread(diagnostic) {
     opened.length = descriptorReads.length = directReads.length = 0;
-    updateBrief(grant, ancestry, selectedTrack, rig);
     await assert.rejects(f.init(), diagnostic);
     assert.deepEqual(opened, [], 'rejected grant or dispatch must stay unopened');
     assert.deepEqual(descriptorReads, [], 'rejected grant or dispatch must yield no descriptor reads');
@@ -2429,7 +2428,17 @@ test('a canonical Audio2Face track stays unopened until its grant and original s
   await rejectUnread(copyGrant, /verified speech dispatch at the exact native path/, [receipt], copy);
   await rejectUnread(copyCaptureGrant, /verified speech dispatch at the exact native path/, [], copy);
   await rejectUnread(undefined, /verified speech dispatch at the exact native path/, [], copy);
-  for (const rig of [copy, copiedRig]) await rejectUnread(copyGrant, /cannot also supply rig/, [receipt], copy, rig);
+  const directedBrief = f.save(f.brief.path, f.briefValue);
+  assert.equal(admitBrief(f.root, directedBrief, { task, asset }, 'init').brief.mode, 'directed');
+  for (const rig of [copy, copiedRig]) {
+    const recipe = f.save('inputs/native-track-as-rig-recipe.json', { ...f.recipeValue, rig });
+    f.save(f.brief.path, { ...f.briefValue, recipe });
+    await expectUnread(/A private native track cannot serve as performance metadata/);
+  }
+  async function rejectUnread(grant, diagnostic, ancestry, selectedTrack) {
+    updateBrief(grant, ancestry, selectedTrack);
+    await expectUnread(diagnostic);
+  }
   for (const ref of [analysisGrant, producerTerms]) {
     const file = f.file(ref.path), original = fs.readFileSync(file);
     try {
@@ -2531,8 +2540,13 @@ test('doctor, setup and silent intake keep dialogue bytes out of metadata roles'
   const f = fixture(t), output = f.save('inputs/metadata-audio.wav', fixtureWav());
   const copy = f.save('inputs/metadata-audio-copy.json', fixtureWav());
   const watched = new Set([output, copy].map(ref => f.file(ref.path)));
-  const opened = [];
+  const signatures = [...watched].map(file => fs.statSync(file, { bigint: true }));
+  const opened = [], directReads = [], descriptorReads = [];
   monitorPathReads(t, file => { if (watched.has(file)) opened.push(file); });
+  monitorDescriptorReads(t, fd => {
+    const state = fs.fstatSync(fd, { bigint: true });
+    if (signatures.some(physical => state.dev === physical.dev && state.ino === physical.ino)) descriptorReads.push(fd);
+  }, file => { if (watched.has(file)) directReads.push(file); });
   for (const operation of ['doctor', 'setup']) {
     const inspect = brief => f.native.run(operation, { root: f.root, brief });
     await assert.rejects(inspect(output.path), /Dialogue audio cannot supply/);
@@ -2544,10 +2558,18 @@ test('doctor, setup and silent intake keep dialogue bytes out of metadata roles'
     if (operation === 'doctor') assert.equal(supported.blocker, null);
     else assert.equal(supported.schemaVersion, 'hephaera-performance-setup/v1');
   }
-  f.save(f.brief.path, { ...f.briefValue, direction: output });
-  await assert.rejects(f.init(), /Dialogue audio cannot supply/);
+  const trackRecipe = f.save('inputs/dialogue-as-track-recipe.json', { ...f.recipeValue, sources: [{ track: output }] });
+  for (const change of [{ direction: output }, { recipe: output }, { rights: output }, { recipe: trackRecipe }]) {
+    f.save(f.brief.path, { ...f.briefValue, ...change });
+    await assert.rejects(f.init(), /Dialogue audio cannot supply/);
+  }
   assert.deepEqual(opened, []);
+  assert.deepEqual(directReads, []);
+  assert.deepEqual(descriptorReads, []);
   assert.equal(f.calls.length, 0);
+  f.save(f.brief.path, f.briefValue);
+  assert.equal((await f.init()).stage, 'initialized');
+  assert.equal(f.calls.length, 1);
 });
 
 test('native response substitution and unauthorized imported sources fail closed', async t => {

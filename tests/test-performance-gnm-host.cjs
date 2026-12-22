@@ -1142,17 +1142,26 @@ test('surviving pending native digests reserve the canonical and worker copies a
   assert.throws(original, /requires its committed native provenance/, 'a pending receipt cannot authorize native track reuse');
 
   const originals = new Set([data.track, job.workerTrack, job.observations].map(ref => f.file(ref.path)));
+  const watched = new Set([...originals, ...[canonical, canonicalAsRig, raw].map(ref => f.file(ref.path))]);
+  const signatures = [...watched].map(file => fs.statSync(file, { bigint: true }));
+  const accesses = [], descriptorReads = [], directReads = [];
+  let watching = true;
+  monitorPathReads(t, file => { if (watching && watched.has(file)) accesses.push(file); });
+  monitorDescriptorReads(t, fd => {
+    if (!watching) return;
+    const state = fs.fstatSync(fd, { bigint: true });
+    if (signatures.some(physical => state.dev === physical.dev && state.ino === physical.ino)) descriptorReads.push(fd);
+  }, file => { if (watching && watched.has(file)) directReads.push(file); });
   for (const file of originals) fs.unlinkSync(file);
   assert.deepEqual(fs.readdirSync(f.file(folder)), ['receipt.pending.json']);
-  const accesses = [];
-  const watched = new Set([...originals, ...[canonical, canonicalAsRig, raw].map(ref => f.file(ref.path))]);
-  const stopWatching = monitorPathReads(t, file => { if (watched.has(file)) accesses.push(file); });
   const copiedCanonical = () => artBrief(f, 'poses', canonical)();
   const copiedWorker = () => artBrief(f, 'poses', raw)();
   assert.throws(copiedCanonical, rejectCopy);
   assert.throws(copiedWorker, rejectCopy);
   for (const copy of [canonical, raw]) assert.throws(artBrief(f, 'poses', copy, 'speech-animation'), rejectCopy);
-  for (const rig of [canonical, canonicalAsRig]) assert.throws(artBrief(f, 'poses', canonical, undefined, rig), /cannot also supply rig/);
+  assert.doesNotThrow(artBrief(f, 'poses', independent));
+  for (const rig of [canonical, canonicalAsRig, raw])
+    assert.throws(artBrief(f, 'poses', independent, undefined, rig), rejectCopy);
 
   const damaged = { ...pending, workerRequest: { ...pending.workerRequest, path: 'inputs/unrelated.json' } };
   f.save(pendingPath, damaged);
@@ -1164,7 +1173,9 @@ test('surviving pending native digests reserve the canonical and worker copies a
   assert.throws(copiedWorker, rejectCopy, 'the worker digest has independent custody');
   assert.doesNotThrow(artBrief(f, 'poses', independent));
   assert.deepEqual(accesses, [], 'the retained GNM identities and their copies stay unread for all offered track roles');
-  stopWatching();
+  assert.deepEqual(descriptorReads, [], 'no protected GNM descriptor is read');
+  assert.deepEqual(directReads, [], 'no protected GNM path is read directly');
+  watching = false;
 
   fs.unlinkSync(f.file(pendingPath));
   assert.doesNotThrow(copiedCanonical, 'the synthetic canonical copy had no other custody source');
