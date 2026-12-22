@@ -1106,7 +1106,8 @@ test('a receipt with a missing destination requires restoration of the original 
   const history = () => fs.readdirSync(ownership).sort().map(name =>
     identity(f.root, path.relative(f.root, path.join(ownership, name)).split(path.sep).join('/')));
   const originalHistory = history();
-  assert.equal(originalHistory.length, 1);
+  assert.equal(originalHistory.length, 2);
+  assert.equal(originalHistory[1].path, originalHistory[0].path.replace(/\.json$/, '.move.json'));
   const mkdir = fs.mkdirSync;
   let createdStage = false;
   t.mock.method(fs, 'mkdirSync', (file, ...args) => {
