@@ -1320,16 +1320,26 @@ test('worker-only output from an interrupted native pose cannot enter an authore
 test('worker observations identify a raw copy after cleanup leaves an incomplete native receipt', t => {
   const f = fixture(t, 'poses'), result = f.result(f.admit());
   const receipt = read(f.root, result.evidence);
-  const rawCopy = f.save('inputs/pre-cleanup-copy.json', fs.readFileSync(f.file(receipt.workerTrack.path), 'utf8'));
+  const rawWorker = fs.readFileSync(f.file(receipt.workerTrack.path), 'utf8');
+  const rawCopy = f.save('inputs/pre-cleanup-copy.json', rawWorker);
+  const independent = f.save('inputs/unrelated-track.json', rawWorker.replace('"value": 0.7', '"value": 0.2'));
   assert.equal(rawCopy.sha256, receipt.workerTrack.sha256);
   assert.notEqual(rawCopy.sha256, result.track.sha256);
+  assert.notEqual(independent.sha256, rawCopy.sha256);
+  assert.notEqual(independent.sha256, result.track.sha256);
+  assert.equal(fs.statSync(f.file(independent.path)).size, fs.statSync(f.file(rawCopy.path)).size);
+  const protectedFiles = [result.track, receipt.workerTrack, rawCopy, independent].map(ref => f.file(ref.path));
+  const observed = monitorCaptureResultReads(t, new Set(protectedFiles), undefined, () => true, () => true);
+  verifyPrivateReadMonitor(protectedFiles, observed);
   f.save(result.evidence.path, { ...receipt, workerTrack: undefined });
   fs.unlinkSync(f.file(receipt.workerTrack.path));
   fs.unlinkSync(f.file(result.track.path));
-  assert.throws(artBrief(f, 'poses', rawCopy), /Private GNM producer data cannot supply performance metadata/);
-  const independent = f.save('inputs/unrelated-track.json', { ...read(f.root, rawCopy), channels: [] });
+  assert.throws(() => rejectPrivateProducerMetadata(f.root, rawCopy), /Private GNM producer data cannot supply performance metadata/,
+    'the typed copy matches the worker observation after cleanup');
   assert.doesNotThrow(() => rejectPrivateProducerMetadata(f.root, independent),
-    'the typed independent track has a different identity than both archived native tracks');
+    'the equal-sized typed independent track has a different identity than both archived native tracks');
+  assertProtectedFixtureUntouched(observed);
+  assert.throws(artBrief(f, 'poses', rawCopy), /Private GNM producer data cannot supply performance metadata/);
   assert.throws(artBrief(f, 'poses', independent), /Private GNM producer data cannot supply performance metadata/,
     'the brief still has path-only inputs and the removed track has no public declaration');
 });
