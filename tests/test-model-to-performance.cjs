@@ -4003,6 +4003,7 @@ isolatedTest('bake', 'bake requires the exact independently reviewed rig and kee
   await assert.rejects(f.init(), /exact approved model, editable rig and selected body clip/);
   f.save(f.brief.path, { ...f.briefValue, authoring: {...authoring, correspondence} });
   const initialized = await f.init();
+  const operations = f.file(operationFolder), initializationHistory = new Set(fs.readdirSync(operations));
   await assert.rejects(f.native.run('bake', { root: f.root, manifest: initialized.manifest.path, 'rig-review': 'reviews/rig.json' }), /prepare-rig/);
   const prepared = await f.later('prepare-rig');
   const reviewer = { id: 'fixture-reviewer', model: 'fixture-model', effort: 'medium', mode: 'higher-effort' };
@@ -4085,17 +4086,24 @@ isolatedTest('bake', 'bake requires the exact independently reviewed rig and kee
   const legacyBake = read(f.root, hostBake);
   delete legacyBake.verification;
   const modernStage = f.file('modern-bake-result.json'), modernHistory = f.file('modern-operation-history');
+  function archiveBakeOperations(directory) {
+    const entries = fs.readdirSync(operations).filter(name => !initializationHistory.has(name));
+    fs.mkdirSync(directory);
+    for (const name of entries) fs.renameSync(path.join(operations, name), path.join(directory, name));
+    return entries;
+  }
   async function withLegacyBake(value, check) {
     fs.renameSync(f.file(hostBake), modernStage);
-    fs.renameSync(f.file(operationFolder), modernHistory);
+    // Simulate legacy stage receipts while keeping the real earlier initialization witnessed.
+    const history = archiveBakeOperations(modernHistory);
     f.save(hostBake, value);
     try { await check(); }
     finally {
-      if (fs.existsSync(f.file(operationFolder)))
-        fs.renameSync(f.file(operationFolder), f.file('legacy-operation-history-' + crypto.randomUUID()));
+      archiveBakeOperations(f.file('legacy-operation-history-' + crypto.randomUUID()));
       fs.unlinkSync(f.file(hostBake));
       fs.renameSync(modernStage, f.file(hostBake));
-      fs.renameSync(modernHistory, f.file(operationFolder));
+      for (const name of history) fs.renameSync(path.join(modernHistory, name), path.join(operations, name));
+      fs.rmdirSync(modernHistory);
     }
   }
   await t.test('a legacy receipt replacement during admission is never opened', async sub => {
