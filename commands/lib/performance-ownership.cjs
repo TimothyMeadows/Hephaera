@@ -197,7 +197,7 @@ function unsettledInitialization(root, selected, file, history) {
   if (entry.nlink !== 1) return true;
   const current = history ?? latest(root, selected);
   return current.prior?.value.operation === 'init'
-    && (!outcome(root, current.prior).observation || Boolean(unfinishedInitRecovery(root, selected, current)));
+    && outcome(root, current.prior).state !== 'completed';
 }
 
 function requireSettledInitialization(root, selected, history) {

@@ -488,13 +488,14 @@ test('an intact legacy version still admits its exact original recipe', async t 
 
 test('a killed init resumes from its owned reservation before native creation or recovers the verified manifest', async t => {
   for (const phase of ['reservation', 'manifest', 'result link', 'original result unlink', 'returned receipt failure',
-    'missing close', 'failed close', 'signaled close',
+    'missing publication witness', 'missing close', 'failed close', 'signaled close',
     'manifest at recovery unlink', 'rights at recovery unlink', 'VOICE at recovery unlink', 'receipt at recovery unlink']) {
     const damagedClose = phase.endsWith(' close') && phase.split(' ')[0];
     const retireMutation = phase.endsWith('at recovery unlink') && phase.split(' ')[0];
     const afterWrite = phase === 'manifest', afterLink = phase === 'result link' || Boolean(retireMutation || damagedClose);
     const returnedFailure = phase === 'returned receipt failure';
-    const afterOriginalUnlink = phase === 'original result unlink' || returnedFailure;
+    const missingWitness = phase === 'missing publication witness';
+    const afterOriginalUnlink = phase === 'original result unlink' || returnedFailure || missingWitness;
     await t.test(phase, async sub => {
       const f = fixture(sub);
       const expiry = '2044-01-01T00:00:00Z';
@@ -589,6 +590,33 @@ createAdapter({ metadata, execute }).run('init', ${JSON.stringify(options)}).cat
         const retry = () => createAdapter({ metadata: { verified: () => metadata }, execute() {
           assert.fail('Single-link recovery must not launch Bubo');
         } }).run('init', options);
+        if (missingWitness) {
+          const owned = nativeOwnership.describe(f.root, scope);
+          const witness = f.file(owned.attempt + '/init-result-publication.json');
+          const bytes = fs.readFileSync(witness);
+          fs.unlinkSync(witness);
+          const open = fs.openSync;
+          const unopened = sub.mock.method(fs, 'openSync', (file, ...args) => {
+            assert.notEqual(file, receipt, 'A missing publication witness must fence the receipt before opening it');
+            return open(file, ...args);
+          });
+          const status = await f.later('status');
+          assert.equal(status.stage, 'initialization-incomplete');
+          assert.equal(status.nativeOperation.state, 'recoverable');
+          await assert.rejects(f.later('compose'), /Retry init with the exact retained inputs/);
+          await assert.rejects(f.later('validate'), /Retry init with the exact retained inputs/);
+          await assert.rejects(f.init({ version: 'take-02', 'parent-manifest': scope.manifest }), /Retry init with the exact retained inputs/);
+          await assert.rejects(retry(), /exact retired publication witness is unavailable/);
+          assert.equal(claims(), 1);
+          assert.equal(f.calls.length, 0);
+          unopened.mock.restore();
+          fs.writeFileSync(witness, bytes, { flag: 'wx' });
+          assert.deepEqual(await retry(), { manifest: initialized, mode: 'directed', stage: 'initialized' });
+          assert.equal((await f.later('status')).nativeOperation.state, 'completed');
+          assert.equal(claims(), 2);
+          assert.equal(fs.readFileSync(f.file('native-operation-log'), 'utf8').trim(), 'init');
+          return;
+        }
         const foreign = receipt + '.original';
         if (!returnedFailure) {
           fs.renameSync(receipt, foreign);

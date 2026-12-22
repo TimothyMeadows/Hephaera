@@ -666,7 +666,11 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
         const existing = fs.lstatSync(projectFile(root, selected.host + '/init-result.json'), { throwIfNoEntry: false });
         const interruptedResult = existing?.isFile()
           && (existing.nlink === 2 || existing.nlink === 1 && nativeOwnership.canReconcileInitResult(root, selected));
-        if (existing && !interruptedResult) fail('Native performance version already exists.');
+        if (existing && !interruptedResult) {
+          if (nativeOwnership.unsettledInitialization(root, selected, existing))
+            fail('Performance initialization is incomplete and its exact retired publication witness is unavailable. Preserve its files.');
+          fail('Native performance version already exists.');
+        }
         admitted = admitBrief(root, options.brief, selected, operation, initInputs.observe);
         if (options['parent-manifest']) {
           const parent = locationFromManifest(options['parent-manifest']);
