@@ -2747,6 +2747,76 @@ test('voiced publication rechecks runtime ownership after the final WAV header r
   assert.equal(recovered.ino, originalMember.ino);
 });
 
+test('publication withdraws a runtime member registered as VOICE during the final adapter policy read', async t => {
+  const f = releaseFixture(t), { root, scope } = f;
+  const style = path.join(root, 'STYLE.md');
+  for (const name of ['STYLE.md', 'ARCHITECTURE.md'])
+    fs.copyFileSync(path.join(__dirname, '..', name), path.join(root, name));
+  generate(root, 'THREEJS', { inline: true });
+  const policy = collectPolicy(root, scope.task, {}, null, collect(root, new Map()));
+  const purpose = 'Synthetic runtime custody check';
+  f.save(scope.taskRoot + '/TASK.md', { purpose });
+  const model = f.save('inputs/actor.glb', { fixture: true });
+  const rights = f.save('inputs/source-rights.json', { schemaVersion: 'hephaera-performance-model-use/v1',
+    task: scope.task, asset: scope.asset, purpose, model, allowed: true, evidence: f.rights });
+  const reviewer = { id: 'upstream-reviewer', model: 'fixture', effort: 'high', mode: 'higher-effort' };
+  const acceptance = f.save('inputs/source-acceptance.json', { schemaVersion: 'hephaera-performance-source-acceptance/v1',
+    kind: 'source-model', source: model, decision: 'approved', human: false, reviewer: reviewer.id, reason: 'Synthetic source approval.',
+    modelReview: { schemaVersion: 'hephaera-model-review/v1', subject: 'source-model/' + model.sha256, verdict: 'pass',
+      summary: 'Synthetic source approval.', findings: [], reviewer, workers: [{ id: 'upstream-worker', model: 'fixture', effort: 'low' }] } });
+  const clock = f.observations.clock;
+  const rig = f.save('inputs/rig.json', { schemaVersion: 'bubo-face-rig/v1', rigFingerprint: 'f'.repeat(64), channels: [
+    { id: 'wink-left', region: 'upper-face', target: { kind: 'shapeKeyWeight', object: 'Face', name: 'WinkLeft' },
+      neutral: 0, minimum: 0, maximum: 1 } ] });
+  const track = f.save('inputs/face.json', { schemaVersion: 'bubo-face-track/v1', kind: 'authored', clock,
+    channels: [{ id: 'wink-left', neutral: 0, keys: [{ tick: '0', value: 0 }, { tick: clock.length, value: 0 }] }] });
+  const recipe = f.save('inputs/recipe.json', { schemaVersion: 'bubo-performance-recipe/v1', mode: 'directed', rig, clock,
+    frameRate: { numerator: 60, denominator: 1 }, sources: [{ track }] });
+  const brief = f.save('inputs/brief.json', { schemaVersion: 'hephaera-performance-brief/v1', mode: 'directed', recipe,
+    model, rights, purpose, acceptance: { model: acceptance }, budgets: { timeoutSeconds: 30, maxLogBytes: 8192 } });
+  function replace(name, value) {
+    fs.unlinkSync(path.join(root, name));
+    return f.save(name, value);
+  }
+  Object.assign(f.manifest, replace(scope.manifest, { schemaVersion: 'bubo-performance-manifest/v1', recipe }));
+  replace(scope.host + '/init-result.json', { manifest: f.manifest });
+  replace(scope.host + '/state.json', { brief, policy });
+  const { effectiveEngine: id, contractSha256, definitionSha256, registrySha256 } = policy.engine;
+  replace(scope.host + '/device.json', { ...f.observations, engine: { id, contractSha256, definitionSha256, registrySha256 } });
+  f.adapter.revalidatePublication = createAdapter().revalidatePublication;
+
+  const reviewed = await f.review('runtime-reviewer'), destination = 'assets/models/smith';
+  const grant = f.grantFor(destination, (await reviewed.record()).decision);
+  const target = path.join(root, destination), runtimeMember = path.join(target, 'bindings.json');
+  const link = fs.linkSync, open = fs.openSync, guard = voiceHandoff.assertNoProtectedVoiceReferences;
+  let receipt, pastInitialCustodyCheck = false, declared = false, originalMember;
+  t.mock.method(fs, 'linkSync', (from, to) => {
+    link(from, to);
+    if (to.endsWith('-published.json')) receipt = to;
+  });
+  t.mock.method(voiceHandoff, 'assertNoProtectedVoiceReferences', (project, refs) => {
+    const result = guard(project, refs);
+    if (receipt && refs[0]?.path.endsWith('-published.json')) pastInitialCustodyCheck = true;
+    return result;
+  });
+  t.mock.method(fs, 'openSync', (file, ...args) => {
+    if (declared && typeof file === 'string') assert.notEqual(path.basename(file), 'bindings.json');
+    const fd = open(file, ...args);
+    if (receipt && pastInitialCustodyCheck && file === style && !declared) {
+      originalMember = fs.statSync(runtimeMember, { bigint: true });
+      declareReleaseTranscript(f, destination + '/bindings.json');
+      declared = true;
+    }
+    return fd;
+  });
+  await assert.rejects(f.promote(destination, grant), /protected VOICE cloning reference/);
+  assert.ok(declared);
+  assert.ok(!fs.existsSync(receipt));
+  assert.ok(!fs.existsSync(receipt.replace(/-published\.json$/, '-complete.json')));
+  const recovered = fs.statSync(path.join(recoveryOutput(target), 'bindings.json'), { bigint: true });
+  for (const field of ['ino', 'size', 'mtimeNs', 'nlink']) assert.equal(recovered[field], originalMember[field]);
+});
+
 test('review decisions recover before and after a killed writer links its record', async t => {
   const { setTimeout: sleep } = require('node:timers/promises');
   for (const checkpoint of ['before link', 'after link']) {

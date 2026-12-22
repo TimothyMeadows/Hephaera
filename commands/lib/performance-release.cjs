@@ -1003,8 +1003,9 @@ function publishedReceipt(root, selected, intent, owner, { recoverExistingOnly =
     const evidence = prepareEvidence?.();
     voiceHandoff.assertNoProtectedVoiceReferences(root, [expected, ...intent.output]);
     evidence?.();
-    inventory();
     ledger?.();
+    voiceHandoff.assertNoProtectedVoiceReferences(root, [expected, ...intent.output]);
+    inventory();
     if (!sameChangeState(fileStat(receipt), snapshot)) fail('The publication receipt changed during inventory verification.');
     return ref;
   }
@@ -1073,8 +1074,10 @@ function publishedReceipt(root, selected, intent, owner, { recoverExistingOnly =
     checkReceiptNames();
     voiceHandoff.assertNoProtectedVoiceReferences(root, intent.output);
     evidence?.();
-    inventory();
     ledger?.();
+    checkReceiptNames();
+    voiceHandoff.assertNoProtectedVoiceReferences(root, intent.output);
+    inventory();
     if (!sameChangeState(fileStat(projectFile(root, pending.path)), initial.entry))
       fail('The pending performance publication receipt changed before linking.');
     fs.linkSync(pendingFile, receipt);
