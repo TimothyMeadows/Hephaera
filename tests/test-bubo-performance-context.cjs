@@ -126,7 +126,7 @@ test('offline registration uses task and selection while preserving diagnostic s
 });
 
 function registrationFixture(t, kind = 'gnm-head',
-  { modelAsNotice = false, copyModelAsNotice = false, identicalNotices = false, beforeLaunch } = {}) {
+  { modelAsNotice = false, copyModelAsNotice = false, identicalNotices = false, beforeLaunch, workerBytes } = {}) {
   const { root, save, selectLocal } = fixture(t);
   const selected = providerRegistration.locations(task);
   save(selected.taskRoot + '/TASK.md', '# Synthetic provider registration');
@@ -135,10 +135,11 @@ function registrationFixture(t, kind = 'gnm-head',
   const audio = kind === 'audio2face-3d-regression';
   const modelId = 'fixture-package', toolRoot = 'tools/' + kind;
   const revision = audio ? '1ca0f02535ed774f5dbcd724a31cd486368dc783' : 'c665e65c75c016c48e118fa160d2d3db5fcf3de4';
+  const workerContents = workerBytes ?? 'Fixture executable identity. Registration must never start this file.';
   let notices;
   let install, worker, sdk;
   if (audio) {
-    worker = save(toolRoot + '/bubo-audio2face', 'Fixture executable identity. Registration must never start this file.');
+    worker = save(toolRoot + '/bubo-audio2face', workerContents);
     sdk = save(toolRoot + '/libaudio2x.so', 'Synthetic SDK identity');
     const weight = save(toolRoot + '/synthetic-artifact.bin', 'Fixture identity. No model weights.');
     const name = path.posix.basename(weight.path);
@@ -155,7 +156,7 @@ function registrationFixture(t, kind = 'gnm-head',
   } else {
     notices = [save(toolRoot + '/NOTICE', 'Synthetic notices for this fixture.')];
     const home = toolRoot + '/runtime', sitePackages = home + '/Lib/site-packages';
-    worker = save(home + '/python.exe', 'Fixture executable identity. Registration must never start this file.');
+    worker = save(home + '/python.exe', workerContents);
     const models = { headBasis: save(toolRoot + '/head.npz', 'fixture basis'), mapper: save(toolRoot + '/mapper.tflite', 'fixture mapper'),
       decoder: save(toolRoot + '/decoder.npz', 'fixture decoder') };
     const dependencies = [home + '/python312.dll', home + '/python312.zip', sitePackages + '/gnm/gnm_specs.py',
@@ -363,22 +364,60 @@ test('canonical notice paths cannot assign identical contents to both Audio2Face
   assert.equal(f.calls.length, 0);
 });
 
+function registrationWorkerSentinel(t) {
+  if (process.platform !== 'win32') return Buffer.from('#!/bin/sh\nprintf launched > "$0.launched"\n');
+
+  const build = fs.mkdtempSync(path.join(os.tmpdir(), 'hephaera-registration-sentinel-'));
+  t.after(() => fs.rmSync(build, {recursive:true, force:true}));
+  const output = path.join(build, 'sentinel.exe');
+  const script = `
+Add-Type -OutputAssembly $env:HEPHAERA_TEST_SENTINEL_OUTPUT -OutputType ConsoleApplication -ErrorAction Stop -TypeDefinition @'
+public static class RegistrationSentinel
+{
+    public static void Main()
+    {
+        var program = System.Reflection.Assembly.GetExecutingAssembly().Location;
+        System.IO.File.WriteAllText(program + ".launched", "launched");
+    }
+}
+'@
+`;
+  const compile = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')],
+    {encoding:'utf8', timeout:30000, windowsHide:true, env:{...process.env, HEPHAERA_TEST_SENTINEL_OUTPUT:output}});
+  assert.equal(compile.status, 0, compile.error?.message || compile.stderr);
+  return fs.readFileSync(output);
+}
+
 const registrationCli = process.env.HEPHAERA_TEST_REGISTRATION_BUBO;
 test('real Bubo registers the closed synthetic provider inventory without launching the worker', {skip:!registrationCli}, async t => {
-  for (const backend of ['gnm-head', 'audio2face-3d-regression']) {
-    const f = registrationFixture(t, backend);
-    const result = spawnSync(registrationCli, ['capabilities', '--api-version', '2'], { encoding:'utf8' });
-    assert.equal(result.status, 0, result.stderr);
-    const capability = JSON.parse(result.stdout);
-    const adapter = createAdapter({ metadata:{ verified:() => ({ pinned:f.pinned, capability, executable:registrationCli }) } });
+  const result = spawnSync(registrationCli, ['capabilities', '--api-version', '2'], {encoding:'utf8'});
+  assert.equal(result.status, 0, result.error?.message || result.stderr);
+  const capability = JSON.parse(result.stdout);
+  const launchableBackend = process.platform === 'win32' ? 'gnm-head' : 'audio2face-3d-regression';
+  for (const backend of ['gnm-head', 'audio2face-3d-regression']) await t.test(backend, async provider => {
+    const launchable = backend === launchableBackend;
+    const f = registrationFixture(provider, backend, {workerBytes:launchable ? registrationWorkerSentinel(provider) : undefined});
+    const workerPath = projectFile(f.root, f.worker.path);
+    const marker = workerPath + '.launched';
+    if (launchable) {
+      if (process.platform !== 'win32') fs.chmodSync(workerPath, 0o700);
+      const directLaunch = spawnSync(workerPath, [], {encoding:'utf8', timeout:10000, windowsHide:true});
+      assert.equal(directLaunch.status, 0, directLaunch.error?.message || directLaunch.stderr);
+      assert.equal(fs.readFileSync(marker, 'utf8'), 'launched', 'direct launch writes the worker marker');
+      fs.unlinkSync(marker);
+    }
+    const adapter = createAdapter({metadata:{verified:() => ({pinned:f.pinned, capability, executable:registrationCli})}});
     const selection = f.selection({authorization:f.authorization});
     const options = {root:f.root, task, selection:selection.path};
+    assert.equal(fs.existsSync(marker), false, 'the worker marker is absent before setup');
     assert.equal((await adapter.run('setup', options)).stage, 'registration-plan');
+    assert.equal(fs.existsSync(marker), false, 'setup never launches the registered worker');
     const registered = await adapter.run('provision', {...options, execute:true});
+    assert.equal(fs.existsSync(marker), false, 'provision --execute never launches the registered worker');
     assert.equal(registered.stage, 'installation-registered');
     assert.equal(read(f.root, registered.receipt).inventory.closedBytesVerified, true);
     assert.equal(identity(f.root, f.worker).sha256, f.worker.sha256);
-  }
+  });
 });
 
 test('pre-init speech registers exact takes and tools under shared state without authorizing setup', async t => {
