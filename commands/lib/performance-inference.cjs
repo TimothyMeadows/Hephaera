@@ -74,7 +74,7 @@ function admitConditioning(root, selected, input, candidate, face, add, rights, 
   const options = { assertReadAuthority: rights.verify };
   for (const [ref, kind] of [[candidate.installation, 'input'], [candidate.terms, 'rights']]) {
     fields(ref, ['path', 'sha256'], [], 'Audio2Emotion ' + kind + ' reference');
-    assertDialogueMetadata(ref, input.wav);
+    protectProducerMetadata(root, ref, input.wav);
     if (historicalContext) {
       const matches = historicalContext.references.filter(item => item?.path === ref.path);
       if (matches.length !== 1 || !equal(matches[0], { ...ref, kind }))
@@ -279,9 +279,9 @@ function admitSpeech(root, selected, options, validateBackend) {
     if (protectedRoots.some(scope => overlaps(root, scope, file)))
       fail('Inference inputs overlap mutable execution state or the immutable installation.');
   }
-  if (options.runtimeRoots?.some(folder => [selected.output, selected.staging, MEDIA_STATE, toolRoot]
+  if (options.runtimeRoots?.some(folder => protectedRoots
     .some(name => overlaps(root, folder, name))))
-    fail('The inferred stream roots overlap the verified Bubo dependency.');
+    fail((options.liveScope ? 'The inferred stream' : 'The local inference') + ' roots overlap the verified Bubo dependency.');
   function preflightDialogue(incoming) {
     const declared = new Map(references);
     for (const { file, kind } of incoming) {
@@ -308,7 +308,7 @@ function admitSpeech(root, selected, options, validateBackend) {
   const revalidateRights = options.assertLiveAuthority || conditioning ? dialogue.assertReadAuthority : rights.verify;
   for (const item of references.values()) verifyContainedInput(item.path);
   const { output: wav, playable: clock } = handoff;
-  return { scope: references, policy, bounds, tool, toolRoot, toolRoots, install, conditioning,
+  return { scope: references, policy, bounds, tool, toolRoot, toolRoots, install, conditioning, mapping,
     inventoryFiles: [...install.files, ...(conditioning?.model.files ?? [])], revalidateVoice, revalidateRights,
     speech: { wav, authorization, installation, terms, map, clock, playableStart: '0', playableEnd: clock.length,
       ...(backend === DIFFUSION_BACKEND && { backend }), ...(conditioning && { conditioning: conditioning.selection }) } };
@@ -326,7 +326,7 @@ function matchesSpeechReceipt(receipt, input, track) {
     && receipt.playableStart === input?.playableStart && receipt.playableEnd === input?.playableEnd;
 }
 
-function checkSpeechResult(root, selected, data, input, { observe, assertReadAuthority, install, conditioning } = {}) {
+function checkSpeechResult(root, selected, data, input, { observe, assertReadAuthority, install, conditioning, mapping } = {}) {
   fields(data, ['operation', 'stage', 'track', 'evidence', 'qualified'], [], 'Audio2Face result');
   const prefix = selected.output + '/audio2face/attempts/';
   const attempt = typeof data.track?.path === 'string' ? path.posix.dirname(data.track.path) : '';
@@ -345,6 +345,7 @@ function checkSpeechResult(root, selected, data, input, { observe, assertReadAut
     fail('The inferred track and receipt do not bind the approved take and complete selection.');
   if (backend === DIFFUSION_BACKEND) checkDiffusionReceipt(receipt, install);
   checkConditioningReceipt(receipt, conditioning, install);
+  if (backend === DIFFUSION_BACKEND || conditioning) checkOptionalSpeechOutput(receipt, track, install, mapping);
   return data;
 }
 
@@ -361,6 +362,80 @@ function checkConditioningReceipt(receipt, conditioning, install) {
   if (!equal(receipt.conditioning, conditioning?.receipt) || conditioning
       && (!equal(receipt.model, install.model) || receipt.sdkRevision !== install.sdkRevision))
     fail('The speech receipt differs from its exact offline Audio2Emotion conditioning selection.');
+}
+
+function speechTick(value) {
+  return typeof value === 'string' && /^(0|-?[1-9][0-9]{0,18})$/.test(value) && Number.isSafeInteger(Number(value))
+    ? Number(value) : NaN;
+}
+
+function checkOptionalSpeechOutput(receipt, track, install, mapping) {
+  fields(receipt, ['schemaVersion', 'backend', 'track', 'original', 'clock', 'installation', 'model', 'sdkRevision',
+    'map', 'authorization', 'terms', 'claim', 'runtimeBuildSha256', 'playableStart', 'playableEnd', 'providerRate',
+    'frameCount', 'frameRate', 'firstCallback', 'finalCallbackEnd', 'unmappedNames', 'resampler', 'filterDelay', 'timingQualification',
+    ...(receipt.backend === DIFFUSION_BACKEND ? ['identityIndex'] : []), ...(receipt.conditioning ? ['conditioning'] : [])],
+  ['callbacks'], 'optional Audio2Face speech receipt');
+  fields(receipt.frameRate, ['numerator', 'denominator'], [], 'optional Audio2Face cadence');
+  const expected = install?.cadence ?? { numerator: 60, denominator: 1 };
+  const { numerator, denominator } = receipt.frameRate, provider = receipt.providerRate;
+  if (!supportedCadence(receipt.frameRate) || !supportedCadence(expected)
+      || numerator * expected.denominator !== expected.numerator * denominator || provider !== install?.samplingRate
+      || !Number.isSafeInteger(provider) || provider < 8000 || provider > 96000
+      || !Number.isSafeInteger(receipt.frameCount) || receipt.frameCount < 1 || receipt.frameCount > 24004
+      || receipt.resampler !== 'centered-hann-sinc-v1' || receipt.filterDelay !== '0'
+      || receipt.timingQualification !== 'needs-reviewed-visible-event-measurement'
+      || !SHA.test(receipt.runtimeBuildSha256 ?? '') || !Array.isArray(receipt.unmappedNames)
+      || receipt.unmappedNames.length > 512 || new Set(receipt.unmappedNames).size !== receipt.unmappedNames.length
+      || !receipt.unmappedNames.every(name => typeof name === 'string' && /^(skin|tongue)\/[^\x00-\x1f\x7f]{1,128}$/.test(name)))
+    fail('Optional Audio2Face receipt has invalid timing or solver metadata.');
+  for (const ref of [receipt.claim, ...(receipt.callbacks === undefined ? [] : [receipt.callbacks])]) {
+    fields(ref, ['path', 'sha256'], [], 'optional Audio2Face receipt reference');
+    if (typeof ref.path !== 'string' || !ref.path || typeof ref.sha256 !== 'string' || !SHA.test(ref.sha256))
+      fail('Optional Audio2Face receipt has invalid private reference metadata.');
+  }
+  fields(track, ['schemaVersion', 'kind', 'clock', 'channels'], [], 'optional Audio2Face track');
+  const clock = validatePlayableClock(track.clock), end = speechTick(clock.length);
+  const providerEnd = Math.ceil(end * provider / clock.rate), callbackFirst = speechTick(receipt.firstCallback);
+  const callbackEnd = speechTick(receipt.finalCallbackEnd), interval = Math.ceil(provider * denominator / numerator);
+  if (!Number.isSafeInteger(end) || !Number.isSafeInteger(callbackFirst) || !Number.isSafeInteger(callbackEnd)
+      || callbackFirst < -30 * provider || callbackFirst > interval || callbackEnd <= callbackFirst
+      || callbackEnd < providerEnd - interval || callbackEnd > providerEnd + 2 * interval)
+    fail('Optional Audio2Face receipt has invalid signed callback timing.');
+  const bindings = mapping?.bindings;
+  if (!Array.isArray(bindings) || bindings.length < 1 || bindings.length > 256 || !Array.isArray(track.channels)
+      || track.channels.length !== bindings.length)
+    fail('Optional Audio2Face track requires its nonempty mapped channels.');
+  const mapped = new Map(bindings.map(binding => [binding?.channel, binding?.neutral]));
+  // Rounding both sides of an interval that crosses zero can add a master tick.
+  const maximumStep = Math.ceil((interval + 1) * clock.rate / provider) + 1;
+  const maximumKeyCount = Math.min(receipt.frameCount + 1,
+    Math.ceil(end * numerator / (clock.rate * denominator)) + Math.ceil(30 * numerator / denominator) + 2);
+  const first = Math.sign(callbackFirst) * Math.round(Math.abs(callbackFirst) * clock.rate / provider);
+  const normalized = value => Number.isFinite(value) && Math.abs(value) <= 1;
+  let masterKeys, totalKeys = 0;
+  for (const channel of track.channels) {
+    fields(channel, ['id', 'neutral', 'keys'], [], 'optional Audio2Face track channel');
+    if (typeof channel.id !== 'string' || !/^(?=.{1,64}$)[a-z][a-z0-9]*(?:[-._][a-z0-9]+)*(?![\s\S])/.test(channel.id)
+        || !mapped.has(channel.id) || !normalized(channel.neutral) || channel.neutral !== mapped.get(channel.id)
+        || !Array.isArray(channel.keys) || channel.keys.length < 1 || channel.keys.length > maximumKeyCount
+        || (masterKeys && channel.keys.length !== masterKeys.length))
+      fail('Optional Audio2Face track requires unique bounded named channels and keys.');
+    totalKeys += channel.keys.length;
+    if (totalKeys > 600000) fail('Optional Audio2Face track exceeds its source key budget.');
+    mapped.delete(channel.id);
+    let previous;
+    for (const [index, key] of channel.keys.entries()) {
+      fields(key, ['tick', 'value'], [], 'optional Audio2Face track key');
+      const tick = speechTick(key.tick);
+      if (!Number.isSafeInteger(tick) || tick > end || !normalized(key.value)
+          || (index === 0 ? tick !== first : tick <= previous || tick - previous > maximumStep)
+          || masterKeys && key.tick !== masterKeys[index].tick)
+        fail('Optional Audio2Face track keys differ from the admitted clock and cadence.');
+      previous = tick;
+    }
+    if (previous < end - 2 * maximumStep) fail('Optional Audio2Face track does not cover the admitted playable interval.');
+    masterKeys ??= channel.keys;
+  }
 }
 
 const nativeReceiptPath = /^\.hephaera\/\.cache\/tasks\/([a-z0-9][a-z0-9_-]{0,63})\/performance-inference\/audio2face\/attempts\/([a-f0-9]{32})\/receipt\.json$/;
@@ -487,6 +562,11 @@ function readVerifiedSpeechReceipt(root, add, receiptRef, track, rights) {
     fail('Native speech ancestry differs from the verified take, request or protected context.');
   if (speech.backend === DIFFUSION_BACKEND) checkDiffusionReceipt(receipt, install);
   checkConditioningReceipt(receipt, conditioning, install);
+  if (speech.backend === DIFFUSION_BACKEND || conditioning) {
+    const mapping = read(root, add(speech.map, 'input', JSON_LIMIT, false, readOptions), JSON_LIMIT, readOptions);
+    const samples = read(root, add(track, 'input', TRACK_LIMIT, false, readOptions), TRACK_LIMIT, readOptions);
+    checkOptionalSpeechOutput(receipt, samples, install, mapping);
+  }
   rights.verify();
   return receipt;
 }
