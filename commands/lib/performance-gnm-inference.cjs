@@ -398,9 +398,8 @@ function retainedAttemptClaim(root, producer, attempt, id, budget, reject) {
   return retained;
 }
 
-function retainedAttemptAuthority(root, producer, attempt, id, budget, reject) {
-  const retained = retainedAttemptClaim(root, producer, attempt, id, budget, reject);
-  if (!retained) return undefined;
+function authenticateRetainedAttempt(root, producer, retained, reject) {
+  if (!retained) reject();
   const { claim, options, rights } = retained;
   const poses = claim.backend === backends.poses;
   rights.observe(claim.authorization);
@@ -418,6 +417,48 @@ function retainedAttemptAuthority(root, producer, attempt, id, budget, reject) {
   rights.deadline(claim.terms, currentTerms(root, claim.terms, producer.task, claim.backend, install.modelId, claim.installation, options));
   rights.verify();
   return { claim, options };
+}
+
+function nativeTrackCustody(root, base) {
+  const trackPath = base + '/track.json', workerPath = base + '/worker-track.json';
+  const receiptPath = base + '/receipt.json', pendingPath = base + '/receipt.pending.json', observation = base + '/worker-evidence.json';
+  const exists = name => fs.existsSync(projectFile(root, name));
+  const completed = exists(receiptPath), pending = !completed && exists(pendingPath), hasObservation = exists(observation);
+  return { trackPath, workerPath, receiptPath, pendingPath, observation, completed, pending, hasObservation,
+    trackCustody: completed || pending, workerCustody: completed || pending || hasObservation };
+}
+
+function readNativeTrackCustody(root, producer, retained, files, identities, digest, reject) {
+  const { claim, options } = authenticateRetainedAttempt(root, producer, retained, reject);
+  const { trackPath, workerPath, receiptPath, pendingPath, observation, completed, pending, hasObservation } = files;
+  function matchesClaim(record) {
+    return record?.backend === claim.backend
+      && ['original', 'source', 'installation', 'authorization', 'terms'].every(key => equal(record[key], claim[key]));
+  }
+  let custody;
+  if (completed) {
+    custody = read(root, receiptPath, JSON_LIMIT, options);
+    if (custody?.schemaVersion !== 'bubo-performance-gnm/v1' || !exactRef(custody.track, trackPath))
+      fail('Retained GNM provenance is invalid.');
+    if (!matchesClaim(custody))
+      fail('Retained GNM provenance does not bind the selected source, model and protected request.');
+    if (custody.workerTrack && !exactRef(custody.workerTrack, workerPath))
+      fail('Retained GNM worker provenance is invalid.');
+  } else if (pending) {
+    // An incomplete declaration can reserve an exact matching digest. Only
+    // a bound, complete declaration can exclude another artifact.
+    const record = read(root, pendingPath, JSON_LIMIT, options);
+    if (record?.track?.sha256 === digest || record?.workerTrack?.sha256 === digest) reject();
+    if (knownPendingTrack(record, path.posix.dirname(trackPath)) && matchesClaim(record)) custody = record;
+  }
+  const trackDigest = custody?.track.sha256 ?? identities.get(trackPath);
+  const workerDigest = custody?.workerTrack?.sha256 ?? identities.get(workerPath);
+  const observationReference = exactRef(custody?.observations, observation) ? custody.observations : observation;
+  const observed = hasObservation ? read(root, observationReference, 2 * MB, options)?.workerTrackSha256 : undefined;
+  const observedDigest = typeof observed === 'string' && SHA.test(observed) ? observed : undefined;
+  if ([trackDigest, workerDigest, observedDigest].includes(digest)) reject();
+  const confirmedWorker = workerDigest && observedDigest && workerDigest !== observedDigest ? undefined : workerDigest ?? observedDigest;
+  return { trackDigest, confirmedWorker };
 }
 
 function rejectPrivateProducerMetadata(root, reference) {
@@ -440,7 +481,7 @@ function rejectPrivateProducerMetadata(root, reference) {
   for (const task of boundedEntries(root, CACHE + '/tasks', budget)) {
     if (!task.isDirectory() || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(task.name)) continue;
     const producer = locations(task.name), declared = new Map();
-    const { unresolved } = checkRetainedHostTracks(root, producer, ref.sha256, budget, reject, {
+    const { identities, unresolved } = checkRetainedHostTracks(root, producer, ref.sha256, budget, reject, {
       onRecord(record) {
         for (const artifact of [record.track, record.workerTrack, record.evidence, record.capturePreparation]) {
           if (exactRef(artifact, artifact?.path) && ref.sha256 === artifact.sha256) reject();
@@ -467,8 +508,18 @@ function rejectPrivateProducerMetadata(root, reference) {
         const privatePath = base + '/' + name;
         reserve(declared.get(privatePath) ?? { path: privatePath });
       }
-      if (declared.has(base + '/track.json')) continue;
+      const files = nativeTrackCustody(root, base);
+      const missing = (name, custody) => custody && !declared.has(name) && !fs.existsSync(projectFile(root, name));
+      const archivedTrack = ref.sha256 && missing(files.trackPath, files.trackCustody);
+      const archivedWorker = ref.sha256 && missing(files.workerPath, files.workerCustody);
+      if (declared.has(files.trackPath) && !archivedWorker) continue;
       const retained = retainedAttemptClaim(root, producer, base, attempt.name, budget, reject);
+      if (archivedTrack || archivedWorker) {
+        // Only old archives lack public track declarations and their bodies.
+        // Recover copy custody under the original current producer grants.
+        const { trackDigest, confirmedWorker } = readNativeTrackCustody(root, producer, retained, files, identities, ref.sha256, reject);
+        if (archivedTrack && !trackDigest || archivedWorker && !confirmedWorker) reject();
+      }
       if (!retained) continue;
       const { original, source, authorization, terms, installation } = retained.claim;
       for (const artifact of [original, source, authorization, terms, installation]) reserve(artifact);
@@ -501,61 +552,24 @@ function rejectCopiedNativeTrack(root, ref) {
     for (const attempt of boundedEntries(root, attempts, budget)) {
       if (!attempt.isDirectory() || !/^[a-f0-9]{32}$/.test(attempt.name)) continue;
       const base = attempts + '/' + attempt.name;
-      const trackPath = base + '/track.json', workerPath = base + '/worker-track.json';
+      const files = nativeTrackCustody(root, base);
+      const { trackPath, workerPath, trackCustody, workerCustody } = files;
       const ownedTrack = identities.get(trackPath), ownedWorker = identities.get(workerPath);
       if (ownedTrack && ownedWorker) continue;
-      const receiptPath = base + '/receipt.json';
-      const pendingPath = base + '/receipt.pending.json', observation = base + '/worker-evidence.json';
-      const has = relative => fs.existsSync(projectFile(root, relative));
-      const completed = has(receiptPath), pending = !completed && has(pendingPath);
-      const hasObservation = has(observation);
       const ambiguous = (relative, digest, hasCustody) => {
         if (digest) return false;
         const stat = fs.lstatSync(projectFile(root, relative), { throwIfNoEntry: false });
         return stat ? stat.size === size : hasCustody;
       };
-      const nativeOnly = !ownedTrack && !ownedWorker && (completed || pending || hasObservation);
-      if (!nativeOnly && !ambiguous(trackPath, ownedTrack, completed || pending)
-          && !ambiguous(workerPath, ownedWorker, completed || pending || hasObservation)) continue;
-      if (!completed && !pending && !hasObservation) reject();
-      const authority = retainedAttemptAuthority(root, producer, base, attempt.name, budget, reject);
-      if (!authority) reject();
-      const { claim, options } = authority;
-      function matchesClaim(record) {
-        return record?.backend === claim.backend
-          && ['original', 'source', 'installation', 'authorization', 'terms'].every(key => equal(record[key], claim[key]));
-      }
-      let custody;
-      if (completed) {
-        custody = read(root, receiptPath, JSON_LIMIT, options);
-        if (custody.schemaVersion !== 'bubo-performance-gnm/v1' || !exactRef(custody.track, trackPath))
-          fail('Retained GNM provenance is invalid.');
-        if (!matchesClaim(custody))
-          fail('Retained GNM provenance does not bind the selected source, model and protected request.');
-        if (custody.workerTrack && !exactRef(custody.workerTrack, workerPath))
-          fail('Retained GNM worker provenance is invalid.');
-      } else if (pending) {
-        // Interrupted attempts can leave a digest declaration without a host
-        // outcome. This envelope reserves copies but cannot admit their reuse.
-        const record = read(root, pendingPath, JSON_LIMIT, options);
-        // A surviving matching digest still reserves the native bytes when
-        // unrelated fields cannot establish custody for the rest of the attempt.
-        if (record?.track?.sha256 === ref.sha256 || record?.workerTrack?.sha256 === ref.sha256) reject();
-        if (knownPendingTrack(record, base) && matchesClaim(record)) custody = record;
-      }
-      const trackDigest = custody?.track.sha256 ?? ownedTrack;
-      const workerDigest = custody?.workerTrack?.sha256 ?? ownedWorker;
-      // Some older receipts omitted the raw worker identity. Its observation
-      // can reserve the exact digest but never supply a source track.
-      const observationReference = exactRef(custody?.observations, observation) ? custody.observations : observation;
-      const observed = hasObservation ? read(root, observationReference, 2 * MB, options).workerTrackSha256 : undefined;
-      const observedDigest = typeof observed === 'string' && SHA.test(observed) ? observed : undefined;
-      if ([trackDigest, workerDigest, observedDigest].includes(ref.sha256))
-        reject();
-      const confirmedWorker = workerDigest && observedDigest && workerDigest !== observedDigest ? undefined : workerDigest ?? observedDigest;
+      const nativeOnly = !ownedTrack && !ownedWorker && workerCustody;
+      if (!nativeOnly && !ambiguous(trackPath, ownedTrack, trackCustody)
+          && !ambiguous(workerPath, ownedWorker, workerCustody)) continue;
+      if (!workerCustody) reject();
+      const retained = retainedAttemptClaim(root, producer, base, attempt.name, budget, reject);
+      const { trackDigest, confirmedWorker } = readNativeTrackCustody(root, producer, retained, files, identities, ref.sha256, reject);
       // Exact digests exclude unrelated native files. An equal-size body without
       // an established identity is ambiguous and stays unread.
-      if (ambiguous(trackPath, trackDigest, completed) || ambiguous(workerPath, confirmedWorker, completed))
+      if (ambiguous(trackPath, trackDigest, trackCustody) || ambiguous(workerPath, confirmedWorker, workerCustody))
         reject();
     }
   }

@@ -1289,12 +1289,12 @@ test('native-only GNM custody stops at expired terms and checks authority on the
     const admitIndependent = () => artBrief(f, 'poses', independent)();
     const protectedFiles = new Set([target, data.evidence, job.observations, data.track, job.workerTrack, raw].map(ref => f.file(ref.path)));
     let invalidated = false;
-    sub.mock.method(Date, 'now', () => invalidated ? expiry : expiry - 1);
+    observeMethod(sub, Date, 'now', () => invalidated ? expiry : expiry - 1);
     const targetFile = f.file(target.path);
     const evidenceReads = monitorCaptureResultReads(sub, protectedFiles, targetFile, () => true, () => invalidated);
     assert.doesNotThrow(admitIndependent);
     assert.ok(evidenceReads.originalBytes > 0, 'the admitted producer reservation reaches an actual private custody body');
-    assert.throws(artBrief(f, 'poses', independent, undefined, raw), /original GNM track with its committed native provenance/);
+    assert.throws(artBrief(f, 'poses', independent, undefined, raw), /Private GNM producer data cannot supply performance metadata/);
     assert.ok(!evidenceReads.openedWhileCurrent.has(f.file(raw.path)), 'the copied worker bytes are rejected without opening them');
     invalidated = true;
     assert.throws(admitIndependent, /Current GNM terms/);
@@ -1303,7 +1303,7 @@ test('native-only GNM custody stops at expired terms and checks authority on the
     assert.deepEqual(evidenceReads.readsAfterExpiry, []);
     invalidated = false;
     const open = fs.openSync;
-    sub.mock.method(fs, 'openSync', (file, ...args) => {
+    observeMethod(sub, fs, 'openSync', (file, ...args) => {
       const descriptor = open(file, ...args);
       if (file === targetFile) invalidated = true;
       return descriptor;
@@ -1457,7 +1457,7 @@ test('surviving pending native digests reserve the canonical and worker copies a
   assert.equal(canonical.sha256, data.track.sha256);
   assert.equal(raw.sha256, job.workerTrack.sha256);
   assert.notEqual(raw.sha256, canonical.sha256);
-  const rejectCopy = /original GNM track with its committed native provenance/;
+  const rejectCopy = /original GNM track with its committed native provenance|Private GNM producer data cannot supply performance metadata/;
   const original = artBrief(f, 'poses', data.track);
   const pending = { ...job, runtimeBuildSha256: 'c'.repeat(64), qualification: 'needs-native-and-runtime-qualification',
     workerRequest: { path: folder + '/worker-request.json', sha256: 'b'.repeat(64) } };
@@ -1495,6 +1495,8 @@ test('surviving pending native digests reserve the canonical and worker copies a
   assert.throws(copiedCanonical, rejectCopy, 'the canonical digest has independent custody');
   f.save(pendingPath, { ...damaged, track: undefined, workerTrack: { sha256: raw.sha256 } });
   assert.throws(copiedWorker, rejectCopy, 'the worker digest has independent custody');
+  assert.throws(artBrief(f, 'poses', independent), rejectCopy, 'the damaged pending declaration cannot clear an unrelated digest');
+  f.save(pendingPath, pending);
   assert.doesNotThrow(artBrief(f, 'poses', independent));
   assert.deepEqual(accesses, [], 'the retained GNM identities and their copies stay unread for all offered track roles');
   assert.deepEqual(descriptorReads, [], 'no protected GNM descriptor is read');
@@ -1504,4 +1506,29 @@ test('surviving pending native digests reserve the canonical and worker copies a
   fs.unlinkSync(f.file(pendingPath));
   assert.doesNotThrow(copiedCanonical, 'the synthetic canonical copy had no other custody source');
   assert.doesNotThrow(copiedWorker, 'the synthetic worker copy had no other custody source');
+});
+
+test('a surviving native custody record with no usable digest cannot clear a missing track body', async t => {
+  for (const evidence of ['pending receipt', 'worker observation']) await t.test(evidence, sub => {
+    const f = fixture(sub, 'poses'), data = f.result(f.admit()), job = read(f.root, data.evidence);
+    const folder = path.posix.dirname(data.track.path);
+    const pending = folder + '/receipt.pending.json';
+    const independent = f.save('inputs/independent-custody-control.json', { ...read(f.root, data.track), channels: [] });
+    for (const ref of [data.evidence, data.track, job.workerTrack, job.observations]) fs.unlinkSync(f.file(ref.path));
+    const observation = { fixture: true, workerTrackSha256: job.workerTrack.sha256 };
+    const declaration = { ...job, runtimeBuildSha256: 'c'.repeat(64), qualification: 'needs-native-and-runtime-qualification',
+      workerRequest: { path: folder + '/worker-request.json', sha256: 'b'.repeat(64) } };
+    if (evidence === 'pending receipt') f.save(pending, { ...declaration, track: undefined, workerTrack: undefined });
+    else f.save(job.observations.path, { fixture: true });
+    const protectedFiles = new Set([data.track, job.workerTrack, f.source, ...f.installValue.files].map(ref => f.file(ref.path)));
+    const observed = monitorCaptureResultReads(sub, protectedFiles, f.file(data.track.path), () => true, () => true);
+    assert.throws(() => rejectCopiedNativeTrack(f.root, independent), /original GNM track with its committed native provenance/);
+    assert.throws(() => rejectPrivateProducerMetadata(f.root, independent), /Private GNM producer data cannot supply performance metadata/);
+    assertProtectedFixtureUntouched(observed);
+    if (evidence === 'pending receipt') f.save(pending, declaration);
+    else f.save(job.observations.path, observation);
+    assert.doesNotThrow(() => rejectCopiedNativeTrack(f.root, independent));
+    assert.doesNotThrow(() => rejectPrivateProducerMetadata(f.root, independent));
+    assertProtectedFixtureUntouched(observed);
+  });
 });
