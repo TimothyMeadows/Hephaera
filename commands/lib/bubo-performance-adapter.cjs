@@ -1135,7 +1135,9 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
           admitted, retiredBake);
         let resumed, reservation;
         if (operation === 'init') {
-          reservation = initialization.reserve(root, selected, state, admitted.recipe, initBinding, owner);
+          reservation = initialization.reserve(root, selected, state, admitted.recipe, initBinding, owner, {
+            revalidateAdmission: verifyAdmission(admitted), admittedInputs: initInputs, revalidatePolicy: admitted.revalidatePolicy
+          });
           admitted.nativeRecipe = reservation.nativeRecipe;
           resumed = initialization.pendingManifest(root, selected, admitted, parentManifest, reservation, owner, contextForInit, initInputs.observe);
           if (resumed) requireCapability(info, 'validate');

@@ -15,6 +15,7 @@ const MAX_ATTEMPTS = 8192;
 const TOKEN = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const INDEX = /^claim-([0-9]{6})\.json$/;
 const recoverableEvents = ['closed', 'finished', 'stage-result-admission', 'stage-result-publication'];
+const initRecordPublications = new Set(['init-state-publication', 'init-reservation-publication']);
 const invalid = () => fail('Performance operation ownership is unverified. Preserve its original files.');
 
 function recordPath(folder, number) {
@@ -123,7 +124,7 @@ function event(root, owner, name, reference) {
   const location = owner.directory + '/' + name + '.json';
   if (!fs.existsSync(projectFile(root, location))) return null;
   if (reference && reference.path !== location) invalid();
-  const lengthLimit = name === 'closed' || name === 'stage-result-publication' ? JSON_LIMIT : 16384;
+  const lengthLimit = name === 'closed' || name === 'stage-result-publication' || initRecordPublications.has(name) ? JSON_LIMIT : 16384;
   const value = name === 'closed' ? ownedClose(root, owner, reference).value
     : read(root, reference ?? location, lengthLimit);
   return validateEvent(owner, name, value);
@@ -571,6 +572,10 @@ function acquire(root, selected, operation, initializationSha256, recoverInitRes
     return write(root, directory + '/' + name + '.json', value, beforeCommit);
   };
   const priorInits = () => initializationHistory(root, selected, history);
+  const verifyInitOwner = name => {
+    if (!initRecordPublications.has(name) || !initializationSha256 || operation !== 'init' || launch || !safeToFinish
+        || !equal(latest(root, selected).prior?.ref, owner.ref)) invalid();
+  };
   return {
     predecessor: prior && { operation: prior.value.operation, observation: observed.observation },
     retainStageAdmission(reference, revalidate) {
@@ -702,6 +707,40 @@ function acquire(root, selected, operation, initializationSha256, recoverInitRes
         if (!equal(inspect(), retained)) fail('The original bake owner or launch changed.');
         observed.verify();
       } };
+    },
+    retainInitRecord(name, publication, value) {
+      verifyInitOwner(name);
+      const reference = recordEvent(name, { publication, value });
+      return () => {
+        verifyInitOwner(name);
+        evidenceIdentity(root, reference, JSON_LIMIT);
+      };
+    },
+    previousInitRecord(name) {
+      verifyInitOwner(name);
+      for (const previous of priorInits()) {
+        const location = previous.directory + '/' + name + '.json';
+        if (!fs.lstatSync(projectFile(root, location), { throwIfNoEntry: false })) continue;
+        const verifyRetired = () => {
+          verifyInitOwner(name);
+          if (previous.value.initializationSha256 !== initializationSha256 || previous.value.host !== os.hostname()
+              || processState(previous.value.pid) !== 'exited'
+              || !equal(ownerAt(root, folder, previous.value.sequence, [previous.directory]).ref, previous.ref)
+              || ['launch', 'child', 'closed'].some(entry =>
+                fs.lstatSync(projectFile(root, previous.directory + '/' + entry + '.json'), { throwIfNoEntry: false }))) invalid();
+        };
+        verifyRetired();
+        const reference = evidenceIdentity(root, location, JSON_LIMIT, true);
+        const retained = event(root, previous, name, reference);
+        if (!retained?.publication || !retained.value) invalid();
+        const { publication, value } = retained;
+        const verify = () => {
+          verifyRetired();
+          evidenceIdentity(root, reference, JSON_LIMIT);
+        };
+        return { publication, value, arm: verify, verify };
+      }
+      fail('The linked initialization record has no exact retired publication witness: ' + name);
     },
     retainInitReservation(reservation) {
       for (const previous of priorInits()) {

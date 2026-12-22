@@ -20,9 +20,8 @@ function entry(root, name) {
   return fs.lstatSync(projectFile(root, name), { throwIfNoEntry: false });
 }
 
-function readReservation(root, selected, name) {
-  const value = fields(readEvidence(root, name), ['schemaVersion', 'hostState', 'nativeRecipe', 'scopeSha256', 'buildSha256'], [],
-    'initialization reservation');
+function validateReservation(selected, value) {
+  fields(value, ['schemaVersion', 'hostState', 'nativeRecipe', 'scopeSha256', 'buildSha256'], [], 'initialization reservation');
   const prefix = selected.host + '/init-input-';
   const recipePath = value.nativeRecipe?.path;
   if (value.schemaVersion !== RESERVATION || value.hostState?.path !== selected.host + '/state.json'
@@ -31,6 +30,10 @@ function readReservation(root, selected, name) {
       || !SHA.test(value.scopeSha256 || '') || !SHA.test(value.buildSha256 || ''))
     fail('The initialization reservation does not identify the exact task version.');
   return value;
+}
+
+function readReservation(root, selected, name) {
+  return validateReservation(selected, readEvidence(root, name));
 }
 
 function boundRecipe(root, selected, originalRecipe, expected, manifest, observe) {
@@ -72,37 +75,71 @@ function binding(state, basis, info) {
   return { scopeSha256, buildSha256, initializationSha256: digest(canonical({ state, scopeSha256, buildSha256 })) };
 }
 
-function reserve(root, selected, state, sourceRecipe, binding, owner) {
+function reserve(root, selected, state, sourceRecipe, binding, owner, { revalidateAdmission, admittedInputs, revalidatePolicy }) {
   const statePath = selected.host + '/state.json', name = selected.host + '/init-reservation.json';
+  const currentInputs = () => {
+    const verifyPolicy = revalidatePolicy?.();
+    const verifyAdmission = revalidateAdmission?.();
+    const verifyInputs = admittedInputs.verify();
+    verifyAdmission?.();
+    verifyPolicy?.();
+    verifyInputs();
+  };
+  const writeRecord = (location, event, value) => write(root, location, value, publication => {
+    currentInputs();
+    const verifyOwner = owner.retainInitRecord(event, publication, value);
+    return () => { currentInputs(); verifyOwner(); };
+  });
+  function recoverRecord(location, event, validate) {
+    if (entry(root, location)?.nlink !== 2) return;
+    currentInputs();
+    const witness = owner.previousInitRecord(event);
+    const verify = () => {
+      currentInputs();
+      witness.verify();
+      validate(witness.value);
+      witness.verify();
+    };
+    verify();
+    reconcileInterruptedWrite(root, location, witness, witness.value, verify);
+  }
+  const verifyState = value => {
+    if (!equal(value, state))
+      fail('Retry initialization with the exact retained brief, actor, parent, engine and Bubo revision.');
+  };
   const initiated = entry(root, statePath);
   const prior = owner.predecessor;
   if (entry(root, selected.host + '/init-result.json')) fail('Native performance version already exists.');
   if (initiated) {
     if (prior?.operation !== 'init' || prior.observation === 'completed')
       fail('The unfinished performance initialization has no recoverable operation claim.');
-    if (!equal(readEvidence(root, statePath), state))
-      fail('Retry initialization with the exact retained brief, actor, parent, engine and Bubo revision.');
+    recoverRecord(statePath, 'init-state-publication', verifyState);
+    verifyState(readEvidence(root, statePath));
   } else {
     if (entry(root, selected.output) || entry(root, name)) fail('An unowned native performance version already exists.');
-    write(root, statePath, state);
+    writeRecord(statePath, 'init-state-publication', state);
   }
   const expected = {
     schemaVersion: RESERVATION, hostState: evidenceIdentity(root, statePath, undefined, true),
     scopeSha256: binding.scopeSha256, buildSha256: binding.buildSha256
   };
   if (entry(root, name)) {
+    const verifyReservation = value => {
+      const { nativeRecipe, ...retained } = validateReservation(selected, value);
+      if (!equal(retained, expected) || nativeRecipe.sha256 !== sourceRecipe.sha256)
+        fail('The protected initialization inputs, scope or exact native build changed. Retain this reservation.');
+      evidenceIdentity(root, nativeRecipe, RECIPE_LIMIT);
+    };
+    recoverRecord(name, 'init-reservation-publication', verifyReservation);
     const reference = evidenceIdentity(root, name, undefined, true);
-    const reservation = readReservation(root, selected, reference);
-    const { nativeRecipe, ...retained } = reservation;
-    if (!equal(retained, expected) || nativeRecipe.sha256 !== sourceRecipe.sha256)
-      fail('The protected initialization inputs, scope or exact native build changed. Retain this reservation.');
-    evidenceIdentity(root, nativeRecipe, RECIPE_LIMIT);
+    const reservation = readEvidence(root, reference);
+    verifyReservation(reservation);
     owner.retainInitReservation(reference);
     return { ...reservation, reference };
   }
   if (entry(root, selected.output)) fail('An unowned native performance version already exists.');
   const reservation = { ...expected, nativeRecipe: snapshotRecipe(root, selected, sourceRecipe) };
-  const reference = write(root, name, reservation);
+  const reference = writeRecord(name, 'init-reservation-publication', reservation);
   owner.retainInitReservation(reference);
   return { ...reservation, reference };
 }

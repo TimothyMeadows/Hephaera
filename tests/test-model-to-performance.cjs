@@ -945,6 +945,75 @@ isolatedTest('ownership', 'lost initialization history cannot make a modern rece
   });
 });
 
+test('a killed init settles its witnessed host records before native launch', async t => {
+  for (const [filename, event] of [['state.json', 'init-state-publication'], ['init-reservation.json', 'init-reservation-publication']]) {
+    await t.test(filename, async sub => {
+      const f = fixture(sub);
+      const name = scope.host + '/' + filename, committed = f.file(name);
+      const options = { root: f.root, task, asset, version, actor: 'smith', brief: f.brief.path };
+      const script = f.save('interrupt-init-record.cjs', `
+const fs = require('node:fs');
+const { createAdapter } = require(${JSON.stringify(require.resolve('../commands/lib/bubo-performance-adapter.cjs'))});
+const link = fs.linkSync;
+fs.linkSync = (pending, destination) => {
+  link(pending, destination);
+  if (destination === ${JSON.stringify(committed)}) process.exit(87);
+};
+const metadata = { verified: () => (${JSON.stringify(f.info)}) };
+createAdapter({ metadata, execute() { throw Error('The interrupted host must never launch Bubo.'); } })
+  .run('init', ${JSON.stringify(options)}).catch(error => { console.error(error); process.exitCode = 1; });
+`);
+      const host = startTestHost(f.root, f.file(script.path));
+      sub.after(async () => {
+        if (host.child.exitCode === null && host.child.signalCode === null) host.child.kill('SIGKILL');
+        await host.closed;
+      });
+      await host.closed;
+      assert.equal(host.child.exitCode, 87, host.errors);
+      assert.equal(fs.existsSync(f.file(scope.output)), false);
+      const retired = nativeOwnership.describe(f.root, scope);
+      assert.equal(retired.observation, 'interrupted-before-launch');
+      assert.equal(retired.pid, host.child.pid);
+      const witness = retired.attempt + '/' + event + '.json';
+      const publication = read(f.root, witness);
+      const pending = f.file(publication.publication.pending);
+      const original = fs.statSync(committed, { bigint: true });
+      const bytes = fs.readFileSync(committed);
+      const nativeRecipe = publication.value.nativeRecipe;
+      assert.equal(original.nlink, 2n);
+      assert.equal(fs.statSync(pending, { bigint: true }).ino, original.ino);
+      assert.deepEqual(fs.readFileSync(pending), bytes);
+      const unrelated = f.save(scope.host + '/unrelated.pending', 'ordinary unrelated staging evidence');
+      const rejectUnopened = async (retry, diagnostic) => {
+        const stop = monitorPathReads(sub, file => {
+          assert.ok(file !== committed && file !== pending, 'unverified initialization ownership must leave its records unopened');
+        });
+        try { await assert.rejects(retry(), diagnostic); }
+        finally { stop(); }
+        assert.equal(f.calls.length, 0);
+        assert.equal(fs.statSync(committed).nlink, 2);
+        assert.equal(fs.statSync(pending, { bigint: true }).ino, original.ino);
+      };
+      await rejectUnopened(() => f.init({ actor: 'other' }), /exact retained brief, actor/);
+      const saved = f.file(witness) + '.retained';
+      fs.renameSync(f.file(witness), saved);
+      try { await rejectUnopened(() => f.init(), /no exact retired publication witness/); }
+      finally { fs.renameSync(saved, f.file(witness)); }
+
+      assert.equal((await f.init()).stage, 'initialized');
+      assert.deepEqual(f.calls.map(call => call.request.operation), ['init']);
+      if (nativeRecipe) assert.deepEqual(f.calls[0].request.recipe, nativeRecipe);
+      const settled = fs.statSync(committed, { bigint: true });
+      assert.equal(settled.nlink, 1n);
+      assert.deepEqual([settled.dev, settled.ino, settled.birthtimeNs], [original.dev, original.ino, original.birthtimeNs]);
+      assert.deepEqual(fs.readFileSync(committed), bytes);
+      assert.equal(fs.existsSync(pending), false);
+      assert.deepEqual(identity(f.root, unrelated.path), unrelated);
+      assert.equal((await f.later('status')).stage, 'initialized');
+    });
+  }
+});
+
 test('a killed init resumes from its owned reservation before native creation or recovers the verified manifest', async t => {
   for (const phase of ['reservation', 'manifest', 'result link', 'original result unlink', 'returned receipt failure',
     'finished link before init retry', 'finished link before compose', 'finished link before a revision',
