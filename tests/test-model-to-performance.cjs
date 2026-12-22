@@ -10,7 +10,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { fileURLToPath } = require('node:url');
 const { test } = require('node:test');
-const { monitorPathReads, monitorDirectPathReads, monitorDescriptorReads } = require('./lib/path-read-monitor.cjs');
+const { monitorPathReads, monitorDescriptorReads } = require('./lib/path-read-monitor.cjs');
 const { setTimeout: delay } = require('node:timers/promises');
 const { createAdapter } = require('../commands/lib/bubo-performance-adapter.cjs');
 const { execute: executePerformanceNative } = require('../commands/lib/bubo-host-adapter.cjs');
@@ -1258,13 +1258,13 @@ adapter.run('compose', ${JSON.stringify(options)}).catch(error => { console.erro
   });
   await killedCompose.closed;
   assert.equal(fs.statSync(hostComposition).nlink, 2, killedCompose.errors);
-  const openedComposition = fs.openSync;
-  const composeAlias = t.mock.method(fs, 'openSync', (file, ...args) => {
-    assert.notEqual(file, hostComposition, 'An interrupted host composition receipt must remain unopened.');
-    return openedComposition(file, ...args);
+  let compositionReads = 0;
+  const composeAlias = monitorPathReads(t, file => {
+    if (file === hostComposition) compositionReads++;
   });
   await assert.rejects(adapter.run('bake', { ...options, 'rig-review': review.path }), /composition receipt is incomplete/);
-  composeAlias.mock.restore();
+  composeAlias();
+  assert.equal(compositionReads, 0, 'An interrupted host composition receipt must remain unread.');
   assert.ok(!fs.existsSync(f.file('bake-native-log')));
   assert.ok(!fs.existsSync(f.file(nativeReceipt)));
   const composed = await adapter.run('compose', options);
@@ -1352,10 +1352,9 @@ adapter.run('bake', ${JSON.stringify(stageOptions)}).catch(error => { console.er
       fs.renameSync(savedNative, native);
     } else {
       fs.renameSync(publisher, savedPublication);
-      const open = fs.openSync;
-      const unopened = t.mock.method(fs, 'openSync', (file, ...args) => {
-        assert.notEqual(file, canonical, 'Unproved first-publication evidence must stay unopened.');
-        return open(file, ...args);
+      let publicationReads = 0;
+      const unopened = monitorPathReads(t, file => {
+        if (file === canonical) publicationReads++;
       });
       const blocked = async () => {
         const status = await adapter.run('status', options);
@@ -1368,7 +1367,8 @@ adapter.run('bake', ${JSON.stringify(stageOptions)}).catch(error => { console.er
       fs.writeFileSync(close, JSON.stringify({ ...JSON.parse(closeBytes), status:1 }), { flag:'wx' });
       await blocked();
       fs.unlinkSync(close);
-      unopened.mock.restore();
+      unopened();
+      assert.equal(publicationReads, 0, 'Unproved first-publication evidence must stay unread.');
       fs.renameSync(savedPublication, publisher);
     }
     fs.renameSync(savedClose, close);
@@ -1493,16 +1493,16 @@ adapter.run('bake', ${JSON.stringify(stageOptions)}).catch(error => { console.er
   const publisherClose = path.join(path.dirname(witnessFile), 'closed.json'), savedPublisherClose = f.file('original-publisher-close.json');
   fs.renameSync(witnessFile, savedWitness);
   fs.renameSync(publisherClose, savedPublisherClose);
-  const originalOpen = fs.openSync;
-  const unopenedStage = t.mock.method(fs, 'openSync', (file, ...args) => {
-    assert.notEqual(file, canonical, 'An unsettled host receipt without its witness must stay unopened.');
-    return originalOpen(file, ...args);
+  let unsettledReads = 0;
+  const unopenedStage = monitorPathReads(t, file => {
+    if (file === canonical) unsettledReads++;
   });
   await assert.rejects(adapter.run('bake', options), /no exact retired publication witness/);
   await assert.rejects(adapter.run('verify-package', options), /bake receipt is incomplete/);
   fs.renameSync(savedPublisherClose, publisherClose);
   await assert.rejects(adapter.run('bake', options), /no exact retired publication witness/);
-  unopenedStage.mock.restore();
+  unopenedStage();
+  assert.equal(unsettledReads, 0, 'An unsettled host receipt without its witness must stay unread.');
   fs.renameSync(savedWitness, witnessFile);
   const incomplete = JSON.parse(originalWitness);
   delete incomplete.bakeEvidence.composition.curves;
@@ -1788,22 +1788,26 @@ test('model-use evidence rejects hard links before reading and rechecks immediat
   });
   const evidence = f.file(f.evidence.path), alias = f.file('models/evidence-alias.txt');
   const guard = voiceHandoff.assertNoProtectedVoiceReference;
-  const open = fs.openSync, readBytes = fs.readSync;
-  let openEvidence = 0, swappedDescriptor, readSwappedDescriptor = false, linkAtOpen = false;
-  monitorDirectPathReads(t, file => {
-    assert.notEqual(file, evidence, 'Model-use evidence must use the guarded descriptor.');
+  const { openSync, closeSync } = fs;
+  const targets = new Set([evidence, alias]), substitutedDescriptors = new Set();
+  let openEvidence = 0, directReads = 0, descriptorReads = 0, linkAtOpen = false;
+  monitorDescriptorReads(t, fd => {
+    if (substitutedDescriptors.has(fd)) descriptorReads++;
+  }, file => {
+    if (targets.has(file)) directReads++;
   });
   t.mock.method(fs, 'openSync', (file, ...args) => {
-    if (file !== evidence) return open(file, ...args);
+    const name = file instanceof URL ? fileURLToPath(file) : Buffer.isBuffer(file) ? file.toString() : file;
+    if (typeof name !== 'string' || !targets.has(path.resolve(name))) return openSync(file, ...args);
     openEvidence++;
-    if (!linkAtOpen) return open(file, ...args);
-    fs.linkSync(evidence, alias);
-    swappedDescriptor = open(file, ...args);
-    return swappedDescriptor;
+    if (linkAtOpen && !fs.existsSync(alias)) fs.linkSync(evidence, alias);
+    const fd = openSync(file, ...args);
+    if (linkAtOpen) substitutedDescriptors.add(fd);
+    return fd;
   });
-  t.mock.method(fs, 'readSync', (fd, ...args) => {
-    if (fd === swappedDescriptor) readSwappedDescriptor = true;
-    return readBytes(fd, ...args);
+  t.mock.method(fs, 'closeSync', fd => {
+    substitutedDescriptors.delete(fd);
+    return closeSync(fd);
   });
   t.mock.method(voiceHandoff, 'assertNoProtectedVoiceReference', (root, ref) => {
     if (privateReference && ref.path === f.evidence.path) throw new Error('protected VOICE cloning reference');
@@ -1820,7 +1824,7 @@ test('model-use evidence rejects hard links before reading and rechecks immediat
   linkAtOpen = true;
   await assert.rejects(f.init(), /single.link|changed before it could be read/);
   assert.equal(openEvidence, 1);
-  assert.equal(readSwappedDescriptor, false);
+  assert.equal(descriptorReads, 0, 'Model-use evidence must stay unread after descriptor substitution.');
   assert.equal((await f.later('status')).stage, 'uninitialized');
   fs.unlinkSync(alias);
 
@@ -1829,6 +1833,7 @@ test('model-use evidence rejects hard links before reading and rechecks immediat
   await assert.rejects(f.init(), /single.link/);
   assert.equal(f.calls.length, 0);
   assert.equal((await f.later('status')).stage, 'initialization-incomplete');
+  assert.equal(directReads, 0, 'Model-use evidence must never be read directly by path.');
 });
 
 test('setup checks the selected Blender executable without writing state or launching work', async t => {
