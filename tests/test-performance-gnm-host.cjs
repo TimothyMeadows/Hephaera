@@ -13,6 +13,7 @@ const { MEDIA_STATE, locations } = require('../commands/lib/performance-inferenc
 const { admitGnm, checkGnmResult, gnmDispatchBinding, installedGnm, rejectCopiedNativeTrack, rejectPrivateProducerMetadata,
   rejectPrivateProducerInventory } = require('../commands/lib/performance-gnm-inference.cjs');
 const { admitBrief, identity, read, locations: performanceLocations } = require('../commands/lib/performance-pipeline.cjs');
+const providerRegistration = require('../commands/lib/performance-registration.cjs');
 const { modelReceipt } = require('./lib/model-review-fixture.cjs');
 const { monitorDescriptorReads, monitorPathReads, observeMethod } = require('./lib/path-read-monitor.cjs');
 
@@ -1523,10 +1524,19 @@ test('the GNM adapter publishes a bound outcome before its provenance link', {
 test('repeat GNM dispatch admits unchanged controls against a large inventory with deliberate size conflicts', t => {
   const f = fixture(t, 'poses');
   const installationPath = 'inputs/bounded-large-installation.json', termsPath = 'inputs/bounded-large-terms.json';
-  const makeSelection = files => {
+  function padJson(value, size) {
+    const bytes = JSON.stringify(value);
+    assert.ok(size >= Buffer.byteLength(bytes));
+    return bytes + ' '.repeat(size - Buffer.byteLength(bytes));
+  }
+  const styleBytes = fs.statSync(f.file('STYLE.md')).size;
+  const source = f.save('inputs/same-size-source.json', padJson(read(f.root, f.source), styleBytes));
+  const authorization = f.save('inputs/same-size-source-rights.json', { ...f.grant, source });
+  const makeSelection = (files, size) => {
     const installation = f.save(installationPath, { ...f.installValue, files });
-    const terms = f.save(termsPath, { ...f.termsValue, installation });
-    return { installation, terms };
+    const grant = { ...f.termsValue, installation };
+    const terms = f.save(termsPath, size === undefined ? grant : padJson(grant, size));
+    return { installation, terms, source, authorization };
   };
   const firstOptions = f.config(makeSelection(f.installValue.files));
   const controlPaths = [firstOptions.selection, 'STYLE.md', f.selected.taskRoot + '/TASK.md'];
@@ -1534,9 +1544,13 @@ test('repeat GNM dispatch admits unchanged controls against a large inventory wi
   const matchingSizes = lengths.map((size, index) => f.save(f.installValue.toolRoot + '/dependency-matching-' + index + '.py', 'x'.repeat(size)));
   const dependencies = Array.from({ length: 512 }, (_, index) =>
     f.save(f.installValue.toolRoot + '/validation/dependency-' + index + '.py', 'Synthetic dependency ' + index + '\n'));
-  const settings = makeSelection([...f.installValue.files, ...matchingSizes, ...dependencies]);
+  const settings = makeSelection([...f.installValue.files, ...matchingSizes, ...dependencies], lengths[0]);
   const { admitted, data, output, proof, proofPath, outcome, context } = retainOlderDispatch(f, 'poses', settings);
   assert.deepEqual(controlPaths.map(name => fs.statSync(f.file(name)).size), lengths, 'all three control sizes match real tool files');
+  assert.equal(fs.statSync(f.file(settings.terms.path)).size, lengths[0], 'the retained terms match the selection length');
+  assert.equal(fs.statSync(f.file(source.path)).size, lengths[1], 'the retained source matches the style length');
+  assert.notEqual(settings.terms.sha256, identity(f.root, firstOptions.selection).sha256);
+  assert.notEqual(source.sha256, identity(f.root, 'STYLE.md').sha256);
   assert.ok(admitted.scope.size > controlPaths.length);
   assert.ok(controlPaths.every(name => admitted.controls.some(control => control.reference.path === name)));
   const native = read(f.root, data.evidence);
@@ -1569,6 +1583,71 @@ test('repeat GNM dispatch admits unchanged controls against a large inventory wi
   assert.throws(() => readSelection(), /single-link file/);
   assert.deepEqual(controlReads, [], 'a physical tool alias at the approved path also stays unopened');
   assert.deepEqual(toolReads, []);
+});
+
+test('separately authorized GNM Prediction shares only its declared Head dependencies', t => {
+  const f = fixture(t, 'poses');
+  const { data } = retainOlderDispatch(f, 'poses');
+  const { workerTrack } = read(f.root, data.evidence);
+  const captureTask = 'gnm-shared-prediction', selected = locations(captureTask), operation = 'capture';
+  const backend = { ...f.backend, id: 'gnm-prediction', operation };
+  const { toolRoot, python, models } = f.installValue;
+  const { headBasis, mapper } = models;
+  const glr = toolRoot + '/glr', gmr = toolRoot + '/gmr';
+  const captureModels = [glr, gmr].flatMap(folder => ['metadata.json', 'weights.tflite']
+    .map(name => identity(f.root, folder + '/' + name)));
+  const copiedModel = f.save(toolRoot + '/prediction/shared-basis.npz', fs.readFileSync(f.file(headBasis.path), 'utf8'));
+  assert.equal(copiedModel.sha256, headBasis.sha256);
+  const prediction = { ...f.installValue, backend: backend.id, glrPreset: 'edge_xxs', modelId: 'fixture-prediction',
+    models: { headBasis: copiedModel, mapper, glr, gmr }, files: [...f.installValue.files, ...captureModels, copiedModel] };
+  f.save(selected.taskRoot + '/TASK.md', '# Separately authorized synthetic Prediction capture task');
+  const localSelection = f.save(selected.taskRoot + '/local.json', read(f.root, f.selected.taskRoot + '/local.json'));
+  const source = f.save('inputs/shared-capture-source.json', { ...read(f.root, f.source), pose: undefined,
+    capture: { original: f.original, rgb: f.prep.rgb, timeline: f.prep.timeline, performer: f.prep.performer, accelerator: 'cpu',
+      preset: 'edge_xxs', minimumLandmarks: 450, captureEyes: true, maximumGapMs: 80 } });
+  const authorization = f.save('inputs/shared-capture-rights.json', { ...f.grant, task: captureTask, scope: 'gnm-capture',
+    source, original: f.original, performer: f.prep.performer });
+  const capturePreparation = f.save('inputs/shared-capture-preparation.json', { ...f.prep, task: captureTask, source });
+  function select(installationDocument, name) {
+    const installation = f.save('inputs/shared-' + name + '-installation.json', installationDocument);
+    const terms = f.save('inputs/shared-' + name + '-terms.json', { ...f.termsValue, task: captureTask, backend: backend.id,
+      modelId: prediction.modelId, installation });
+    const selection = f.save('inputs/shared-' + name + '-selection.json', { schemaVersion: 'hephaera-performance-gnm-selection/v1',
+      backend: backend.id, installation, terms, source, authorization, localSelection, capturePreparation,
+      budgets: { timeoutSeconds: 30, maxLogBytes: 32768, maxPrivateBytes: 268435456 } });
+    return { installation, terms, selection: selection.path };
+  }
+  const eligible = select(prediction, 'prediction');
+  const rawCopy = f.save(toolRoot + '/prediction/private-worker-copy.npz', fs.readFileSync(f.file(workerTrack.path), 'utf8'));
+  assert.equal(rawCopy.sha256, workerTrack.sha256);
+  const ineligible = select({ ...prediction, files: [...prediction.files, rawCopy] }, 'private-worker');
+  const files = [workerTrack, rawCopy, python, copiedModel].map(ref => f.file(ref.path));
+  let deny = true;
+  const observed = monitorCaptureResultReads(t, new Set(files), undefined, () => true, () => deny);
+  verifyPrivateReadMonitor(files, observed);
+  deny = false;
+  const admitted = admitGnm(f.root, selected, eligible, operation, backend);
+  assert.deepEqual(admitted.gnm, { backend: backend.id, installation: eligible.installation, terms: eligible.terms, source, authorization });
+  assert.equal(admitted.inventoryFiles.find(ref => ref.path === python.path).sha256, python.sha256);
+  assert.ok(admitted.inventoryFiles.some(ref => ref.path === copiedModel.path && ref.sha256 === headBasis.sha256));
+  assert.deepEqual(observed.readWhileCurrent, new Set([f.file(python.path)]));
+  const selection = f.save('inputs/shared-prediction-registration.json', {
+    schemaVersion: 'hephaera-performance-registration-selection/v1', backend: backend.id,
+    installation: eligible.installation, terms: eligible.terms, localSelection,
+    budgets: { timeoutSeconds: 30, maxLogBytes: 32768, maxPrivateBytes: 268435456 } });
+  const registration = providerRegistration.admit(f.root, providerRegistration.locations(captureTask), selection.path, {
+    backends: [backend], operations: [operation], providerRegistration: { operation: 'provision', mode: 'verify-existing-local',
+      canDownload: false, canInstall: false, permitsInference: false } }, false);
+  assert.equal(registration.execute, false);
+  assert.deepEqual(registration.request.installation, eligible.installation);
+  assert.deepEqual(registration.expected.notices, [f.installValue.notices]);
+  assert.deepEqual(observed.readWhileCurrent, new Set([f.file(python.path)]));
+  deny = true;
+  assert.throws(() => rejectPrivateProducerInventory(f.root, [copiedModel]), /Private GNM producer data cannot supply a provider inventory entry/,
+    'unscoped inventory cannot reuse a known provider model');
+  assert.throws(() => admitGnm(f.root, selected, ineligible, operation, backend), /Private GNM producer data cannot supply a provider inventory entry/,
+    'an otherwise valid Prediction installation cannot repurpose the private worker bytes');
+  assertProtectedFixtureUntouched(observed);
 });
 
 test('GNM inventory custody admits exact retained inventory and inspects the task index only once for the batch', t => {

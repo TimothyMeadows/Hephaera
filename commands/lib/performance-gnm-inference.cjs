@@ -106,7 +106,8 @@ function installedGnm(root, selected, value, capability, operation, add) {
   const terms = add(value.terms, 'rights');
   const expiresAt = currentTerms(root, terms, selected.task, value.backend, admitted.install.modelId, admitted.ref);
   const { python } = admitted.install;
-  protectProducerInventory(root, admitted.install.files, { gnmInstallation: admitted.ref });
+  protectProducerInventory(root, admitted.install.files,
+    { gnmInstallation: { reference: admitted.ref, files: admitted.install.files } });
   const tool = verifyInferenceTool(root, { path: projectFile(root, python.path), sha256: python.sha256, kind: 'python' });
   return { ...admitted, tool, terms, expiresAt };
 }
@@ -563,16 +564,24 @@ function rejectPrivateProducerMetadata(root, reference, allowed) {
   const candidate = fs.lstatSync(file, { throwIfNoEntry: false, bigint: true });
   const reject = () => fail('Private GNM producer data cannot supply performance metadata.');
   if (nativeAttemptFile.test(ref.path) || candidate?.nlink > 1n) reject();
-  const matchesDigest = digest => Boolean(ref.sha256 && digest === ref.sha256);
-  const approvedControls = new Map();
-  function observeDispatch(producer, { controls, operation, installation, inputRoles }) {
+  let retainedControl, possibleTypedCopy = false;
+  const earlierDigests = new Set();
+  const canBindControl = !ref.sha256 && typeof allowed?.bindControl === 'function';
+  const matchesDigest = digest => {
+    const known = ref.sha256 ?? retainedControl?.sha256;
+    if (known) return digest === known;
+    if (canBindControl && digest) earlierDigests.add(digest);
+    return false;
+  };
+  function observeDispatch(producer, { controls, operation, inputRoles }) {
     if (ref.sha256 || allowed?.task !== producer.task || allowed.operation !== operation) return;
     const role = inputRoles.get(ref.path) === 'selection' ? 'selection' : isFixedPolicy(producer, ref.path) ? 'policy' : undefined;
     if (!role || role !== allowed.role) return;
     const known = controls?.find(control => control.reference.path === ref.path);
-    if (known && known.physical === physicalControl(candidate)) {
-      allowed.bindControl?.(known.reference);
-      approvedControls.set(installation.path + ':' + installation.sha256, known.reference.sha256);
+    if (canBindControl && known && known.physical === physicalControl(candidate)) {
+      if (earlierDigests.has(known.reference.sha256)) reject();
+      allowed.bindControl(known.reference);
+      retainedControl = known.reference;
     }
   }
   function reserve(artifact, producer, operation, role) {
@@ -585,20 +594,20 @@ function rejectPrivateProducerMetadata(root, reference, allowed) {
     if (physicalKey(artifact.path) === physicalKey(ref.path) || matchesDigest(artifact.sha256)) reject();
     // Without both byte identities, an equal-size file could be a renamed
     // copy. Check the filesystem identity and size without opening either body.
-    if (!candidate || ref.sha256 && artifact.sha256) return;
+    if (!candidate || (ref.sha256 || retainedControl) && artifact.sha256) return;
     const owned = fs.lstatSync(projectFile(root, artifact.path), { throwIfNoEntry: false, bigint: true });
-    if (owned?.isFile() && (candidate.size === owned.size || candidate.dev === owned.dev && candidate.ino === owned.ino)) reject();
+    if (!owned?.isFile()) return;
+    if (candidate.dev === owned.dev && candidate.ino === owned.ino) reject();
+    if (candidate.size === owned.size) {
+      if (!canBindControl || !artifact.sha256) reject();
+      possibleTypedCopy = true;
+    }
   }
   checkProtectedInputs(root, { reject, reserve, matchesDigest, pathOnly: !ref.sha256,
     matchesSize: size => candidate?.size === size,
     observeDispatch,
-    reserveInventory(registration, files) {
-      const knownDigest = approvedControls.get(registration.path + ':' + registration.sha256);
-      for (const file of files) {
-        if (!knownDigest) reserve(file);
-        else if (physicalKey(file.path) === physicalKey(ref.path) || file.sha256 === knownDigest) reject();
-      }
-    } });
+    reserveInventory(_registration, files) { for (const file of files) reserve(file); } });
+  if (possibleTypedCopy && !retainedControl) reject();
 }
 
 function rejectPrivateProducerInventory(root, references, allowedInstallation) {
@@ -616,6 +625,8 @@ function rejectPrivateProducerInventory(root, references, allowedInstallation) {
   });
   const matchesDigest = digest => digests.has(digest);
   const unresolvedSizes = new Set(), approved = new Set();
+  const proposed = new Map((allowedInstallation?.files ?? []).map(file => [physicalKey(file.path), file]));
+  const allowed = allowedInstallation?.reference ?? allowedInstallation;
   function reserve(artifact) {
     if (paths.has(physicalKey(artifact.path)) || matchesDigest(artifact.sha256)) reject();
     if (artifact.sha256) return;
@@ -623,16 +634,21 @@ function rejectPrivateProducerInventory(root, references, allowedInstallation) {
     if (owned?.isFile() && sizes.has(owned.size)) unresolvedSizes.add(owned.size);
   }
   function reserveInventory(registration, files) {
-    if (!equal(registration, allowedInstallation)) {
+    const sameInstallation = equal(registration, allowed);
+    if (!sameInstallation && !proposed.size) {
       for (const file of files) reserve(file);
       return;
     }
     const installed = new Map(files.map(file => [physicalKey(file.path), file]));
     const installedDigests = new Set(files.map(file => file.sha256));
     for (const { ref } of candidates) {
-      const owned = installed.get(physicalKey(ref.path));
-      if (equal(owned, ref)) approved.add(ref);
-      else if (owned || installedDigests.has(ref.sha256)) reject();
+      const key = physicalKey(ref.path), owned = installed.get(key);
+      if (owned && !equal(owned, ref)) reject();
+      if (!owned && !installedDigests.has(ref.sha256)) continue;
+      // Only a file declared by the current GNM installation can share known
+      // provider bytes. Private outputs and inputs are checked separately.
+      if (!(sameInstallation && owned) && !equal(proposed.get(key), ref)) reject();
+      approved.add(ref);
     }
   }
   // Each retained producer and installation is scanned once for the whole inventory.

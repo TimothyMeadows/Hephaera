@@ -103,7 +103,8 @@ function admit(root, selected, input, capability, execute) {
   if (authority.authorization) rights.deadline(authority.authorization, authority.authorizationExpiresAt);
   for (const { path } of scope.values()) if ([selected.output, selected.host, selected.staging, MEDIA_STATE, toolRoot]
       .some(folder => overlaps(root, folder, path))) fail('Provider registration inputs overlap mutable state or the installation inventory.');
-  protectProducerInventory(root, notices, speech ? { speechInstallation: installation } : { gnmInstallation: installation });
+  protectProducerInventory(root, notices, speech ? { speechInstallation: installation }
+    : { gnmInstallation: { reference: installation, files: install.files } });
   for (const notice of notices) {
     rights.observe(notice);
     add(notice, 'input', BINARY_LIMIT);
