@@ -13,7 +13,7 @@ const EVENT = 'hephaera-performance-operation-event/v1';
 const MAX_ATTEMPTS = 8192;
 const TOKEN = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const INDEX = /^claim-([0-9]{6})\.json$/;
-const recoverableEvents = ['closed', 'finished', 'stage-result-admission'];
+const recoverableEvents = ['closed', 'finished', 'stage-result-admission', 'stage-result-publication'];
 const invalid = () => fail('Performance operation ownership is unverified. Preserve its original files.');
 
 function recordPath(folder, number) {
@@ -121,7 +121,8 @@ function event(root, owner, name, reference) {
   const location = owner.directory + '/' + name + '.json';
   if (!fs.existsSync(projectFile(root, location))) return null;
   if (reference && reference.path !== location) invalid();
-  const value = read(root, reference ?? location, name === 'closed' ? JSON_LIMIT : 16384);
+  const lengthLimit = name === 'closed' || name === 'stage-result-publication' ? JSON_LIMIT : 16384;
+  const value = read(root, reference ?? location, lengthLimit);
   if (value.schemaVersion !== EVENT || value.ownerSha256 !== owner.ref.sha256 || value.event !== name) invalid();
   return value;
 }

@@ -1323,7 +1323,7 @@ adapter.run('bake', ${JSON.stringify(stageOptions)}).catch(error => { console.er
       if (host.child.exitCode !== null) assert.fail(host.errors);
       return fs.existsSync(f.file(checkpoint)) && read(f.root, checkpoint);
     }, 'the interrupted bake publication', checkpointTimeoutMs);
-    assert.equal(fs.existsSync(f.file(hostReceipt)), !boundary.startsWith('closed'));
+    assert.equal(fs.existsSync(f.file(hostReceipt)), boundary === 'bake-result' || boundary === 'finished-link');
     assert.ok(host.child.kill('SIGKILL'));
     await host.closed;
     return { ...JSON.parse(fs.readFileSync(f.file(closed.path))), recordPath: closed.path, pending: closed.pending };
@@ -1332,6 +1332,38 @@ adapter.run('bake', ${JSON.stringify(stageOptions)}).catch(error => { console.er
     return fs.readdirSync(f.file(operationFolder), { withFileTypes:true })
       .filter(entry => entry.isDirectory()).map(entry => f.file(operationFolder + '/' + entry.name + '/stage-result-publication.json'))
       .find(file => fs.existsSync(file) && JSON.parse(fs.readFileSync(file, 'utf8')).envelope.operation === 'bake');
+  }
+  if (firstPublisherCase === 'linked journal') {
+    const first = await interruptedBake('first-stage-event', { ...options, 'rig-review': review.path }, 'stage-result-publication-link');
+    const journal = f.file(first.recordPath), witness = journal.replace(/\.json$/, '-publication.json');
+    const original = fs.statSync(journal, { bigint: true });
+    const nativeBefore = fs.statSync(f.file(nativeReceipt), { bigint: true });
+    assert.equal(original.nlink, 2n);
+    assert.equal(fs.statSync(first.pending, { bigint: true }).ino, original.ino);
+    assert.equal(fs.existsSync(f.file(hostReceipt)), false);
+    assert.equal(fs.statSync(witness).nlink, 1);
+    const unavailable = witness + '.retained';
+    fs.renameSync(witness, unavailable);
+    const accessed = [];
+    const watch = monitorPathReads(t, file => {
+      if (file === journal || file === first.pending) accessed.push(file);
+    });
+    await assert.rejects(adapter.run('bake', options), /stage-result-publication-publication\.json/);
+    watch();
+    assert.deepEqual(accessed, [], 'The journal cannot be read without its exact physical publication witness.');
+    assert.equal(fs.statSync(journal).nlink, 2);
+    assert.equal(fs.existsSync(f.file(hostReceipt)), false);
+    fs.renameSync(unavailable, witness);
+
+    const recovered = await adapter.run('bake', options);
+    const settled = fs.statSync(journal, { bigint: true });
+    assert.equal(settled.ino, original.ino);
+    assert.equal(settled.nlink, 1n);
+    assert.equal(fs.existsSync(first.pending), false);
+    assert.equal(fs.statSync(f.file(nativeReceipt), { bigint: true }).ino, nativeBefore.ino);
+    assert.deepEqual(recovered.bakeReceipt, first.result.receipt);
+    assert.equal(fs.readFileSync(f.file('bake-native-log'), 'utf8').trim(), 'author\nverify');
+    return;
   }
   if (firstPublisherCase) {
     const first = await interruptedBake('first-author-publisher', { ...options, 'rig-review': review.path }, 'bake-result');
@@ -1598,6 +1630,7 @@ adapter.run('bake', ${JSON.stringify(stageOptions)}).catch(error => { console.er
 }
 
 test('interrupted bake retries verify the exact completed native bake without authoring again', t => interruptedBakeFixture(t));
+test('interrupted bake retries settle an exact linked publication journal', t => interruptedBakeFixture(t, 'linked journal'));
 test('interrupted bake retries fence a first publisher without close or publication evidence',
   t => interruptedBakeFixture(t, 'missing proofs'));
 test('interrupted bake retries fence missing first receipts while the publisher witness survives',
