@@ -68,31 +68,32 @@ function fixture(t) {
   const map = save('private/map.json', { schemaVersion: 'bubo-audio2face-map/v1',
     bindings: [{ group: 'skin', name: 'JawOpen', channel: 'jaw', neutral: 0, gain: 1 }] });
   const calls = [];
-  function selection({ voice, editAnalysis, editTerms, editGrant, editOpen, editSpeech, editDialogue } = {}) {
-    const output = voice?.output ?? save('private/line.wav', wav(.25, 3840));
+  function selection({ voice, folder = 'private', amplitude = .25, editAnalysis, editTerms, editGrant, editOpen, editSpeech, editDialogue } = {}) {
+    const put = (name, value) => save(folder + '/' + name, value);
+    const output = voice?.output ?? put('line.wav', wav(amplitude, 3840));
     const clock = voice?.clock ?? { rate: 24000, length: '3840' };
     const take = voice ? { state: voice.state, output } : { output, language: 'japanese', playable: clock };
     const dialogue = { schemaVersion: 'hephaera-performance-dialogue-use/v1', task, purpose, take,
       allowed: true, expiresAt, evidence: grantEvidence };
     const audio = { kind: voice ? 'VOICE' : 'recording', ...take,
-      authorization: save('private/dialogue.json', editDialogue?.(dialogue) ?? dialogue) };
+      authorization: put('dialogue.json', editDialogue?.(dialogue) ?? dialogue) };
     const analysis = { schemaVersion: 'bubo-performance-input-authorization/v1', task, purpose: 'model-to-performance',
       scope: 'speech-analysis', source: output, expiresAt, authorized: true };
-    const authorization = save('private/analysis.json', editAnalysis?.(analysis) ?? analysis);
+    const authorization = put('analysis.json', editAnalysis?.(analysis) ?? analysis);
     const termData = { schemaVersion: 'bubo-audio2face-terms/v1', task, purpose: 'local-audio2face-inference',
       authorized: true, installation, modelId: 'fixture', expiresAt, maximumAttempts: 1 };
-    const terms = save('private/terms.json', editTerms?.(termData) ?? termData);
+    const terms = put('terms.json', editTerms?.(termData) ?? termData);
     const speech = { wav: output, authorization, installation, terms, map, clock, playableStart: '0', playableEnd: clock.length };
     const request = { schemaVersion: 'hephaera-performance-speech-selection/v1', backend: profile, audio,
       authorization, installation, terms, map, budgets: { timeoutSeconds: 30, maxLogBytes: 16384 }, localSelection };
-    const speechSelection = save('private/speech.json', editSpeech?.(request) ?? request);
+    const speechSelection = put('speech.json', editSpeech?.(request) ?? request);
     const grant = { schemaVersion: 'bubo-audio2face-live-admission/v1', task, purpose, authorized: true, expiresAt, speech, rig };
-    const admission = save('private/admission.json', editGrant?.(grant) ?? grant);
+    const admission = put('admission.json', editGrant?.(grant) ?? grant);
     const opening = { schemaVersion: 'bubo-audio2face-live-open/v1', optIn: true, ticket, speech, rig, admission,
       limits: { rate: clock.rate, audioChannels: 1, capacity: 3840, maximumBlock: 960, facialCapacity: 16, minimumFaceInterval: 100,
         lookAhead: 400, hold: 400, release: 400, maximumFrames: 3840, lifetime: '00:00:20', underrun: 0 } };
-    const open = save('private/open.json', editOpen?.(opening) ?? opening);
-    const select = save('private/selection.json', { schemaVersion: 'hephaera-performance-inferred-live-selection/v1',
+    const open = put('open.json', editOpen?.(opening) ?? opening);
+    const select = put('selection.json', { schemaVersion: 'hephaera-performance-inferred-live-selection/v1',
       open, speechSelection });
     return { select, open, admission, speech, speechSelection, audio, output, clock };
   }
@@ -123,7 +124,8 @@ function fixture(t) {
         const startedData = { schemaVersion: 'bubo-audio2face-live-attempt/v1', request: prepared.requestRef, open: request.stream.open,
           ticket: open.ticket, hostContextSha256: context.sha256, runtimeBuildSha256: build.cliSha256, startedAt: '2040-01-01T00:00:00Z' };
         const started = save(folder + '/started.json', editStarted?.(startedData) ?? startedData);
-        const attemptId = '2'.repeat(32), workerAttempt = opened ? scope.output + '/audio2face/attempts/' + attemptId : undefined;
+        const attemptId = request.requestId.slice('perf-'.length).replaceAll('-', '');
+        const workerAttempt = opened ? scope.output + '/audio2face/attempts/' + attemptId : undefined;
         const claimData = { task, attempt: workerAttempt, requestId: request.requestId, wav: open.speech.wav,
           installation: open.speech.installation, terms: open.speech.terms, runtimeBuildSha256: build.cliSha256,
           reservedAt: '2040-01-01T00:00:00Z' };
@@ -323,6 +325,68 @@ test('incremental authority guards the selected waveform throughout recording an
   });
 });
 
+test('live intake leaves independently approved replacement WAVs and mismatched clocks unopened', { skip: fixtureUnavailable }, async t => {
+  for (const boundary of ['different take', 'recording clock', 'reviewed VOICE clock']) await t.test(boundary, async sub => {
+    asSyntheticX64(sub);
+    const f = fixture(sub);
+    const voice = boundary === 'reviewed VOICE clock' ? await reviewedLocalPreset(f.root, f.save) : undefined;
+    const admitted = f.selection({ voice });
+    let select = admitted.select;
+    const original = [admitted.output];
+    if (boundary === 'different take') {
+      const replacement = f.selection({ folder: 'other', amplitude: .375 });
+      original.push(replacement.output);
+      await f.invoke(replacement.select, { nativeSupported: true });
+      select = f.save('private/mismatched-take.json', { ...read(f.root, admitted.select), speechSelection: replacement.speechSelection });
+    } else {
+      const open = read(f.root, admitted.open), grant = read(f.root, admitted.admission);
+      const length = String(Number(open.speech.clock.length) - 1);
+      const speech = { ...open.speech, clock: { ...open.speech.clock, length }, playableEnd: length };
+      const admission = f.save('private/clock-grant.json', { ...grant, speech });
+      const changedOpen = f.save('private/clock-open.json', { ...open, speech, admission });
+      select = f.save('private/mismatched-clock.json', { ...read(f.root, admitted.select), open: changedOpen });
+    }
+    const calls = f.calls.length, names = new Set(original.map(ref => f.file(ref.path))), opened = [], reads = [];
+    monitorPathReads(sub, file => { if (names.has(file)) opened.push(file); });
+    watchDescriptorReads(sub, file => { if (names.has(file)) opened.push(file); }, file => { if (names.has(file)) reads.push(file); });
+    await assert.rejects(f.invoke(select, { nativeSupported: true }), /exact authorized mono take and playable interval/);
+    assert.deepEqual(opened, []);
+    assert.deepEqual(reads, []);
+    assert.equal(f.calls.length, calls);
+  });
+});
+
+test('live control metadata does not open the selected WAV path or a matching copied digest', { skip: fixtureUnavailable }, async t => {
+  for (const role of ['selection', 'open', 'admission', 'rig path', 'rig digest', 'speech selection']) await t.test(role, async sub => {
+    asSyntheticX64(sub);
+    const f = fixture(sub), admitted = f.selection(), control = read(f.root, admitted.select);
+    const output = admitted.output;
+    const copy = f.save('private/copied-dialogue.json', fs.readFileSync(f.file(output.path)));
+    assert.equal(copy.sha256, output.sha256);
+    let selected;
+    if (role === 'selection') selected = output;
+    else if (role === 'open') selected = f.save('private/wrong-live-open.json', { ...control, open: output });
+    else if (role === 'speech selection') selected = f.save('private/wrong-live-speech.json', { ...control, speechSelection: copy });
+    else {
+      const open = read(f.root, admitted.open);
+      if (role === 'admission') open.admission = copy;
+      else {
+        open.rig = role === 'rig path' ? output : copy;
+        open.admission = f.save('private/wrong-rig-grant.json', { ...read(f.root, admitted.admission), rig: open.rig });
+      }
+      const changed = f.save('private/wrong-live-open.json', open);
+      selected = f.save('private/wrong-live-selection.json', { ...control, open: changed });
+    }
+    const names = new Set([f.file(output.path), f.file(copy.path)]), opened = [], reads = [];
+    monitorPathReads(sub, file => { if (names.has(file)) opened.push(file); });
+    watchDescriptorReads(sub, file => { if (names.has(file)) opened.push(file); }, file => { if (names.has(file)) reads.push(file); });
+    await assert.rejects(f.invoke(selected, { nativeSupported: true }), /dialogue audio cannot supply/i);
+    assert.deepEqual(opened, []);
+    assert.deepEqual(reads, []);
+    assert.deepEqual(f.calls, []);
+  });
+});
+
 test('incremental result scope and closure descriptors require current live rights', { skip: fixtureUnavailable }, async t => {
   for (const boundary of ['scope data', 'outcome hash descriptor', 'outcome document descriptor', 'outcome document data',
     'started document descriptor']) await t.test(boundary, async sub => {
@@ -425,9 +489,36 @@ test('inferred disconnection verifies an issued claim even if no PCM was played'
   assert.deepEqual(read(f.root, evidence.evidence).claim, evidence.claim);
   await assert.rejects(invoke({ played: false, editOutcome: outcome => ({ ...outcome, claim: undefined }) }),
     /disconnection requires its original reservation/);
+  let retained;
+  await assert.rejects(invoke({ played: false,
+    editOutcome: outcome => ({ ...outcome, workerAttempt: undefined, claim: undefined }),
+    afterReply: refs => { retained = refs; } }), /disconnection requires its original reservation/);
+  const incomplete = read(f.root, retained.evidence);
+  assert.equal(incomplete.progress.queued, '0');
+  assert.equal(Object.hasOwn(incomplete, 'workerAttempt') || Object.hasOwn(incomplete, 'claim'), false);
+  assert.equal(read(f.root, retained.claim).requestId, f.calls.at(-1).request.requestId);
   await assert.rejects(invoke({ afterReply: ({ claim }) => fs.appendFileSync(f.file(claim.path), '\n') }),
     /reservation changed after native closure/);
   assert.equal((await invoke({ terminalClaim: false })).terminal, 'disconnected');
+});
+
+test('an uncharged pre-worker disconnect distinguishes a new reservation for a concurrent request', { skip: fixtureUnavailable }, async t => {
+  asSyntheticX64(t);
+  const f = fixture(t), selected = f.selection();
+  const otherId = '4'.repeat(32), otherRequest = 'perf-54d41529-4c8c-4460-a88a-54d830650004';
+  let concurrent;
+  const result = await f.invoke(selected.select, { nativeSupported: true, terminal: 'disconnected', opened: false, charged: false,
+    afterReply() {
+      const { wav, installation, terms } = selected.speech;
+      concurrent = f.save(MEDIA_STATE + '/model-to-performance/audio2face/' + wav.sha256 + '/claim-' + otherId + '.json', {
+        task, attempt: scope.output + '/audio2face/attempts/' + otherId, requestId: otherRequest,
+        wav, installation, terms, runtimeBuildSha256: build.cliSha256, reservedAt: '2040-01-01T00:00:00Z'
+      });
+    } });
+  assert.equal(result.terminal, 'disconnected');
+  assert.equal(result.progress.queued, '0');
+  assert.equal(read(f.root, concurrent).requestId, otherRequest);
+  assert.notEqual(f.calls.at(-1).request.requestId, otherRequest);
 });
 
 test('inferred closure rejects invalid, aliased and unauthorized reservation files before reading them', { skip: fixtureUnavailable }, async t => {

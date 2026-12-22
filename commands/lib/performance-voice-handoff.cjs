@@ -600,7 +600,12 @@ function verifyWavClock(root, output, clock, maximumBytes, assertReadAuthority) 
   }, assertReadAuthority);
 }
 
-function recorded(root, task, purpose, audio, maximumBytes, verifyScope, guardMetadata) {
+function verifyExpectedClock(clock, expectedClock) {
+  if (expectedClock !== undefined && !equal(clock, expectedClock))
+    fail('Incremental Audio2Face requires the exact authorized mono take and playable interval.');
+}
+
+function recorded(root, task, purpose, audio, maximumBytes, verifyScope, guardMetadata, expectedClock) {
   fields(audio, ['kind', 'output', 'language', 'playable', 'authorization'], [], 'recorded dialogue');
   const { assertUnmanaged: unmanaged } = voiceOwnership(root, audio.output, undefined, { scanAudio: false });
   unmanaged(audio.output);
@@ -610,6 +615,7 @@ function recorded(root, task, purpose, audio, maximumBytes, verifyScope, guardMe
   }, verifyScope);
   if (!audio.output.path.endsWith('.wav')) fail('Recorded dialogue must point to an exact approved WAV.');
   const clock = playable(audio.playable);
+  verifyExpectedClock(clock, expectedClock);
   const take = observeFiles(root, 'Approved recording changed during dialogue admission.');
   take.observe(audio.output);
   function assertReadAuthority() {
@@ -634,7 +640,7 @@ function recorded(root, task, purpose, audio, maximumBytes, verifyScope, guardMe
   return { handoff, eventHeadSha256: null, verify: assertReadAuthority, assertReadAuthority };
 }
 
-function preset(root, task, purpose, audio, maximumBytes, verifyScope, guardMetadata) {
+function preset(root, task, purpose, audio, maximumBytes, verifyScope, guardMetadata, expectedClock) {
   fields(audio, ['kind', 'state', 'output', 'authorization'], [], 'VOICE take selection');
   if (!VOICE_STATE.test(audio.state?.path || '')) fail('Select the exact task-owned VOICE asset state.');
   const { assertNoProtected: denyDeclared, assertMetadata: denyManagedMetadata } = voiceOwnership(root);
@@ -753,6 +759,14 @@ function preset(root, task, purpose, audio, maximumBytes, verifyScope, guardMeta
   observeApproval(content.sourceEvidence);
   if (!equal(content.sourceEvidence, contentEvent.sourceEvidence)) fail('VOICE review source identity differs from the retained decision.');
   modelReview.requirePass(selectedMetadata(content.sourceEvidence), media.mediaReviewSubject('VOICE', content), undefined, content.reviewer);
+  function reviewedMeasurement() {
+    const hits = Array.isArray(measurements) ? measurements.filter(item => item?.path === audio.output.path && item.sha256 === audio.output.sha256) : [];
+    if (hits.length !== 1) fail('The selected VOICE output lacks a unique reviewed measurement.');
+    const measurement = hits[0];
+    return { measurement, clock: playable({ rate: measurement.sampleRate, length: String(measurement.frames) }) };
+  }
+  const liveMeasurement = expectedClock === undefined ? undefined : reviewedMeasurement();
+  if (liveMeasurement) verifyExpectedClock(liveMeasurement.clock, expectedClock);
   assertReadAuthority();
   const selectedVoiceOutput = audio.output;
   const status = media.statusFromState(state, { ...lifecycle, assertReadAuthority, selectedVoiceOutput, selectedVoiceMaximumBytes,
@@ -764,11 +778,8 @@ function preset(root, task, purpose, audio, maximumBytes, verifyScope, guardMeta
   const context = { root, state, status, candidate, brief, readOptions, selectedVoiceOutput, selectedVoiceMaximumBytes };
   voice.validateTechnicalReport(technical, context);
   voice.validateReview(content, context);
-  const hits = technical.measurements.filter(item => item.path === audio.output.path && item.sha256 === audio.output.sha256);
-  if (hits.length !== 1) fail('The selected VOICE output lacks a unique reviewed measurement.');
-  const measurement = hits[0];
+  const { measurement, clock } = liveMeasurement ?? reviewedMeasurement();
   const mediaRefs = [stateRef, state.asset.brief, technicalEvent.evidence, contentEvent.evidence, content.sourceEvidence];
-  const clock = playable({ rate: measurement.sampleRate, length: String(measurement.frames) });
   const output = verifyWavClock(root, audio.output, clock, maximumBytes, assertReadAuthority);
   function verify() {
     assertReadAuthority();
@@ -784,11 +795,11 @@ function preset(root, task, purpose, audio, maximumBytes, verifyScope, guardMeta
   return { handoff, eventHeadSha256: state.eventHeadSha256, verify, assertReadAuthority };
 }
 
-function admitSnapshot(root, task, purpose, audio, maximumBytes = BINARY_LIMIT, verifyScope, guardMetadata) {
+function admitSnapshot(root, task, purpose, audio, maximumBytes = BINARY_LIMIT, verifyScope, guardMetadata, expectedClock) {
   verifyScope?.();
   if (audio?.kind === 'recording')
-    return recorded(root, task, purpose, audio, maximumBytes, verifyScope, guardMetadata);
-  if (audio?.kind === 'VOICE') return preset(root, task, purpose, audio, maximumBytes, verifyScope, guardMetadata);
+    return recorded(root, task, purpose, audio, maximumBytes, verifyScope, guardMetadata, expectedClock);
+  if (audio?.kind === 'VOICE') return preset(root, task, purpose, audio, maximumBytes, verifyScope, guardMetadata, expectedClock);
   fail('Select an explicitly approved recording or an exact reviewed VOICE output.');
 }
 

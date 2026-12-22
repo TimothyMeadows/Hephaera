@@ -189,11 +189,11 @@ function readEvidence(root, value, limit = JSON_LIMIT, { assertReadAuthority } =
 
 const read = readEvidence;
 
-function admitDialogue(root, task, purpose, audio, maximumBytes, verifyScope, guardMetadata) {
+function admitDialogue(root, task, purpose, audio, maximumBytes, verifyScope, guardMetadata, expectedClock) {
   const { admitSnapshot } = require('./performance-voice-handoff.cjs');
-  const initial = admitSnapshot(root, task, purpose, audio, maximumBytes, verifyScope, guardMetadata);
+  const initial = admitSnapshot(root, task, purpose, audio, maximumBytes, verifyScope, guardMetadata, expectedClock);
   function revalidateVoice() {
-    const snapshot = admitSnapshot(root, task, purpose, audio, maximumBytes, verifyScope, guardMetadata);
+    const snapshot = admitSnapshot(root, task, purpose, audio, maximumBytes, verifyScope, guardMetadata, expectedClock);
     if (snapshot.eventHeadSha256 !== initial.eventHeadSha256 || !equal(snapshot.handoff, initial.handoff))
       fail('The selected dialogue admission changed during native execution.');
     return snapshot.verify;

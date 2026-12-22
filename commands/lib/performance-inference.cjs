@@ -79,12 +79,21 @@ function admitSpeech(root, selected, options) {
     fail('Speech inference requires the approved bounded dialogue use purpose.');
   options.assertLiveAuthority?.();
   const references = new Map(), add = collect(root, references);
-  protectProducerMetadata(root, options.selection);
-  const selection = add(options.selection, 'input', JSON_LIMIT, true);
-  const supplied = fields(read(root, selection), ['schemaVersion', 'backend', 'audio', 'authorization', 'installation', 'terms', 'map', 'budgets'],
+  const expected = options.expectedLiveSpeech;
+  const liveAuthority = { assertReadAuthority: options.assertLiveAuthority };
+  protectProducerMetadata(root, options.selection, expected?.wav);
+  const selection = add(options.selection, 'input', JSON_LIMIT, true, liveAuthority);
+  const supplied = fields(read(root, selection, JSON_LIMIT, liveAuthority),
+    ['schemaVersion', 'backend', 'audio', 'authorization', 'installation', 'terms', 'map', 'budgets'],
     ['localSelection', 'engine'], 'speech inference selection');
   if (supplied.schemaVersion !== 'hephaera-performance-speech-selection/v1' || supplied.backend !== SPEECH_BACKEND)
     fail('Explicitly select the versioned Audio2Face regression speech route.');
+  if (expected) {
+    fields(expected, ['wav', 'authorization', 'installation', 'terms', 'map', 'clock', 'playableStart', 'playableEnd'], [], 'authorized live speech');
+    if (!equal(expected.wav, supplied.audio?.output) || expected.playableStart !== '0' || expected.playableEnd !== expected.clock?.length
+        || !['authorization', 'installation', 'terms', 'map'].every(role => equal(expected[role], supplied[role])))
+      fail('Incremental Audio2Face requires the exact authorized mono take and playable interval.');
+  }
   for (const ref of [supplied.authorization, supplied.terms, supplied.installation, supplied.map, supplied.localSelection])
     assertDialogueMetadata(ref, supplied.audio?.output);
   function addMetadata(ref, ...args) {
@@ -94,6 +103,7 @@ function admitSpeech(root, selected, options) {
   for (const role of ['authorization', 'terms', 'installation', 'map'])
     protectProducerMetadata(root, supplied[role], supplied.audio?.output, { speechRole: role });
   const bounds = budgets(supplied.budgets);
+  if (expected && bounds.timeoutSeconds > 900) fail('Incremental Audio2Face requires a bounded live session.');
   const protectPolicy = ref => protectProducerMetadata(root, ref, supplied.audio?.output);
   const policy = collectPolicy(root, selected.task, { selection: supplied.localSelection, engine: supplied.engine },
     supplied.backend, addMetadata, undefined, { beforeDiscoveredRead: protectPolicy, checkDiscovered: protectPolicy });
@@ -119,7 +129,7 @@ function admitSpeech(root, selected, options) {
     rights.verify();
   }
   const dialogue = admitDialogue(root, selected.task, options.purpose, supplied.audio, WAV_LIMIT, verifyAuthority,
-    dialogueMetadataGuard(root, supplied.audio.output));
+    dialogueMetadataGuard(root, supplied.audio.output), expected?.clock);
   const { handoff, revalidateVoice } = dialogue;
   dialogue.registerReferences(add);
   const revalidateRights = options.assertLiveAuthority ? dialogue.assertReadAuthority : rights.verify;
