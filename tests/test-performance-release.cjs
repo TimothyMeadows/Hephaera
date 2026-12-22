@@ -615,6 +615,23 @@ test('promotion rejects a retained pass event whose real review rejected the can
   await assert.rejects(fresh.record(), changedDecision);
 });
 
+test('promotion rejects a historical single-link pass whose independent review requested revision', async t => {
+  const f = releaseFixture(t);
+  const reviewer = 'historical-reviewer';
+  const rejected = await f.review(reviewer, 'revise');
+  const evidence = identity(f.root, f.scope.host + '/' + reviewer + '.json');
+  // Historical records had no separate pre-link content binding.
+  const event = f.save(f.scope.host + '/decisions/final-model/000001.json', {
+    previous:null, evidence, subject:rejected.exact.subject, reviewer, verdict:'pass'
+  });
+  assert.equal(fs.statSync(path.join(f.root, event.path)).nlink, 1);
+  const destination = 'assets/models/smith';
+  const disagreement = /retained performance review disagrees with its current independent decision/;
+  await assert.rejects(f.promote(destination, f.grantFor(destination, event)), disagreement);
+  await assert.rejects(rejected.record(), disagreement);
+  assert.equal(fs.existsSync(path.join(f.root, destination)), false);
+});
+
 test('promotion rechecks staged inventory and bytes after the renewed native verification', async t => {
   for (const name of ['unapproved.txt', 'performance.glb']) {
     await t.test(name, async t => {
@@ -2820,7 +2837,7 @@ test('a linked legacy decision with no pre-link content binding remains unopened
   assert.equal(fs.statSync(pending).nlink, 2);
 });
 
-test('an interrupted passing decision retains both links when revision ancestry changes', async t => {
+test('an interrupted passing decision with stale ancestry retains both links during its own retry and a sibling review', async t => {
   const parent = fixture(t);
   const child = fixture(t, {sharedRoot:parent.root, parentManifest:parent.manifest, version:'line-v2'});
   const reviewer = 'line-v2-reviewer';
@@ -2831,6 +2848,14 @@ test('an interrupted passing decision retains both links when revision ancestry 
   fs.linkSync(canonical, pending);
   fs.appendFileSync(path.join(parent.root, parent.manifest.path), '\n');
   await assert.rejects(child.call('record', options), /Performance input changed/);
+  assert.equal(fs.statSync(canonical).nlink, 2);
+  assert.equal(fs.statSync(pending).nlink, 2);
+
+  const sibling = fixture(t, {sharedRoot:parent.root, version:'line-v3', inspectionData:{rig:'unrelated rig'}});
+  const siblingReviewer = 'line-v3-reviewer';
+  const siblingEvidence = sibling.evidence('pass', siblingReviewer);
+  const independent = await sibling.call('record', {kind:'rig', reviewer:siblingReviewer, evidence:siblingEvidence.path});
+  assert.equal(independent.verdict, 'pass');
   assert.equal(fs.statSync(canonical).nlink, 2);
   assert.equal(fs.statSync(pending).nlink, 2);
 });

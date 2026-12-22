@@ -303,7 +303,7 @@ function* reviewAncestors(root, selected) {
   }
 }
 
-function requireRevisedContent(root, selected, subject, history, recovery) {
+function requireRevisedContent(root, selected, subject, history) {
   function requireChange(scope, entries) {
     for (const item of entries) {
       if (item.value.verdict !== 'revise') continue;
@@ -317,7 +317,7 @@ function requireRevisedContent(root, selected, subject, history, recovery) {
   requireChange(selected, history);
   const checked = new Set([selected.version]);
   for (const scope of reviewAncestors(root, selected)) {
-    requireChange(scope, decisions(root, scope, subject.kind, recovery));
+    requireChange(scope, decisions(root, scope, subject.kind));
     checked.add(scope.version);
   }
   const siblings = fs.readdirSync(projectFile(root, path.posix.dirname(selected.host)), { withFileTypes: true });
@@ -329,7 +329,7 @@ function requireRevisedContent(root, selected, subject, history, recovery) {
       const init = taskFile(root, scope, scope.host + '/init-result.json');
       const initialized = retainedTaskFile(root, scope, read(root, init, undefined, singleLink).manifest);
       if (initialized.path !== scope.manifest) fail('A reviewed performance version lost its exact initialization.');
-      requireChange(scope, decisions(root, scope, subject.kind, recovery));
+      requireChange(scope, decisions(root, scope, subject.kind));
     }
   }
 }
@@ -504,7 +504,7 @@ async function record(root, selected, options, native) {
     fail('A final pass requires successful runtime checks.');
   const recovery = new Map();
   const history = decisions(root, selected, options.kind, recovery);
-  if (value.decision === 'approved') requireRevisedContent(root, selected, subject, history, recovery);
+  if (value.decision === 'approved') requireRevisedContent(root, selected, subject, history);
   const retained = history.find(item => equal(item.value.evidence, evidence));
   if (retained) {
     verifyRetainedDecision(retained, subject, value);
@@ -1144,7 +1144,7 @@ async function publish(root, selected, options, nativeAdapter, retainRecovery) {
   const decisionRecovery = new Map();
   const approvalHistory = decisions(root, selected, 'final-model', decisionRecovery);
   if (!equal(approvalHistory.at(-1)?.ref, last.ref)) fail('The current passing final model review changed.');
-  requireRevisedContent(root, selected, subject, approvalHistory, decisionRecovery);
+  requireRevisedContent(root, selected, subject, approvalHistory);
   const { ref: grant } = promotionGrant(root, selected, options.authorization, destination, current, last);
   const target = projectFile(root, destination);
   checkLibraryOverlap(target, current.state.policy);
