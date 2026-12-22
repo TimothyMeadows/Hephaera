@@ -150,10 +150,14 @@ function compositionEvidence(root, selected, { curves, composition }) {
   return { curves: evidenceIdentity(root, curves, TRACK_LIMIT), composition: evidenceIdentity(root, composition) };
 }
 
-function bakedInventory(root, selected, baked) {
+function bakedInventory(root, selected, baked, observe) {
   if (baked.receipt?.path !== selected.output + '/bake-receipt.json')
     fail('The bake receipt escaped its allocated version.');
-  const receipt = evidenceIdentity(root, baked.receipt);
+  function bind(reference, limit) {
+    observe?.(reference);
+    return evidenceIdentity(root, reference, limit);
+  }
+  const receipt = bind(baked.receipt);
   const value = read(root, receipt);
   if (value.schemaVersion !== 'bubo-performance-bake-receipt/v1' || value.manifest?.path !== selected.manifest
       || !equal(value.blend, baked.blend) || !equal(value.package, baked.package)
@@ -163,10 +167,10 @@ function bakedInventory(root, selected, baked) {
     [value.authoredBindings, JSON_LIMIT], [value.verification, JSON_LIMIT]];
   if (artifacts.some(([artifact]) => typeof artifact?.path !== 'string' || !artifact.path.startsWith(selected.staging + '/')))
     fail('The baked artifact escaped its staging version.');
-  evidenceIdentity(root, value.manifest);
-  for (const [artifact, limit] of artifacts) evidenceIdentity(root, artifact, limit);
-  const packageRef = require('./performance-release.cjs').portable(root, selected, baked).ref;
-  return { receipt, package: packageRef, blend: value.blend, verification: value.verification };
+  bind(value.manifest);
+  for (const [artifact, limit] of artifacts) bind(artifact, limit);
+  const candidate = require('./performance-release.cjs').portable(root, selected, baked);
+  return { receipt, package: candidate.ref, blend: value.blend, verification: value.verification, recheck: candidate.recheck };
 }
 
 function verifyBlender(root, selection) {
@@ -607,14 +611,14 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
     if (expectedManifest?.path !== selected.manifest)
       fail('Publication requires the exact verified performance manifest.');
     const init = admittedInitialization(root, selected, admitted.recipe, expectedManifest, expectedResult, evidence.observe).result;
+    let retainedBake;
     if (expectedRigApproval) {
       for (const name of ['bake-result.json', 'rig-result.json', 'decisions/rig']) evidence.observe(selected.host + '/' + name);
       if (expectedRigApproval.decision) evidence.observe(expectedRigApproval.decision);
       const baked = stageReceipt(root, selected, 'bake');
       if (!baked || !equal(baked.receipt, expectedRigApproval.bakeReceipt))
         fail('The bake receipt differs from the exact verified package.');
-      evidence.observe(expectedRigApproval.bakeReceipt);
-      evidenceIdentity(root, expectedRigApproval.bakeReceipt);
+      retainedBake = bakedInventory(root, selected, baked, evidence.observe);
       const rig = stageReceipt(root, selected, 'rig');
       const approval = admitRigApproval(root, selected, { rig, baked }, (value, _kind, limit) => {
         evidence.observe(value);
@@ -629,8 +633,12 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
       const permission = revalidateAdmission?.();
       return () => {
         evidence.verify();
-        admitted.revalidatePolicy?.();
+        const verifyDiscovery = admitted.revalidatePolicy?.();
+        const currentDialogue = revalidateDialogue?.();
         permission?.();
+        currentDialogue?.();
+        verifyDiscovery?.();
+        retainedBake?.recheck();
         evidence.verify();
       };
     }

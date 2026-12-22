@@ -1418,6 +1418,7 @@ test('publication verifies the staged candidate, source deadlines and policy fil
     { name: 'new engine marker during the last package evidence read', change: 'engine-marker-read', afterLink: true },
     { name: 'task policy removal after link', change: 'task', afterLink: true },
     { name: 'staged candidate changed after link', change: 'candidate', afterLink: true },
+    { name: 'editable Blender copy changed after link', change: 'editable', afterLink: true },
     ...['model', 'track', 'authoring'].map(change => ({ name: change + ' expiry after link', change, afterLink: true }))
   ];
   for (const { name, change, afterLink } of cases) await t.test(name, async phase => {
@@ -1477,7 +1478,15 @@ test('publication verifies the staged candidate, source deadlines and policy fil
     let linked = false, changed = false, scannedLinkedReceipt = false;
     phase.mock.method(fs, 'linkSync', (from, to) => {
       link(from, to);
-      if (to.endsWith('-published.json')) linked = true;
+      if (to.endsWith('-published.json')) {
+        linked = true;
+        if (change === 'editable') {
+          changed = true;
+          const file = f.file(baked.blend.path), bytes = fs.readFileSync(file);
+          bytes[0] ^= 1;
+          fs.writeFileSync(file, bytes);
+        }
+      }
     });
     function installEngineMarker() {
       changed = true;
@@ -1512,13 +1521,15 @@ test('publication verifies the staged candidate, source deadlines and policy fil
       return digest;
     });
     const offender = { engine: 'ENGINE.md', 'engine-marker': 'UNITY', 'engine-marker-read': 'Engine discovery',
-      task: 'TASK.md', candidate: stageGlb, model: modelUse.path, track: trackGrant.path, authoring: authorization.path }[change];
+      task: 'TASK.md', candidate: stageGlb, editable: path.basename(baked.blend.path),
+      model: modelUse.path, track: trackGrant.path, authoring: authorization.path }[change];
     const expectedMessage = {
       engine: 'Source or rig evidence changed during final publication checks.',
       'engine-marker': 'Existing engine evidence (UNITY) conflicts with THREEJS.',
       'engine-marker-read': 'Engine discovery changed during receipt commitment.',
       task: 'Source or rig evidence changed during final publication checks.',
-      candidate: 'The verified portable candidate changed during publication checks.'
+      candidate: 'The verified portable candidate changed during publication checks.',
+      editable: 'Performance input changed:'
     }[change] ?? 'The performance source authorization expired:';
     await assert.rejects(cli('promote', '--destination', destination, '--authorization', grant.path), error => {
       assert.ok(error.message.includes(expectedMessage));
@@ -1537,6 +1548,65 @@ test('publication verifies the staged candidate, source deadlines and policy fil
       assert.equal(result.promoted, true);
     }
   });
+});
+
+test('publication rechecks recording ownership after final guarded policy reads', async t => {
+  const f = fixture(t);
+  const voice = require('../commands/lib/voice-pipeline.cjs');
+  const mediaCommand = require('../commands/lib/media-pipeline-command.cjs');
+  const { generate: generateVoice } = require('../commands/lib/media-pipeline-contract.cjs');
+  generateVoice({ root: f.root, domain: 'VOICE', inline: true });
+  const staging = '.art-staging/custom-dialogue/held-voice';
+  const voiceRights = f.save('inputs/pending-voice-rights.json', { schemaVersion: 'bubo-media-rights/v1', task,
+    owner: 'Synthetic fixture', promptRightsConfirmed: true, generationAllowed: false });
+  const pendingBrief = f.save('inputs/pending-voice.json', { schemaVersion: 'hephaera-voice-brief/v1',
+    kind: 'preset-speech', purpose, provider: 'CLOUD', spatialization: '2d', loopIntent: false,
+    technical: { maxPeak: 1, maxClippedFraction: 0, maxSilentFraction: 1 }, request: { rights: voiceRights,
+      budget: { maximumOutputs: 1, maximumBytesPerOutput: 262144, maximumTotalBytes: 262144, maximumAudioSeconds: 10 },
+      items: [{ id: 'line', prompt: 'Synthetic fixture.', voice: { language: 'english', preset: 'fixture', expression: '' } }] } });
+  const pending = await mediaCommand.run(voice, ['init', '--root', f.root, '--task', task, '--asset', 'held-voice',
+    '--version', 'v1', '--brief', pendingBrief.path, '--staging-root', staging]);
+  assert.equal(pending.generation, false);
+
+  const output = f.save('inputs/approved-recording.wav', fixtureWav());
+  const take = { output, language: 'english', playable: clock };
+  const use = f.save('inputs/approved-recording-use.json', { schemaVersion: 'hephaera-performance-dialogue-use/v1',
+    task, purpose, take, allowed: true, evidence: f.evidence });
+  const track = f.save('inputs/recording-speech.json', { ...f.trackValue, kind: 'speech' });
+  const authorization = f.save('inputs/recording-speech-use.json', { schemaVersion: 'bubo-performance-input-authorization/v1',
+    task, purpose: 'model-to-performance', scope: 'speech-animation', source: track, expiresAt: '2099-01-01T00:00:00Z', authorized: true });
+  const recipe = f.save('inputs/recording-recipe.json', { ...f.recipeValue, mode: 'generated', sources: [{ track, authorization }] });
+  const ancestry = { schemaVersion: 'hephaera-performance-speech-ancestry/v1', track, original: output, clock,
+    playableStart: '0', playableEnd: clock.length, evidence: f.save('inputs/recording-timing.txt', 'Synthetic timing evidence.') };
+  const reviewer = { id: 'fixture-speech-reviewer', model: 'fixture', effort: 'high', mode: 'higher-effort' };
+  const reviewed = f.save('inputs/recording-ancestry.json', { ...ancestry, reviewer: reviewer.id, modelReview: {
+    schemaVersion: 'hephaera-model-review/v1', subject: importedSpeechSubject(ancestry), verdict: 'pass',
+    summary: 'Synthetic recording timeline.', findings: [], reviewer, workers: [{ id: 'fixture-worker', model: 'fixture', effort: 'medium' }]
+  } });
+  f.save(f.brief.path, { ...f.briefValue, mode: 'generated', recipe, audio: { kind: 'recording', ...take, authorization: use },
+    speechAncestry: [reviewed] });
+  const { manifest } = await f.init();
+  const state = read(f.root, scope.host + '/state.json');
+  const initResult = identity(f.root, scope.host + '/init-result.json');
+  const publication = f.native.revalidatePublication(f.root, { ...scope, task, asset, version }, state, manifest, initResult);
+  const verify = publication.prepareRecheck();
+  fs.mkdirSync(f.file(staging), { recursive: true });
+  const copy = f.file(staging + '/pending.wav');
+  const open = fs.openSync;
+  let injected = false;
+  const spy = t.mock.method(fs, 'openSync', (file, ...args) => {
+    const fd = open(file, ...args);
+    if (file === f.file('STYLE.md') && !injected) {
+      fs.copyFileSync(f.file(output.path), copy);
+      injected = true;
+    }
+    return fd;
+  });
+  assert.throws(verify, /VOICE-managed input requires the exact VOICE asset/);
+  assert.ok(injected && fs.existsSync(copy));
+  spy.mock.restore();
+  fs.unlinkSync(copy);
+  publication.recheck();
 });
 
 test('bake requires the exact independently reviewed rig and keeps the Blender selection immutable', async t => {
