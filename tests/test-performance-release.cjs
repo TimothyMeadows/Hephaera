@@ -10,6 +10,7 @@ const path = require('node:path');
 const { test } = require('node:test');
 const runtimeFiles = require('../commands/lib/bubo-runtime.cjs');
 const voiceHandoff = require('../commands/lib/performance-voice-handoff.cjs');
+const mediaState = require('../commands/lib/media-pipeline-state.cjs');
 const { collect, collectPolicy, identity, locationFromManifest, locations, write } = require('../commands/lib/performance-pipeline.cjs');
 const { createAdapter } = require('../commands/lib/bubo-performance-adapter.cjs');
 const { execute } = require('../commands/lib/bubo-host-adapter.cjs');
@@ -246,6 +247,7 @@ function releaseFixture(t, options = {}) {
     revalidatePublication(root) { identity(root, rights); },
     publicationPolicy() { return policy; },
     async moveDirectory(root, selected, move, _policy, grant, publication) {
+      identity(root, grant);
       const source = path.join(root, move.source), destination = path.join(root, move.destination);
       const owner = fs.lstatSync(source, {bigint:true});
       assert.deepEqual(move.identity, {device:String(owner.dev), inode:String(owner.ino), birthtimeUnixNanoseconds:String(owner.birthtimeNs)});
@@ -1462,6 +1464,89 @@ test('a conflicting publication receipt does not prevent withdrawal of newly exp
   assert.equal(fs.existsSync(target), false);
   assert.equal(fs.readFileSync(receipt, 'utf8'), 'foreign receipt');
   assert.ok(!fs.readdirSync(publication).some(name => name.endsWith('-complete.json')));
+});
+
+test('a changed or missing publication owner or intent prevents commitment after the receipt link', async t => {
+  for (const key of ['ownership', 'intent']) {
+    for (const action of ['edit', 'remove']) {
+      await t.test(key + ' ' + action, async t => {
+        const f = releaseFixture(t);
+        const accepted = await f.review('reviewer-one');
+        const destination = 'assets/models/smith';
+        const grant = f.grantFor(destination, (await accepted.record()).decision);
+        const history = path.join(f.root, f.scope.host, 'promotion'), link = fs.linkSync;
+        let changed;
+        t.mock.method(fs, 'linkSync', (from, to) => {
+          link(from, to);
+          if (!to.endsWith('-published.json')) return;
+          const prefix = to.slice(0, -'-published.json'.length);
+          if (key === 'intent') changed = prefix + '-intent.json';
+          else {
+            const folder = prefix + '-ownership';
+            changed = path.join(folder, fs.readdirSync(folder).find(name => !name.endsWith('.move.json')));
+          }
+          if (action === 'edit') fs.appendFileSync(changed, '\nchanged after the native move');
+          else fs.unlinkSync(changed);
+        });
+        await assert.rejects(f.promote(destination, grant), /Performance input changed|ENOENT/);
+        assert.ok(changed);
+        assert.equal(fs.existsSync(path.join(f.root, destination)), false);
+        assert.ok(!fs.readdirSync(history).some(name => /-(published|complete)\.json$/.test(name)));
+        if (action === 'edit') assert.match(fs.readFileSync(changed, 'utf8'), /changed after the native move/);
+        else assert.equal(fs.existsSync(changed), false);
+      });
+    }
+  }
+});
+
+function declareReleaseTranscript(f, name) {
+  const transcript = identity(f.root, name);
+  const asset = { task: 'voice-test', domain: 'VOICE', modality: 'consented-cloning', asset: 'clone', version: 'v1' };
+  const fixture = label => f.save('private/clone-' + label + '.json', { fixture: label });
+  const reference = { audio: fixture('audio'), transcript, rights: fixture('rights'), consent: fixture('consent') };
+  const localUse = fixture('use');
+  const brief = f.save('private/clone-brief.json', { schemaVersion: 'hephaera-voice-brief/v1', kind: asset.modality,
+    purpose: 'Synthetic ownership scan fixture', provider: 'LOCAL', spatialization: '2d', loopIntent: false, localUse,
+    request: { rights: fixture('prompt'), installation: fixture('installation'),
+      settings: { device: 'cuda:0', precision: 'bfloat16', offload: 'none' },
+      budget: { maximumOutputs: 1, maximumBytesPerOutput: 4096, maximumTotalBytes: 4096, maximumAudioSeconds: 2, maximumPixels: 4096 },
+      items: [{ id: 'one', prompt: 'Fixture', negativePrompt: '', seed: 0, loopCandidate: false,
+        voice: { language: 'english', preset: null, expression: '', reference,
+          sampling: { maximumNewTokens: 32, doSample: true, temperature: .9, topP: 1, topK: 50, repetitionPenalty: 1,
+            subtalkerDoSample: true, subtalkerTemperature: .9, subtalkerTopP: 1, subtalkerTopK: 50 } } }] },
+    technical: { maxPeak: 1, maxClippedFraction: 0, maxSilentFraction: 1 } });
+  f.save(mediaState.statePath(asset), { ...asset, schemaVersion: 'hephaera-media-asset/v1',
+    nativeRequestId: mediaState.nativeId(asset), policySha256: 'f'.repeat(64), brief, stagingRoot: '.art-staging/voice-test',
+    references: [...Object.values(reference), localUse] });
+  return path.join(f.root, transcript.path);
+}
+
+test('release does not open actual retained records declared as VOICE cloning transcripts', async t => {
+  for (const key of ['release claim', 'ownership', 'intent']) {
+    await t.test(key, async t => {
+      const { f, grant, destination, receiptRef } = await interruptCompletion(t);
+      const prefix = receiptRef.path.slice(0, -'-published.json'.length);
+      const lock = f.scope.host + '/release-lock';
+      let name;
+      if (key === 'release claim')
+        name = lock + '/' + fs.readdirSync(path.join(f.root, lock)).filter(item => !item.endsWith('.done.json')).sort().at(-1);
+      else if (key === 'intent') name = prefix + '-intent.json';
+      else {
+        const folder = prefix + '-ownership';
+        name = folder + '/' + fs.readdirSync(path.join(f.root, folder)).find(item => !item.endsWith('.move.json'));
+      }
+      const protectedPath = declareReleaseTranscript(f, name);
+      assert.equal(fs.statSync(protectedPath).nlink, 1);
+      const open = fs.openSync;
+      let opened = 0;
+      t.mock.method(fs, 'openSync', (file, ...args) => {
+        if (path.resolve(file) === protectedPath) opened++;
+        return open(file, ...args);
+      });
+      await assert.rejects(f.promote(destination, grant), /protected VOICE cloning reference/);
+      assert.equal(opened, 0);
+    });
+  }
 });
 
 test('a matching completion recorded during receipt verification prevents destructive rollback', async t => {

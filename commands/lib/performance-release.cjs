@@ -285,7 +285,7 @@ async function claimReleaseLock(root, folder, work) {
   let prior = null;
   if (claimNames.length) {
     const head = folder + '/' + claimName(claimNames.length);
-    prior = identity(root, head + '.json', undefined, singleLink);
+    prior = evidenceIdentity(root, head + '.json', undefined, true);
     const owner = read(root, prior);
     const done = head + '.done.json';
     if (fs.existsSync(projectFile(root, done))) {
@@ -508,7 +508,7 @@ function retainedPublicationOwner(root, ownershipFolder, intentRef, intent, targ
   for (const name of entries) {
     if (moveEntryName.test(name)) continue;
     if (!ownerEntryName.test(name)) fail('Unexpected performance publication ownership entry.');
-    const ref = identity(root, ownershipFolder + '/' + name, undefined, singleLink);
+    const ref = evidenceIdentity(root, ownershipFolder + '/' + name, undefined, true);
     const owner = publicationOwner(root, ref);
     verifyPublicationOwner(owner, intentRef, intent);
     if (owner.schemaVersion === 'hephaera-performance-publication-ownership/v2') requiresPhysicalOwner = true;
@@ -620,7 +620,7 @@ function hasPublicationReceipt(root, expected) {
     if (alias && matchesPendingReceipt(receipt, path.join(folder, alias), snapshot, expected.sha256)) return true;
   }
   try {
-    persistedIdentity(root, expected, undefined, singleLink);
+    evidenceIdentity(root, expected);
     return true;
   } catch (error) {
     if (error.code && error.code !== 'ENOENT') throw error;
@@ -635,12 +635,13 @@ async function withdrawIncomplete(root, selected, intent, owner, native) {
   const complete = publicationCompletion(root, receipt.path.replace(/-published\.json$/, '-complete.json'), owner.intent);
   if (complete && equal(complete.ownership, owner.ref) && equal(complete.receipt, receipt)) return;
   if (hasPublicationReceipt(root, receipt)) return;
-  verifyMoveEvidence(root, selected, intent, owner, read(root, moveEvidencePath(owner)));
+  const attempt = taskFile(root, selected, moveEvidencePath(owner));
+  verifyMoveEvidence(root, selected, intent, owner, read(root, attempt));
   const policy = native.publicationPolicy(root, selected);
   checkLibraryOverlap(target, policy);
   await withdrawOwned(root, intent, owner, file => checkLibraryOverlap(file, policy),
     (action, source, destination, physical) => native.moveDirectory(root, selected,
-      moveRequest(action, source, destination, physical), policy, owner.ref));
+      moveRequest(action, source, destination, physical), policy, attempt));
 }
 
 function destinationHistory(selected, destination) {
@@ -720,7 +721,7 @@ function publishedReceipt(root, selected, intent, owner, { recoverExistingOnly =
   const receipt = projectFile(root, name);
   function verifyReceipt(snapshot) {
     if (snapshot.nlink !== 1n) fail('The publication receipt must have a single link.');
-    const ref = persistedIdentity(root, expected, undefined, singleLink);
+    const ref = evidenceIdentity(root, expected);
     checkInventory(root, intent.destination, intent.output, failure, owner, true);
     checkCommit();
     checkInventory(root, intent.destination, intent.output, failure, owner, true);
@@ -832,7 +833,7 @@ async function publish(root, selected, options, nativeAdapter, retainRecovery) {
   const completionPath = transactionPath + '-complete.json';
   const expectedReceipt = expectedPublicationReceipt(selected, intent);
   const previouslyReceipted = fileStat(projectFile(root, expectedReceipt.path));
-  let intentRef = fileStat(projectFile(root, intentPath)) ? identity(root, intentPath, undefined, singleLink) : null;
+  let intentRef = fileStat(projectFile(root, intentPath)) ? taskFile(root, selected, intentPath) : null;
   if (intentRef && !equal(read(root, intentRef, undefined, singleLink), intent)) fail('Retained performance publication intent changed.');
   const completion = publicationCompletion(root, completionPath, intentRef);
 
@@ -840,7 +841,9 @@ async function publish(root, selected, options, nativeAdapter, retainRecovery) {
     try {
       const live = publicationCompletion(root, completionPath, intentRef);
       if (live && equal(live.ownership, owner.ref) && equal(live.receipt, expectedReceipt)) {
-        persistedIdentity(root, expectedReceipt, undefined, singleLink);
+        evidenceIdentity(root, expectedReceipt);
+        retainedTaskFile(root, selected, intentRef);
+        retainedTaskFile(root, selected, owner.ref);
         return true;
       }
     } catch (error) {
@@ -876,6 +879,8 @@ async function publish(root, selected, options, nativeAdapter, retainRecovery) {
       nativeAdapter.revalidatePublication(root, selected, stateAtCommit, reverified.packet.manifest,
         current.initialization, current.native.rigApproval);
       promotionGrant(root, selected, grant, destination, { ...reverified, observed }, last);
+      retainedTaskFile(root, selected, intentRef);
+      retainedTaskFile(root, selected, owner.ref);
     }
     const receipt = publishedReceipt(root, selected, intent, owner, { isCompleted: () => isCompleted(owner), checkCommit });
     // A durable publication receipt makes the owned output recoverable even if writing its completion marker fails.
