@@ -10,7 +10,7 @@ const { generate } = require('../commands/lib/engine-contract.cjs');
 const { createAdapter } = require('../commands/lib/bubo-performance-adapter.cjs');
 const { parse } = require('../commands/lib/model-to-performance-command.cjs');
 const { MEDIA_STATE, locations } = require('../commands/lib/performance-inference.cjs');
-const { admitGnm, checkGnmResult } = require('../commands/lib/performance-gnm-inference.cjs');
+const { admitGnm, checkGnmResult, rejectPrivateProducerMetadata } = require('../commands/lib/performance-gnm-inference.cjs');
 const { admitBrief, identity, read, locations: performanceLocations } = require('../commands/lib/performance-pipeline.cjs');
 const { modelReceipt } = require('./lib/model-review-fixture.cjs');
 const { monitorDescriptorReads, monitorPathReads, observeMethod } = require('./lib/path-read-monitor.cjs');
@@ -952,6 +952,79 @@ test('captured GNM track copies cannot supply direction or a different track-use
   assert.deepEqual(f.calls, [], 'none of the receiving requests launches a producer worker');
 });
 
+test('damaged GNM host outcomes cannot clear held equal-size capture custody', async t => {
+  const f = fixture(t, 'capture'), receiver = 'custody-receiver';
+  const { data, output, proof, outcome, proofPath } = retainOlderDispatch(f, 'capture');
+  const { files, workerTrack } = privateCaptureFiles(f, data);
+  const complete = { ...output, workerTrack };
+  const verifiedOutcome = f.save(outcome.path, complete);
+  const verified = { ...proof, result: verifiedOutcome, workerTrack };
+  f.save(proofPath, verified);
+  const captured = read(f.root, data.track);
+  const independent = f.save('inputs/independent-equal-size-capture.json', { ...captured,
+    channels: [{ id: 'blink.left', neutral: 0, keys: [{ tick: '50', value: .4 }] }] });
+  assert.notEqual(independent.sha256, data.track.sha256);
+  assert.equal(fs.statSync(f.file(independent.path)).size, fs.statSync(f.file(data.track.path)).size);
+  const copy = f.save('inputs/renamed-original-capture.json', fs.readFileSync(f.file(data.track.path), 'utf8'));
+  assert.equal(copy.sha256, data.track.sha256);
+  const monitored = [...files, f.file(copy.path)];
+  const observed = monitorCaptureResultReads(t, new Set(monitored), f.file(data.track.path), () => true, () => true);
+  verifyPrivateReadMonitor(monitored, observed);
+  const native = receivingAdapter(f, receiver);
+  const damaged = { ...complete, track: { ...data.track, sha256: '1'.repeat(64) },
+    workerTrack: { ...workerTrack, sha256: '2'.repeat(64) } };
+  const substituted = f.save(outcome.path, damaged);
+  const badLink = { ...verified, track: damaged.track, workerTrack: damaged.workerTrack, result: substituted,
+    request: { ...verified.request, sha256: '3'.repeat(64) } };
+  fs.unlinkSync(f.file(proofPath));
+  for (const proofValue of [undefined, badLink]) {
+    if (proofValue) f.save(proofPath, proofValue);
+    for (const candidate of [copy, independent]) {
+      const documents = artBriefDocuments(f, 'capture', candidate, undefined, undefined, { receiver });
+      await assert.rejects(native.run(documents), /original GNM track with its committed native provenance/);
+      assertProtectedFixtureUntouched(observed);
+      assert.deepEqual(native.calls, []);
+      assert.equal(fs.existsSync(native.resultFile), false);
+    }
+  }
+  f.save(outcome.path, complete);
+  f.save(proofPath, verified);
+  const clean = artBriefDocuments(f, 'capture', independent, undefined, undefined, { receiver });
+  assert.equal((await native.run(clean)).stage, 'initialized');
+  assert.deepEqual(native.calls.map(call => call.launched), [true]);
+  assertProtectedFixtureUntouched(observed);
+});
+
+test('GNM metadata custody rejects held producer files and renamed copies before private reads', t => {
+  const f = fixture(t, 'capture');
+  const { data, output, proof, outcome, proofPath } = retainOlderDispatch(f, 'capture');
+  const { files, observations, workerTrack } = privateCaptureFiles(f, data);
+  const currentOutcome = f.save(outcome.path, { ...output, workerTrack });
+  f.save(proofPath, { ...proof, result: currentOutcome, workerTrack });
+  const model = f.installValue.models.headBasis;
+  const protectedRefs = [data.track, data.evidence, observations, workerTrack, f.source, f.capturePreparation, f.original,
+    f.prep.rgb, f.prep.timeline, model];
+  const copies = protectedRefs.map((ref, index) => {
+    const copy = f.save('inputs/metadata-copy-' + index + '.json', fs.readFileSync(f.file(ref.path), 'utf8'));
+    assert.equal(copy.sha256, ref.sha256);
+    return copy;
+  });
+  const linked = 'inputs/held-original-alias.json';
+  fs.linkSync(f.file(f.original.path), f.file(linked));
+  const independent = f.save('inputs/other-metadata.json', 'x'.repeat(fs.statSync(f.file(f.original.path)).size));
+  const monitored = [...files, ...copies.map(ref => f.file(ref.path)), f.file(linked)];
+  const observed = monitorCaptureResultReads(t, new Set(monitored), f.file(data.track.path), () => true, () => true);
+  verifyPrivateReadMonitor(monitored, observed);
+  for (const ref of [...protectedRefs, ...copies, linked]) {
+    assert.throws(() => rejectPrivateProducerMetadata(f.root, ref), /Private GNM producer data cannot supply performance metadata/);
+  }
+  for (const copy of copies) {
+    assert.throws(() => rejectPrivateProducerMetadata(f.root, copy.path), /Private GNM producer data cannot supply performance metadata/);
+  }
+  assert.doesNotThrow(() => rejectPrivateProducerMetadata(f.root, independent));
+  assertProtectedFixtureUntouched(observed);
+});
+
 for (const operation of ['poses', 'capture']) test(`GNM ${operation} checks the required worker identity in the result callback`, t => {
   const f = fixture(t, operation, { omitWorkerIdentity: true });
   const admitted = f.admit(), result = f.result(admitted);
@@ -1307,33 +1380,29 @@ test('retained GNM host records identify exact copies after the native attempt i
   for (const [operation, record] of [['poses', 'interrupted outcome'], ['capture', 'verified host record'], ['capture', 'damaged reserved outcome']]) {
     await t.test(record, phase => {
       const f = fixture(phase, operation);
-      const data = f.result(f.admit());
+      const { data, output, proof, proofPath, outcome } = retainOlderDispatch(f, operation);
       const copied = f.save('inputs/copied-retained-track.json', fs.readFileSync(f.file(data.track.path), 'utf8'));
       const { workerTrack } = read(f.root, data.evidence);
       const rawCopy = f.save('inputs/copied-retained-worker.json', fs.readFileSync(f.file(workerTrack.path), 'utf8'));
       assert.equal(copied.sha256, data.track.sha256);
       assert.equal(rawCopy.sha256, workerTrack.sha256);
-      const id = 'perf-73dbd1b6-868d-47b0-be75-1375ce8cf7ff', dispatch = f.selected.host + '/dispatch/' + id;
-      const pinned = { apiVersion: 2, revision: version, resourceCatalogSha256: 'd'.repeat(64) };
       const outcomeValue = record === 'damaged reserved outcome'
         ? { track: { sha256: data.track.sha256 }, workerTrack: { sha256: workerTrack.sha256 }, pinned: 'damaged' }
-        : { ...data, pinned, requestId: id, workerTrack };
-      const outcome = f.save(dispatch + '/' + operation + '-result.json', outcomeValue);
-      if (record === 'verified host record') {
-        const request = f.save(dispatch + '/request.json', { schemaVersion: 'bubo-performance-request/v1', operation, requestId: id,
-          gnm: f.admit().gnm });
-        const context = f.save(dispatch + '/context.json', { schemaVersion: 'bubo-host-context/v1', projectRoot: f.root, task });
-        f.save(dispatch + '/gnm-provenance.json', { schemaVersion: 'hephaera-performance-verified-gnm/v1',
-          requestId: id, pinned, request, context, result: outcome, track: data.track, evidence: data.evidence,
-          capturePreparation: f.admit().preparation, workerTrack });
-        fs.unlinkSync(f.file(outcome.path));
-      }
+        : { ...output, workerTrack };
+      const result = f.save(outcome.path, outcomeValue);
+      if (record === 'verified host record') f.save(proofPath, { ...proof, result, workerTrack });
+      else fs.unlinkSync(f.file(proofPath));
       if (record === 'damaged reserved outcome')
         assert.throws(artBrief(f, operation, data.track), /requires its committed native provenance/);
       removeAttemptFiles(f, path.posix.dirname(data.track.path));
       assert.throws(artBrief(f, operation, copied), /original GNM track with its committed native provenance/);
       assert.throws(artBrief(f, operation, rawCopy), /original GNM track with its committed native provenance/);
       const independent = f.save('inputs/independent-track.json', { ...read(f.root, copied), channels: [] });
+      if (record === 'interrupted outcome') {
+        assert.throws(artBrief(f, operation, independent), /original GNM track with its committed native provenance/,
+          'an unresolved typed declaration remains ambiguous after native cleanup');
+        f.save(proofPath, { ...proof, result, workerTrack });
+      }
       assert.doesNotThrow(artBrief(f, operation, independent));
     });
   }
@@ -1363,8 +1432,12 @@ test('damaged capture provenance alone reserves both exact track copies after na
     assert.throws(artBrief(f, 'capture', copy), /original GNM track with its committed native provenance/);
   const independent = f.save('inputs/independent-capture.json', { ...read(f.root, copies[0]),
     channels: [{ id: 'blink.left', neutral: 0, keys: [{ tick: '50', value: .2 }] }] });
+  assert.throws(artBrief(f, 'capture', independent), /differs from its retained verified dispatch/);
+  f.save(outcome.path, { ...output, workerTrack });
+  f.save(proofPath, intact);
   assert.doesNotThrow(artBrief(f, 'capture', independent));
   fs.unlinkSync(f.file(proofPath));
+  fs.unlinkSync(f.file(outcome.path));
   for (const copy of copies)
     assert.doesNotThrow(artBrief(f, 'capture', copy), 'the synthetic copies have no other remaining custody source');
 });

@@ -16,6 +16,8 @@ const CAPTURE = 'hephaera-performance-capture-preparation/v1';
 const MB = 1024 * 1024;
 const requestIdentity = /^perf-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const nativeTrackPath = /^\.hephaera\/\.cache\/tasks\/([a-z0-9][a-z0-9_-]{0,63})\/performance-inference\/gnm\/attempts\/([a-f0-9]{32})\/(track|worker-track)\.json$/i;
+const nativeAttemptFile = /^\.hephaera\/\.cache\/tasks\/[a-z0-9][a-z0-9_-]{0,63}\/performance-inference\/gnm\/attempts\/[a-f0-9]{32}\//i;
+const contextFile = /^(?:context\.json|bubo-host\/[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\/host-context\.json)$/;
 const proofName = 'gnm-provenance.json';
 
 function installationDocument(root, ref, options) {
@@ -254,38 +256,108 @@ function exactRef(ref, name) {
     && typeof ref.sha256 === 'string' && SHA.test(ref.sha256) && Object.keys(ref).length === 2;
 }
 
-function readIfPresent(root, file) {
-  return fs.existsSync(projectFile(root, file)) ? read(root, file) : undefined;
+function readControl(root, ref, optional = false) {
+  const file = typeof ref === 'string' ? ref : ref.path;
+  const stat = fs.lstatSync(projectFile(root, file), { throwIfNoEntry: false });
+  if (!stat && optional) return undefined;
+  if (!stat?.isFile() || stat.nlink !== 1) fail('Retained GNM control metadata needs an independent file.');
+  return read(root, ref);
 }
 
-function checkRetainedHostTracks(root, producer, digest, budget, reject) {
-  // Surviving dispatch records establish ownership even after native cleanup.
-  // A damaged record can still reserve an exact digest.
-  // Only requireGnmProvenance can admit the original track for reuse.
+function* retainedHostDispatches(root, producer, budget) {
   const dispatch = producer.host + '/dispatch';
-  const identities = new Map();
   for (const entry of boundedEntries(root, dispatch, budget)) {
     if (!entry.isDirectory() || !requestIdentity.test(entry.name)) continue;
     const directory = dispatch + '/' + entry.name;
-    const records = [...Object.keys(backends).map(operation => directory + '/' + operation + '-result.json'),
-      directory + '/' + proofName];
-    for (const document of records) {
-      const record = readIfPresent(root, document);
-      for (const ref of [record?.track, record?.workerTrack]) {
-        if (ref?.sha256 === digest) reject();
-        if (!exactRef(ref, ref?.path) || !isNativeGnmTrackPath(ref.path)
-            || !ref.path.startsWith(producer.output + '/gnm/attempts/')) continue;
-        if (!identities.has(ref.path)) identities.set(ref.path, ref.sha256);
-        else if (identities.get(ref.path) !== ref.sha256) identities.set(ref.path, undefined);
-      }
-    }
+    const outcomes = Object.fromEntries(Object.keys(backends).map(operation =>
+      [operation, readControl(root, directory + '/' + operation + '-result.json', true)]));
+    yield { directory, id: entry.name, proof: readControl(root, directory + '/' + proofName, true), outcomes };
   }
-  return identities;
 }
 
 function validPinned(pinned) {
   return pinned?.apiVersion === 2 && typeof pinned.revision === 'string' && SHA40.test(pinned.revision)
     && typeof pinned.resourceCatalogSha256 === 'string' && SHA.test(pinned.resourceCatalogSha256);
+}
+
+function authenticatedDispatch(root, producer, { directory, id, proof, outcomes }, report = () => {}) {
+  const operation = Object.keys(backends).find(op => proof?.result?.path === directory + '/' + op + '-result.json');
+  const attempt = typeof proof?.track?.path === 'string' && path.posix.dirname(proof.track.path);
+  if (proof && !validPinned(proof.pinned)) {
+    report('The native GNM track differs from its retained verified dispatch.');
+    return;
+  }
+  if (!operation || proof.schemaVersion !== 'hephaera-performance-verified-gnm/v1' || proof.requestId !== id
+      || !isNativeGnmTrackPath(proof.track?.path)
+      || !attempt.startsWith(producer.output + '/gnm/attempts/') || !exactRef(proof.track, attempt + '/track.json')
+      || !exactRef(proof.evidence, attempt + '/receipt.json')
+      || proof.workerTrack !== undefined && !exactRef(proof.workerTrack, attempt + '/worker-track.json')
+      || Boolean(proof.capturePreparation) !== (operation === 'capture')
+      || !exactRef(proof.request, directory + '/request.json')
+      || !exactRef(proof.context, proof.context?.path) || !proof.context.path.startsWith(directory + '/')
+      || !contextFile.test(proof.context.path.slice(directory.length + 1))
+      || !exactRef(proof.result, directory + '/' + operation + '-result.json')) return;
+  let request, context, outcome;
+  try {
+    request = readControl(root, proof.request);
+    context = readControl(root, proof.context);
+    outcome = readControl(root, proof.result);
+  } catch {
+    return;
+  }
+  if (!equal(outcome, outcomes[operation]) || outcome.operation !== operation || outcome.stage !== 'inferred-track'
+      || outcome.qualified !== false || outcome.requestId !== id || !equal(outcome.pinned, proof.pinned)
+      || !['track', 'workerTrack', 'evidence'].every(role => equal(outcome[role], proof[role]))
+      || request.schemaVersion !== 'bubo-performance-request/v1' || request.operation !== operation || request.requestId !== id
+      || request.gnm?.backend !== backends[operation]
+      || context.schemaVersion !== 'bubo-host-context/v1' || context.projectRoot !== root || context.task !== producer.task
+      || context.roots?.state !== producer.output || context.roots?.mediaState !== MEDIA_STATE || context.policy?.pipeline !== 'LOCAL'
+      || !Array.isArray(context.references) || context.references.length > 65536) return;
+  const { installation, terms, source, authorization } = request.gnm;
+  const references = context.references;
+  const registered = (ref, kind) => exactRef(ref, ref?.path) && references.filter(item => item?.path === ref.path).length === 1
+    && references.some(item => item?.path === ref.path && item.kind === kind && item.sha256 === ref.sha256);
+  const roles = [[proof.request, 'input'], [source, 'input'], [installation, 'input'], [terms, 'rights'],
+    [authorization, operation === 'capture' ? 'consent' : 'rights']];
+  if (operation === 'capture') roles.push([proof.capturePreparation, 'review']);
+  const missing = roles.find(([ref, kind]) => !registered(ref, kind));
+  if (missing) {
+    report('The native GNM track differs from its original protected ' + missing[1] + ' reference.');
+    return;
+  }
+  return { proof, references, installation, attempt, operation };
+}
+
+function checkRetainedHostTracks(root, producer, digest, budget, reject, { onRecord, onAuthenticated } = {}) {
+  const identities = new Map(), unresolved = new Map();
+  for (const dispatch of retainedHostDispatches(root, producer, budget)) {
+    const records = [dispatch.proof, ...Object.values(dispatch.outcomes)].filter(Boolean);
+    for (const record of records) {
+      onRecord?.(record);
+      for (const ref of [record.track, record.workerTrack]) {
+        // Damaged control metadata can reserve an exact digest, but cannot
+        // establish that another digest is unrelated to a private attempt.
+        if (digest && ref?.sha256 === digest) reject();
+      }
+    }
+    let reason;
+    const admitted = authenticatedDispatch(root, producer, dispatch, message => { reason = message; });
+    const authenticatedOutcome = admitted && dispatch.outcomes[admitted.operation];
+    for (const record of records) {
+      if (admitted && (record === admitted.proof || record === authenticatedOutcome)) continue;
+      for (const ref of [record.track, record.workerTrack, record.evidence]) {
+        if (typeof ref?.path === 'string' && nativeAttemptFile.test(ref.path)
+            && ref.path.startsWith(producer.output + '/gnm/attempts/')) unresolved.set(path.posix.dirname(ref.path), reason);
+      }
+    }
+    if (!admitted) continue;
+    onAuthenticated?.(admitted);
+    for (const ref of [admitted.proof.track, admitted.proof.workerTrack].filter(Boolean)) {
+      if (identities.has(ref.path) && identities.get(ref.path) !== ref.sha256) unresolved.set(admitted.attempt, undefined);
+      else identities.set(ref.path, ref.sha256);
+    }
+  }
+  return { identities, unresolved };
 }
 
 function knownPendingTrack(receipt, folder) {
@@ -297,7 +369,7 @@ function knownPendingTrack(receipt, folder) {
     && exactRef(receipt.workerRequest, folder + '/worker-request.json') && exactRef(receipt.observations, folder + '/worker-evidence.json');
 }
 
-function retainedAttemptAuthority(root, producer, attempt, id, budget, reject) {
+function retainedAttemptClaim(root, producer, attempt, id, budget, reject) {
   const prefix = MEDIA_STATE + '/model-to-performance/gnm';
   let retained;
   for (const backend of Object.values(backends)) {
@@ -310,6 +382,8 @@ function retainedAttemptAuthority(root, producer, attempt, id, budget, reject) {
       const rights = observeAuthorizations(root);
       rights.observe(file);
       const options = { assertReadAuthority: rights.verify };
+      const stat = fs.lstatSync(projectFile(root, file), { throwIfNoEntry: false });
+      if (!stat?.isFile() || stat.nlink !== 1) reject();
       const claim = read(root, file, JSON_LIMIT, options);
       if (claim.attempt !== attempt || claim.task !== producer.task || claim.backend !== backend
           || !requestIdentity.test(claim.requestId ?? '') || !SHA.test(claim.runtimeBuildSha256 ?? '')
@@ -320,6 +394,11 @@ function retainedAttemptAuthority(root, producer, attempt, id, budget, reject) {
       retained = { claim, options, rights };
     }
   }
+  return retained;
+}
+
+function retainedAttemptAuthority(root, producer, attempt, id, budget, reject) {
+  const retained = retainedAttemptClaim(root, producer, attempt, id, budget, reject);
   if (!retained) return undefined;
   const { claim, options, rights } = retained;
   const poses = claim.backend === backends.poses;
@@ -340,20 +419,89 @@ function retainedAttemptAuthority(root, producer, attempt, id, budget, reject) {
   return { claim, options };
 }
 
+function rejectPrivateProducerMetadata(root, reference) {
+  const ref = typeof reference === 'string' ? { path: reference } : reference;
+  const physical = name => process.platform === 'win32' ? name.toLowerCase() : name;
+  const file = projectFile(root, ref.path);
+  const candidate = fs.lstatSync(file, { throwIfNoEntry: false, bigint: true });
+  const reject = () => fail('Private GNM producer data cannot supply performance metadata.');
+  if (nativeAttemptFile.test(ref.path) || candidate?.nlink > 1n) reject();
+  const budget = { entries: 65536 };
+  function reserve(artifact) {
+    if (physical(artifact.path) === physical(ref.path) || ref.sha256 && ref.sha256 === artifact.sha256) reject();
+    // Without both byte identities, an equal-size file could be a renamed
+    // copy. Check the filesystem identity and size without opening either body.
+    if (!candidate || ref.sha256 && artifact.sha256) return;
+    const owned = fs.lstatSync(projectFile(root, artifact.path), { throwIfNoEntry: false, bigint: true });
+    if (owned?.isFile() && (candidate.size === owned.size || candidate.dev === owned.dev && candidate.ino === owned.ino)) reject();
+  }
+  const installations = new Map();
+  for (const task of boundedEntries(root, CACHE + '/tasks', budget)) {
+    if (!task.isDirectory() || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(task.name)) continue;
+    const producer = locations(task.name), declared = new Map();
+    const { unresolved } = checkRetainedHostTracks(root, producer, ref.sha256, budget, reject, {
+      onRecord(record) {
+        for (const artifact of [record.track, record.workerTrack, record.evidence, record.capturePreparation]) {
+          if (exactRef(artifact, artifact?.path) && ref.sha256 === artifact.sha256) reject();
+        }
+      },
+      onAuthenticated({ proof, installation, references }) {
+        for (const artifact of [proof.track, proof.workerTrack, proof.evidence].filter(Boolean)) {
+          reserve(artifact);
+          declared.set(artifact.path, artifact);
+        }
+        for (const item of references) {
+          if (['input', 'review', 'consent', 'rights'].includes(item?.kind) && item.path !== proof.request.path
+              && exactRef({ path: item.path, sha256: item.sha256 }, item.path)) reserve(item);
+        }
+        installations.set(installation.path + ':' + installation.sha256, installation);
+      }
+    });
+    if (unresolved.size) reject();
+    const attempts = producer.output + '/gnm/attempts';
+    for (const attempt of boundedEntries(root, attempts, budget)) {
+      if (!attempt.isDirectory() || !/^[a-f0-9]{32}$/.test(attempt.name)) continue;
+      const base = attempts + '/' + attempt.name;
+      for (const name of ['track.json', 'worker-track.json', 'receipt.json', 'receipt.pending.json', 'worker-request.json', 'worker-evidence.json']) {
+        const privatePath = base + '/' + name;
+        reserve(declared.get(privatePath) ?? { path: privatePath });
+      }
+      if (declared.has(base + '/track.json')) continue;
+      const retained = retainedAttemptClaim(root, producer, base, attempt.name, budget, reject);
+      if (!retained) continue;
+      const { original, source, authorization, terms, installation } = retained.claim;
+      for (const artifact of [original, source, authorization, terms, installation]) reserve(artifact);
+      installations.set(installation.path + ':' + installation.sha256, installation);
+    }
+  }
+  for (const registration of installations.values()) {
+    const stat = fs.lstatSync(projectFile(root, registration.path), { throwIfNoEntry: false });
+    if (!stat?.isFile() || stat.nlink !== 1) reject();
+    const install = installationDocument(root, registration);
+    if (install.schemaVersion !== 'bubo-gnm-installation/v1' || !Array.isArray(install.files)
+        || install.files.length < 12 || install.files.length > 32768) reject();
+    for (const artifact of install.files) {
+      if (!exactRef(artifact, artifact?.path) || typeof install.toolRoot !== 'string' || !artifact.path.startsWith(install.toolRoot + '/')) reject();
+      reserve(artifact);
+    }
+  }
+}
+
 function rejectCopiedNativeTrack(root, ref) {
   const size = fs.statSync(projectFile(root, ref.path)).size;
   const budget = { entries: 65536 };
-  const reject = () => fail('Use the original GNM track with its committed native provenance.');
+  const reject = reason => fail(reason ?? 'Use the original GNM track with its committed native provenance.');
   for (const task of boundedEntries(root, CACHE + '/tasks', budget)) {
     if (!task.isDirectory() || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(task.name)) continue;
     const producer = locations(task.name);
-    const declared = checkRetainedHostTracks(root, producer, ref.sha256, budget, reject);
+    const { identities, unresolved } = checkRetainedHostTracks(root, producer, ref.sha256, budget, reject);
+    if (unresolved.size) reject(unresolved.values().next().value);
     const attempts = producer.output + '/gnm/attempts';
     for (const attempt of boundedEntries(root, attempts, budget)) {
       if (!attempt.isDirectory() || !/^[a-f0-9]{32}$/.test(attempt.name)) continue;
       const base = attempts + '/' + attempt.name;
       const trackPath = base + '/track.json', workerPath = base + '/worker-track.json';
-      const ownedTrack = declared.get(trackPath), ownedWorker = declared.get(workerPath);
+      const ownedTrack = identities.get(trackPath), ownedWorker = identities.get(workerPath);
       if (ownedTrack && ownedWorker) continue;
       const receiptPath = base + '/receipt.json';
       const pendingPath = base + '/receipt.pending.json', observation = base + '/worker-evidence.json';
@@ -508,5 +656,5 @@ function requireGnmProvenance(root, ref, kind, add, rights) {
   return readOptions;
 }
 
-module.exports = { backends, installedGnm, admitGnm, checkGnmResult, gnmResultEvidence, rejectWorkerTrack, rejectCopiedNativeTrack,
+module.exports = { backends, installedGnm, admitGnm, checkGnmResult, gnmResultEvidence, rejectWorkerTrack, rejectCopiedNativeTrack, rejectPrivateProducerMetadata,
   isNativeGnmTrackPath, requireGnmProvenance };
