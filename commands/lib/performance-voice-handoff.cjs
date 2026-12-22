@@ -94,7 +94,7 @@ function denyLinkedReference(root, ref) {
     fail('Performance evidence requires a single-link file to exclude private VOICE aliases.');
 }
 
-function voiceOwnership(root, recording, observe, assertReadAuthority) {
+function voiceOwnership(root, recording, observe, { assertReadAuthority, scanAudio = true } = {}) {
   const managed = identityIndex(), protectedInputs = identityIndex(), declaredCloneInputs = identityIndex();
   const directories = new Set(), states = new Map(), stateRefs = [], cloneStates = [], currentOutputs = new Map();
   const indexedConsent = new Map(), unindexedConsent = new Set();
@@ -234,7 +234,7 @@ function voiceOwnership(root, recording, observe, assertReadAuthority) {
 
   let uncertainOutput = false;
   let unrecordedProtected = false;
-  if (recording) {
+  if (recording && scanAudio) {
     let hashedBytes = 0;
     function keepCurrent(name, stat) {
       if (stat.nlink !== 1n) fail('VOICE WAV requires a regular single-link file to exclude private aliases.');
@@ -487,7 +487,7 @@ function verifyWavClock(root, output, clock, maximumBytes, assertReadAuthority) 
 
 function recorded(root, task, purpose, audio, maximumBytes, verifyScope) {
   fields(audio, ['kind', 'output', 'language', 'playable', 'authorization'], [], 'recorded dialogue');
-  const { assertUnmanaged: unmanaged } = voiceOwnership(root);
+  const { assertUnmanaged: unmanaged } = voiceOwnership(root, audio.output, undefined, { scanAudio: false });
   unmanaged(audio.output);
   const { references, requireCurrentGrant } = grantFor(root, task, purpose, audio, unmanaged);
   if (!audio.output.path.endsWith('.wav')) fail('Recorded dialogue must point to an exact approved WAV.');
@@ -501,7 +501,7 @@ function recorded(root, task, purpose, audio, maximumBytes, verifyScope) {
   }
   function verifyUnmanaged() {
     assertReadAuthority();
-    const { assertUnmanaged: stillUnmanaged } = voiceOwnership(root, audio.output, undefined, assertReadAuthority);
+    const { assertUnmanaged: stillUnmanaged } = voiceOwnership(root, audio.output, undefined, { assertReadAuthority });
     stillUnmanaged(audio.output);
     for (const { file } of references) stillUnmanaged(file);
     assertReadAuthority();
@@ -532,6 +532,7 @@ function preset(root, task, purpose, audio, maximumBytes, verifyScope) {
     approval.observe(ref);
   }
   function selectedMetadata(ref) {
+    if (typeof ref === 'string') fail('The selected VOICE take has stale evidence.');
     observeApproval(ref);
     return persistedRead(root, ref, JSON_LIMIT, singleLink);
   }
@@ -571,9 +572,12 @@ function preset(root, task, purpose, audio, maximumBytes, verifyScope) {
   const candidate = latest('candidate');
   const technicalEvent = latest('technical');
   const contentEvent = latest('review', data => data.kind === 'content');
+  if (candidate && !candidate.outputs.some(output => equal(output, audio.output))) {
+    if (candidate.outputs.some(output => output.path === audio.output.path)) fail('The selected VOICE take has stale evidence.');
+    fail('The selected file is not an exact reviewed output of this VOICE take.');
+  }
   if (!candidate || technicalEvent?.status !== 'passed' || contentEvent?.verdict !== 'accepted')
     fail('Current VOICE technical and independent content decisions are required.');
-  if (!candidate.outputs.some(output => equal(output, audio.output))) fail('The selected file is not an exact reviewed output of this VOICE take.');
   const technical = selectedMetadata(technicalEvent.evidence);
   const content = selectedMetadata(contentEvent.evidence);
   guardPresetReferences(assertNoProtected, technical, brief.historicalRoot);

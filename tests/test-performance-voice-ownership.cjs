@@ -2531,6 +2531,7 @@ test('buffered playback revalidates dialogue before launch and after admitting i
       await assert.rejects(adapter.run('stream', { root: f.root, task: performance, selection: selection.path }),
         pending ? managed : sessionExpires ? /needs a current grant/ : dialogueExpires ? /Dialogue-use grant expired during handoff/
           : mutation ? /authorization or supporting evidence changed during handoff|session-open or admission evidence changed/
+            : timing === 'before launch' ? /The VOICE lifecycle changed during handoff/
             : /Current VOICE technical and independent content decisions/);
       assert.equal(launched, timing === 'before launch' || timing === 'during launch grant admission' || pending ? 0 : 1);
       if (timing === 'during receipt admission' || timing === 'during result grant admission' || expiresDuringDialogue) assert.ok(receiptOpened);

@@ -2922,8 +2922,11 @@ process.stdout.write(JSON.stringify({ schemaVersion: 'bubo-execution-result/v1',
       const editable = f.file(scope.staging + '/editable.blend');
       const descriptorPaths = new Map(), opens = [], descriptorReads = [], directReads = [], receiptWrites = [];
       let resultReady = false, editableBytes = 0;
-      const { openSync, closeSync, unlinkSync } = fs;
-      phase.mock.method(fs, 'openSync', (file, ...args) => {
+      const { openSync, closeSync, unlinkSync, readFileSync, readSync } = fs;
+      // Record selected observations without retaining every read buffer and call
+      // stack during all eight real launch and receipt checks.
+      phase.after(() => Object.assign(fs, { openSync, closeSync, readFileSync, readSync }));
+      fs.openSync = (file, ...args) => {
         if (typeof file === 'string' && file.startsWith(receipt + '.') && file.endsWith('.pending'))
           receiptWrites.push(file);
         const fd = openSync(file, ...args);
@@ -2932,23 +2935,25 @@ process.stdout.write(JSON.stringify({ schemaVersion: 'bubo-execution-result/v1',
           descriptorPaths.set(fd, file);
         }
         return fd;
-      });
-      phase.mock.method(fs, 'closeSync', fd => {
+      };
+      fs.closeSync = fd => {
         descriptorPaths.delete(fd);
         return closeSync(fd);
-      });
-      monitorDescriptorReads(phase, fd => {
+      };
+      fs.readFileSync = (file, ...args) => {
+        if (descriptorPaths.has(file)) descriptorReads.push(descriptorPaths.get(file));
+        else if (resultReady && typeof file === 'string' && resultTargets.has(path.resolve(file))) directReads.push(path.resolve(file));
+        return readFileSync(file, ...args);
+      };
+      fs.readSync = (fd, ...args) => {
         if (descriptorPaths.has(fd)) descriptorReads.push(descriptorPaths.get(fd));
-      }, file => { if (resultReady && resultTargets.has(file)) directReads.push(file); });
-      const readSync = fs.readSync;
-      if (boundary === 'during result read') phase.mock.method(fs, 'readSync', (fd, ...args) => {
         const bytes = readSync(fd, ...args);
-        if (inject && !inserted && descriptorPaths.get(fd) === editable && bytes > 0) {
+        if (boundary === 'during result read' && inject && !inserted && descriptorPaths.get(fd) === editable && bytes > 0) {
           editableBytes = bytes;
           insertRejection();
         }
         return bytes;
-      });
+      };
       if (boundary === 'commit') phase.mock.method(fs, 'unlinkSync', file => {
         unlinkSync(file);
         if (inject && !inserted && typeof file === 'string' && file.startsWith(receipt + '.') && file.endsWith('.pending')) {

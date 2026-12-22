@@ -254,8 +254,12 @@ function isNativeTrack(root, file) {
       }
       // Exact retained identities rule out unrelated tracks without opening their
       // bodies. Equal-size bytes with no unambiguous identity remain private.
-      if (candidateDigests.size !== 1
-          && fs.lstatSync(projectFile(root, trackPath), { throwIfNoEntry: false })?.size === bytes) return true;
+      if (candidateDigests.size === 1) continue;
+      const physical = fs.lstatSync(projectFile(root, trackPath), { throwIfNoEntry: false });
+      if (physical?.size === bytes) {
+        if (!physical.isFile() || physical.nlink !== 1) fail('Retained native speech track requires a regular single-link file.');
+        return true;
+      }
     }
   }
   return false;
