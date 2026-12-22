@@ -307,8 +307,9 @@ test('rejected and stale VOICE candidates retain ownership at custom source path
   const modifiedCopy = f.save('recordings/copied-modified-voice.wav', wav(.5));
   assert.throws(() => admit(f.root, performance, purpose, f.selection('recording', modifiedCopy)), managed);
   assert.throws(() => admit(f.root, performance, purpose, f.selection('VOICE', mutated, candidate.state)), /stale evidence/);
-  const unrelated = f.save('recordings/approved.wav', wav(.125));
-  assert.deepEqual(admit(f.root, performance, purpose, f.selection('recording', unrelated)).output, unrelated);
+  const unrelated = f.save('recordings/approved.wav', wav(.125, 25));
+  assert.deepEqual(admit(f.root, performance, purpose, f.selection('recording', unrelated, undefined, undefined,
+    { rate: 24000, length: '25' })).output, unrelated);
 });
 
 test('the actual VOICE lifecycle retains unrecorded producer WAV ownership after interruption', async t => {
@@ -553,62 +554,89 @@ test('an offered copy of protected cloning audio is denied before pending VOICE 
   assert.deepEqual(opened, []);
 });
 
-for (const lane of ['pending ownership', 'direct recording']) {
-  test(lane + ' rejects a private hard link substituted at descriptor open without reading it', async t => {
-    const f = fixture(t);
-    const clone = await f.makeCandidate('consented-cloning', 'private-replacement', .375);
-    const approved = f.save('recordings/approved.wav', wav(.125));
-    const request = f.selection('recording', approved);
-    let selected = approved;
-    if (lane === 'pending ownership') {
-      const pending = await f.makeCandidate('preset-speech', 'pending-replacement', .25, { pending: true });
-      selected = f.save(pending.staging + '/pending.wav', wav(.25));
+test('recording custody compares retained identities and pending sizes without opening other takes', async t => {
+  const f = fixture(t);
+  const known = await f.makeCandidate('preset-speech', 'known-private-output', .25);
+  const pending = await f.makeCandidate('preset-speech', 'unknown-private-output', .5, { pending: true });
+  const unrecorded = f.save(pending.staging + '/unknown.wav', wav(.5));
+  const copied = f.save('recordings/copied.wav', wav(.25));
+  const ambiguous = f.save('recordings/ambiguous.wav', wav(.625));
+  const approved = f.save('recordings/unrelated-longer.wav', wav(.125, 36));
+  const opened = monitorProtectedReads(t, f.root, [known.output, unrecorded, copied, ambiguous]);
+  assert.equal(known.output.sha256, copied.sha256);
+  assert.throws(() => admit(f.root, performance, purpose, f.selection('recording', copied)), managed);
+  assert.throws(() => admit(f.root, performance, purpose, f.selection('recording', ambiguous)), managed);
+  const selection = f.selection('recording', approved, undefined, undefined, { rate: 24000, length: '36' });
+  assert.deepEqual(admit(f.root, performance, purpose, selection).output, approved);
+  assert.deepEqual(opened, []);
+});
+
+test('dialogue use refuses the selected WAV and copies as grant or supporting evidence', t => {
+  const f = fixture(t);
+  const audio = f.save('recordings/authorized.wav', wav(.125));
+  const copy = f.save('recordings/copied.json', wav(.125));
+  const selection = f.selection('recording', audio);
+  const support = [audio, copy].map(ref => f.selection('recording', audio, undefined, ref));
+  const names = new Set([audio, copy].map(ref => path.resolve(f.root, ref.path)));
+  const opened = [];
+  monitorPathReads(t, file => { if (names.has(file)) opened.push(file); });
+  for (const authorization of [audio, copy])
+    assert.throws(() => admit(f.root, performance, purpose, { ...selection, authorization }), /Dialogue audio cannot supply/);
+  for (const request of support) assert.throws(() => admit(f.root, performance, purpose, request), /Dialogue audio cannot supply/);
+  assert.deepEqual(opened, []);
+  assert.deepEqual(admit(f.root, performance, purpose, selection).output, audio);
+  assert.ok(opened.length > 0);
+});
+
+test('direct recording rejects a private hard link substituted at descriptor open without reading it', async t => {
+  const f = fixture(t);
+  const clone = await f.makeCandidate('consented-cloning', 'private-replacement', .375);
+  const approved = f.save('recordings/approved.wav', wav(.125));
+  const request = f.selection('recording', approved);
+  const target = path.resolve(f.root, approved.path);
+  const cloneWav = path.resolve(f.root, clone.reference.audio.path);
+  const open = fs.openSync, close = fs.closeSync;
+  let descriptor, substituted = false, closed = false, readCount = 0;
+  monitorDescriptorReads(t, fd => {
+    if (fd === descriptor) {
+      readCount++;
+      assert.fail('The tracked WAV descriptor was read.');
     }
-    const target = path.resolve(f.root, selected.path);
-    const cloneWav = path.resolve(f.root, clone.reference.audio.path);
-    const open = fs.openSync, close = fs.closeSync;
-    let descriptor, substituted = false, closed = false, readCount = 0;
-    monitorDescriptorReads(t, fd => {
-      if (fd === descriptor) {
-        readCount++;
-        assert.fail('The tracked WAV descriptor was read.');
-      }
-    }, file => {
-      assert.ok(file !== cloneWav && file !== target, 'The private cloning recording bypassed the descriptor read guard.');
-    });
-    descriptor = open(path.resolve(f.root, approved.path), 'r');
-    try {
-      assert.throws(() => fs.readFileSync(descriptor, 'utf8'), /The tracked WAV descriptor was read/);
-      assert.throws(() => fs.readSync(descriptor, Buffer.alloc(1)), /The tracked WAV descriptor was read/);
-      assert.equal(readCount, 2);
-    } finally {
-      close(descriptor);
-      descriptor = undefined;
-    }
-    readCount = 0;
-    t.mock.method(fs, 'openSync', (file, flags, ...args) => {
-      if (path.resolve(file) === cloneWav) assert.fail('The private cloning recording was opened.');
-      if (path.resolve(file) !== target) return open(file, flags, ...args);
-      assert.equal(substituted, false);
-      fs.renameSync(target, target + '.original');
-      fs.linkSync(cloneWav, target);
-      descriptor = open(file, flags, ...args);
-      substituted = true;
-      return descriptor;
-    });
-    t.mock.method(fs, 'closeSync', fd => {
-      close(fd);
-      if (fd === descriptor) {
-        descriptor = undefined;
-        closed = true;
-      }
-    });
-    assert.throws(() => admit(f.root, performance, purpose, request), /VOICE WAV changed before it could be read/);
-    assert.equal(substituted, true);
-    assert.equal(closed, true);
-    assert.equal(readCount, 0);
+  }, file => {
+    assert.ok(file !== cloneWav && file !== target, 'The private cloning recording bypassed the descriptor read guard.');
   });
-}
+  descriptor = open(path.resolve(f.root, approved.path), 'r');
+  try {
+    assert.throws(() => fs.readFileSync(descriptor, 'utf8'), /The tracked WAV descriptor was read/);
+    assert.throws(() => fs.readSync(descriptor, Buffer.alloc(1)), /The tracked WAV descriptor was read/);
+    assert.equal(readCount, 2);
+  } finally {
+    close(descriptor);
+    descriptor = undefined;
+  }
+  readCount = 0;
+  t.mock.method(fs, 'openSync', (file, flags, ...args) => {
+    if (path.resolve(file) === cloneWav) assert.fail('The private cloning recording was opened.');
+    if (path.resolve(file) !== target) return open(file, flags, ...args);
+    assert.equal(substituted, false);
+    fs.renameSync(target, target + '.original');
+    fs.linkSync(cloneWav, target);
+    descriptor = open(file, flags, ...args);
+    substituted = true;
+    return descriptor;
+  });
+  t.mock.method(fs, 'closeSync', fd => {
+    close(fd);
+    if (fd === descriptor) {
+      descriptor = undefined;
+      closed = true;
+    }
+  });
+  assert.throws(() => admit(f.root, performance, purpose, request), /VOICE WAV changed before it could be read/);
+  assert.equal(substituted, true);
+  assert.equal(closed, true);
+  assert.equal(readCount, 0);
+});
 
 test('a standalone recording hashes and validates its approved sample clock on one descriptor', t => {
   const f = fixture(t);

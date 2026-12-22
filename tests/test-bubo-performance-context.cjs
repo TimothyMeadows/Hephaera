@@ -455,9 +455,9 @@ test('pre-init speech registers exact takes and tools under shared state without
   let terms = save('inputs/terms.json', termsValue);
   const map = save('inputs/a2f-map.json', { schemaVersion: 'bubo-audio2face-map/v1',
     bindings: [{ group: 'skin', name: 'jaw', channel: 'jaw', neutral: 0 }] });
-  const config = () => save('inputs/speech.json', { schemaVersion: 'hephaera-performance-speech-selection/v1', backend: 'audio2face-3d-regression',
+  const config = changes => save('inputs/speech.json', { schemaVersion: 'hephaera-performance-speech-selection/v1', backend: 'audio2face-3d-regression',
     audio: { kind: 'recording', ...take, authorization: dialogueUse }, authorization, installation, terms, map, localSelection,
-    budgets: { timeoutSeconds: 30, maxLogBytes: 32768 } });
+    budgets: { timeoutSeconds: 30, maxLogBytes: 32768 }, ...changes });
   const calls = [];
   let advertised = ['audio2face-3d-regression'];
   let atLaunch, afterLaunch, launches = 0;
@@ -476,12 +476,13 @@ test('pre-init speech registers exact takes and tools under shared state without
     const attempt = context.roots.state + '/audio2face/attempts/' + request.requestId.slice(5).replaceAll('-', '');
     const track = save(attempt + '/speech-track.json', { schemaVersion: 'bubo-face-track/v1', kind: 'speech', clock, channels: [] });
     const evidence = save(attempt + '/receipt.json', { schemaVersion: 'bubo-performance-speech/v1', backend: 'audio2face-3d-regression',
-      track, original: output, clock, installation, map, playableStart: '0', playableEnd: clock.length });
+      track, original: output, clock, installation, map, authorization: request.speech.authorization, terms: request.speech.terms,
+      playableStart: '0', playableEnd: clock.length });
     return { schemaVersion: 'bubo-execution-result/v1', apiVersion: 2, status: 'succeeded', workflow, operation,
       requestId: request.requestId, requestSha256: prepared.requestRef.sha256, hostContextSha256: protectedContext.sha256,
       data: { operation: 'speech', stage: 'inferred-track', qualified: false, track, evidence } };
   } });
-  const speech = () => adapter.run('speech', { root, task, purpose, selection: config().path });
+  const speech = changes => adapter.run('speech', { root, task, purpose, selection: config(changes).path });
   await assert.rejects(speech(), /provider is unavailable/);
   assert.equal(calls.length, 0);
   advertised = [{ id: 'audio2face-3d-regression', operation: 'speech', qualified: false }];
@@ -512,6 +513,27 @@ test('pre-init speech registers exact takes and tools under shared state without
   assert.doesNotThrow(() => verifySpeechProof(root, collect(root, new Map()), result.evidence, original));
   const replacement = save(result.evidence.path, { ...original, forged: true });
   assert.throws(() => verifySpeechProof(root, collect(root, new Map()), replacement, read(root, replacement)), /retained verified speech dispatch/);
+
+  await t.test('speech admission refuses selected audio as metadata before a WAV or copy open', async sub => {
+    const copy = save('inputs/wave-copy.json', wav);
+    const paths = new Set([output, copy].map(ref => projectFile(root, ref.path)));
+    let privateOpens = 0;
+    const open = fs.openSync, readFile = fs.readFileSync;
+    sub.mock.method(fs, 'openSync', (file, ...args) => {
+      if (typeof file === 'string' && paths.has(path.resolve(file))) privateOpens++;
+      return open(file, ...args);
+    });
+    sub.mock.method(fs, 'readFileSync', (file, ...args) => {
+      if (typeof file === 'string' && paths.has(path.resolve(file))) privateOpens++;
+      return readFile(file, ...args);
+    });
+    for (const role of ['authorization', 'installation', 'terms', 'map']) {
+      for (const ref of [output, copy]) await assert.rejects(speech({ [role]: ref }), /Dialogue audio cannot supply/);
+    }
+    assert.equal(privateOpens, 0);
+    assert.equal((await speech()).stage, 'inferred-track');
+    assert.ok(privateOpens > 0, 'the identical current take opens with its actual registered roles');
+  });
 
   const expiryChecks = ['analysis', 'terms'].flatMap(role =>
     ['open', 'between blocks', 'before EOF'].map(boundary => ['launch', role, boundary, true]));

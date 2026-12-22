@@ -448,10 +448,12 @@ function registerTrack(root, selected, source, add, rights, ancestry) {
   gnm.rejectWorkerTrack(sourceRef);
   const nativeSpeech = speech.isNativeSpeechTrackPath(sourceRef.path);
   const nativeGnm = gnm.isNativeGnmTrackPath(sourceRef.path);
+  if (!nativeSpeech && !nativeGnm && speech.isNativeTrack(root, sourceRef))
+    fail('An Audio2Face attempt track requires its retained verified speech dispatch at the exact native path.');
   let expectedKind = 'authored';
   if (source.authorization) {
     const authorization = fields(source.authorization, ['path', 'sha256'], [], 'track-use authorization identity');
-    if (speech.isNativeSpeechTrackPath(authorization.path) || gnm.isNativeGnmTrackPath(authorization.path))
+    if (authorization.sha256 === sourceRef.sha256 || speech.isNativeSpeechTrackPath(authorization.path) || gnm.isNativeGnmTrackPath(authorization.path))
       fail('A private native track cannot serve as a track-use grant.');
     rights.observe(authorization);
     const grant = fields(readEvidence(root, authorization),
@@ -482,7 +484,7 @@ function registerTrack(root, selected, source, add, rights, ancestry) {
     const receipt = readEvidence(root, receiptRef, JSON_LIMIT, readOptions);
     if (receipt.schemaVersion !== 'bubo-performance-speech/v1' || !equal(receipt.track, sourceRef))
       fail('An Audio2Face attempt track requires its retained verified speech dispatch.');
-    speech.verifySpeechProof(root, verifyInput, receiptRef, receipt);
+    speech.verifySpeechProof(root, verifyInput, receiptRef, receipt, rights);
   }
   const ref = add(sourceRef, 'input', TRACK_LIMIT, false, readOptions);
   const track = fields(read(root, ref, TRACK_LIMIT, readOptions), ['schemaVersion', 'kind', 'clock', 'channels'], [], 'native source track');
@@ -509,7 +511,7 @@ function importedSpeechSubject({ track, original, clock, playableStart, playable
   return 'imported-speech/' + digest;
 }
 
-function speechAncestry(root, add, sources, receipts, audio) {
+function speechAncestry(root, add, sources, receipts, audio, rights) {
   const relevant = sources.filter(source => source.kind === 'speech');
   if (!relevant.length && receipts === undefined) return;
   if (!audio || !Array.isArray(receipts) || receipts.length !== relevant.length)
@@ -529,7 +531,7 @@ function speechAncestry(root, add, sources, receipts, audio) {
         'modelReview'], [], 'imported speech ancestry');
       add(receipt.evidence, 'review');
       modelReview.requirePass(receipt.modelReview, importedSpeechSubject(receipt), undefined, receipt.reviewer);
-    } else if (receipt.schemaVersion === 'bubo-performance-speech/v1') inference.verifySpeechProof(root, add, ref, receipt);
+    } else if (receipt.schemaVersion === 'bubo-performance-speech/v1') inference.verifySpeechProof(root, add, ref, receipt, rights);
     else fail('Unknown speech ancestry evidence format.');
     linked.add(track.ref.path);
   }
@@ -568,8 +570,9 @@ function admitBrief(root, name, selected, operation, observe) {
   rights.observe(grant.evidence);
   add(grant.evidence, 'rights');
   fields(brief.acceptance, ['model'], ['body'], 'upstream acceptance selection');
-  const model = add(brief.model, 'input', BINARY_LIMIT);
-  const body = brief.body ? add(brief.body, 'input', BINARY_LIMIT) : undefined;
+  const modelOptions = { assertReadAuthority: rights.verify };
+  const model = add(brief.model, 'input', BINARY_LIMIT, false, modelOptions);
+  const body = brief.body ? add(brief.body, 'input', BINARY_LIMIT, false, modelOptions) : undefined;
   sourceAcceptance(root, add, brief.acceptance.model, model, 'source-model');
   if (body) sourceAcceptance(root, add, brief.acceptance.body, body, 'source-action');
   else if (brief.acceptance.body) fail('The source-action decision requires a selected body action.');
@@ -593,7 +596,7 @@ function admitBrief(root, name, selected, operation, observe) {
     dialogue.registerReferences(add);
     if (data.clock?.rate !== audio.playable.rate || data.clock?.length !== audio.playable.length) fail('Recipe clock differs from the admitted playable audio interval.');
   }
-  speechAncestry(root, add, sources, brief.speechAncestry, audio);
+  speechAncestry(root, add, sources, brief.speechAncestry, audio, rights);
   if (brief.capture) fail('Use the protected capture command before initialization. The performance brief receives the authorized derived track.');
   const authoring = brief.authoring ? admitAuthoring(root, add, selected.task, brief.authoring, {
     clock: data.clock, audioSelection: brief.audio, model, body, rig
@@ -637,8 +640,8 @@ function admitAuthoring(root, add, task, selected, { clock, audioSelection, mode
       || !equal(grant.source, selected.source) || !currentExpiry(grant.expiresAt))
     fail('Rig authoring requires a current grant for the exact task and editable source.');
   rights.deadline(authorization, grant.expiresAt);
-  const source = add(selected.source, 'input', BINARY_LIMIT);
-  if (path.extname(source.path).toLowerCase() !== '.blend') fail('Rig authoring requires an approved editable Blender source.');
+  if (path.extname(selected.source.path).toLowerCase() !== '.blend') fail('Rig authoring requires an approved editable Blender source.');
+  const source = add(selected.source, 'input', BINARY_LIMIT, false, { assertReadAuthority: rights.verify });
   const blender = fields(selected.blender, ['path', 'sha256'], [], 'Blender executable');
   if (typeof blender.path !== 'string' || !path.isAbsolute(runtime.native(blender.path))
       || typeof blender.sha256 !== 'string' || !SHA.test(blender.sha256))

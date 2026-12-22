@@ -505,6 +505,77 @@ test('silent native initialization enforces model-use expiry and revocation at b
   });
 });
 
+test('source, action and editable rig reads each retain their current rights through descriptor reads', async t => {
+  for (const role of ['model', 'body', 'editable']) {
+    await t.test(role, sub => {
+      const f = fixture(sub), deadline = '2098-01-01T00:00:00Z';
+      const originalBrief = f.briefValue;
+      const file = f.save(role === 'editable' ? 'models/approved.blend' : 'models/approved-' + role + '.glb', Buffer.alloc(150000, 0x2a));
+      const upstream = read(f.root, originalBrief.acceptance.model);
+      const kind = role === 'body' ? 'source-action' : 'source-model';
+      const acceptance = role === 'editable' ? originalBrief.acceptance : {
+        ...originalBrief.acceptance, [role]: f.save('models/approval-' + role + '.json', {
+          ...upstream, kind, source: file, modelReview: { ...upstream.modelReview, subject: kind + '/' + file.sha256 }
+        })
+      };
+      const model = role === 'model' ? file : originalBrief.model;
+      const body = role === 'body' ? file : undefined;
+      const grant = f.save('models/scoped-model-use.json', { ...read(f.root, originalBrief.rights), model, body, expiresAt: deadline });
+      const authoring = role === 'editable' ? {
+        source: file,
+        authorization: f.save('models/scoped-rig-use.json', { schemaVersion: 'bubo-performance-input-authorization/v1',
+          task, purpose: 'model-to-performance', scope: 'rig-authoring', source: file, expiresAt: deadline, authorized: true }),
+        correspondence: fixtureCorrespondence(f, file),
+        blender: { path: f.file('tools/blender'), sha256: '4'.repeat(64) }
+      } : undefined;
+      const brief = f.save(f.brief.path, { ...originalBrief, model, body, authoring, rights: grant, acceptance });
+      const selected = { ...scope, task, version, asset };
+      const source = f.file(file.path), permission = f.file((authoring?.authorization ?? grant).path);
+      const { openSync, readSync, closeSync, readFileSync } = fs;
+      const descriptors = new Set(), after = [];
+      let armed = false, revoked = false, total = 0;
+      sub.after(() => Object.assign(fs, { openSync, closeSync, readSync, readFileSync }));
+      fs.openSync = (name, ...args) => {
+        const selected = typeof name === 'string' && path.resolve(name) === source;
+        if (selected && revoked) after.push('open');
+        const fd = openSync(name, ...args);
+        if (selected) descriptors.add(fd);
+        return fd;
+      };
+      fs.closeSync = fd => {
+        descriptors.delete(fd);
+        return closeSync(fd);
+      };
+      fs.readFileSync = (value, ...args) => {
+        if (revoked && (descriptors.has(value) || typeof value === 'string' && path.resolve(value) === source)) after.push('readFileSync');
+        return readFileSync(value, ...args);
+      };
+      fs.readSync = (fd, ...args) => {
+        const owned = descriptors.has(fd);
+        if (owned && revoked) after.push('readSync');
+        const read = readSync(fd, ...args);
+        if (owned) {
+          total += read;
+          if (armed && !revoked && read === 65536) {
+            fs.appendFileSync(permission, ' ');
+            revoked = true;
+          }
+        }
+        return read;
+      };
+      assert.equal(admitBrief(f.root, brief, selected, 'init').references.get(file.path).sha256, file.sha256);
+      assert.equal(total, 150000);
+      armed = true;
+      total = 0;
+      assert.throws(() => admitBrief(f.root, brief, selected, 'init'), /Performance source authorization changed/);
+      assert.equal(revoked, true);
+      assert.equal(total, 65536);
+      assert.deepEqual(after, []);
+      assert.equal(f.calls.length, 0);
+    });
+  }
+});
+
 test('an intact legacy version still admits its exact original recipe', async t => {
   const f = fixture(t);
   const admitted = admitBrief(f.root, f.brief, { ...scope, task, asset, version }, 'init');
@@ -2237,38 +2308,50 @@ test('a canonical Audio2Face track stays unopened until its grant and original s
     scope: 'speech-animation', source: track, expiresAt: '2099-01-01T00:00:00Z', authorized: true };
   const authorization = f.save('inputs/native-speech-animation.json', grant);
   const mismatched = f.save('inputs/native-mismatched-authorization.json', { ...grant, scope: 'capture-retarget' });
-  const speech = { wav: output, installation: f.save('tools/native-fixture-installation.json', {}),
-    map: f.save('tools/native-fixture-map.json', {}), clock, playableStart: '0', playableEnd: clock.length };
+  const installation = f.save('tools/native-fixture-installation.json', {
+    schemaVersion: 'bubo-audio2face-installation/v1', profile: 'regression', modelId: 'fixture' });
+  const analysisGrant = f.save('inputs/producer-analysis.json', { schemaVersion: 'bubo-performance-input-authorization/v1',
+    task: producer.task, purpose: 'model-to-performance', scope: 'speech-analysis', source: output,
+    authorized: true, expiresAt: '2098-01-01T00:00:00Z' });
+  const producerTerms = f.save('inputs/producer-terms.json', { schemaVersion: 'bubo-audio2face-terms/v1', task: producer.task,
+    purpose: 'local-audio2face-inference', modelId: 'fixture', installation, maximumAttempts: 1,
+    authorized: true, expiresAt: '2097-01-01T00:00:00Z' });
+  const speech = { wav: output, installation, map: f.save('tools/native-fixture-map.json', {}),
+    authorization: analysisGrant, terms: producerTerms, clock, playableStart: '0', playableEnd: clock.length };
   const receipt = f.save(attempt + '/receipt.json', { schemaVersion: 'bubo-performance-speech/v1',
-    track, original: output, installation: speech.installation, map: speech.map,
+    track, original: output, installation, map: speech.map, authorization: analysisGrant, terms: producerTerms,
     clock, playableStart: '0', playableEnd: clock.length });
   const pinned = { apiVersion: 2, revision, resourceCatalogSha256 };
   const requestId = 'perf-76449251-c47e-4578-a2e3-e769d11917d0';
   const directory = producer.host + '/dispatch/' + requestId;
   const request = f.save(directory + '/request.json', { schemaVersion: 'bubo-performance-request/v1',
     requestId, operation: 'speech', speech });
-  const context = f.save(directory + '/host-context.json', { schemaVersion: 'bubo-host-context/v1', task: producer.task,
+  const context = f.save(directory + '/host-context.json', { schemaVersion: 'bubo-host-context/v1', task: producer.task, projectRoot: f.root,
     roots: { state: producer.output, mediaState: speechInference.MEDIA_STATE }, policy: { pipeline: 'LOCAL' },
-    references: [{ ...request, kind: 'input' }] });
+    references: [...[request, output, installation, speech.map].map(ref => ({ ...ref, kind: 'input' })),
+      ...[analysisGrant, producerTerms].map(ref => ({ ...ref, kind: 'rights' }))] });
   const result = f.save(directory + '/speech-result.json', { requestId, operation: 'speech',
     stage: 'inferred-track', evidence: receipt, track, pinned });
-  function updateBrief(auth, ancestry = [receipt]) {
+  function updateBrief(auth, ancestry = [receipt], selectedTrack = track) {
     const recipe = f.save('inputs/receiving-native-speech-recipe.json', { ...f.recipeValue, mode: 'generated',
-      sources: [{ track, authorization: auth }] });
+      sources: [{ track: selectedTrack, authorization: auth }] });
     f.save(f.brief.path, { ...f.briefValue, mode: 'generated', recipe, speechAncestry: ancestry,
       audio: { kind: 'recording', ...take, authorization: use } });
   }
 
-  const trackFile = f.file(track.path), physical = fs.statSync(trackFile, { bigint: true });
+  const copy = f.save('inputs/copied-native-speech.json', fs.readFileSync(f.file(track.path)));
+  const copyGrant = f.save('inputs/copied-native-speech-use.json', { ...grant, source: copy });
+  const trackFile = f.file(track.path), candidates = [trackFile, f.file(copy.path)];
+  const signatures = candidates.map(file => fs.statSync(file, { bigint: true }));
   const opened = [], directReads = [], descriptorReads = [];
-  monitorPathReads(t, file => { if (file === trackFile) opened.push(file); });
+  monitorPathReads(t, file => { if (candidates.includes(file)) opened.push(file); });
   monitorDescriptorReads(t, fd => {
     const state = fs.fstatSync(fd, { bigint: true });
-    if (state.dev === physical.dev && state.ino === physical.ino) descriptorReads.push(fd);
-  }, file => { if (file === trackFile) directReads.push(file); });
-  async function rejectUnread(grant, diagnostic, ancestry) {
+    if (signatures.some(physical => state.dev === physical.dev && state.ino === physical.ino)) descriptorReads.push(fd);
+  }, file => { if (candidates.includes(file)) directReads.push(file); });
+  async function rejectUnread(grant, diagnostic, ancestry, selectedTrack) {
     opened.length = descriptorReads.length = directReads.length = 0;
-    updateBrief(grant, ancestry);
+    updateBrief(grant, ancestry, selectedTrack);
     await assert.rejects(f.init(), diagnostic);
     assert.deepEqual(opened, [], 'rejected grant or dispatch must stay unopened');
     assert.deepEqual(descriptorReads, [], 'rejected grant or dispatch must yield no descriptor reads');
@@ -2284,11 +2367,24 @@ test('a canonical Audio2Face track stays unopened until its grant and original s
   await rejectUnread(undefined, /Audio2Face attempt track requires a current speech-animation grant/);
   await rejectUnread(mismatched, /Audio2Face attempt track requires a current speech-animation grant/);
   await rejectUnread(track, /A private native track cannot serve as a track-use grant/);
+  await rejectUnread(copyGrant, /verified speech dispatch at the exact native path/, [receipt], copy);
+  for (const ref of [analysisGrant, producerTerms]) {
+    const file = f.file(ref.path), original = fs.readFileSync(file);
+    try {
+      fs.appendFileSync(file, ' ');
+      await rejectUnread(authorization, /Performance input changed/);
+    } finally { fs.writeFileSync(file, original); }
+  }
+  const now = t.mock.method(Date, 'now', () => Date.parse('2097-01-01T00:00:00Z'));
+  try { await rejectUnread(authorization, /Current Audio2Face producer terms/); }
+  finally { now.mock.restore(); }
   updateBrief(authorization);
   assert.equal((await f.init()).stage, 'initialized');
   assert.equal(f.calls.length, 1);
   assert.ok(opened.length > 0 && descriptorReads.length > 0);
   assert.deepEqual(f.calls[0].context.references.find(item => item.path === track.path), { ...track, kind: 'input' });
+  for (const ref of [analysisGrant, producerTerms])
+    assert.deepEqual(f.calls[0].context.references.find(item => item.path === ref.path), { ...ref, kind: 'rights' });
   assert.equal(crypto.createHash('sha256').update(fs.readFileSync(trackFile, 'utf8')).digest('hex'), track.sha256);
   assert.ok(directReads.length > 0, 'the monitor observes an optimized read of the exact native track');
 });

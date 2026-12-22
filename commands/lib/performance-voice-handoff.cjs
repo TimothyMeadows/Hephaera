@@ -15,7 +15,6 @@ const TASKS = '.hephaera/.cache/tasks';
 const SHA256 = /^[a-f0-9]{64}$/;
 const ID = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}$/;
 const VOICE_STATE = /^\.hephaera\/\.cache\/tasks\/[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}\/media\/voice\/[a-f0-9]{64}\/[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}\/asset\.json$/;
-const SCAN_BYTE_LIMIT = 2 * 1024 * 1024 * 1024;
 const singleLink = { singleLink: true };
 const voiceMetadataError = () => fail('Cannot establish VOICE ownership from malformed or incomplete managed state.');
 const managedRecording = () => fail('VOICE-managed input requires the exact VOICE asset and current VOICE decisions. Select the VOICE route for reviewed speech output.');
@@ -52,20 +51,20 @@ function matchesWavFile(expected, current) {
     && current.size === expected.size && current.mtimeNs === expected.mtimeNs && current.ctimeNs === expected.ctimeNs;
 }
 
-function readWavDescriptor(root, name, maximumBytes, read, before, assertReadAuthority) {
+function readWavDescriptor(root, name, maximumBytes, read, assertReadAuthority) {
   const file = projectFile(root, name);
-  const expected = before ?? fs.lstatSync(file, { bigint: true });
+  const expected = fs.lstatSync(file, { bigint: true });
   if (!expected.isFile() || expected.nlink !== 1n)
     fail('VOICE WAV requires a regular single-link file to exclude private aliases.');
   if (expected.size < 1n || expected.size > BigInt(maximumBytes)) fail('VOICE WAV exceeds its byte bound or is empty.');
   const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0);
-  assertReadAuthority?.();
+  assertReadAuthority();
   const fd = fs.openSync(file, flags);
   try {
     if (!matchesWavFile(expected, fs.fstatSync(fd, { bigint: true }))) fail('VOICE WAV changed before it could be read.');
-    assertReadAuthority?.();
-    const result = read(fd, Number(expected.size), assertReadAuthority);
-    assertReadAuthority?.();
+    assertReadAuthority();
+    const result = read(fd, Number(expected.size));
+    assertReadAuthority();
     if (!matchesWavFile(expected, fs.fstatSync(fd, { bigint: true }))
         || !matchesWavFile(expected, fs.lstatSync(file, { bigint: true }))) fail('VOICE WAV changed while it was being read.');
     return result;
@@ -75,7 +74,7 @@ function readWavDescriptor(root, name, maximumBytes, read, before, assertReadAut
 function hashWavDescriptor(fd, size, assertReadAuthority) {
   const hash = createHash('sha256'), buffer = Buffer.allocUnsafe(65536);
   for (let offset = 0; offset < size;) {
-    assertReadAuthority?.();
+    assertReadAuthority();
     const count = fs.readSync(fd, buffer, 0, Math.min(buffer.length, size - offset), offset);
     if (count < 1) fail('VOICE WAV was truncated while it was being read.');
     hash.update(buffer.subarray(0, count));
@@ -234,16 +233,14 @@ function voiceOwnership(root, recording, observe, { assertReadAuthority, scanAud
 
   let uncertainOutput = false;
   let unrecordedProtected = false;
+  let ambiguousRecording = false;
   if (recording && scanAudio) {
-    let hashedBytes = 0;
-    function keepCurrent(name, stat) {
+    assertReadAuthority?.();
+    const offered = fs.lstatSync(projectFile(root, recording.path), { bigint: true });
+    function checkCurrent(stat) {
+      if (!stat.isFile() || stat.size > BINARY_LIMIT) voiceMetadataError();
       if (stat.nlink !== 1n) fail('VOICE WAV requires a regular single-link file to exclude private aliases.');
-      if (stat.size === 0n) return;
-      const remaining = SCAN_BYTE_LIMIT - hashedBytes;
-      if (stat.size > BigInt(remaining)) fail('VOICE ownership scan exceeds its byte bound.');
-      const sha256 = readWavDescriptor(root, name, Math.min(BINARY_LIMIT, remaining), hashWavDescriptor, stat, assertReadAuthority);
-      managed.add({ path: name, sha256 });
-      hashedBytes += Number(stat.size);
+      return stat.size > 0n && stat.size === offered.size;
     }
     for (const { ref, time } of currentOutputs.values()) {
       const file = projectFile(root, ref.path);
@@ -251,13 +248,13 @@ function voiceOwnership(root, recording, observe, { assertReadAuthority, scanAud
       try { stat = fs.lstatSync(file, { bigint: true }); }
       catch (error) { if (error.code === 'ENOENT') continue; throw error; }
       if (!stat.isFile() || stat.size > BINARY_LIMIT) voiceMetadataError();
+      const recorded = BigInt(time) * 1_000_000n;
+      const changed = stat.mtimeNs >= recorded || stat.ctimeNs >= recorded || stat.nlink !== 1n;
       if (protectedInputs.has(ref)) {
-        // The retained digest still identifies unchanged bytes. Changed protected
-        // bytes cannot be compared with an offered recording without opening the source.
-        if (stat.mtimeMs > BigInt(time + 1) || stat.ctimeMs > BigInt(time + 1) || stat.nlink !== 1n) uncertainOutput = true;
+        if (changed && stat.size === offered.size) uncertainOutput = true;
         continue;
       }
-      keepCurrent(ref.path, stat);
+      if (checkCurrent(stat) && changed) ambiguousRecording = true;
     }
     const scanned = new Set(), pending = [...pendingRoots];
     while (pending.length) {
@@ -272,10 +269,10 @@ function voiceOwnership(root, recording, observe, { assertReadAuthority, scanAud
         if (protectedInputs.has(name)) { unrecordedProtected = true; continue; }
         if (!entry.isFile()) voiceMetadataError();
         const stat = fs.lstatSync(projectFile(root, name), { bigint: true });
-        if (!stat.isFile() || stat.size > BINARY_LIMIT) voiceMetadataError();
-        keepCurrent(name, stat);
+        if (checkCurrent(stat)) ambiguousRecording = true;
       }
     }
+    assertReadAuthority?.();
   }
   const claims = '.hephaera/.cache/media-promotions/claims';
   for (const claimEntry of children(claims, true)) {
@@ -311,6 +308,7 @@ function voiceOwnership(root, recording, observe, { assertReadAuthority, scanAud
     }
     if (uncertainOutput) fail('Cannot establish recording ownership while a managed VOICE output has changed and is a protected cloning reference.');
     if (unrecordedProtected) fail('Cannot establish recording ownership while an unrecorded VOICE output is a protected cloning reference.');
+    if (ambiguousRecording && name === storedPath(recording.path)) managedRecording();
     denyLinkedReference(root, ref);
   }
   return { assertNoProtected, assertNoProtectedDigest, assertUnmanaged };
@@ -399,6 +397,7 @@ function guardPresetValidation(root, assertNoProtected, brief, candidate) {
 
 function grantFor(root, task, purpose, audio, unmanaged = () => {}) {
   const observation = observeFiles(root, 'Dialogue-use authorization or supporting evidence changed during handoff.');
+  assertDialogueMetadata(audio.authorization, audio.output);
   unmanaged(audio.authorization);
   observation.observe(audio.authorization);
   const ref = persistedIdentity(root, audio.authorization, JSON_LIMIT, singleLink);
@@ -412,6 +411,7 @@ function grantFor(root, task, purpose, audio, unmanaged = () => {}) {
       || grant.expiresAt !== undefined && !currentExpiry(grant.expiresAt)) {
     fail('Dialogue-use grant must be current and name the exact performance task, purpose and take.');
   }
+  assertDialogueMetadata(grant.evidence, audio.output);
   unmanaged(grant.evidence);
   observation.observe(grant.evidence);
   const references = [ref, persistedIdentity(root, grant.evidence, JSON_LIMIT, singleLink)]
@@ -421,6 +421,14 @@ function grantFor(root, task, purpose, audio, unmanaged = () => {}) {
     if (grant.expiresAt !== undefined && !currentExpiry(grant.expiresAt)) fail('Dialogue-use grant expired during handoff.');
   }
   return { references, requireCurrentGrant };
+}
+
+function assertDialogueMetadata(ref, output) {
+  const name = typeof ref === 'string' ? ref : ref?.path;
+  const audioPath = typeof name === 'string' && (/\.wav$/i.test(name)
+    || typeof output?.path === 'string' && physicalKey(name) === physicalKey(output.path));
+  if (audioPath || typeof output?.sha256 === 'string' && output.sha256 === ref?.sha256)
+    fail('Dialogue audio cannot supply authorization or supporting metadata.');
 }
 
 function playable(value) {
@@ -482,7 +490,7 @@ function verifyWavClock(root, output, clock, maximumBytes, assertReadAuthority) 
       }
     }
     return output;
-  }, undefined, assertReadAuthority);
+  }, assertReadAuthority);
 }
 
 function recorded(root, task, purpose, audio, maximumBytes, verifyScope) {
@@ -633,4 +641,4 @@ function admit(root, task, purpose, audio, maximumBytes) {
 }
 
 module.exports = { admit, admitSnapshot, assertNoProtectedVoiceIdentity, assertNoProtectedVoiceReference,
-  assertNoProtectedVoiceReferences, assertNoProtectedVoiceDigest, observeVoiceCustody };
+  assertNoProtectedVoiceReferences, assertNoProtectedVoiceDigest, assertDialogueMetadata, observeVoiceCustody };

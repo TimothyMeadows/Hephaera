@@ -5,7 +5,7 @@ const path = require('node:path');
 const runtime = require('./bubo-runtime.cjs');
 const { CACHE, SHA, JSON_LIMIT, TRACK_LIMIT, collect, collectPolicy, budgets, fields, equal, evidenceIdentity, projectFile, currentExpiry,
   read, fail, admitDialogue, observeAuthorizations } = require('./performance-pipeline.cjs');
-const { assertNoProtectedVoiceReferences } = require('./performance-voice-handoff.cjs');
+const { assertNoProtectedVoiceReferences, assertDialogueMetadata } = require('./performance-voice-handoff.cjs');
 
 const SPEECH_BACKEND = 'audio2face-3d-regression';
 const MEDIA_STATE = CACHE + '/local-media/shared-state';
@@ -77,11 +77,14 @@ function admitSpeech(root, selected, options) {
   if (typeof options.purpose !== 'string' || !options.purpose.trim() || options.purpose.length > 256 || options.purpose.includes('\0'))
     fail('Speech inference requires the approved bounded dialogue use purpose.');
   const references = new Map(), add = collect(root, references);
+  assertDialogueMetadata(options.selection);
   const selection = add(options.selection, 'input', JSON_LIMIT, true);
   const supplied = fields(read(root, selection), ['schemaVersion', 'backend', 'audio', 'authorization', 'installation', 'terms', 'map', 'budgets'],
     ['localSelection', 'engine'], 'speech inference selection');
   if (supplied.schemaVersion !== 'hephaera-performance-speech-selection/v1' || supplied.backend !== SPEECH_BACKEND)
     fail('Explicitly select the versioned Audio2Face regression speech route.');
+  for (const ref of [supplied.authorization, supplied.terms, supplied.installation, supplied.map, supplied.localSelection])
+    assertDialogueMetadata(ref, supplied.audio?.output);
   const bounds = budgets(supplied.budgets);
   const policy = collectPolicy(root, selected.task, { selection: supplied.localSelection, engine: supplied.engine }, supplied.backend, add);
   add(selected.taskRoot + '/TASK.md', 'policy', JSON_LIMIT, true);
@@ -127,6 +130,7 @@ function checkSpeechResult(root, selected, data, input, observe) {
   if (track.schemaVersion !== 'bubo-face-track/v1' || track.kind !== 'speech' || !equal(track.clock, input.clock)
       || receipt.schemaVersion !== 'bubo-performance-speech/v1' || receipt.backend !== SPEECH_BACKEND
       || !equal(receipt.track, trackRef) || !equal(receipt.original, input.wav) || !equal(receipt.clock, input.clock)
+      || !equal(receipt.authorization, input.authorization) || !equal(receipt.terms, input.terms)
       || !equal(receipt.installation, input.installation) || !equal(receipt.map, input.map)
       || receipt.playableStart !== input.playableStart || receipt.playableEnd !== input.playableEnd)
     fail('The inferred track and receipt do not bind the approved take and complete selection.');
@@ -155,7 +159,7 @@ function retainSpeech(write, root, data, prepared, launched, pinned, result) {
   });
 }
 
-function verifySpeechProof(root, add, receiptRef, receipt) {
+function verifySpeechProof(root, add, receiptRef, receipt, rights = observeAuthorizations(root)) {
   const proofPath = nativeProofPath(receiptRef);
   let proofRef;
   try { proofRef = add(proofPath, 'review', JSON_LIMIT, true); }
@@ -177,16 +181,50 @@ function verifySpeechProof(root, add, receiptRef, receipt) {
   const context = read(root, add(proof.context, 'review'));
   const output = read(root, add(proof.result, 'review'));
   if (request.schemaVersion !== 'bubo-performance-request/v1' || request.operation !== 'speech' || request.requestId !== proof.requestId
-      || context.schemaVersion !== 'bubo-host-context/v1' || context.task !== producer.task || context.roots?.state !== producer.output
+      || context.schemaVersion !== 'bubo-host-context/v1' || context.projectRoot !== root || context.task !== producer.task || context.roots?.state !== producer.output
       || context.roots?.mediaState !== MEDIA_STATE || context.policy?.pipeline !== 'LOCAL'
       || !equal(request.speech?.wav, receipt.original) || !equal(request.speech?.installation, receipt.installation)
+      || !equal(request.speech?.authorization, receipt.authorization) || !equal(request.speech?.terms, receipt.terms)
       || !equal(request.speech?.map, receipt.map) || !equal(request.speech?.clock, receipt.clock)
       || request.speech?.playableStart !== receipt.playableStart || request.speech?.playableEnd !== receipt.playableEnd
       || output.operation !== 'speech' || output.stage !== 'inferred-track' || output.requestId !== proof.requestId
       || !equal(output.evidence, receiptRef) || !equal(output.track, receipt.track) || !equal(output.pinned, proof.pinned)
-      || !Array.isArray(context.references) || !context.references.some(item => item.path === proof.request.path
-        && item.sha256 === proof.request.sha256 && item.kind === 'input'))
+      || !Array.isArray(context.references))
     fail('Native speech ancestry differs from the verified take, request or protected context.');
+  const { wav, installation, map, authorization, terms } = fields(request.speech,
+    ['wav', 'installation', 'map', 'authorization', 'terms', 'clock', 'playableStart', 'playableEnd'], [], 'original protected speech selection');
+  for (const ref of [installation, map, authorization, terms]) assertDialogueMetadata(ref, wav);
+  for (const [kind, refs] of [['input', [proof.request, wav, installation, map]], ['rights', [authorization, terms]]]) {
+    for (const file of refs) {
+      fields(file, ['path', 'sha256'], [], 'original protected speech reference');
+      const registered = context.references.filter(item => item?.path === file.path);
+      if (registered.length !== 1 || !equal(registered[0], { ...file, kind }))
+        fail('Native speech ancestry differs from its original protected ' + kind + ' reference.');
+    }
+  }
+  for (const ref of [authorization, terms, installation]) rights.observe(ref);
+  const readOptions = { assertReadAuthority: rights.verify };
+  function readOriginal(ref, kind, limit) {
+    return read(root, add(ref, kind, limit, false, readOptions), limit, readOptions);
+  }
+  const grant = fields(readOriginal(authorization, 'rights', 65536),
+    ['schemaVersion', 'task', 'purpose', 'scope', 'source', 'expiresAt', 'authorized'], [], 'original speech-analysis grant');
+  if (grant.schemaVersion !== 'bubo-performance-input-authorization/v1' || grant.task !== producer.task
+      || grant.purpose !== 'model-to-performance' || grant.scope !== 'speech-analysis'
+      || !equal(grant.source, wav) || grant.authorized !== true || !currentExpiry(grant.expiresAt))
+    fail('Current Audio2Face producer authority must bind the exact task and WAV.');
+  rights.deadline(authorization, grant.expiresAt);
+  const policy = fields(readOriginal(terms, 'rights', 65536),
+    ['schemaVersion', 'task', 'purpose', 'installation', 'modelId', 'expiresAt', 'authorized', 'maximumAttempts'], [], 'original speech terms');
+  if (policy.schemaVersion !== 'bubo-audio2face-terms/v1' || policy.task !== producer.task || policy.purpose !== 'local-audio2face-inference'
+      || !equal(policy.installation, installation) || policy.authorized !== true || !currentExpiry(policy.expiresAt)
+      || !Number.isInteger(policy.maximumAttempts) || policy.maximumAttempts < 1 || policy.maximumAttempts > 16)
+    fail('Current Audio2Face producer terms must bind the exact task and installation.');
+  rights.deadline(terms, policy.expiresAt);
+  const install = readOriginal(installation, 'input', 1048576);
+  if (install.schemaVersion !== 'bubo-audio2face-installation/v1' || install.profile !== 'regression' || install.modelId !== policy.modelId)
+    fail('Current Audio2Face producer terms must cover the exact installed model.');
+  rights.verify();
 }
 
 function isNativeTrack(root, file) {
