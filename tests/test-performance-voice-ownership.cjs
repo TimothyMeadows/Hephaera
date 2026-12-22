@@ -340,7 +340,7 @@ test('recorded dialogue requires exact WAV and chunk identifiers', t => {
   for (const [id, offset, expected] of [
     ['riff', 0, /complete RIFF\/WAVE file/],
     ['wave', 8, /complete RIFF\/WAVE file/],
-    ['fmt', 12, /missing a format or data chunk/],
+    ['fmt', 12, /WAV format must precede sample data/],
     ['data', 36, /missing a format or data chunk/]
   ]) {
     const malformed = wav(.125);
@@ -348,6 +348,19 @@ test('recorded dialogue requires exact WAV and chunk identifiers', t => {
     const recording = f.save('recordings/invalid-' + id + '.wav', malformed);
     assert.throws(() => admit(f.root, performance, purpose, f.selection('recording', recording)), expected, id);
   }
+});
+
+test('recorded PCM dialogue declares its format before sample data', t => {
+  const f = fixture(t);
+  const pcm = wav(0);
+  pcm.writeUInt16LE(1, 20);
+  pcm.writeInt32LE(0x40000000, 44);
+  const ordered = f.save('recordings/ordered-pcm.wav', pcm);
+  assert.deepEqual(admit(f.root, performance, purpose, f.selection('recording', ordered)).output, ordered);
+  const swapped = Buffer.concat([pcm.subarray(0, 12), pcm.subarray(36), pcm.subarray(12, 36)]);
+  const malformed = f.save('recordings/data-first-pcm.wav', swapped);
+  assert.throws(() => admit(f.root, performance, purpose, f.selection('recording', malformed)),
+    /WAV format must precede sample data/);
 });
 
 test('native cloning consent evidence, reference audio and their exact copies stay unopened', async t => {

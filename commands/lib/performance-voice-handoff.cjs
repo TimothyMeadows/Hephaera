@@ -430,6 +430,7 @@ function verifyWavClock(root, output, clock, maximumBytes) {
         format = readAt(start, 16);
       }
       if (id === 'data') {
+        if (!format) fail('WAV format must precede sample data.');
         if (dataBytes !== undefined) fail('WAV needs one complete data chunk.');
         dataBytes = size;
         dataStart = start;
