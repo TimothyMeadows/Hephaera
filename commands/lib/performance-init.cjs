@@ -32,14 +32,21 @@ function readReservation(root, selected, name) {
   return value;
 }
 
-function boundRecipe(root, selected, originalRecipe, expected) {
+function boundRecipe(root, selected, originalRecipe, expected, manifest) {
   const name = selected.host + '/init-reservation.json';
-  if (expected === undefined && !entry(root, name)) return originalRecipe;
-  if (expected?.path !== name) fail('Initialized performance has no matching protected recipe reservation.');
-  const reservation = readReservation(root, selected, expected);
-  evidenceIdentity(root, reservation.hostState);
-  if (reservation.nativeRecipe.sha256 !== originalRecipe.sha256) fail('The reserved native recipe differs from the approved input.');
-  return evidenceIdentity(root, reservation.nativeRecipe, RECIPE_LIMIT);
+  let exact = originalRecipe;
+  if (expected !== undefined || entry(root, name)) {
+    if (expected?.path !== name) fail('Initialized performance has no matching protected recipe reservation.');
+    const reservation = readReservation(root, selected, expected);
+    evidenceIdentity(root, reservation.hostState);
+    if (reservation.nativeRecipe.sha256 !== originalRecipe.sha256) fail('The reserved native recipe differs from the approved input.');
+    exact = evidenceIdentity(root, reservation.nativeRecipe, RECIPE_LIMIT);
+  }
+  if (manifest?.path !== selected.manifest) fail('Native performance manifest ownership changed.');
+  const native = readEvidence(root, manifest, MANIFEST_LIMIT);
+  if (native.schemaVersion !== MANIFEST || !equal(native.recipe, exact))
+    fail('The native performance manifest does not bind the exact admitted recipe.');
+  return exact;
 }
 
 function snapshotRecipe(root, selected, source) {

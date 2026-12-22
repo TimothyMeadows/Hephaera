@@ -70,7 +70,7 @@ function stateDetail(root, selected) {
     status.manifest = evidenceIdentity(root, retained, JSON_LIMIT);
     const admitted = admitBrief(root, record.brief, selected, 'status');
     if (!equal(record.policy, admitted.policy)) fail('Performance style or engine policy changed. Initialize a new version.');
-    initialization.boundRecipe(root, selected, admitted.recipe, pin.reservation);
+    initialization.boundRecipe(root, selected, admitted.recipe, pin.reservation, status.manifest);
     status.stage = 'initialized';
     const compositionPath = selected.host + '/composition-result.json';
     if (fs.existsSync(projectFile(root, compositionPath))) {
@@ -111,7 +111,7 @@ function nextState(root, selected, info, operation) {
   const pin = read(root, resultPath);
   if (pin.manifest?.path !== selected.manifest) fail('Native performance manifest ownership changed.');
   const manifest = evidenceIdentity(root, pin.manifest, JSON_LIMIT);
-  admitted.nativeRecipe = initialization.boundRecipe(root, selected, admitted.recipe, pin.reservation);
+  admitted.nativeRecipe = initialization.boundRecipe(root, selected, admitted.recipe, pin.reservation, manifest);
   return { admitted, manifest };
 }
 
@@ -584,6 +584,7 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
         if (operation === 'init') {
           if (resumed && (data.valid !== true || data.stage !== 'initialized' || data.mode !== admitted.brief.mode
               || !equal(data.manifest, resumed.manifest))) fail('Native validation did not accept the exact initialized manifest.');
+          initialization.boundRecipe(root, selected, admitted.recipe, reservation.reference, data.manifest);
           write(root, selected.host + '/init-result.json', { manifest: data.manifest, requestId: prepared.requestId, reservation: reservation.reference,
             ...(resumed && { recoveredFrom: resumed.launch }) });
           if (resumed) return { manifest: data.manifest, mode: data.mode, stage: data.stage };

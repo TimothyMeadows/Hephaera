@@ -296,6 +296,43 @@ test('host pins exact inputs and results to an immutable directed version', asyn
   assert.equal((await f.later('status')).stage, 'stale');
 });
 
+test('ordinary init rejects a native manifest that names the public recipe instead of the reservation', async t => {
+  const f = fixture(t, (envelope, save) => {
+    if (envelope.operation === 'init') {
+      const created = read(f.root, envelope.data.manifest);
+      envelope.data.manifest = save(scope.manifest, { ...created, recipe: f.briefValue.recipe });
+    }
+    return envelope;
+  });
+  await assert.rejects(f.init(), /native performance manifest does not bind the exact admitted recipe/);
+  assert.equal(fs.existsSync(f.file(scope.host + '/init-result.json')), false);
+  assert.equal((await f.later('status')).stage, 'initialization-incomplete');
+});
+
+test('later admission rejects a rehashed manifest that switched to the public recipe', async t => {
+  const f = fixture(t), result = await f.init();
+  const manifest = f.save(scope.manifest, { ...read(f.root, result.manifest), recipe: f.briefValue.recipe });
+  const resultPath = scope.host + '/init-result.json';
+  f.save(resultPath, { ...read(f.root, resultPath), manifest });
+  await assert.rejects(f.later('compose'), /native performance manifest does not bind the exact admitted recipe/);
+  assert.equal((await f.later('status')).stage, 'stale');
+  assert.equal(f.calls.length, 1);
+});
+
+test('an intact legacy version still admits its exact original recipe', async t => {
+  const f = fixture(t);
+  const admitted = admitBrief(f.root, f.brief, { ...scope, task, asset, version }, 'init');
+  f.save(scope.host + '/state.json', { schemaVersion: 'hephaera-performance-host/v1', task, asset, version, actor: 'smith',
+    mode: 'directed', brief: f.brief, policy: admitted.policy, pinned: f.info.pinned });
+  const manifest = f.save(scope.manifest, { schemaVersion: 'bubo-performance-manifest/v1',
+    task, directory: scope.output, mode: 'directed', recipe: f.briefValue.recipe, runtimeBuildSha256 });
+  f.save(scope.host + '/init-result.json', { manifest, requestId: 'legacy-fixture' });
+  assert.equal((await f.later('status')).stage, 'initialized');
+  assert.equal((await f.later('compose')).stage, 'composed');
+  assert.deepEqual(f.calls[0].context.references.find(ref => ref.path === f.briefValue.recipe.path),
+    { ...f.briefValue.recipe, kind: 'input' });
+});
+
 test('a killed init resumes from its owned reservation before native creation or recovers the verified manifest', async t => {
   for (const afterWrite of [false, true]) {
     await t.test(afterWrite ? 'manifest exists without an accepted init' : 'reservation exists before native launch', async sub => {
