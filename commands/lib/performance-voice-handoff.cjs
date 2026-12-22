@@ -95,7 +95,8 @@ function denyLinkedReference(root, ref) {
 
 function voiceOwnership(root, recording, observe, { assertReadAuthority, scanAudio = true } = {}) {
   const managed = identityIndex(), protectedInputs = identityIndex(), declaredCloneInputs = identityIndex();
-  const directories = new Set(), states = new Map(), stateRefs = [], cloneStates = [], currentOutputs = new Map();
+  const directories = new Set(), privateDirectories = new Set(), states = new Map(), stateRefs = [], cloneStates = [], currentOutputs = new Map();
+  const publishedOutputs = new Map();
   const indexedConsent = new Map(), unindexedConsent = new Set();
   const pendingRoots = new Set();
   let entries = 0;
@@ -208,6 +209,7 @@ function voiceOwnership(root, recording, observe, { assertReadAuthority, scanAud
     states.set(state.stateFile, state.identity.sha256);
     const staging = storedPath(state.asset.stagingRoot);
     directories.add(staging);
+    privateDirectories.add(staging);
     if (recording && !state.events.some(event => event.kind === 'candidate')) {
       const started = state.events.find(event => event.kind === 'dispatch-started');
       let output = state.asset.stagingRoot;
@@ -223,10 +225,18 @@ function voiceOwnership(root, recording, observe, { assertReadAuthority, scanAud
       if (!kind.startsWith('promotion-')) continue;
       keepTarget(data?.target);
       keepFiles(data?.outputs, managed.add);
-      if (kind === 'promotion-started') directories.add(storedPath(data.stagingDirectory));
+      if (kind === 'promotion-started') {
+        const promotionStaging = storedPath(data.stagingDirectory);
+        directories.add(promotionStaging);
+        privateDirectories.add(promotionStaging);
+      }
       if (kind === 'promotion-completed') {
         if (storedPath(data.runtimeDirectory) !== storedPath(data.target.directory)) voiceMetadataError();
-        keepFiles(data.runtimeOutputs, ref => keepOutput(ref, recordedAt));
+        keepFiles(data.runtimeOutputs, ref => {
+          keepOutput(ref, recordedAt);
+          if (storedPath(path.posix.dirname(ref.path)) === storedPath(data.runtimeDirectory))
+            publishedOutputs.set(storedPath(ref.path), { ref, time: Date.parse(recordedAt) });
+        });
       }
     }
   }
@@ -298,11 +308,14 @@ function voiceOwnership(root, recording, observe, { assertReadAuthority, scanAud
   function assertNoProtectedDigest(digest) {
     if (protectedInputs.hasDigest(digest)) fail('A protected VOICE cloning reference cannot be read by the performance workflow.');
   }
+
+  function defaultVoiceStaging(name) {
+    return /(?:^|\/)\.art-staging\/media\/voice\//.test(name) || /(?:^|\/)\.hephaera\/\.cache\/.+\/staging\/voice\//.test(name);
+  }
+
   function assertUnmanaged(ref) {
     const name = storedReference(ref);
-    const defaultStaging = /(?:^|\/)\.art-staging\/media\/voice\//.test(name)
-      || /(?:^|\/)\.hephaera\/\.cache\/.+\/staging\/voice\//.test(name);
-    if (defaultStaging || managed.has(ref) || protectedInputs.has(ref)
+    if (defaultVoiceStaging(name) || managed.has(ref) || protectedInputs.has(ref)
         || [...directories].some(directory => name.startsWith(directory + '/'))) {
       managedRecording();
     }
@@ -311,7 +324,21 @@ function voiceOwnership(root, recording, observe, { assertReadAuthority, scanAud
     if (ambiguousRecording && name === storedPath(recording.path)) managedRecording();
     denyLinkedReference(root, ref);
   }
-  return { assertNoProtected, assertNoProtectedDigest, assertUnmanaged };
+
+  function assertPlaybackFile(original, ref) {
+    assertNoProtected(ref);
+    denyLinkedReference(root, ref);
+    if (equal(original, ref)) return;
+    const name = storedReference(ref);
+    if (defaultVoiceStaging(name) || [...privateDirectories].some(directory => name.startsWith(directory + '/'))) managedRecording();
+    if (!managed.has(ref.path) && ![...directories].some(directory => name.startsWith(directory + '/'))) return;
+    const published = publishedOutputs.get(name);
+    if (!published || !equal(published.ref, ref)) managedRecording();
+    const stat = fs.lstatSync(projectFile(root, ref.path), { bigint:true });
+    const recorded = BigInt(published.time + 1) * 1_000_000n;
+    if (!stat.isFile() || stat.mtimeNs >= recorded || stat.ctimeNs >= recorded) managedRecording();
+  }
+  return { assertNoProtected, assertNoProtectedDigest, assertUnmanaged, assertPlaybackFile };
 }
 
 function assertNoProtectedVoiceIdentity(root, ref) {
@@ -338,6 +365,15 @@ function observeVoiceCustody(root, refs) {
     assertNoProtected(ref);
     denyLinkedReference(root, ref);
   }
+  evidence.verify();
+  return evidence.verify;
+}
+
+function observePlaybackVoiceCustody(root, original, playback) {
+  const evidence = observeFiles(root, 'VOICE playback custody changed during runtime observation:');
+  evidence.observe(playback);
+  const { assertPlaybackFile } = voiceOwnership(root, undefined, evidence.observe);
+  assertPlaybackFile(original, playback);
   evidence.verify();
   return evidence.verify;
 }
@@ -641,4 +677,4 @@ function admit(root, task, purpose, audio, maximumBytes) {
 }
 
 module.exports = { admit, admitSnapshot, assertNoProtectedVoiceIdentity, assertNoProtectedVoiceReference,
-  assertNoProtectedVoiceReferences, assertNoProtectedVoiceDigest, assertDialogueMetadata, observeVoiceCustody };
+  assertNoProtectedVoiceReferences, assertNoProtectedVoiceDigest, assertDialogueMetadata, observeVoiceCustody, observePlaybackVoiceCustody };

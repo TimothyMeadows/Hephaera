@@ -711,6 +711,65 @@ test('the source WAV cannot serve as promotion authorization or supporting metad
   assert.deepEqual(requests, [], 'valid distribution hashes the independently declared public copy');
 });
 
+function declarePlaybackVoice(f, stagingRoot, output, published = false) {
+  const identity = { task:'foreign-playback-voice', domain:'VOICE', modality:'preset-speech', asset:'foreign-take', version:'v1' };
+  const state = f.save(mediaState.statePath(identity), { ...identity, schemaVersion:'hephaera-media-asset/v1',
+    nativeRequestId:mediaState.nativeId(identity), policySha256:'f'.repeat(64), stagingRoot,
+    references:[], brief:f.save(f.scope.host + '/foreign-voice-brief.json', { fixture:true }) });
+  const events = path.posix.dirname(state.path) + '/events';
+  function event(sequence, previousSha256, kind, data) {
+    return f.save(events + '/' + String(sequence).padStart(6, '0') + '.json', { schemaVersion:'hephaera-media-event/v1',
+      sequence, previousSha256, assetSha256:state.sha256, kind, data, recordedAt:'2098-01-01T00:00:00Z' });
+  }
+  if (!output) return;
+  const candidate = event(1, null, 'candidate', { outputs:[output] });
+  if (published) {
+    const runtimeDirectory = path.posix.dirname(output.path), target = { directory:runtimeDirectory };
+    event(2, candidate.sha256, 'promotion-completed', { target, outputs:[output], runtimeDirectory, runtimeOutputs:[output] });
+  }
+}
+
+test('runtime audio stays unopened when another private take claims its physical path', async t => {
+  for (const kind of ['retained managed', 'pending custom staging']) await t.test(kind, async t => {
+    const f = releaseFixture(t, { voiced:true, recording:true, publishedAudio:true, privateRecording:true });
+    const staging = 'private/foreign-staging';
+    const offered = f.save(kind === 'retained managed' ? 'private/other-managed.wav' : staging + '/unrecorded.wav',
+      'Synthetic unrelated bytes with no playback authority.');
+    declarePlaybackVoice(f, staging, kind === 'retained managed' ? offered : undefined);
+    const attempted = { path:offered.path, sha256:f.sourceAudio.sha256 };
+    const evidence = f.save(f.scope.host + '/wrong-physical-audio.json', { ...f.observations, audioFile:attempted });
+    expiringRecording(t, f);
+    const file = path.join(f.root, offered.path), opened = [], positive = [];
+    const publicCopy = path.join(f.root, f.observations.audioFile.path), original = path.join(f.root, f.sourceAudio.path);
+    monitorPathReads(t, target => {
+      if (target === file) opened.push(target);
+      if (target === publicCopy || target === original) positive.push(target);
+    });
+    const rejection = await f.review('denied-private-audio', 'pass', evidence.path).then(() => undefined, error => error);
+    assert.deepEqual(opened, []);
+    assert.match(rejection?.message ?? '', /VOICE-managed input/);
+    const direct = f.save(f.scope.host + '/exact-original-audio.json', { ...f.observations, audioFile:f.sourceAudio });
+    assert.equal((await f.review('approved-original', 'pass', direct.path)).exact.observedChecksPassed, true);
+    assert.equal((await f.review('approved-public-copy')).exact.observedChecksPassed, true);
+    assert.ok(positive.includes(original) && positive.includes(publicCopy));
+    assert.deepEqual(opened, []);
+  });
+});
+
+test('runtime audio accepts the exact completed public VOICE output and rejects a stale physical file', async t => {
+  const f = releaseFixture(t, { voiced:true, recording:true, publishedAudio:true, privateRecording:true });
+  const output = f.observations.audioFile, wav = path.join(f.root, output.path), opened = [];
+  declarePlaybackVoice(f, 'private/other-staging', output, true);
+  monitorPathReads(t, file => { if (file === wav) opened.push(file); });
+  assert.equal((await f.review('exact-public-voice')).exact.observedChecksPassed, true);
+  assert.ok(opened.length > 0);
+  const later = new Date('2098-01-02T00:00:00Z');
+  fs.utimesSync(wav, later, later);
+  opened.length = 0;
+  await assert.rejects(f.review('stale-public-voice'), /VOICE-managed input/);
+  assert.deepEqual(opened, []);
+});
+
 function expiringRecording(t, f) {
   const deadline = '2044-01-01T00:00:00Z', purpose = 'Synthetic bounded dialogue commitment';
   const output = f.sourceAudio, take = { output, language:'en', playable:f.observations.clock };
@@ -799,9 +858,10 @@ test('runtime review and final decision commitments recheck dialogue before and 
   }
 });
 
-test('runtime review and recording retire a new link when an observation changes', async t => {
+test('runtime review and recording retire a new link when an observation or manifest changes', async t => {
   for (const operation of ['review', 'record']) {
-    for (const boundary of ['before link', 'after link']) await t.test(operation + ' ' + boundary, async t => {
+    for (const [boundary, file] of [['before link', 'observation'], ['after link', 'observation'],
+      ['before link', 'manifest'], ['after link', 'manifest']]) await t.test(operation + ' ' + file + ' ' + boundary, async t => {
       const f = releaseFixture(t, { voiced:true, recording:true });
       expiringRecording(t, f);
       const first = await f.review('reviewer-one'), original = await first.record();
@@ -817,10 +877,12 @@ test('runtime review and recording retire a new link when an observation changes
       const previous = retained.map(file => fs.readFileSync(file));
       const names = folder => fs.readdirSync(folder).filter(name => /^(?:[a-f0-9]{64}|[0-9]{6})\.json$/.test(name)).sort();
       const previousNames = directories.map(names);
+      const manifestFile = path.join(f.root, f.manifest.path);
+      const originalManifest = fs.readFileSync(manifestFile);
       const { openSync, fsyncSync, linkSync } = fs;
       let pending, changed = false, linked = false;
-      function alterPlayback() {
-        fs.appendFileSync(path.join(f.root, replay.path), 'Playback evidence changed during commitment.');
+      function alterEvidence() {
+        fs.appendFileSync(path.join(f.root, file === 'manifest' ? f.manifest.path : replay.path), ' Evidence changed during commitment.');
         changed = true;
       }
       t.mock.method(fs, 'openSync', (file, ...args) => {
@@ -831,20 +893,26 @@ test('runtime review and recording retire a new link when an observation changes
       });
       t.mock.method(fs, 'fsyncSync', fd => {
         fsyncSync(fd);
-        if (boundary === 'before link' && !changed && fd === pending) alterPlayback();
+        if (boundary === 'before link' && !changed && fd === pending) alterEvidence();
       });
       t.mock.method(fs, 'linkSync', (from, to) => {
         linkSync(from, to);
         if (path.dirname(to) === directory && /^(?:[a-f0-9]{64}|000002)\.json$/.test(path.basename(to))) {
           linked = true;
-          if (boundary === 'after link') alterPlayback();
+          if (boundary === 'after link') alterEvidence();
         }
       });
-      await assert.rejects(next ? next.record() : review(), /Runtime observation evidence changed during review commitment.*second-playbackLog/);
+      await assert.rejects(next ? next.record() : review(), file === 'manifest'
+        ? /Retained runtime review evidence changed during commitment.*manifest\.json/
+        : /Runtime observation evidence changed during review commitment.*second-playbackLog/);
       assert.ok(changed);
       assert.equal(linked, boundary === 'after link');
       assert.deepEqual(directories.map(names), previousNames);
       assert.deepEqual(retained.map(file => fs.readFileSync(file)), previous);
+      if (file === 'manifest') {
+        assert.throws(() => latest(f.root, f.scope, 'final-model'), /Performance input changed.*manifest\.json/);
+        fs.writeFileSync(manifestFile, originalManifest);
+      }
       assert.deepEqual(latest(f.root, f.scope, 'final-model').ref, original.decision);
     });
   }
@@ -963,6 +1031,39 @@ test('completion preserves a byte-identical publication receipt with a foreign p
     assert.deepEqual([fs.readFileSync(receipt), fs.readFileSync(held)], [bytes, bytes]);
     assert.equal(fs.statSync(target, { bigint:true }).ino, outputOwner.ino);
     assert.ok(!fs.readdirSync(publication).some(name => name.endsWith('-complete.json')));
+  });
+});
+
+test('completion integrity failures retract the fresh receipt and withdraw the owned directory', async t => {
+  for (const changed of ['link witness', 'linked marker']) await t.test(changed, async t => {
+    const f = releaseFixture(t), destination = 'assets/models/smith', target = path.join(f.root, destination);
+    const accepted = await f.review('reviewer-one');
+    const grant = f.grantFor(destination, (await accepted.record()).decision);
+    const publication = path.join(f.root, f.scope.host, 'promotion');
+    const moveDirectory = f.adapter.moveDirectory, { linkSync } = fs;
+    let owner, withdrawn, changedFile;
+    t.mock.method(f.adapter, 'moveDirectory', (...args) => {
+      if (args[2].action === 'withdraw') {
+        assert.equal(args[2].source, destination);
+        withdrawn = fs.statSync(target, { bigint:true });
+      }
+      return moveDirectory(...args);
+    });
+    t.mock.method(fs, 'linkSync', (from, to) => {
+      linkSync(from, to);
+      if (!to.endsWith('-complete.json')) return;
+      assert.ok(fs.readdirSync(publication).some(name => name.endsWith('-published.json')));
+      owner = fs.statSync(target, { bigint:true });
+      changedFile = changed === 'link witness' ? from + '.witness.json' : to;
+      fs.appendFileSync(changedFile, ' Changed completion evidence.');
+    });
+    await assert.rejects(f.promote(destination, grant), changed === 'link witness'
+      ? /completion marker link witness changed/ : /Pending or committed performance metadata changed.*-complete\.json/);
+    assert.ok(changedFile && owner && withdrawn);
+    assert.deepEqual([withdrawn.dev, withdrawn.ino], [owner.dev, owner.ino]);
+    assert.equal(fs.existsSync(target), false);
+    assert.ok(!fs.readdirSync(publication).some(name => /-(?:published|complete)\.json$/.test(name)));
+    assert.ok(fs.readdirSync(publication).some(name => name.endsWith('-intent.json')));
   });
 });
 

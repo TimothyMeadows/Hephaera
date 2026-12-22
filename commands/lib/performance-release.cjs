@@ -121,7 +121,7 @@ function observedRuntime(root, selected, evidence, candidate, native, state, bri
       fail('Runtime evidence requires current read authority for the exact reviewed dialogue.');
     dialogue.assertReadAuthority();
     files.observe(value.audioFile);
-    const verifyCustody = voiceHandoff.observeVoiceCustody(root, [value.audioFile]);
+    const verifyCustody = voiceHandoff.observePlaybackVoiceCustody(root, sourceAudio, value.audioFile);
     verifyAudio = () => {
       dialogue.assertReadAuthority();
       verifyCustody();
@@ -183,9 +183,15 @@ async function runtimeSubject(root, selected, nativeAdapter, evidence) {
   const initialized = requireSettledInitialization(root, selected);
   files.observe(initialized);
   const initialization = taskFile(root, selected, initialized);
+  const initializedManifest = read(root, initialization).manifest;
+  if (initializedManifest?.path !== selected.manifest)
+    fail('Retained performance initialization refers to another version.');
+  files.observe(initializedManifest);
+  const manifest = retainedTaskFile(root, selected, initializedManifest);
   requireSettledStage(root, selected, 'bake');
   const native = await nativeAdapter.run('verify-package', { root, manifest: selected.manifest, forPublication: true });
   if (native.valid !== true) fail('Native verification must pass before runtime review.');
+  if (!equal(native.manifest, manifest)) fail('Native verification differs from the exact initialized performance manifest.');
   requireSettledInitialization(root, selected);
   requireSettledStage(root, selected, 'bake');
   retainedTaskFile(root, selected, initialization);
@@ -201,7 +207,7 @@ async function runtimeSubject(root, selected, nativeAdapter, evidence) {
       || brief.audio && !equal(brief.authoring?.audio, candidate.packet.audio))
     fail('The exported audio binding differs from the exact approved dialogue interval.');
   const observed = observedRuntime(root, selected, evidence, candidate, native, state, brief);
-  const packet = { schemaVersion: 'hephaera-performance-runtime-review/v1', manifest: native.manifest, package: candidate.ref,
+  const packet = { schemaVersion: 'hephaera-performance-runtime-review/v1', manifest, package: candidate.ref,
     verification, evidence: observed.ref, qualification: observed.value.qualification, observedChecksPassed: observed.passed };
   function recheck() {
     observed.recheck();
@@ -1345,12 +1351,25 @@ function publishedReceipt(root, selected, intent, owner, { recoverExistingOnly =
   }
 }
 
-function completePublication(root, name, intent, owner, receipt, revalidate) {
+function completePublication(root, name, intent, owner, receipt, revalidate, onVerificationFailure) {
   const value = { schemaVersion: 'hephaera-performance-publication-completion/v1',
     intent: owner.intent, ownership: owner.ref, receipt };
   const expected = { path: name, sha256: crypto.createHash('sha256').update(JSON.stringify(value, null, 2) + '\n').digest('hex') };
   const marker = projectFile(root, name), existing = fileStat(marker);
-  if (existing) {
+  function verify(check) {
+    try { return check(); }
+    catch (error) { onVerificationFailure(); throw error; }
+  }
+  function writeCompletion(file, document, beforeCommit) {
+    try { return write(root, file, document, beforeCommit); }
+    catch (error) {
+      // A writer-detected identity change is a rejection. Filesystem write
+      // failures retain the already verified receipt for an interrupted retry.
+      if (error.message === 'Pending or committed performance metadata changed: ' + file) onVerificationFailure();
+      throw error;
+    }
+  }
+  if (existing) return verify(() => {
     const pair = publicationPair(root, intent, owner, expected, existing, '.');
     if (!pair) fail('The completion marker must have a single link or an exact retained link witness.');
     pair.verify();
@@ -1360,27 +1379,28 @@ function completePublication(root, name, intent, owner, receipt, revalidate) {
     evidenceIdentity(root, expected);
     revalidate();
     if (!sameChangeState(fileStat(marker), committed)) fail('The retained publication completion marker changed.');
-    return;
-  }
-  write(root, name, value, staged => {
+  });
+  writeCompletion(name, value, staged => {
     const pending = { path: staged.pending, sha256: staged.sha256 };
     const file = projectFile(root, pending.path), snapshot = fileStat(file);
-    if (pending.sha256 !== expected.sha256 || !snapshot?.isFile() || snapshot.nlink !== 1n
-        || String(snapshot.dev) !== staged.physical.device || String(snapshot.ino) !== staged.physical.inode
-        || String(snapshot.birthtimeNs) !== staged.physical.birthtimeNs)
-      fail('The pending completion marker changed before recording its ownership.');
-    function verifyPending() {
+    verify(() => {
+      if (pending.sha256 !== expected.sha256 || !snapshot?.isFile() || snapshot.nlink !== 1n
+          || String(snapshot.dev) !== staged.physical.device || String(snapshot.ino) !== staged.physical.inode
+          || String(snapshot.birthtimeNs) !== staged.physical.birthtimeNs)
+        fail('The pending completion marker changed before recording its ownership.');
+    });
+    const verifyPending = () => verify(() => {
       voiceHandoff.assertNoProtectedVoiceIdentity(root, pending);
       if (!sameChangeState(fileStat(file), snapshot))
         fail('The pending completion marker changed before linking.');
-    }
-    const witness = write(root, pending.path + '.witness.json',
+    });
+    const witness = writeCompletion(pending.path + '.witness.json',
       publicationLinkWitness(intent.transaction, owner, expected, pending, snapshot), () => verifyPending);
     const verifyWitness = rememberEvidence(root, [witness], 'The completion marker link witness changed.');
-    return () => {
+    return () => verify(() => {
       revalidate();
       verifyWitness();
-    };
+    });
   });
 }
 
@@ -1544,17 +1564,12 @@ async function publish(root, selected, options, nativeAdapter, retainRecovery) {
     });
     try {
       completePublication(root, completionPath, intent, owner, receipt, () => {
-        try {
-          newReceipt?.verify();
-          publishedReceipt(root, selected, intent, owner, {
-            recoverExistingOnly: true, ...publicationChecks(reverified, owner, moveEvidence)
-          });
-          newReceipt?.verify();
-        } catch (error) {
-          rejectedAtCompletion = true;
-          throw error;
-        }
-      });
+        newReceipt?.verify();
+        publishedReceipt(root, selected, intent, owner, {
+          recoverExistingOnly: true, ...publicationChecks(reverified, owner, moveEvidence)
+        });
+        newReceipt?.verify();
+      }, () => { rejectedAtCompletion = true; });
     } catch (error) {
       if (rejectedAtCompletion && newReceipt && !isCompleted(owner)) newReceipt.discard();
       throw error;
