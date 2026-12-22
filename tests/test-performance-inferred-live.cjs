@@ -472,7 +472,10 @@ test('inferred closure rejects invalid, aliased and unauthorized reservation fil
         }
       };
       try {
-        await assert.rejects(f.invoke(selected.select, alias), /exact reserved attempt|bounded|single-link|aliases|changed before|source authorization changed/i);
+        const diagnostic = substitution === 'hard link'
+          ? /Approved recording changed during dialogue admission|single-link|aliases/i
+          : /exact reserved attempt|bounded|single-link|aliases|changed before|source authorization changed/i;
+        await assert.rejects(f.invoke(selected.select, alias), diagnostic);
       } finally { fs.openSync = open; }
       assert.ok(armed, 'the authorized receiver reached the exact native attempt start');
       assert.equal(reads, 0, 'the substituted ledger file and protected WAV stay unopened for body reads');
