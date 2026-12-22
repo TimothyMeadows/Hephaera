@@ -1,6 +1,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const { createHash } = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -121,12 +122,12 @@ function fixture(t, operation, { omitWorkerIdentity = false, beforeLaunch, befor
     admit: (changes = {}) => admitGnm(root, selected, config(changes), operation, backend), run: changes => adapter.run(operation, config(changes)) };
 }
 
-function artBrief(f, operation, track, trackScope, selectedRig) {
+function artBriefDocuments(f, operation, track, trackScope, selectedRig, { receiver = task, direction, authorization } = {}) {
   const asset = 'actor', purpose = 'Animate the synthetic character.';
   const model = f.save('inputs/actor.glb', 'Synthetic accepted actor.');
   const evidence = f.save('inputs/actor-rights-evidence.json', { syntheticOnly: true });
   const rights = f.save('inputs/actor-rights.json', { schemaVersion: 'hephaera-performance-model-use/v1',
-    task, asset, purpose, model, allowed: true, evidence });
+    task: receiver, asset, purpose, model, allowed: true, evidence });
   const reviewer = 'character-reviewer';
   const accepted = f.save('inputs/actor-review.json', { schemaVersion: 'hephaera-performance-source-acceptance/v1',
     kind: 'source-model', source: model, decision: 'approved', human: false, reviewer, reason: 'Synthetic test approval.',
@@ -134,12 +135,18 @@ function artBrief(f, operation, track, trackScope, selectedRig) {
   const rig = selectedRig ?? f.save('inputs/actor-rig.json', { schemaVersion: 'bubo-face-rig/v1', channels: [] });
   const mode = operation === 'poses' ? 'directed' : 'captured';
   const grant = f.save('inputs/retarget.json', { schemaVersion: 'bubo-performance-input-authorization/v1',
-    task, purpose: 'model-to-performance', scope: trackScope ?? 'capture-retarget', source: track, expiresAt: '2099-01-01T00:00:00Z', authorized: true });
+    task: receiver, purpose: 'model-to-performance', scope: trackScope ?? 'capture-retarget', source: track, expiresAt: '2099-01-01T00:00:00Z', authorized: true });
   const recipe = f.save('inputs/performance-recipe.json', { schemaVersion: 'bubo-performance-recipe/v1', mode, rig, clock,
-    frameRate: { numerator: 60, denominator: 1 }, sources: [{ track, ...((trackScope || operation === 'capture') && { authorization: grant }) }] });
+    frameRate: { numerator: 60, denominator: 1 },
+    sources: [{ track, ...((trackScope || operation === 'capture' || authorization) && { authorization: authorization ?? grant }) }] });
   const brief = f.save('inputs/performance-brief.json', { schemaVersion: 'hephaera-performance-brief/v1', mode,
-    recipe, model, rights, purpose, acceptance: { model: accepted }, budgets: { timeoutSeconds: 30, maxLogBytes: 16384 } });
-  return () => admitBrief(f.root, brief, { task, asset }, 'init');
+    recipe, model, rights, purpose, acceptance: { model: accepted }, direction, budgets: { timeoutSeconds: 30, maxLogBytes: 16384 } });
+  return { root: f.root, brief, task: receiver, asset };
+}
+
+function artBrief(...args) {
+  const { root, brief, task, asset } = artBriefDocuments(...args);
+  return () => admitBrief(root, brief, { task, asset }, 'init');
 }
 
 function retainOlderDispatch(f, operation, changes) {
@@ -394,7 +401,8 @@ test('capture checks current consent and terms before protected launch hashing',
 });
 
 function monitorCaptureResultReads(t, protectedFiles, original, accepting, invalidated) {
-  const observed = { originalBytes: 0, openedWhileCurrent: new Set(), reopenedAfterExpiry: [], readsAfterExpiry: [], attemptsAfterExpiry: [] };
+  const observed = { originalBytes: 0, openedWhileCurrent: new Set(), readWhileCurrent: new Set(),
+    reopenedAfterExpiry: [], readsAfterExpiry: [], attemptsAfterExpiry: [] };
   const afterBoundary = invalidated ?? (() => observed.originalBytes > 0);
   const descriptors = new Map();
   function attempt(file, method) {
@@ -403,7 +411,10 @@ function monitorCaptureResultReads(t, protectedFiles, original, accepting, inval
   function successfulRead(file, bytes, method) {
     if (!accepting() || !protectedFiles.has(file) || bytes <= 0) return;
     if (afterBoundary()) observed.readsAfterExpiry.push({ file, method });
-    else if (file === original) observed.originalBytes += bytes;
+    else {
+      observed.readWhileCurrent.add(file);
+      if (file === original) observed.originalBytes += bytes;
+    }
   }
   monitorPathReads(t, file => {
     if (!accepting() || !protectedFiles.has(file)) return;
@@ -628,7 +639,6 @@ test('historical GNM capture checks producer authority again on the open prepara
 });
 
 test('receiving dispatch stops protected GNM reads at launch and result acceptance', async t => {
-  const { createHash } = require('node:crypto');
   const { execute } = require('../commands/lib/bubo-host-adapter.cjs');
   const processes = require('node:child_process');
   const build = { cliSha256: 'e'.repeat(64), resourceCatalogSha256: 'd'.repeat(64) };
@@ -775,6 +785,171 @@ process.stdout.write(JSON.stringify({ schemaVersion: 'bubo-execution-result/v1',
       assert.ok(Number.isSafeInteger(pid) && pid > 0 && pid !== process.pid);
     }
   });
+});
+
+function receivingAdapter(f, receiver) {
+  const receivingVersion = 'receive';
+  const selected = performanceLocations(receiver, 'actor', receivingVersion);
+  f.save(selected.taskRoot + '/TASK.md', '# Independent receiving fixture');
+  const build = { cliSha256: 'e'.repeat(64), resourceCatalogSha256: 'd'.repeat(64) };
+  const runtimeBuildSha256 = createHash('sha256').update(JSON.stringify(build)).digest('hex');
+  const calls = [];
+  const adapter = createAdapter({ lease: (_root, work) => work(), metadata: { verified: () => ({
+    pinned: { apiVersion: 2, revision: version, resourceCatalogSha256: build.resourceCatalogSha256 },
+    capability: { apiVersions: [2], build, performance: {
+      schemaVersions: { request: 'bubo-performance-request/v1' }, operations: ['init'], backends: []
+    } }
+  }) }, async execute(workflow, operation, flags, prepared, _info, _emit, hooks) {
+    const request = read(f.root, flags.get('request'));
+    assert.equal(prepared.context.task, receiver);
+    const call = { request, references: prepared.context.references, launched: false };
+    calls.push(call);
+    const context = f.save(prepared.stateRoot + '/context.json', prepared.context);
+    hooks.beforeLaunch({ contextFile: context.path, hostContextSha256: context.sha256 });
+    call.launched = true;
+    const mode = read(f.root, request.recipe).mode;
+    const manifest = f.save(request.output + '/manifest.json', {
+      schemaVersion: 'bubo-performance-manifest/v1', task: receiver, directory: request.output,
+      mode, hostPolicySha256: 'a'.repeat(64), runtimeBuildSha256, recipe: request.recipe
+    });
+    return { schemaVersion: 'bubo-execution-result/v1', apiVersion: 2, workflow, operation,
+      requestId: request.requestId, requestSha256: prepared.requestRef.sha256, hostContextSha256: context.sha256,
+      status: 'succeeded', data: { stage: 'initialized', mode, manifest } };
+  } });
+  return { calls, resultFile: f.file(selected.host + '/init-result.json'), run(documents) {
+    return adapter.run('init', { ...documents, brief: documents.brief.path, actor: 'actor', version: receivingVersion });
+  } };
+}
+
+function privateCaptureFiles(f, data) {
+  const { observations, workerTrack } = read(f.root, data.evidence);
+  const files = [data.track, data.evidence, observations, workerTrack, f.source, f.capturePreparation, f.original,
+    f.prep.rgb, f.prep.timeline, f.prep.evidence, ...f.installValue.files].map(ref => f.file(ref.path));
+  return { files, observations, workerTrack };
+}
+
+function assertProtectedFixtureUntouched(observed) {
+  assert.deepEqual(observed.reopenedAfterExpiry, [], 'no protected path opens');
+  assert.deepEqual(observed.attemptsAfterExpiry, [], 'no protected descriptor or direct path read attempts');
+  assert.deepEqual(observed.readsAfterExpiry, [], 'no protected bytes read');
+}
+
+function verifyPrivateReadMonitor(files, observed) {
+  for (const file of files) {
+    const fd = fs.openSync(file, 'r');
+    try { assert.equal(fs.readSync(fd, Buffer.alloc(1), 0, 1, 0), 1); } finally { fs.closeSync(fd); }
+    assert.ok(fs.readFileSync(file).length > 0);
+  }
+  assert.deepEqual(new Set(observed.reopenedAfterExpiry), new Set(files), 'the monitor detects every physical protected open');
+  for (const method of ['readSync', 'readFileSync(path)']) {
+    const successful = observed.readsAfterExpiry.filter(event => event.method === method);
+    assert.deepEqual(new Set(successful.map(event => event.file)), new Set(files), `the monitor detects actual ${method} reads`);
+  }
+  observed.reopenedAfterExpiry.length = observed.attemptsAfterExpiry.length = observed.readsAfterExpiry.length = 0;
+}
+
+test('a different receiving task cannot open GNM inputs without both original producer grants', async t => {
+  const receiver = 'capture-receiver';
+  const expiry = Date.parse('2044-01-01T00:00:00Z');
+  const contexts = ['verified original', 'native-only custody'];
+  for (const context of contexts) for (const role of ['authorization', 'terms']) for (const change of ['missing', 'expired', 'changed'])
+    await t.test(`${context} / ${role} ${change}`, async sub => {
+      const f = fixture(sub, 'capture');
+      const grant = { ...(role === 'authorization' ? f.grant : f.termsValue), expiresAt: new Date(expiry).toISOString() };
+      const binding = f.save('inputs/restricted-producer-' + role + '.json', grant);
+      const { data, contextValue, outcome, proofPath } = retainOlderDispatch(f, 'capture', { [role]: binding });
+      assert.equal(contextValue.task, task);
+      assert.notEqual(receiver, task);
+      let track = data.track;
+      if (context === 'native-only custody') {
+        const captured = read(f.root, data.track);
+        track = f.save('inputs/independent-receiving-capture.json', { ...captured,
+          channels: [{ id: 'blink.left', neutral: 0, keys: [{ tick: '50', value: .4 }] }] });
+        assert.notEqual(track.sha256, data.track.sha256);
+        assert.equal(fs.statSync(f.file(track.path)).size, fs.statSync(f.file(data.track.path)).size);
+        fs.unlinkSync(f.file(outcome.path));
+        fs.unlinkSync(f.file(proofPath));
+      }
+      const documents = artBriefDocuments(f, 'capture', track, undefined, undefined, { receiver });
+      const [source] = read(f.root, read(f.root, documents.brief).recipe).sources;
+      assert.equal(read(f.root, source.authorization).task, receiver);
+      const native = receivingAdapter(f, receiver);
+      const { files, observations, workerTrack } = privateCaptureFiles(f, data);
+      let denying = true;
+      observeMethod(sub, Date, 'now', () => denying && change === 'expired' ? expiry : expiry - 1);
+      const observed = monitorCaptureResultReads(sub, new Set(files), f.file(f.source.path), () => true, () => denying);
+      verifyPrivateReadMonitor(files, observed);
+      if (change === 'missing') fs.unlinkSync(f.file(binding.path));
+      if (change === 'changed') fs.writeFileSync(f.file(binding.path), JSON.stringify({ ...grant, authorized: false }));
+
+      const diagnostic = {
+        missing: /ENOENT|Missing.*performance input/,
+        expired: /Current GNM (source authority|terms)/,
+        changed: context === 'native-only custody' ? /JSON identity changed/ : /Performance input changed/
+      }[change];
+      await assert.rejects(native.run(documents), diagnostic);
+      assertProtectedFixtureUntouched(observed);
+      assert.deepEqual(native.calls, [], 'the receiving adapter never dispatches after a producer grant fails');
+      assert.deepEqual(f.calls, [], 'the producer worker is never called');
+      assert.equal(fs.existsSync(native.resultFile), false);
+
+      if (change !== 'expired') fs.writeFileSync(f.file(binding.path), JSON.stringify(grant));
+      denying = false;
+      assert.equal((await native.run(documents)).stage, 'initialized');
+      assert.deepEqual(native.calls.map(call => call.launched), [true]);
+      assert.deepEqual(native.calls[0].references.find(ref => ref.path === track.path), { ...track, kind: 'input' });
+      assert.ok(fs.existsSync(native.resultFile));
+      const requiredReads = context === 'native-only custody' ? [data.evidence, observations]
+        : [data.track, data.evidence, observations, f.source, f.capturePreparation];
+      for (const ref of requiredReads)
+        assert.ok(observed.readWhileCurrent.has(f.file(ref.path)), `current grants permit actual bytes from ${ref.path}`);
+      const privateBodies = [workerTrack, f.original, f.prep.rgb, f.prep.timeline, ...f.installValue.files];
+      if (context === 'native-only custody') privateBodies.push(data.track, f.source, f.capturePreparation);
+      for (const ref of privateBodies)
+        assert.ok(!observed.openedWhileCurrent.has(f.file(ref.path)), `historical receive does not reopen ${ref.path}`);
+      assert.deepEqual(f.calls, [], 'historical receive reuses the existing capture');
+    });
+});
+
+test('captured GNM track copies cannot supply direction or a different track-use grant', async t => {
+  const f = fixture(t, 'capture'), receiver = 'metadata-receiver';
+  const { data, output, proof, outcome, proofPath } = retainOlderDispatch(f, 'capture');
+  const { files, workerTrack } = privateCaptureFiles(f, data);
+  const currentOutcome = f.save(outcome.path, { ...output, workerTrack });
+  f.save(proofPath, { ...proof, result: currentOutcome, workerTrack });
+  const originals = [data.track, workerTrack];
+  const copies = originals.map((ref, index) => {
+    const copy = f.save('inputs/copied-producer-track-' + index + '.json', fs.readFileSync(f.file(ref.path), 'utf8'));
+    assert.equal(copy.sha256, ref.sha256);
+    return copy;
+  });
+  const captured = read(f.root, data.track);
+  const independent = f.save('inputs/receiver-authored-capture.json', { ...captured,
+    channels: [{ id: 'blink.left', neutral: 0, keys: [{ tick: '50', value: .4 }] }] });
+  assert.ok(originals.every(ref => ref.sha256 !== independent.sha256 && fs.existsSync(f.file(ref.path))));
+  const direction = f.save('inputs/receiver-direction.json', { clock, cues: [] });
+  const native = receivingAdapter(f, receiver);
+  const monitored = [...files, ...copies.map(ref => f.file(ref.path))];
+  const observed = monitorCaptureResultReads(t, new Set(monitored), f.file(data.track.path), () => true, () => true);
+  verifyPrivateReadMonitor(monitored, observed);
+  for (const copy of copies) for (const role of ['direction', 'authorization']) {
+    const bad = artBriefDocuments(f, 'capture', independent, undefined, undefined, { receiver, direction, [role]: copy });
+    await assert.rejects(native.run(bad), /original GNM track with its committed native provenance|private native track cannot serve/);
+    assertProtectedFixtureUntouched(observed);
+    assert.deepEqual(native.calls, []);
+    assert.equal(fs.existsSync(native.resultFile), false);
+  }
+  const clean = artBriefDocuments(f, 'capture', independent, undefined, undefined, { receiver, direction });
+  const { recipe } = read(f.root, clean.brief);
+  const [source] = read(f.root, recipe).sources;
+  assert.equal((await native.run(clean)).stage, 'initialized');
+  assert.deepEqual(native.calls.map(call => call.launched), [true]);
+  for (const ref of [independent, direction, source.authorization])
+    assert.deepEqual(native.calls[0].references.find(item => item.path === ref.path), {
+      ...ref, kind: ref === source.authorization ? 'consent' : 'input'
+    });
+  assertProtectedFixtureUntouched(observed);
+  assert.deepEqual(f.calls, [], 'none of the receiving requests launches a producer worker');
 });
 
 for (const operation of ['poses', 'capture']) test(`GNM ${operation} checks the required worker identity in the result callback`, t => {
