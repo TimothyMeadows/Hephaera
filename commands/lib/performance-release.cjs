@@ -315,15 +315,14 @@ function activeDecisionBinding(root, folder, name, directory, digest) {
     fail('Performance review history is missing a committed or unwitnessed decision: ' + name);
   }
   return { sha256: digest, recheck, assertUncommitted, commit: () => mark('committed'), abort: () => mark('aborted'),
-    assertReadable() {
+    readablePending(entry) {
       recheck();
       if (markers.has('aborted')) changed();
-    },
-    recoveryAlias(entry) {
-      recheck();
-      if (!pendingWitness || markers.has('committed') || markers.has('aborted') || !owns(entry, pendingWitness.owner))
+      if (markers.has('committed') && entry.nlink === 1n) return undefined;
+      if (!markers.size && entry.nlink === 1n) return { legacy: true };
+      if (!pendingWitness || markers.has('committed') || !owns(entry, pendingWitness.owner))
         fail('An interrupted performance review record needs its original uncommitted pending witness: ' + name);
-      return pendingWitness.path;
+      return { path: pendingWitness.path };
     },
     witness(staged) {
       const match = decisionPendingName.exec(staged.pending.slice(folder.length + 1));
@@ -360,9 +359,9 @@ function decisionBinding(root, folder, name, expected) {
   return activeDecisionBinding(root, folder, name, directory, expected);
 }
 
-function retireDecisions(recovery) {
+function retireDecisions(recovery, recheck) {
   for (const record of recovery.values()) record.recheck();
-  for (const record of recovery.values()) record.retire();
+  for (const record of recovery.values()) record.retire(recheck);
 }
 
 function decisions(root, selected, kind, recovery) {
@@ -404,12 +403,15 @@ function decisions(root, selected, kind, recovery) {
     fields(value.evidence, ['path', 'sha256'], [], 'retained performance evidence identity');
     const { value: recorded } = decision(root, selected, { reviewer: value.reviewer, evidence: value.evidence }, subject);
     verifyRetainedDecision({ value }, subject, recorded);
-    if (record.retire) {
+    // An older digest-only rejection still constrains revisions. Only a fresh
+    // verification of a digest-only latest pass can authorize its use.
+    const pendingCommit = Boolean(record.retire) && (!record.legacy || index === names.length - 1 && value.verdict === 'pass');
+    if (pendingCommit) {
       record.recheck();
       recovery?.set(ref.path, record);
     }
     previous = ref;
-    return { ref, value, subject, packet };
+    return { ref, value, subject, packet, pending: pendingCommit };
   });
 }
 
@@ -476,19 +478,26 @@ function readReleaseRecord(root, folder, name, pending, label, expected, binding
   const file = projectFile(root, record);
   const entry = fileStat(file);
   const changed = () => fail('Performance ' + label + ' changed: ' + name);
-  if (!entry?.isFile()) changed();
-  binding?.assertReadable();
+  if (!entry?.isFile() || entry.nlink !== 1n && entry.nlink !== 2n) changed();
+  const witnessed = binding?.readablePending(entry);
   if (entry.nlink === 1n) {
-    binding?.recheck();
-    const ref = evidenceIdentity(root, binding ? { path: record, sha256: binding.sha256 } : record, undefined, true);
-    const value = read(root, ref);
-    binding?.recheck();
-    if (!sameChangeState(fileStat(file), entry)) changed();
-    return { ref, value };
+    const guard = () => {
+      binding?.recheck();
+      if (!sameChangeState(fileStat(file), entry) || witnessed?.path && fileStat(projectFile(root, witnessed.path))) changed();
+    };
+    const options = { assertReadAuthority: guard };
+    const ref = evidenceIdentity(root, binding ? { path: record, sha256: binding.sha256 } : record, undefined, true, options);
+    const value = read(root, ref, undefined, options);
+    guard();
+    return witnessed ? { ref, value, legacy: witnessed.legacy, recheck: guard, retire(revalidate) {
+      guard();
+      revalidate();
+      guard();
+      binding.commit();
+    } } : { ref, value };
   }
-  if (entry.nlink !== 2n) changed();
   if (binding === null) fail('An interrupted performance review record needs its original expected content binding.');
-  const aliases = binding ? [binding.recoveryAlias(entry)] : (pending.get(name) ?? []).map(candidate => folder + '/' + candidate)
+  const aliases = binding ? [witnessed.path] : (pending.get(name) ?? []).map(candidate => folder + '/' + candidate)
     .filter(candidate => sameChangeState(fileStat(path.join(root, candidate)), entry));
   if (aliases.length !== 1) changed();
   const alias = aliases[0], aliasFile = projectFile(root, alias);
@@ -526,14 +535,25 @@ function readReleaseRecord(root, folder, name, pending, label, expected, binding
   return { ref: { path: record, sha256 }, value, recheck() {
     guard(sha256);
     if (!current()) changed();
-  }, retire() {
+  }, retire(revalidate) {
     guard(sha256);
     if (current()) fs.unlinkSync(aliasFile);
     else if (binding) changed();
     const committed = fileStat(file);
     if (!sameEntry(committed, entry) || committed.nlink !== 1n || committed.size !== entry.size
         || committed.mtimeNs !== entry.mtimeNs || committed.mode !== entry.mode) changed();
-    binding?.commit();
+    if (binding) {
+      const verifySettled = () => {
+        guard(sha256);
+        if (!sameChangeState(fileStat(file), committed) || fileStat(aliasFile)) changed();
+      };
+      revalidate();
+      verifySettled();
+      evidenceIdentity(root, { path: record, sha256 }, undefined, true, { assertReadAuthority: verifySettled });
+      revalidate();
+      verifySettled();
+      binding.commit();
+    }
   } };
 }
 
@@ -661,10 +681,20 @@ async function record(root, selected, options, native) {
   const history = decisions(root, selected, options.kind, recovery);
   if (value.decision === 'approved') requireRevisedContent(root, selected, subject, history);
   const retained = history.find(item => equal(item.value.evidence, evidence));
+  if (recovery.size && (recovery.size !== 1 || !retained || !recovery.has(retained.ref.path)
+      || !equal(history.at(-1)?.ref, retained.ref))) fail('Retry the exact interrupted performance decision before recording another review.');
   if (retained) {
     verifyRetainedDecision(retained, subject, value);
     recheck?.();
-    retireDecisions(recovery);
+    retireDecisions(recovery, () => {
+      const current = decision(root, selected, options, subject);
+      if (!equal(current.evidence, evidence)) fail('The interrupted performance decision evidence changed.');
+      verifyRetainedDecision(retained, subject, current.value);
+      const reread = decisions(root, selected, options.kind);
+      if (!equal(reread.map(item => item.ref), history.map(item => item.ref))) fail('Performance review history changed.');
+      if (value.decision === 'approved') requireRevisedContent(root, selected, subject, reread);
+      recheck?.();
+    });
     return { decision: retained.ref, subject: subject.subject, verdict: value.modelReview.verdict };
   }
   if (history.length >= 512) fail('This version reached its retained review bound.');
@@ -676,7 +706,6 @@ async function record(root, selected, options, native) {
   const retainedValue = { previous: history.at(-1)?.ref ?? null, evidence, subject: subject.subject,
     reviewer: value.reviewer, verdict: value.modelReview.verdict };
   const expected = crypto.createHash('sha256').update(JSON.stringify(retainedValue, null, 2) + '\n').digest('hex');
-  retireDecisions(recovery);
   let binding, ref;
   try {
     ref = write(root, folder + '/' + name, retainedValue, staged => {
@@ -1353,7 +1382,7 @@ function publishedReceipt(root, selected, intent, owner, { recoverExistingOnly =
     voiceHandoff.assertNoProtectedVoiceIdentity(root, expected);
     voiceHandoff.assertNoProtectedVoiceIdentity(root, pending);
   }
-  let receiptOwner, linked = false;
+  let receiptOwner, witness, witnessOwner, linkAttempted = false, linked = false;
   function inspectOwned(file) {
     const entry = fileStat(file);
     if (!entry?.isFile() || !sameEntry(entry, receiptOwner)
@@ -1387,7 +1416,25 @@ function publishedReceipt(root, selected, intent, owner, { recoverExistingOnly =
     if (inspected?.matches) fs.unlinkSync(file);
     else return inspected;
   }
+  function retireWitness() {
+    if (!witness || fileStat(receipt) || fileStat(pendingFile)) return false;
+    const original = projectFile(root, witness.path), retired = projectFile(root, witness.path + '.abandoned');
+    const unchanged = () => sameChangeState(fileStat(original), witnessOwner) && !fileStat(receipt) && !fileStat(pendingFile);
+    if (!unchanged()) return false;
+    evidenceIdentity(root, witness, JSON_LIMIT, true, { assertReadAuthority: () => {
+      if (!unchanged()) fail('The unsuccessful publication receipt witness changed before retirement.');
+    } });
+    if (!unchanged()) return false;
+    fs.linkSync(original, retired);
+    const archived = fileStat(retired);
+    if (!sameEntry(archived, witnessOwner) || archived.nlink !== 2n || !sameChangeState(fileStat(original), archived)
+        || fileStat(receipt) || fileStat(pendingFile)) return false;
+    fs.unlinkSync(original);
+    const settled = fileStat(retired);
+    return !fileStat(original) && sameEntry(settled, archived) && settled.nlink === 1n;
+  }
   function discardReceipt() {
+    if (!sameEntry(fileStat(receipt), receiptOwner)) return false;
     let changed = retireOwned(receipt);
     if (changed?.entry.nlink === 2n && sameChangeState(fileStat(pendingFile), changed.entry)
         && sameChangeState(fileStat(receipt), changed.entry)) {
@@ -1400,6 +1447,8 @@ function publishedReceipt(root, selected, intent, owner, { recoverExistingOnly =
       const saved = fileStat(invalid);
       if (saved?.nlink === 2n && sameEntry(saved, receiptOwner) && sameChangeState(fileStat(receipt), saved)) fs.unlinkSync(receipt);
     }
+    retireOwned(pendingFile);
+    return retireWitness();
   }
   try {
     checkReceiptNames();
@@ -1416,8 +1465,15 @@ function publishedReceipt(root, selected, intent, owner, { recoverExistingOnly =
       if (!sameChangeState(fileStat(projectFile(root, pending.path)), initial.entry))
         fail('The pending performance publication receipt changed before linking.');
     };
-    const witness = write(root, pending.path + '.witness.json',
-      publicationLinkWitness(intent.transaction, owner, expected, pending, initial.entry), () => verifyPending);
+    let plannedWitness;
+    witness = write(root, pending.path + '.witness.json',
+      publicationLinkWitness(intent.transaction, owner, expected, pending, initial.entry), ({ physical }) => {
+        plannedWitness = { dev: physical.device, ino: physical.inode, birthtimeNs: physical.birthtimeNs };
+        return verifyPending;
+      });
+    const committedWitness = fileStat(projectFile(root, witness.path));
+    if (!owns(committedWitness, plannedWitness)) fail('The publication receipt link witness changed.');
+    witnessOwner = committedWitness;
     const verifyWitness = rememberEvidence(root, [witness], 'The publication receipt link witness changed.');
     const inventory = checkInventory(root, intent.destination, intent.output, failure, owner, true);
     const prepareEvidence = checkCommit();
@@ -1433,6 +1489,7 @@ function publishedReceipt(root, selected, intent, owner, { recoverExistingOnly =
     verifyWitness();
     if (!sameChangeState(fileStat(projectFile(root, pending.path)), initial.entry))
       fail('The pending performance publication receipt changed before linking.');
+    linkAttempted = true;
     fs.linkSync(pendingFile, receipt);
     linked = true;
     if (!sameEntry(fileStat(receipt), receiptOwner)) fail('The publication receipt was replaced while committing.');
@@ -1441,6 +1498,7 @@ function publishedReceipt(root, selected, intent, owner, { recoverExistingOnly =
     if (!sameEntry(recorded, receiptOwner)) fail('The publication receipt was replaced while retiring its pending link.');
     const verified = verifyReceipt(recorded);
     onNewReceipt?.({
+      snapshot: recorded,
       discard: discardReceipt,
       verify() {
         if (!sameChangeState(fileStat(receipt), recorded))
@@ -1453,6 +1511,7 @@ function publishedReceipt(root, selected, intent, owner, { recoverExistingOnly =
     throw error;
   } finally {
     retireOwned(pendingFile);
+    if (!linkAttempted) retireWitness();
   }
 }
 
@@ -1549,14 +1608,13 @@ async function publish(root, selected, options, nativeAdapter, receiptsAtStart, 
   verifyRetainedDecision(last, subject, accepted.value);
   if (accepted.value.decision !== 'approved' || accepted.value.modelReview.verdict !== 'pass')
     fail('Promotion requires an approved decision from a passing independent model review.');
-  const decisionRecovery = new Map();
-  const approvalHistory = decisions(root, selected, 'final-model', decisionRecovery);
-  if (!equal(approvalHistory.at(-1)?.ref, last.ref)) fail('The current passing final model review changed.');
+  const approvalHistory = decisions(root, selected, 'final-model');
+  if (!equal(approvalHistory.at(-1)?.ref, last.ref) || approvalHistory.some(item => item.pending))
+    fail('The current passing final model review changed.');
   requireRevisedContent(root, selected, subject, approvalHistory);
   const { ref: grant } = promotionGrant(root, selected, options.authorization, destination, current, last);
   const target = projectFile(root, destination);
   checkLibraryOverlap(target, current.state.policy);
-  retireDecisions(decisionRecovery);
   const output = current.candidate.items.map(file => ({ path: destination + '/' + path.posix.basename(file.path), sha256: file.sha256 }));
   const publicationFields = { destination, authorization: grant, decision: last.ref, manifest: current.native.manifest, output };
   const modern = publicationTransaction({ ...publicationFields, ownershipVersion: 2 });
@@ -1676,7 +1734,10 @@ async function publish(root, selected, options, nativeAdapter, receiptsAtStart, 
     const receipt = publishedReceipt(root, selected, intent, owner, {
       isCompleted: () => isCompleted(owner), ...publicationChecks(reverified, owner, moveEvidence),
       retainedReceipt: previouslyReceipted, resuming, retainedWitness: witnessAtStart,
-      onNewReceipt(issued) { newReceipt = issued; }
+      onNewReceipt(issued) {
+        newReceipt = issued;
+        retainRecovery(intent, owner, moveEvidence, issued.snapshot);
+      }
     });
     try {
       completePublication(root, completionPath, intent, owner, receipt, () => {
@@ -1687,7 +1748,8 @@ async function publish(root, selected, options, nativeAdapter, receiptsAtStart, 
         newReceipt?.verify();
       }, () => { rejectedAtCompletion = true; });
     } catch (error) {
-      if (rejectedAtCompletion && newReceipt && !isCompleted(owner)) newReceipt.discard();
+      if (rejectedAtCompletion && newReceipt && !isCompleted(owner) && newReceipt.discard())
+        retainRecovery(intent, owner, moveEvidence, previouslyReceipted);
       throw error;
     }
     return { promoted: true, destination, output, receipt };
@@ -1803,6 +1865,7 @@ function latestRetainedDecision(root, selected, kind) {
   const history = decisions(root, selected, kind);
   const last = history.at(-1);
   if (last?.value.verdict === 'pass') {
+    if (history.some(item => item.pending)) fail('Retry the exact interrupted performance decision before using a passing review.');
     const observationsFingerprint = last.packet ? priorObservationFingerprint(root, selected, last.packet)
       : rigObservationFingerprint(root, selected, last.subject.fingerprint);
     requireRevisedContent(root, selected, { ...last.subject, observationsFingerprint }, history);

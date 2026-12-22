@@ -1083,6 +1083,100 @@ test('completion preserves a byte-identical publication receipt with a foreign p
   });
 });
 
+test('unsuccessful current publication witnesses are retired so an exact retry can publish', async t => {
+  for (const boundary of ['before receipt link', 'after completion link']) await t.test(boundary, async sub => {
+    const f = releaseFixture(sub), destination = 'assets/models/smith', target = path.join(f.root, destination);
+    const approved = await f.review('reviewer-one');
+    const grant = f.grantFor(destination, (await approved.record()).decision);
+    const folder = path.join(f.root, f.scope.host, 'promotion');
+    const { linkSync } = fs, { revalidatePublication } = f.adapter;
+    let invalidated = false, receiptLinked = false;
+    const link = sub.mock.method(fs, 'linkSync', (from, to) => {
+      linkSync(from, to);
+      if (to.endsWith('-published.json')) receiptLinked = true;
+      if (boundary === 'before receipt link' ? /-published\.json-.+\.witness\.json$/.test(to) : to.endsWith('-complete.json'))
+        invalidated = true;
+    });
+    const deny = sub.mock.method(f.adapter, 'revalidatePublication', (...args) => {
+      if (invalidated) throw new Error('Fixture temporarily invalidated publication before commitment.');
+      return revalidatePublication(...args);
+    });
+    await assert.rejects(f.promote(destination, grant), /temporarily invalidated publication/);
+    assert.equal(invalidated, true);
+    assert.equal(receiptLinked, boundary === 'after completion link');
+    assert.equal(fs.existsSync(target), false);
+    link.mock.restore();
+    deny.mock.restore();
+    const history = fs.readdirSync(folder);
+    assert.ok(!history.some(name => /-(?:published|complete)\.json$|-published\.json-.+\.witness\.json$/.test(name)));
+    const abandoned = history.filter(name => name.endsWith('.pending.witness.json.abandoned'));
+    assert.equal(abandoned.length, 1);
+    const retired = path.join(folder, abandoned[0]), bytes = fs.readFileSync(retired);
+    assert.equal(JSON.parse(bytes).schemaVersion, 'hephaera-performance-publication-receipt-link/v1');
+    assert.equal(fs.statSync(retired).nlink, 1);
+    assert.equal((await f.promote(destination, grant)).promoted, true);
+    assert.deepEqual(fs.readFileSync(retired), bytes);
+    assert.ok(fs.readdirSync(folder).some(name => name.endsWith('-complete.json')));
+  });
+});
+
+test('completion does not withdraw an output when its newly issued receipt is lost or replaced', async t => {
+  for (const replacement of [null, 'foreign short receipt']) await t.test(replacement ?? 'missing receipt', async sub => {
+    const f = releaseFixture(sub), destination = 'assets/models/smith', target = path.join(f.root, destination);
+    const approved = await f.review('reviewer-one');
+    const grant = f.grantFor(destination, (await approved.record()).decision);
+    const folder = path.join(f.root, f.scope.host, 'promotion'), held = path.join(f.root, 'original-first-issued-receipt.json');
+    let receipt, receiptOwner, directoryOwner, foreign;
+    const { linkSync, unlinkSync } = fs, protectedNames = new Set([held]);
+    const reads = [], unlinks = [];
+    const link = sub.mock.method(fs, 'linkSync', (from, to) => {
+      linkSync(from, to);
+      if (!to.endsWith('-complete.json')) return;
+      receipt = path.join(folder, fs.readdirSync(folder).find(name => name.endsWith('-published.json')));
+      receiptOwner = fs.statSync(receipt, { bigint:true });
+      directoryOwner = fs.statSync(target, { bigint:true });
+      assert.equal(receiptOwner.nlink, 1n);
+      fs.renameSync(receipt, held);
+      if (replacement) {
+        fs.writeFileSync(receipt, replacement, { flag:'wx' });
+        foreign = fs.statSync(receipt, { bigint:true });
+        assert.notEqual(foreign.size, receiptOwner.size);
+        assert.notEqual(foreign.ino, receiptOwner.ino);
+      }
+      protectedNames.add(receipt);
+    });
+    const stop = monitorPathReads(sub, file => { if (protectedNames.has(file)) reads.push(file); });
+    const unlink = sub.mock.method(fs, 'unlinkSync', file => {
+      if (protectedNames.has(file)) unlinks.push(file);
+      return unlinkSync(file);
+    });
+    const { moveDirectory } = f.adapter;
+    const actions = [];
+    sub.mock.method(f.adapter, 'moveDirectory', (...args) => {
+      actions.push(args[2].action);
+      return moveDirectory(...args);
+    });
+    await assert.rejects(f.promote(destination, grant), /new publication receipt changed before completion/);
+    assert.deepEqual([reads, unlinks, actions], [[], [], ['publish']]);
+    assert.equal(fs.statSync(held, { bigint:true }).ino, receiptOwner.ino);
+    assert.equal(fs.statSync(target, { bigint:true }).ino, directoryOwner.ino);
+    assert.ok(!fs.readdirSync(folder).some(name => name.endsWith('-complete.json')));
+    assert.ok(fs.readdirSync(folder).some(name => name.endsWith('.pending.witness.json')));
+    stop();
+    link.mock.restore();
+    unlink.mock.restore();
+    if (foreign) {
+      assert.equal(fs.statSync(receipt, { bigint:true }).ino, foreign.ino);
+      assert.equal(fs.readFileSync(receipt, 'utf8'), replacement);
+      fs.renameSync(receipt, held + '.foreign');
+    }
+    fs.renameSync(held, receipt);
+    assert.equal((await f.promote(destination, grant)).promoted, true);
+    assert.equal(fs.statSync(receipt, { bigint:true }).ino, receiptOwner.ino);
+    assert.deepEqual(actions, ['publish']);
+  });
+});
+
 test('completion integrity failures retract the fresh receipt and withdraw the owned directory', async t => {
   for (const changed of ['link witness', 'linked marker']) await t.test(changed, async t => {
     const f = releaseFixture(t), destination = 'assets/models/smith', target = path.join(f.root, destination);
@@ -4165,14 +4259,15 @@ test('publication withdraws a runtime member registered as VOICE during the fina
 
 test('review decisions recover before and after a killed writer links its record', async t => {
   const { setTimeout: sleep } = require('node:timers/promises');
-  for (const checkpoint of ['before link', 'after link']) {
+  for (const checkpoint of ['before link', 'after link', 'after pending unlink']) {
     await t.test(checkpoint, async t => {
       const data = { schemaVersion: 'bubo-performance-blender-inspection/v1', rigFingerprint: 'a'.repeat(64),
         input: { path: 'assets/actor.blend', sha256: 'b'.repeat(64) } };
       const f = fixture(t, { inspectionData: data });
       const reviewer = 'reviewer-one';
-      const rejection = f.evidence('revise', reviewer);
-      const recordOptions = { kind: 'rig', reviewer, evidence: rejection.path };
+      const passing = checkpoint === 'after pending unlink';
+      const evidence = f.evidence(passing ? 'pass' : 'revise', reviewer);
+      const recordOptions = { kind: 'rig', reviewer, evidence: evidence.path };
       const name = f.scope.host + '/decisions/rig/000001.json';
       const canonical = path.join(f.root, name), signal = path.join(f.root, 'decision-checkpoint.json');
       const options = { root: f.root, manifest: f.scope.manifest, ...recordOptions };
@@ -4181,13 +4276,20 @@ test('review decisions recover before and after a killed writer links its record
       const child = spawn(process.execPath, ['-e', `
         const fs = require('node:fs');
         const { options, inspection, canonical, signal, checkpoint, release } = JSON.parse(process.argv[1]);
-        const link = fs.linkSync;
-        fs.linkSync = (from, to) => {
-          if (to !== canonical) return link(from, to);
-          if (checkpoint === 'after link') link(from, to);
+        const { linkSync, unlinkSync } = fs;
+        function pause(from) {
           fs.writeFileSync(signal + '.tmp', from);
           fs.renameSync(signal + '.tmp', signal);
           Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
+        }
+        fs.linkSync = (from, to) => {
+          if (to !== canonical || checkpoint === 'after pending unlink') return linkSync(from, to);
+          if (checkpoint === 'after link') linkSync(from, to);
+          pause(from);
+        };
+        fs.unlinkSync = from => {
+          unlinkSync(from);
+          if (checkpoint === 'after pending unlink' && from.startsWith(canonical + '.') && from.endsWith('.pending')) pause(from);
         };
         require(release).run('record', options, { run: async () => inspection })
           .catch(error => { console.error(error); process.exitCode = 1; });
@@ -4200,10 +4302,29 @@ test('review decisions recover before and after a killed writer links its record
         for (let tries = 0; tries < 500 && child.exitCode === null && !fs.existsSync(signal); tries++) await sleep(10);
         assert.ok(fs.existsSync(signal), 'Node did not reach the decision write checkpoint. ' + diagnostic);
         pending = fs.readFileSync(signal, 'utf8');
-        assert.equal(fs.statSync(pending).nlink, checkpoint === 'before link' ? 1 : 2);
+        if (passing) assert.equal(fs.existsSync(pending), false);
+        else assert.equal(fs.statSync(pending).nlink, checkpoint === 'before link' ? 1 : 2);
       } finally {
         child.kill('SIGKILL');
         await closed;
+      }
+      if (passing) {
+        const original = fs.statSync(canonical, { bigint:true });
+        assert.equal(original.nlink, 1n);
+        const ref = identity(f.root, name);
+        const marker = path.join(f.root, f.scope.host, 'decisions/rig-bindings/000001', ref.sha256, 'committed');
+        assert.equal(fs.existsSync(marker), false);
+        assert.throws(() => latest(f.root, f.scope, 'rig'), /Retry the exact interrupted performance decision/);
+        const different = f.evidence('pass', 'different-reviewer');
+        await assert.rejects(f.call('record', { kind:'rig', reviewer:'different-reviewer', evidence:different.path }),
+          /Retry the exact interrupted performance decision/);
+        assert.equal(fs.existsSync(marker), false);
+        assert.deepEqual((await f.call('record', recordOptions)).decision, ref);
+        assert.deepEqual(latest(f.root, f.scope, 'rig').ref, ref);
+        assert.equal(fs.statSync(canonical, { bigint:true }).ino, original.ino);
+        assert.equal(fs.statSync(canonical).nlink, 1);
+        assert.ok(fs.statSync(marker).isDirectory());
+        return;
       }
       const unrelated = canonical + '.' + randomUUID() + '.pending';
       fs.writeFileSync(unrelated, 'unrelated decision data', { flag: 'wx' });
@@ -4233,6 +4354,85 @@ test('review decisions recover before and after a killed writer links its record
       await assert.rejects(copied.call('record', {kind:'rig', reviewer:'copied-reviewer', evidence:copiedPass.path}), /changed exact subject/);
     });
   }
+});
+
+test('a passing decision retry revalidates the original review and rig after retiring its pending link', async t => {
+  for (const changed of ['review evidence', 'rig receipt']) await t.test(changed, async sub => {
+    const f = fixture(sub), reviewer = 'decision-owner';
+    const evidence = f.evidence('pass', reviewer), options = { kind:'rig', reviewer, evidence:evidence.path };
+    const { decision } = await f.call('record', options);
+    const { canonical, pending, entry, witness } = witnessedDecisionPair(f, decision);
+    const marker = path.join(path.dirname(witness), 'committed');
+    const input = path.join(f.root, changed === 'review evidence' ? evidence.path : f.native.inspect().rigReceipt.path);
+    const bytes = fs.readFileSync(input), { unlinkSync } = fs;
+    let invalidated = false;
+    const receipt = sub.mock.method(fs, 'unlinkSync', file => {
+      unlinkSync(file);
+      if (file === pending) {
+        fs.appendFileSync(input, '\n');
+        invalidated = true;
+      }
+    });
+    assert.throws(() => latest(f.root, f.scope, 'rig'), /Retry the exact interrupted performance decision/);
+    await assert.rejects(f.call('record', options), /input changed|evidence changed|history changed/i);
+    assert.equal(invalidated, true);
+    assert.equal(fs.statSync(canonical, { bigint:true }).ino, entry.ino);
+    assert.equal(fs.statSync(canonical).nlink, 1);
+    assert.equal(fs.existsSync(pending), false);
+    assert.equal(fs.existsSync(marker), false);
+    receipt.mock.restore();
+    fs.writeFileSync(input, bytes);
+    assert.throws(() => latest(f.root, f.scope, 'rig'), /Retry the exact interrupted performance decision/);
+    assert.deepEqual((await f.call('record', options)).decision, decision);
+    assert.deepEqual(latest(f.root, f.scope, 'rig').ref, decision);
+    assert.ok(fs.statSync(marker).isDirectory());
+    assert.equal(fs.statSync(canonical, { bigint:true }).ino, entry.ino);
+  });
+});
+
+test('a final model decision retry rechecks the exact baked output after retiring its pending link', async t => {
+  const f = releaseFixture(t);
+  const review = await f.review('final-reviewer');
+  const { decision } = await review.record();
+  const { canonical, pending, entry, witness } = witnessedDecisionPair(f, decision);
+  const marker = path.join(path.dirname(witness), 'committed');
+  const output = path.join(f.root, f.scope.staging, 'portable/performance.glb');
+  const bytes = fs.readFileSync(output), { unlinkSync } = fs;
+  let invalidated = false;
+  const retirement = t.mock.method(fs, 'unlinkSync', file => {
+    unlinkSync(file);
+    if (file === pending) {
+      fs.appendFileSync(output, '\n');
+      invalidated = true;
+    }
+  });
+  assert.throws(() => latest(f.root, f.scope, 'final-model'), /Retry the exact interrupted performance decision/);
+  await assert.rejects(review.record(), /candidate changed|evidence changed|input changed/i);
+  assert.equal(invalidated, true);
+  assert.equal(fs.existsSync(pending), false);
+  assert.equal(fs.existsSync(marker), false);
+  assert.equal(fs.statSync(canonical, { bigint:true }).ino, entry.ino);
+  retirement.mock.restore();
+  fs.writeFileSync(output, bytes);
+  assert.throws(() => latest(f.root, f.scope, 'final-model'), /Retry the exact interrupted performance decision/);
+  assert.deepEqual((await review.record()).decision, decision);
+  assert.deepEqual(latest(f.root, f.scope, 'final-model').ref, decision);
+  assert.ok(fs.statSync(marker).isDirectory());
+});
+
+test('a historical digest-only pass needs current review evidence before it becomes usable', async t => {
+  const f = fixture(t), reviewer = 'historical-reviewer';
+  const evidence = f.evidence('pass', reviewer), options = { kind:'rig', reviewer, evidence:evidence.path };
+  const { decision } = await f.call('record', options);
+  const canonical = path.join(f.root, decision.path);
+  const owner = fs.statSync(canonical, { bigint:true });
+  const binding = path.join(f.root, f.scope.host, 'decisions/rig-bindings/000001', decision.sha256);
+  for (const marker of fs.readdirSync(binding)) fs.rmdirSync(path.join(binding, marker));
+  assert.throws(() => latest(f.root, f.scope, 'rig'), /Retry the exact interrupted performance decision/);
+  assert.deepEqual((await f.call('record', options)).decision, decision);
+  assert.deepEqual(latest(f.root, f.scope, 'rig').ref, decision);
+  assert.deepEqual(fs.readdirSync(binding), ['committed']);
+  assert.equal(fs.statSync(canonical, { bigint:true }).ino, owner.ino);
 });
 
 test('a linked legacy decision with no pre-link content binding remains unopened', async t => {
