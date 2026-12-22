@@ -2,7 +2,7 @@
 
 const path = require('node:path');
 const runtime = require('./bubo-runtime.cjs');
-const { SHA, JSON_LIMIT, TRACK_LIMIT, fields, equal, currentExpiry, collect, collectPolicy, budgets, persistedIdentity,
+const { SHA, JSON_LIMIT, TRACK_LIMIT, fields, equal, currentExpiry, collect, collectPolicy, budgets, evidenceIdentity,
   projectFile, read, fail } = require('./performance-pipeline.cjs');
 const { MEDIA_STATE, overlaps, verifyInferenceTool } = require('./performance-inference.cjs');
 
@@ -146,12 +146,12 @@ function admitGnm(root, selected, options, operation, capability) {
 
 function checkGnmResult(root, selected, operation, data, admitted, capability) {
   fields(data, ['operation', 'stage', 'track', 'evidence', 'qualified'], [], 'GNM result');
-  const track = persistedIdentity(root, data.track, TRACK_LIMIT), evidence = persistedIdentity(root, data.evidence);
   const prefix = selected.output + '/gnm/attempts/';
-  const attempt = path.posix.dirname(track.path);
+  const attempt = typeof data.track?.path === 'string' ? path.posix.dirname(data.track.path) : '';
   if (data.operation !== operation || data.stage !== 'inferred-track' || data.qualified !== false || !attempt.startsWith(prefix)
-      || !/^[a-f0-9]{32}$/.test(attempt.slice(prefix.length)) || track.path !== attempt + '/track.json' || evidence.path !== attempt + '/receipt.json')
+      || !/^[a-f0-9]{32}$/.test(attempt.slice(prefix.length)) || data.track.path !== attempt + '/track.json' || data.evidence?.path !== attempt + '/receipt.json')
     fail('The GNM result differs from its allocated private attempt.');
+  const track = evidenceIdentity(root, data.track, TRACK_LIMIT), evidence = evidenceIdentity(root, data.evidence);
   const receipt = read(root, evidence), canonical = read(root, track, TRACK_LIMIT), request = admitted.gnm;
   if (canonical.schemaVersion !== 'bubo-face-track/v1' || canonical.kind !== (operation === 'poses' ? 'authored' : 'capture')
       || !equal(canonical.clock, admitted.clock) || receipt.schemaVersion !== 'bubo-performance-gnm/v1'
@@ -159,7 +159,7 @@ function checkGnmResult(root, selected, operation, data, admitted, capability) {
       || !equal(receipt.original, admitted.original) || !equal(receipt.track, track) || !equal(receipt.clock, admitted.clock)
       || !['source', 'installation', 'terms', 'authorization'].every(name => equal(receipt[name], request[name]))
       || receipt.observations?.path !== attempt + '/worker-evidence.json') fail('The GNM result does not bind the selected source, model and protected request.');
-  persistedIdentity(root, receipt.observations, 2 * MB);
+  evidenceIdentity(root, receipt.observations, 2 * MB);
   return data;
 }
 

@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const runtime = require('./bubo-runtime.cjs');
 const voice = require('./performance-voice-handoff.cjs');
-const { CACHE, SHA, JSON_LIMIT, TRACK_LIMIT, collect, collectPolicy, budgets, fields, equal, evidenceIdentity, persistedIdentity, projectFile, currentExpiry,
+const { CACHE, SHA, JSON_LIMIT, TRACK_LIMIT, collect, collectPolicy, budgets, fields, equal, evidenceIdentity, projectFile, currentExpiry,
   read, fail } = require('./performance-pipeline.cjs');
 
 const SPEECH_BACKEND = 'audio2face-3d-regression';
@@ -107,12 +107,12 @@ function admitSpeech(root, selected, options) {
 
 function checkSpeechResult(root, selected, data, input) {
   fields(data, ['operation', 'stage', 'track', 'evidence', 'qualified'], [], 'Audio2Face result');
-  const trackRef = persistedIdentity(root, data.track, TRACK_LIMIT), evidence = persistedIdentity(root, data.evidence);
   const prefix = selected.output + '/audio2face/attempts/';
-  const attempt = path.posix.dirname(trackRef.path);
+  const attempt = typeof data.track?.path === 'string' ? path.posix.dirname(data.track.path) : '';
   if (data.operation !== 'speech' || data.stage !== 'inferred-track' || data.qualified !== false || !attempt.startsWith(prefix)
-      || !/^[a-f0-9]{32}$/.test(attempt.slice(prefix.length)) || trackRef.path !== attempt + '/speech-track.json'
-      || evidence.path !== attempt + '/receipt.json') fail('The Audio2Face result differs from its private attempt allocation.');
+      || !/^[a-f0-9]{32}$/.test(attempt.slice(prefix.length)) || data.track.path !== attempt + '/speech-track.json'
+      || data.evidence?.path !== attempt + '/receipt.json') fail('The Audio2Face result differs from its private attempt allocation.');
+  const trackRef = evidenceIdentity(root, data.track, TRACK_LIMIT), evidence = evidenceIdentity(root, data.evidence);
   const track = read(root, trackRef, TRACK_LIMIT), receipt = read(root, evidence);
   if (track.schemaVersion !== 'bubo-face-track/v1' || track.kind !== 'speech' || !equal(track.clock, input.clock)
       || receipt.schemaVersion !== 'bubo-performance-speech/v1' || receipt.backend !== SPEECH_BACKEND

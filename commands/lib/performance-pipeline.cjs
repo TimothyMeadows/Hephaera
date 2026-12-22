@@ -332,7 +332,8 @@ function admitAuthoring(root, add, task, selected, { clock, audioSelection, mode
   const source = add(selected.source, 'input', BINARY_LIMIT);
   if (path.extname(source.path).toLowerCase() !== '.blend') fail('Rig authoring requires an approved editable Blender source.');
   const blender = fields(selected.blender, ['path', 'sha256'], [], 'Blender executable');
-  if (typeof blender.path !== 'string' || !path.isAbsolute(runtime.native(blender.path)) || !SHA.test(blender.sha256 || ''))
+  if (typeof blender.path !== 'string' || !path.isAbsolute(runtime.native(blender.path))
+      || typeof blender.sha256 !== 'string' || !SHA.test(blender.sha256))
     fail('Select Blender using an exact absolute executable and SHA-256.');
   if (selected.bodyClip !== undefined && (typeof selected.bodyClip !== 'string' || !selected.bodyClip.trim()
       || selected.bodyClip.length > 128 || /[\u0000-\u001f\u007f]/.test(selected.bodyClip))) fail('Invalid exact body clip name.');

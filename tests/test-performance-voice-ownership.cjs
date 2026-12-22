@@ -9,9 +9,9 @@ const { admit, assertNoProtectedVoiceReference } = require('../commands/lib/perf
 const { admitBrief, collect, importedSpeechSubject, locations } = require('../commands/lib/performance-pipeline.cjs');
 const { canonical } = require('../commands/lib/bubo-runtime.cjs');
 const { createAdapter } = require('../commands/lib/bubo-performance-adapter.cjs');
-const { installedSpeech, isNativeTrack, locations: inferenceLocations, MEDIA_STATE,
+const { checkSpeechResult, installedSpeech, isNativeTrack, locations: inferenceLocations, MEDIA_STATE,
   SPEECH_BACKEND } = require('../commands/lib/performance-inference.cjs');
-const { installedGnm } = require('../commands/lib/performance-gnm-inference.cjs');
+const { checkGnmResult, installedGnm } = require('../commands/lib/performance-gnm-inference.cjs');
 const { latest } = require('../commands/lib/performance-release.cjs');
 const { mediaEvidence, modelReceipt } = require('./lib/model-review-fixture.cjs');
 
@@ -733,6 +733,28 @@ test('GNM rechecks Python after dispatch without opening a substituted cloning i
   assert.deepEqual(opened, []);
 });
 
+test('provider result admission checks allocation and protected aliases before opening media evidence', async t => {
+  for (const operation of ['speech', 'capture']) {
+    await t.test(operation, async phase => {
+      const f = fixture(phase);
+      const transcript = (await f.makeCandidate('consented-cloning', 'worker-privacy-' + operation, .375)).reference.transcript;
+      const selected = inferenceLocations(performance);
+      const attempt = selected.output + (operation === 'speech' ? '/audio2face/' : '/gnm/') + 'attempts/' + 'a'.repeat(32);
+      const track = f.save(attempt + (operation === 'speech' ? '/speech-track.json' : '/track.json'), { fixture:true });
+      const evidencePath = attempt + '/receipt.json';
+      fs.linkSync(path.join(f.root, transcript.path), path.join(f.root, evidencePath));
+      const evidence = { path:evidencePath, sha256:transcript.sha256 };
+      const opened = monitorProtectedReads(phase, f.root, [transcript, evidence]);
+      const result = { operation, stage:'inferred-track', track, evidence, qualified:false };
+      const verify = value => operation === 'speech' ? checkSpeechResult(f.root, selected, value, {})
+        : checkGnmResult(f.root, selected, operation, value, {}, {});
+      assert.throws(() => verify({ ...result, track:transcript }), /private attempt/);
+      assert.throws(() => verify(result), protectedVoice);
+      assert.deepEqual(opened, []);
+    });
+  }
+});
+
 function blenderBrief(f, tool) {
   const asset = 'actor', version = 'v1', selected = { task: performance, asset, version, ...locations(performance, asset, version) };
   f.save('STYLE.md', fs.readFileSync(path.join(__dirname, '..', 'STYLE.md')));
@@ -800,8 +822,13 @@ test('Blender refuses an external single-link copy matching a managed cloning di
   assert.equal(fs.statSync(executable).nlink, 1);
   const configured = blenderBrief(f, { path: executable, sha256: transcript.sha256 });
   const opened = monitorProtectedReads(t, f.root, [transcript, { path: executable }]);
-  const result = await createAdapter(configured).run('setup', { root: f.root, brief: configured.brief.path });
+  const adapter = createAdapter(configured);
+  const result = await adapter.run('setup', { root: f.root, brief: configured.brief.path });
   assert.match(result.blocker, protectedVoice);
+  const brief = JSON.parse(fs.readFileSync(path.join(f.root, configured.brief.path), 'utf8'));
+  brief.authoring.blender.sha256 = [transcript.sha256];
+  const malformed = f.save('actor/malformed-tool-brief.json', brief);
+  await assert.rejects(adapter.run('setup', { root: f.root, brief: malformed.path }), /exact absolute executable and SHA-256/);
   assert.deepEqual(opened, []);
 });
 

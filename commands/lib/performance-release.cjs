@@ -553,7 +553,9 @@ async function withdrawOwned(root, intent, owner, checkLocation, move) {
     cleanOwned(root, withdrawn, owner.directory, owner.files, intent.output);
   } else {
     if (sameEntry(fileStat(recovery), recoveryOwner) && !fs.readdirSync(recovery).length) fs.rmdirSync(recovery);
-    if (withdrawalError) throw withdrawalError;
+    if (withdrawalError)
+      throw new Error('Inspect the private withdrawal path at ' + withdrawn + '. ' + withdrawalError.message,
+        { cause: withdrawalError });
     fail('The directory changed during withdrawal. The replacement is preserved at ' + withdrawn);
   }
   if (sameEntry(fileStat(recovery), recoveryOwner) && !fs.readdirSync(recovery).length) fs.rmdirSync(recovery);

@@ -1581,6 +1581,43 @@ test('a foreign replacement after native withdrawal is preserved without restora
   assert.equal(fs.readFileSync(path.join(withdrawn, 'owned-by-other.txt'), 'utf8'), 'retain the original foreign directory');
 });
 
+test('a native withdrawal failure reports the private path and retains both errors', async t => {
+  const f = releaseFixture(t);
+  const approved = await f.review('reviewer-one');
+  const destination = 'assets/models/smith';
+  const grant = f.grantFor(destination, (await approved.record()).decision);
+  const target = path.join(f.root, destination);
+  const move = f.adapter.moveDirectory;
+  const nativeError = new Error('Native result verification failed after the physical move.');
+  let privatePath, original;
+  t.mock.method(f.adapter, 'moveDirectory', async (...args) => {
+    const request = args[2];
+    const result = await move(...args);
+    if (request.action === 'publish' && result === 'moved')
+      fs.writeFileSync(path.join(target, 'late-file.txt'), 'invalidate the inventory');
+    if (request.action === 'withdraw' && result === 'moved') {
+      privatePath = request.destination;
+      const withdrawn = path.join(f.root, privatePath);
+      original = path.join(path.dirname(withdrawn), 'displaced-owned');
+      fs.renameSync(withdrawn, original);
+      fs.mkdirSync(withdrawn);
+      fs.writeFileSync(path.join(withdrawn, 'foreign.txt'), 'keep this replacement');
+      throw nativeError;
+    }
+    return result;
+  });
+  await assert.rejects(f.promote(destination, grant), error => {
+    assert.ok(error instanceof AggregateError);
+    assert.match(error.errors[0].message, /inventory/i);
+    assert.ok(error.message.includes(privatePath));
+    assert.equal(error.errors[1].cause, nativeError);
+    return true;
+  });
+  assert.equal(fs.existsSync(target), false);
+  assert.equal(fs.existsSync(path.join(original, 'performance.glb')), true);
+  assert.equal(fs.readFileSync(path.join(f.root, privatePath, 'foreign.txt'), 'utf8'), 'keep this replacement');
+});
+
 test('receipt commitment rechecks physical ownership when authority validation swaps the runtime directory', async t => {
   const f = releaseFixture(t);
   const approved = await f.review('reviewer-one');
