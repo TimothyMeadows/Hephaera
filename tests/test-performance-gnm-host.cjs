@@ -12,7 +12,7 @@ const { MEDIA_STATE, locations } = require('../commands/lib/performance-inferenc
 const { admitGnm, checkGnmResult } = require('../commands/lib/performance-gnm-inference.cjs');
 const { admitBrief, identity, read } = require('../commands/lib/performance-pipeline.cjs');
 const { modelReceipt } = require('./lib/model-review-fixture.cjs');
-const { monitorDescriptorReads } = require('./lib/path-read-monitor.cjs');
+const { monitorDescriptorReads, monitorPathReads } = require('./lib/path-read-monitor.cjs');
 
 const task = 'gnm-fixture', version = '2'.repeat(40), sourceRevision = '3'.repeat(40), clock = { rate: 1000, length: '100' };
 const media = '# MEDIA.md\nGenerated from Hephaera media pipeline templates:\n- CLOUD\n- LOCAL\n---\n'
@@ -380,13 +380,16 @@ test('worker-only output from an interrupted native pose cannot enter an authore
   const copy = f.save('inputs/copied-worker-track.json', contents);
   assert.equal(copy.sha256, worker.sha256);
   const direct = artBrief(f, 'poses', worker);
-  const open = fs.openSync;
-  const monitoring = t.mock.method(fs, 'openSync', (file, ...args) => {
-    assert.notEqual(file, f.file(worker.path), 'the raw worker track must be rejected before opening');
-    return open(file, ...args);
+  const workerFile = f.file(worker.path), accesses = [];
+  const restore = monitorPathReads(t, file => {
+    if (file === workerFile) accesses.push(file);
   });
+  fs.readFileSync(workerFile, 'utf8');
+  assert.ok(accesses.length > 0, 'positive control for direct UTF-8 worker reads');
+  accesses.length = 0;
   assert.throws(direct, /Private GNM worker output requires its canonical track/);
-  monitoring.mock.restore();
+  assert.deepEqual(accesses, [], 'the raw worker track must be rejected before opening or reading');
+  restore();
   assert.throws(artBrief(f, 'poses', copy), /original GNM track with its committed native provenance/);
   fs.unlinkSync(f.file(worker.path));
   f.save(folder + '/worker-evidence.json', { workerTrackSha256: worker.sha256 });
