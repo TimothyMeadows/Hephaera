@@ -522,27 +522,42 @@ test('capture preparation rejects video aliases in control references before ope
   assert.equal(f.calls.length, 0);
 });
 
-test('capture preparation rechecks the same consent after ROI and decoder reads before opening the original', async t => {
-  for (const point of ['roi', 'decoder', 'decoder with replaced consent']) await t.test(point, async sub => {
+test('capture preparation verifies current consent at both ROI descriptor boundaries', async t => {
+  const boundaries = [
+    ['ROI hash expiry', 1, false], ['ROI JSON expiry', 2, false],
+    ['ROI hash consent change', 1, true], ['ROI JSON consent change', 2, true],
+    ['decoder expiry', null, false], ['decoder consent change', null, true]
+  ];
+  for (const [label, roiOpenBoundary, replaced] of boundaries) await t.test(label, async sub => {
     const f = prepareFixture(sub);
     const realNow = Date.now();
     const expiry = realNow + 60000;
     const authorization = f.save('inputs/expiring-consent.json', { ...f.consent, expiresAt: new Date(expiry).toISOString() });
-    const checkpoint = point === 'roi' ? f.file(f.captureSelection.path) : f.decoder.path;
-    const replaced = point === 'decoder with replaced consent';
-    let changed = false, opens = 0;
+    const roi = f.file(f.captureSelection.path), original = f.file(f.original.path);
+    const roiIdentity = fs.statSync(roi, { bigint: true });
+    let changed = false, opens = 0, roiOpens = 0, privateReads = 0, admittedRoiReads = 0;
     sub.mock.method(Date, 'now', () => changed && !replaced ? expiry : realNow);
     const open = fs.openSync;
-    sub.mock.method(fs, 'openSync', (file, ...args) => {
-      if (file === checkpoint && !changed) {
+    observeMethod(sub, fs, 'openSync', (file, ...args) => {
+      const fd = open(file, ...args);
+      if (file === roi) roiOpens++;
+      if (!changed && (roiOpenBoundary ? file === roi && roiOpens === roiOpenBoundary : file === f.decoder.path)) {
         changed = true;
         if (replaced) fs.appendFileSync(f.file(authorization.path), ' ');
       }
-      if (file === f.file(f.original.path)) opens++;
-      return open(file, ...args);
+      if (file === original) opens++;
+      return fd;
+    });
+    monitorDescriptorReads(sub, fd => {
+      const stat = fs.fstatSync(fd, { bigint: true });
+      if (stat.dev !== roiIdentity.dev || stat.ino !== roiIdentity.ino) return;
+      if (changed) privateReads++;
+      else admittedRoiReads++;
     });
     await assert.rejects(f.prepare({ authorization }), replaced ? /source authorization changed/ : /source authorization expired/);
     assert.equal(changed, true);
+    assert.equal(privateReads, 0);
+    assert.equal(admittedRoiReads > 0, roiOpenBoundary !== 1);
     assert.equal(opens, 0);
     assert.equal(f.calls.length, 0);
   });

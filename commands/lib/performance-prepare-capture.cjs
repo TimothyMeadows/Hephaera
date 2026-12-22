@@ -187,13 +187,17 @@ function admit(root, selected, selectionPath, assertDispatchAuthority) {
   rights.deadline(authorization, grant.expiresAt);
   inputs.observe(originalInput);
   inputs.observe(supplied.captureSelection);
-  const captureSelection = add(supplied.captureSelection, 'input', DOCUMENT_LIMIT);
-  const layout = checkedSelection(readEvidence(root, captureSelection, DOCUMENT_LIMIT), supplied.original, grant.performer);
-  const { tool, verify: verifyDecoder } = bindDecoder(root, selected, decoder);
-  function verify() {
+  function verifyInputs() {
     assertDispatchAuthority?.();
     rights.verify();
     inputs.verify();
+  }
+  const authority = { assertReadAuthority: verifyInputs };
+  const captureSelection = add(supplied.captureSelection, 'input', DOCUMENT_LIMIT, false, authority);
+  const layout = checkedSelection(readEvidence(root, captureSelection, DOCUMENT_LIMIT, authority), supplied.original, grant.performer);
+  const { tool, verify: verifyDecoder } = bindDecoder(root, selected, decoder);
+  function verify() {
+    verifyInputs();
     verifyDecoder();
   }
   const original = add(originalInput, 'input', ORIGINAL_LIMIT, false, { assertReadAuthority: verify });
