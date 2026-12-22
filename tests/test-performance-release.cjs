@@ -3016,9 +3016,12 @@ test('voiced publication rechecks runtime ownership after the final WAV header r
   });
   const audio = { kind: 'recording', ...take, authorization };
   const absoluteAudio = path.join(f.root, output.path), target = path.join(f.root, destination);
+  const { dev: wavDevice, ino: wavInode, size: wavSize } = fs.statSync(absoluteAudio, { bigint: true });
+  assert.ok(wavSize > 12n);
   const member = path.join(target, 'bindings.json');
-  const original = f.adapter.revalidatePublication, link = fs.linkSync, open = fs.openSync, read = fs.readSync;
-  let receipt, insideFinalRead = false, wavDescriptor, declared = false, originalMember;
+  const original = f.adapter.revalidatePublication, { linkSync, openSync, closeSync, readSync } = fs;
+  const wavDescriptors = new Set();
+  let receipt, insideFinalRead = false, declared = false, originalMember;
   t.mock.method(f.adapter, 'revalidatePublication', (root, scope, state, manifest, result, rig, previous) => {
     original(root, scope, state, manifest, result, rig);
     const revalidateDialogue = previous ?? admitDialogue(root, scope.task, purpose, audio).revalidateVoice;
@@ -3030,7 +3033,7 @@ test('voiced publication rechecks runtime ownership after the final WAV header r
     return { revalidateDialogue, prepareRecheck, recheck: () => prepareRecheck()() };
   });
   t.mock.method(fs, 'linkSync', (from, to) => {
-    link(from, to);
+    linkSync(from, to);
     if (to.endsWith('-published.json')) receipt = to;
   });
   function expectUnprotected(file) {
@@ -3039,17 +3042,25 @@ test('voiced publication rechecks runtime ownership after the final WAV header r
   monitorDirectPathReads(t, expectUnprotected);
   t.mock.method(fs, 'openSync', (name, ...args) => {
     expectUnprotected(name);
-    const fd = open(name, ...args);
-    if (insideFinalRead && name === absoluteAudio) wavDescriptor = fd;
+    const fd = openSync(name, ...args);
+    if (insideFinalRead && name === absoluteAudio) wavDescriptors.add(fd);
     return fd;
   });
-  t.mock.method(fs, 'readSync', (fd, bytes, ...args) => {
-    const count = read(fd, bytes, ...args);
-    if (receipt && insideFinalRead && !declared && fd === wavDescriptor
-        && Buffer.isBuffer(bytes) && bytes.toString('ascii', 0, 4) === 'RIFF') {
-      originalMember = fs.statSync(member, { bigint: true });
-      declareReleaseTranscript(f, destination + '/bindings.json');
-      declared = true;
+  t.mock.method(fs, 'closeSync', fd => {
+    wavDescriptors.delete(fd);
+    return closeSync(fd);
+  });
+  t.mock.method(fs, 'readSync', (fd, bytes, offset, length, position) => {
+    const count = readSync(fd, bytes, offset, length, position);
+    if (receipt && insideFinalRead && !declared && wavDescriptors.has(fd)
+        && count === 12 && offset === 0 && length === 12 && position === 0
+        && bytes.toString('ascii', 0, 4) === 'RIFF' && bytes.toString('ascii', 8, 12) === 'WAVE') {
+      const { dev, ino } = fs.fstatSync(fd, { bigint: true });
+      if (dev === wavDevice && ino === wavInode) {
+        originalMember = fs.statSync(member, { bigint: true });
+        declareReleaseTranscript(f, destination + '/bindings.json');
+        declared = true;
+      }
     }
     return count;
   });

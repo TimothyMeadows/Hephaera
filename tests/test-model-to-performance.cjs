@@ -1784,18 +1784,19 @@ test('exact upstream acceptance, bare path rejection and the transition fence pr
 test('model-use evidence rejects hard links before reading and rechecks immediately before native launch', async t => {
   let linkAtLaunch = false, launchLinkCreated = false, privateReference = true;
   const f = fixture(t, {}, true, () => {
-    if (linkAtLaunch) {
-      fs.linkSync(evidence, alias);
-      launchLinkCreated = true;
-    }
+    if (linkAtLaunch) makeLaunchLink();
   });
   const evidence = f.file(f.evidence.path), alias = f.file('models/evidence-alias.txt');
+  function makeLaunchLink() {
+    fs.linkSync(evidence, alias);
+    launchLinkCreated = true;
+  }
   const guard = voiceHandoff.assertNoProtectedVoiceReference;
   const { openSync, closeSync } = fs;
-  const targets = new Set([evidence, alias]), substitutedDescriptors = new Set();
+  const targets = new Set([evidence, alias]), evidenceDescriptors = new Set();
   let openEvidence = 0, launchOpens = 0, directReads = 0, descriptorReads = 0, linkAtOpen = false;
   monitorDescriptorReads(t, fd => {
-    if (substitutedDescriptors.has(fd)) descriptorReads++;
+    if ((linkAtOpen || launchLinkCreated) && evidenceDescriptors.has(fd)) descriptorReads++;
   }, file => {
     if (targets.has(file)) directReads++;
   });
@@ -1806,17 +1807,30 @@ test('model-use evidence rejects hard links before reading and rechecks immediat
     if (launchLinkCreated) launchOpens++;
     if (linkAtOpen && !fs.existsSync(alias)) fs.linkSync(evidence, alias);
     const fd = openSync(file, ...args);
-    if (linkAtOpen || launchLinkCreated) substitutedDescriptors.add(fd);
+    evidenceDescriptors.add(fd);
     return fd;
   });
   t.mock.method(fs, 'closeSync', fd => {
-    substitutedDescriptors.delete(fd);
+    evidenceDescriptors.delete(fd);
     return closeSync(fd);
   });
   t.mock.method(voiceHandoff, 'assertNoProtectedVoiceReference', (root, ref) => {
     if (privateReference && ref.path === f.evidence.path) throw new Error('protected VOICE cloning reference');
     guard(root, ref);
   });
+
+  const beforeLink = fs.openSync(evidence, 'r');
+  try {
+    makeLaunchLink();
+    assert.ok(fs.readFileSync(beforeLink, 'utf8').length > 0);
+    assert.ok(descriptorReads > 0, 'The monitor must detect a read on a descriptor opened before the hard link.');
+  } finally {
+    fs.closeSync(beforeLink);
+    fs.unlinkSync(alias);
+    launchLinkCreated = false;
+  }
+  assert.equal(evidenceDescriptors.size, 0);
+  openEvidence = descriptorReads = 0;
 
   await assert.rejects(f.init(), /protected VOICE cloning reference/);
   assert.equal(openEvidence, 0);
