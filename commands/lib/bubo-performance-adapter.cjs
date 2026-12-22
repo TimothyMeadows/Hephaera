@@ -57,12 +57,12 @@ function diagnosticIdentity(info) {
     resourceCatalogSha256: info.pinned.resourceCatalogSha256 };
 }
 
-function admittedInitialization(root, selected, recipe, expectedManifest, expectedResult, observe) {
+function admittedInitialization(root, selected, recipe, expectedManifest, expectedResult, observe, options) {
   const resultPath = selected.host + '/init-result.json';
   observe?.(resultPath);
   if (expectedResult !== undefined && expectedResult?.path !== resultPath)
     fail('The exact performance initialization result did not bind this version.');
-  const { reference: result, value: pin } = nativeOwnership.readSettledInitialization(root, selected);
+  const { reference: result, value: pin } = nativeOwnership.readSettledInitialization(root, selected, options);
   if (expectedResult !== undefined && !equal(expectedResult, result)) fail('Performance input changed: ' + resultPath);
   if (pin.manifest?.path !== selected.manifest) fail('Native performance manifest ownership changed.');
   if (expectedManifest !== undefined && !equal(pin.manifest, expectedManifest))
@@ -134,7 +134,8 @@ function nextState(root, selected, info, operation, observe) {
   const resultPath = selected.host + '/init-result.json';
   if (!fs.existsSync(projectFile(root, resultPath)))
     fail('Performance initialization is incomplete. Retry init with the exact retained brief, actor and parent.');
-  const { manifest, nativeRecipe } = admittedInitialization(root, selected, admitted.recipe, undefined, undefined, observe);
+  const { manifest, nativeRecipe } = admittedInitialization(root, selected, admitted.recipe, undefined, undefined, observe,
+    { reconcileFinished: true });
   admitted.nativeRecipe = nativeRecipe;
   return { admitted, manifest };
 }
@@ -1071,7 +1072,7 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
           if (parent.task !== selected.task || parent.asset !== selected.asset || parent.version === selected.version)
             fail('A performance revision requires a different version of the same task and asset.');
           initInputs.observe(parent.host + '/init-result.json');
-          const { value: { manifest: previous } } = nativeOwnership.readSettledInitialization(root, parent);
+          const { value: { manifest: previous } } = nativeOwnership.readSettledInitialization(root, parent, { reconcileFinished: true });
           if (previous?.path !== parent.manifest) fail('Retained parent manifest identity changed.');
           initInputs.observe(previous);
           parentManifest = evidenceIdentity(root, previous, JSON_LIMIT);

@@ -158,6 +158,7 @@ function settleOwnerEvent(root, selected, owner, name, current) {
   const witness = evidenceIdentity(root, owner.directory + '/' + name + '-publication.json', JSON_LIMIT, true);
   const { publication, value } = fields(read(root, witness), ['publication', 'value'], [], 'performance retirement publication');
   if (value?.schemaVersion !== EVENT || value.ownerSha256 !== owner.ref.sha256 || value.event !== name) invalid();
+  if (name === 'finished' && !['completed', 'failed'].includes(value.outcome)) invalid();
   let stageRetirement;
   const verify = () => {
     if (!equal(current().prior?.ref, owner.ref) || processState(owner.value.pid) !== 'exited') invalid();
@@ -169,7 +170,7 @@ function settleOwnerEvent(root, selected, owner, name, current) {
     }
   };
   // Reconciliation reads the linked event before arming its commit checks.
-  if (name === 'stage-result-publication') verify();
+  if (name === 'stage-result-publication' || name === 'finished') verify();
   reconcileInterruptedWrite(root, location, { publication, reconcilesSingleLink: true, arm: verify }, value, verify);
 }
 
@@ -321,8 +322,15 @@ function retiredStageJournal(root, selected, owner, journal) {
   return { witness, reference, launch };
 }
 
+function settleInitializationFinish(root, selected) {
+  const history = latest(root, selected);
+  if (history.prior?.value.operation === 'init')
+    settleOwnerEvent(root, selected, history.prior, 'finished', () => latest(root, selected));
+  return history;
+}
+
 function canReconcileInitResult(root, selected) {
-  return Boolean(unfinishedInitRecovery(root, selected, latest(root, selected)));
+  return Boolean(unfinishedInitRecovery(root, selected, settleInitializationFinish(root, selected)));
 }
 
 function unsettledInitialization(root, selected, file, history) {
@@ -384,8 +392,9 @@ function requireSettledInitialization(root, selected, history) {
   return settledInitialization(root, selected, history).name;
 }
 
-function readSettledInitialization(root, selected) {
-  const settlement = settledInitialization(root, selected);
+function readSettledInitialization(root, selected, { reconcileFinished = false } = {}) {
+  const history = reconcileFinished ? settleInitializationFinish(root, selected) : undefined;
+  const settlement = settledInitialization(root, selected, history);
   if (settlement.reference) return settlement;
   return historicalInitialization(root, selected, settlement.name);
 }

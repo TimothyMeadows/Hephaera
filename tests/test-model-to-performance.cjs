@@ -880,6 +880,7 @@ isolatedTest('ownership', 'lost initialization history cannot make a modern rece
 
 test('a killed init resumes from its owned reservation before native creation or recovers the verified manifest', async t => {
   for (const phase of ['reservation', 'manifest', 'result link', 'original result unlink', 'returned receipt failure',
+    'finished link before init retry', 'finished link before compose', 'finished link before a revision',
     'missing publication witness', 'missing close', 'failed close', 'signaled close',
     'manifest at recovery unlink', 'rights at recovery unlink', 'VOICE at recovery unlink', 'receipt at recovery unlink',
     'rights at final recovery read']) {
@@ -890,6 +891,7 @@ test('a killed init resumes from its owned reservation before native creation or
     const returnedFailure = phase === 'returned receipt failure';
     const missingWitness = phase === 'missing publication witness';
     const afterOriginalUnlink = phase === 'original result unlink' || returnedFailure || missingWitness;
+    const afterFinishedLink = phase.startsWith('finished link');
     await t.test(phase, async sub => {
       const f = fixture(sub);
       const expiry = '2044-01-01T00:00:00Z';
@@ -940,17 +942,17 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { createAdapter } = require(${JSON.stringify(require.resolve('../commands/lib/bubo-performance-adapter.cjs'))});
 const metadata = { verified: () => (${JSON.stringify(metadata)}) };
-const execute = ${afterWrite || afterLink || afterOriginalUnlink} ? undefined : () => {
+const execute = ${afterWrite || afterLink || afterOriginalUnlink || afterFinishedLink} ? undefined : () => {
   fs.writeFileSync('interrupt-ready', '', { flag: 'wx' });
   return new Promise(() => setInterval(() => {}, 1000));
 };
-if (${afterLink}) {
+if (${afterLink || afterFinishedLink}) {
   const link = fs.linkSync;
   fs.linkSync = (from, to) => {
     link(from, to);
-    if (path.basename(to) === 'init-result.json') {
+    if (path.basename(to) === ${JSON.stringify(afterFinishedLink ? 'finished.json' : 'init-result.json')}) {
       if (${retireMutation === 'receipt'}) fs.utimesSync(to, 1700000000, 1700000000);
-      process.exit(89);
+      process.exit(${afterFinishedLink ? 88 : 89});
     }
   };
 }
@@ -974,6 +976,60 @@ createAdapter({ metadata, execute }).run('init', ${JSON.stringify(options)}).cat
         if (host.child.exitCode === null && host.child.signalCode === null) host.child.kill('SIGKILL');
         await host.closed;
       });
+      if (afterFinishedLink) {
+        await host.exited;
+        assert.equal(host.child.exitCode, 88, host.errors);
+        const receipt = f.file(scope.host + '/init-result.json');
+        const ledger = fs.readdirSync(f.file(operationFolder));
+        const original = operationFolder + '/' + ledger.find(name => name.startsWith('attempt-'));
+        const finish = f.file(original + '/finished.json');
+        const witness = original + '/finished-publication.json';
+        const publication = read(f.root, witness);
+        const pending = f.file(publication.publication.pending);
+        const before = fs.statSync(finish, { bigint: true });
+        assert.equal(publication.value.outcome, 'completed');
+        assert.equal(before.nlink, 2n);
+        assert.equal(fs.statSync(pending, { bigint: true }).ino, before.ino);
+        assert.equal(fs.statSync(receipt).nlink, 1);
+        const initialized = identity(f.root, scope.manifest);
+        const receiptBytes = fs.readFileSync(receipt);
+        await f.later('status');
+        assert.equal(fs.statSync(finish).nlink, 2, 'status leaves the retained publication untouched');
+
+        if (phase.endsWith('compose')) {
+          const witnessPath = f.file(witness);
+          const held = witnessPath + '.retained';
+          fs.renameSync(witnessPath, held);
+          const closeMonitor = monitorPathReads(sub, file => {
+            assert.ok(![finish, pending, receipt].includes(file), 'an incomplete witness must leave the original files unopened');
+          });
+          await assert.rejects(f.later('compose'), /finished-publication\.json/);
+          closeMonitor();
+          assert.equal(fs.statSync(finish).nlink, 2);
+          assert.equal(f.calls.length, 0);
+          assert.deepEqual(fs.readdirSync(f.file(operationFolder)).sort(), ledger.sort());
+          fs.renameSync(held, witnessPath);
+          assert.equal((await f.later('compose')).stage, 'composed');
+          assert.deepEqual(f.calls.map(call => call.request.operation), ['compose']);
+        } else if (phase.endsWith('revision')) {
+          assert.equal((await f.init({ version: 'take-02', 'parent-manifest': scope.manifest })).stage, 'initialized');
+          assert.deepEqual(f.calls.map(call => call.request.operation), ['init']);
+          assert.deepEqual(f.calls[0].request.parentManifest, initialized);
+        } else {
+          await assert.rejects(f.init(), /version already exists/);
+          assert.equal(f.calls.length, 0);
+          assert.deepEqual(fs.readdirSync(f.file(operationFolder)).sort(), ledger.sort());
+        }
+        const settled = fs.statSync(finish, { bigint: true });
+        assert.equal(settled.nlink, 1n);
+        assert.deepEqual([settled.dev, settled.ino, settled.birthtimeNs], [before.dev, before.ino, before.birthtimeNs]);
+        assert.equal(fs.existsSync(pending), false);
+        assert.deepEqual(fs.readFileSync(receipt), receiptBytes);
+        assert.deepEqual(identity(f.root, scope.manifest), initialized);
+        assert.equal(fs.readFileSync(f.file('native-operation-log'), 'utf8').trim(), 'init');
+        assert.equal((await f.later('status')).stage, phase.endsWith('compose') ? 'composed' : 'initialized');
+        return;
+      }
       if (afterOriginalUnlink) {
         await host.exited;
         assert.equal(host.child.exitCode, returnedFailure ? 1 : 86, host.errors);
