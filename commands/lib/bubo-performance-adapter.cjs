@@ -528,7 +528,8 @@ function prepare(root, selected, operation, admitted, manifest, parentManifest, 
 
 function checkedResult(prepared, selected, operation, result, launched) {
   const { root, requestRef, requestId } = prepared;
-  const verifyGnmRights = prepared.inference?.gnm ? prepared.inference.revalidateRights : undefined;
+  const verifyInferenceRights = prepared.inference?.revalidateRights;
+  const inferenceReadOptions = { assertReadAuthority: verifyInferenceRights };
   const custody = prepared.stageEvidence || prepared.inference || prepared.diagnostic || prepared.contact
     ? pipeline.observeReceiptEvidence(root) : undefined;
   if (prepared.priorStageReference) custody.observe(prepared.priorStageReference);
@@ -538,7 +539,7 @@ function checkedResult(prepared, selected, operation, result, launched) {
   } : custody?.observe;
   function bind(ref) {
     observe?.(ref);
-    return evidenceIdentity(root, ref);
+    return evidenceIdentity(root, ref, undefined, false, inferenceReadOptions);
   }
   if (result?.schemaVersion !== 'bubo-execution-result/v1' || result.apiVersion !== 2 || result.workflow !== WORKFLOW
       || result.operation !== operation || result.requestId !== requestId || result.requestSha256 !== requestRef.sha256
@@ -547,14 +548,17 @@ function checkedResult(prepared, selected, operation, result, launched) {
   }
   prepared.recheckRetainedBake?.();
   prepared.recheckFirstBakeRig?.();
-  verifyGnmRights?.();
+  verifyInferenceRights?.();
   bind({ path: launched.contextFile, sha256: launched.hostContextSha256 });
   for (const ref of prepared.scope.values()) {
-    verifyGnmRights?.();
+    verifyInferenceRights?.();
     observe?.(plain(ref));
-    if (ref.protectedEvidence)
-      evidenceIdentity(root, plain(ref), ref.limit, false, { assertReadAuthority: ref.assertReadAuthority });
-    else persistedIdentity(root, plain(ref), ref.limit);
+    const assertReadAuthority = verifyInferenceRights && ref.assertReadAuthority ? () => {
+      verifyInferenceRights();
+      ref.assertReadAuthority();
+    } : verifyInferenceRights ?? ref.assertReadAuthority;
+    if (ref.protectedEvidence) evidenceIdentity(root, plain(ref), ref.limit, false, { assertReadAuthority });
+    else persistedIdentity(root, plain(ref), ref.limit, { assertReadAuthority });
   }
   prepared.revalidateRetiredBake?.();
   for (const ref of prepared.retiredBakeEvidence ?? []) bind(ref);
@@ -567,7 +571,7 @@ function checkedResult(prepared, selected, operation, result, launched) {
     if (host) bind(host);
   }
   prepared.receiptEvidence = custody;
-  verifyGnmRights?.();
+  verifyInferenceRights?.();
   verifyProtectedTool(root, prepared);
   if (!result.data || typeof result.data !== 'object' || Array.isArray(result.data)) fail('Native performance data envelope is missing.');
   if (prepared.registration)
@@ -576,7 +580,8 @@ function checkedResult(prepared, selected, operation, result, launched) {
   if (prepared.stream)
     return bufferedPlayback.checkedResult(root, selected, result.data, prepared.stream, requestRef, launched.hostContextSha256);
   if (prepared.inference) {
-    if (operation === 'speech') return localInference.checkSpeechResult(root, selected, result.data, prepared.inference.speech, observe);
+    if (operation === 'speech') return localInference.checkSpeechResult(root, selected, result.data, prepared.inference.speech,
+      { observe, ...inferenceReadOptions });
     const { workerTrack } = gnmInference.gnmResultEvidence(root, selected, operation, result.data, prepared.inference, prepared.backend, { observe });
     prepared.gnmWorkerTrack = workerTrack;
     return result.data;

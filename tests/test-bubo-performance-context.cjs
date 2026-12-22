@@ -13,6 +13,7 @@ const { createAdapter, requireCapability } = require('../commands/lib/bubo-perfo
 const { MEDIA_STATE, verifySpeechProof } = require('../commands/lib/performance-inference.cjs');
 const { assertCommandRoot, parse, run } = require('../commands/lib/model-to-performance-command.cjs');
 const providerRegistration = require('../commands/lib/performance-registration.cjs');
+const bufferedPlayback = require('../commands/lib/performance-stream.cjs');
 
 const task = 'context-test', asset = 'actor';
 const clock = { rate: 24000, length: '24000' };
@@ -54,6 +55,56 @@ function fixture(t) {
   const putBrief = changes => save('inputs/brief.json', { ...brief, ...changes });
   const admit = (ref, operation = 'init') => admitBrief(root, ref, { task, asset }, operation);
   return { root, save, selectLocal, putBrief, admit };
+}
+
+function observeProtectedReads(t, watch, onEvent = () => {}, limit = () => undefined) {
+  const { openSync, readSync, readFileSync, closeSync } = fs;
+  const descriptors = new Map(), events = [];
+  function record(file, kind, count) {
+    const event = { file, kind, count };
+    events.push(event);
+    onEvent(event);
+  }
+  function watched(name) {
+    return typeof name === 'string' && watch.has(path.resolve(name)) ? path.resolve(name) : descriptors.get(name);
+  }
+  t.mock.method(fs, 'openSync', (name, flags, ...args) => {
+    const reading = typeof flags === 'number' ? (flags & (fs.constants.O_WRONLY | fs.constants.O_RDWR)) === 0 : (flags ?? 'r').startsWith('r');
+    const fd = openSync(name, flags, ...args);
+    const file = reading && watched(name);
+    if (file) {
+      descriptors.set(fd, file);
+      record(file, 'open');
+    }
+    return fd;
+  });
+  t.mock.method(fs, 'readSync', (fd, bytes, offset, length, position) => {
+    const file = watched(fd);
+    const count = readSync(fd, bytes, offset, file ? Math.min(length, limit(file) ?? length) : length, position);
+    if (file) record(file, 'readSync', count);
+    return count;
+  });
+  t.mock.method(fs, 'readFileSync', (name, ...args) => {
+    const result = readFileSync(name, ...args);
+    const file = watched(name);
+    if (file) record(file, 'readFileSync', Buffer.byteLength(result));
+    return result;
+  });
+  t.mock.method(fs, 'closeSync', fd => {
+    descriptors.delete(fd);
+    return closeSync(fd);
+  });
+  return events;
+}
+
+function recordedPcm(length, rate) {
+  const wav = Buffer.alloc(44 + length * 2);
+  wav.write('RIFF', 0); wav.writeUInt32LE(wav.length - 8, 4); wav.write('WAVEfmt ', 8);
+  wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22);
+  wav.writeUInt32LE(rate, 24); wav.writeUInt32LE(rate * 2, 28);
+  wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34); wav.write('data', 36); wav.writeUInt32LE(wav.length - 44, 40);
+  wav.writeInt16LE(4000, 44);
+  return wav;
 }
 
 test('LOCAL selection applies only to admitted inference and binds current media and task policy', t => {
@@ -421,18 +472,13 @@ test('real Bubo registers the closed synthetic provider inventory without launch
 });
 
 test('pre-init speech registers exact takes and tools under shared state without authorizing setup', async t => {
-  const { root, save, selectLocal } = fixture(t);
+  const { root, save, selectLocal, putBrief, admit } = fixture(t);
   const clock = { rate: 24000, length: '120000' };
   const taskRoot = '.hephaera/.cache/tasks/' + task;
   save(taskRoot + '/TASK.md', '# Synthetic speech admission');
   save('MEDIA.md', media);
   const localSelection = save(taskRoot + '/local.json', selectLocal);
-  const wav = Buffer.alloc(44 + Number(clock.length) * 2);
-  wav.write('RIFF', 0); wav.writeUInt32LE(wav.length - 8, 4); wav.write('WAVEfmt ', 8);
-  wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22);
-  wav.writeUInt32LE(clock.rate, 24); wav.writeUInt32LE(clock.rate * 2, 28);
-  wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34); wav.write('data', 36); wav.writeUInt32LE(wav.length - 44, 40);
-  wav.writeInt16LE(4000, 44);
+  const wav = recordedPcm(Number(clock.length), clock.rate);
   const output = save('inputs/approved.wav', wav);
   const take = { output, language: 'english', playable: clock };
   const rights = save('inputs/audio-evidence.txt', 'Original synthetic fixture.');
@@ -460,15 +506,15 @@ test('pre-init speech registers exact takes and tools under shared state without
     budgets: { timeoutSeconds: 30, maxLogBytes: 32768 }, ...changes });
   const calls = [];
   let advertised = ['audio2face-3d-regression'];
-  let atLaunch, afterLaunch, launches = 0;
+  let atLaunch, afterLaunch, afterResult, launches = 0;
   const adapter = createAdapter({ lease: (_root, run) => run(), metadata: { verified: () => ({
     pinned: { apiVersion: 2, revision: '1'.repeat(40), resourceCatalogSha256: '2'.repeat(64) }, capability: { apiVersions: [2], performance: {
       schemaVersions: { request: 'bubo-performance-request/v1' }, operations: ['speech'],
       backends: advertised
     } } }) }, execute: async (workflow, operation, flags, prepared, _info, _emit, hooks) => {
     const request = read(root, flags.get('request')), context = prepared.context;
-    calls.push({ request, context });
     const protectedContext = save(prepared.stateRoot + '/context.json', context);
+    calls.push({ request, context, protectedContext, dispatch: prepared.stateRoot });
     atLaunch?.();
     hooks.beforeLaunch({ hostContextSha256: protectedContext.sha256, contextFile: protectedContext.path });
     launches++;
@@ -478,6 +524,7 @@ test('pre-init speech registers exact takes and tools under shared state without
     const evidence = save(attempt + '/receipt.json', { schemaVersion: 'bubo-performance-speech/v1', backend: 'audio2face-3d-regression',
       track, original: output, clock, installation, map, authorization: request.speech.authorization, terms: request.speech.terms,
       playableStart: '0', playableEnd: clock.length });
+    afterResult?.({ track, evidence, dispatch: prepared.stateRoot });
     return { schemaVersion: 'bubo-execution-result/v1', apiVersion: 2, status: 'succeeded', workflow, operation,
       requestId: request.requestId, requestSha256: prepared.requestRef.sha256, hostContextSha256: protectedContext.sha256,
       data: { operation: 'speech', stage: 'inferred-track', qualified: false, track, evidence } };
@@ -511,6 +558,99 @@ test('pre-init speech registers exact takes and tools under shared state without
   assert.equal(calls[0].context.tools[0].sha256, worker.sha256);
   const original = read(root, result.evidence);
   assert.doesNotThrow(() => verifySpeechProof(root, collect(root, new Map()), result.evidence, original));
+
+  await t.test('a retained speech track rechecks its complete producer proof through actual reads', async sub => {
+    const track = result.track;
+    const grant = save('inputs/reuse-speech.json', { ...authorizationValue, scope: 'speech-animation', source: track });
+    const recipe = save('inputs/reuse-recipe.json', { schemaVersion: 'bubo-performance-recipe/v1', mode: 'generated', clock,
+      frameRate: { numerator: 60, denominator: 1 }, rig: identity(root, 'inputs/rig.json'), sources: [{ track, authorization: grant }] });
+    const brief = putBrief({ mode: 'generated', recipe, audio: { kind: 'recording', ...take, authorization: dialogueUse },
+      speechAncestry: [result.evidence] });
+    const dispatch = calls[0].dispatch;
+    const verified = dispatch.split('/dispatch/')[0] + '/verified-speech/' + path.posix.basename(path.posix.dirname(track.path)) + '.json';
+    const trackPath = projectFile(root, track.path);
+    const records = [calls[0].protectedContext.path, verified, dispatch + '/request.json', dispatch + '/speech-result.json', result.evidence.path];
+    for (const [index, record] of records.entries()) await sub.test(record.split('/').at(-1), trial => {
+      const producer = projectFile(root, record);
+      const bytes = fs.readFileSync(producer);
+      trial.after(() => fs.writeFileSync(producer, bytes));
+      let armed = false, withdrawal;
+      const boundary = index === 0 ? 'open' : 'readSync';
+      const events = observeProtectedReads(trial, new Set([trackPath]), event => {
+        if (armed && !withdrawal && event.kind === boundary && (boundary === 'open' || event.count > 0)) {
+          withdrawal = event;
+          fs.appendFileSync(producer, ' ');
+        }
+      }, () => 32);
+      assert.equal(admit(brief).brief.mode, 'generated');
+      assert.ok(events.some(event => event.kind === 'readSync' && event.count === 32));
+      events.length = 0;
+      armed = true;
+      assert.throws(() => admit(brief), error => {
+        assert.match(error.message, /Performance source authorization changed/);
+        assert.ok(error.message.endsWith(record));
+        return true;
+      });
+      assert.ok(withdrawal);
+      assert.equal(events.at(-1), withdrawal, 'no new track read or reopen follows lost producer proof');
+      assert.deepEqual(events.map(event => event.kind), boundary === 'open' ? ['open'] : ['open', 'readSync']);
+      if (boundary === 'readSync') assert.equal(withdrawal.count, 32);
+    });
+  });
+
+  await t.test('fresh audio-to-face results enforce the analysis grant and model terms during physical reads', async sub => {
+    for (const [kind, stage] of [['analysis', 'track opener'], ['terms', 'receipt JSON body']]) await sub.test(stage, async trial => {
+      const originalTerms = terms, expiry = '2098-01-01T00:00:00Z';
+      const policy = kind === 'terms' ? terms : authorization;
+      const grant = projectFile(root, policy.path), originalGrant = fs.readFileSync(grant);
+      const watch = new Set();
+      let armed = false, interrupted;
+      let target, dispatch, targetOpens = 0;
+      const now = Date.now;
+      if (kind === 'terms') {
+        terms = save(terms.path, { ...termsValue, expiresAt: expiry });
+        trial.mock.method(Date, 'now', () => interrupted ? Date.parse(expiry) : now());
+      }
+      afterResult = ({ track, evidence, dispatch: state }) => {
+        const trackFile = projectFile(root, track.path), receiptFile = projectFile(root, evidence.path);
+        watch.clear(); watch.add(trackFile); watch.add(receiptFile);
+        target = kind === 'terms' ? receiptFile : trackFile;
+        dispatch = state;
+        targetOpens = 0;
+      };
+      trial.after(() => {
+        afterResult = undefined;
+        terms = originalTerms;
+        fs.writeFileSync(grant, originalGrant);
+      });
+      const events = observeProtectedReads(trial, watch, event => {
+        if (event.file !== target) return;
+        if (event.kind === 'open') targetOpens++;
+        if (!armed || interrupted) return;
+        if (kind === 'analysis' && event.kind === 'open'
+            || kind === 'terms' && targetOpens === 2 && event.kind === 'readSync' && event.count > 0) {
+          interrupted = event;
+          if (kind === 'analysis') fs.appendFileSync(grant, ' ');
+        }
+      }, file => file === target ? 64 : undefined);
+      assert.equal((await speech()).stage, 'inferred-track');
+      assert.ok(events.some(event => event.file === target && event.count === 64));
+      assert.ok(targetOpens >= 2, 'the current result is hashed and parsed');
+      events.length = 0;
+      armed = true;
+      await assert.rejects(speech(), error => {
+        assert.match(error.message, kind === 'analysis' ? /Performance source authorization changed/ : /source authorization expired/);
+        assert.ok(error.message.endsWith(policy.path));
+        return true;
+      });
+      assert.ok(interrupted);
+      assert.equal(events.at(-1), interrupted, 'no result body or reopen follows authorization loss');
+      if (kind === 'analysis') assert.deepEqual(events.map(event => event.kind), ['open']);
+      else assert.equal(interrupted.count, 64, 'expiry follows a positive partial receipt JSON read');
+      assert.equal(fs.existsSync(projectFile(root, dispatch + '/speech-result.json')), false);
+    });
+  });
+
   const replacement = save(result.evidence.path, { ...original, forged: true });
   assert.throws(() => verifySpeechProof(root, collect(root, new Map()), replacement, read(root, replacement)), /retained verified speech dispatch/);
 
@@ -632,4 +772,39 @@ test('pre-init speech registers exact takes and tools under shared state without
       assert.equal(launches - priorLaunches, phase === 'result' ? 1 : 0);
     });
   }
+});
+
+test('buffered metadata rejects selected WAV paths and byte-identical renamed copies before reading them', t => {
+  const { root, save } = fixture(t);
+  const selected = bufferedPlayback.locations(task), purpose = 'model-to-performance-buffered-live';
+  const wav = recordedPcm(Number(clock.length), clock.rate), output = save('inputs/buffered.wav', wav);
+  const copy = save('inputs/copied-wav.json', wav);
+  assert.equal(copy.sha256, output.sha256);
+  save(selected.taskRoot + '/TASK.md', '# Synthetic buffered playback fixture');
+  const take = { output, language: 'english', playable: clock };
+  const authorization = save('inputs/buffered-dialogue.json', { schemaVersion: 'hephaera-performance-dialogue-use/v1', task,
+    purpose, take, allowed: true, evidence: save('inputs/buffered-dialogue.txt', 'Original synthetic fixture.') });
+  const face = save('inputs/buffered-face.json', { fixture: true });
+  const playableStart = '0', playableEnd = clock.length;
+  const admission = save('inputs/buffered-admission.json', { schemaVersion: 'bubo-buffered-live-admission/v1',
+    task, purpose, wav: output, face, playableStart, playableEnd, authorized: true, expiresAt: '2099-01-01T00:00:00Z' });
+  const ticket = { session: '7d68baa9-1263-4030-ba58-121703508ddb', generation: 1 };
+  const open = changes => save('inputs/buffered-open.json', { schemaVersion: 'bubo-buffered-live-open/v1', optIn: true,
+    ticket, wav: output, admission, face, playableStart, playableEnd, limits: { audioChannels: 1 }, ...changes });
+  const config = ref => save('inputs/buffered-selection.json', { schemaVersion: 'hephaera-performance-buffered-selection/v1',
+    open: ref, audio: { kind: 'recording', ...take, authorization }, budgets: { timeoutSeconds: 30, maxLogBytes: 32768 } });
+  const admit = ref => bufferedPlayback.admit(root, selected, ref.path, { transport: 'local-named-pipe', endpointPrefix: 'bubo-face-' });
+  const protectedFiles = new Set([output, copy].map(ref => projectFile(root, ref.path)));
+  const events = observeProtectedReads(t, protectedFiles);
+  const refused = /Dialogue audio cannot supply authorization or supporting metadata/;
+  assert.throws(() => admit(output), refused);
+  for (const ref of [output, copy]) {
+    assert.throws(() => admit(config(ref)), refused);
+    for (const role of ['admission', 'face']) assert.throws(() => admit(config(open({ [role]: ref }))), refused);
+  }
+  assert.deepEqual(events, [], 'metadata aliases never open or read either protected WAV location');
+  assert.deepEqual(admit(config(open())).ticket, ticket);
+  assert.ok(events.some(event => event.file === projectFile(root, output.path) && event.count > 0),
+    'the same current take is read with its authorized dialogue role');
+  assert.ok(events.every(event => event.file !== projectFile(root, copy.path)));
 });

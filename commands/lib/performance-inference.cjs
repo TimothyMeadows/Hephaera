@@ -116,7 +116,7 @@ function admitSpeech(root, selected, options) {
     speech: { wav, authorization, installation, terms, map, clock, playableStart: '0', playableEnd: clock.length } };
 }
 
-function checkSpeechResult(root, selected, data, input, observe) {
+function checkSpeechResult(root, selected, data, input, { observe, assertReadAuthority } = {}) {
   fields(data, ['operation', 'stage', 'track', 'evidence', 'qualified'], [], 'Audio2Face result');
   const prefix = selected.output + '/audio2face/attempts/';
   const attempt = typeof data.track?.path === 'string' ? path.posix.dirname(data.track.path) : '';
@@ -125,8 +125,10 @@ function checkSpeechResult(root, selected, data, input, observe) {
       || data.evidence?.path !== attempt + '/receipt.json') fail('The Audio2Face result differs from its private attempt allocation.');
   observe?.(data.track);
   observe?.(data.evidence);
-  const trackRef = evidenceIdentity(root, data.track, TRACK_LIMIT), evidence = evidenceIdentity(root, data.evidence);
-  const track = read(root, trackRef, TRACK_LIMIT), receipt = read(root, evidence);
+  const readOptions = { assertReadAuthority };
+  const trackRef = evidenceIdentity(root, data.track, TRACK_LIMIT, false, readOptions);
+  const evidence = evidenceIdentity(root, data.evidence, JSON_LIMIT, false, readOptions);
+  const track = read(root, trackRef, TRACK_LIMIT, readOptions), receipt = read(root, evidence, JSON_LIMIT, readOptions);
   if (track.schemaVersion !== 'bubo-face-track/v1' || track.kind !== 'speech' || !equal(track.clock, input.clock)
       || receipt.schemaVersion !== 'bubo-performance-speech/v1' || receipt.backend !== SPEECH_BACKEND
       || !equal(receipt.track, trackRef) || !equal(receipt.original, input.wav) || !equal(receipt.clock, input.clock)
@@ -161,13 +163,20 @@ function retainSpeech(write, root, data, prepared, launched, pinned, result) {
 
 function verifySpeechProof(root, add, receiptRef, receipt, rights = observeAuthorizations(root)) {
   const proofPath = nativeProofPath(receiptRef);
+  const readOptions = { assertReadAuthority: rights.verify };
+  function readOriginal(ref, kind, limit = JSON_LIMIT) {
+    return read(root, add(ref, kind, limit, false, readOptions), limit, readOptions);
+  }
+  rights.observe(receiptRef);
+  rights.observe(proofPath);
   let proofRef;
-  try { proofRef = add(proofPath, 'review', JSON_LIMIT, true); }
+  try { proofRef = add(proofPath, 'review', JSON_LIMIT, true, readOptions); }
   catch (error) {
     if (error.code !== 'ENOENT') throw error;
     fail('Native speech ancestry has no retained verified speech dispatch.');
   }
-  const proof = fields(read(root, proofRef), ['schemaVersion', 'requestId', 'request', 'context', 'pinned', 'result', 'evidence', 'track'], [], 'verified speech dispatch');
+  const proof = fields(read(root, proofRef, JSON_LIMIT, readOptions),
+    ['schemaVersion', 'requestId', 'request', 'context', 'pinned', 'result', 'evidence', 'track'], [], 'verified speech dispatch');
   const producer = locations(nativeReceiptPath.exec(receiptRef.path)[1]);
   if (proof.schemaVersion !== 'hephaera-performance-verified-speech/v1' || !requestIdentity.test(proof.requestId || '')
       || !equal(proof.evidence, receiptRef) || !equal(proof.track, receipt.track)
@@ -177,9 +186,10 @@ function verifySpeechProof(root, add, receiptRef, receipt, rights = observeAutho
   if (proof.request?.path !== dispatch + '/request.json' || !proof.context?.path?.startsWith(dispatch + '/')
       || proof.result?.path !== dispatch + '/speech-result.json')
     fail('Native speech evidence points outside its verified dispatch.');
-  const request = read(root, add(proof.request, 'review'));
-  const context = read(root, add(proof.context, 'review'));
-  const output = read(root, add(proof.result, 'review'));
+  for (const ref of [proof.request, proof.context, proof.result]) rights.observe(ref);
+  const request = readOriginal(proof.request, 'review');
+  const context = readOriginal(proof.context, 'review');
+  const output = readOriginal(proof.result, 'review');
   if (request.schemaVersion !== 'bubo-performance-request/v1' || request.operation !== 'speech' || request.requestId !== proof.requestId
       || context.schemaVersion !== 'bubo-host-context/v1' || context.projectRoot !== root || context.task !== producer.task || context.roots?.state !== producer.output
       || context.roots?.mediaState !== MEDIA_STATE || context.policy?.pipeline !== 'LOCAL'
@@ -203,10 +213,6 @@ function verifySpeechProof(root, add, receiptRef, receipt, rights = observeAutho
     }
   }
   for (const ref of [authorization, terms, installation]) rights.observe(ref);
-  const readOptions = { assertReadAuthority: rights.verify };
-  function readOriginal(ref, kind, limit) {
-    return read(root, add(ref, kind, limit, false, readOptions), limit, readOptions);
-  }
   const grant = fields(readOriginal(authorization, 'rights', 65536),
     ['schemaVersion', 'task', 'purpose', 'scope', 'source', 'expiresAt', 'authorized'], [], 'original speech-analysis grant');
   if (grant.schemaVersion !== 'bubo-performance-input-authorization/v1' || grant.task !== producer.task

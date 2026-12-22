@@ -478,13 +478,13 @@ function registerTrack(root, selected, source, add, rights, ancestry) {
     if (!supplied) fail('An Audio2Face attempt track requires its retained verified speech dispatch.');
     // Verify private ancestry before the first track read. The normal audio
     // handoff still registers that proof in its original dispatch order.
+    rights.observe(supplied);
     const verify = collect(root, new Map());
-    const verifyInput = (value, kind, limit, discovered) => verify(value, kind, limit, discovered, readOptions);
-    const receiptRef = verifyInput(supplied, 'review');
+    const receiptRef = verify(supplied, 'review', JSON_LIMIT, false, readOptions);
     const receipt = readEvidence(root, receiptRef, JSON_LIMIT, readOptions);
     if (receipt.schemaVersion !== 'bubo-performance-speech/v1' || !equal(receipt.track, sourceRef))
       fail('An Audio2Face attempt track requires its retained verified speech dispatch.');
-    speech.verifySpeechProof(root, verifyInput, receiptRef, receipt, rights);
+    speech.verifySpeechProof(root, verify, receiptRef, receipt, rights);
   }
   const ref = add(sourceRef, 'input', TRACK_LIMIT, false, readOptions);
   const track = fields(read(root, ref, TRACK_LIMIT, readOptions), ['schemaVersion', 'kind', 'clock', 'channels'], [], 'native source track');
@@ -518,9 +518,11 @@ function speechAncestry(root, add, sources, receipts, audio, rights) {
     fail('Each imported speech track requires evidence that binds it to the same approved WAV.');
   const inference = require('./performance-inference.cjs');
   const linked = new Set();
+  const readOptions = { assertReadAuthority: rights.verify };
   for (const item of receipts) {
-    const ref = add(item, 'review');
-    const receipt = read(root, ref);
+    rights.observe(item);
+    const ref = add(item, 'review', JSON_LIMIT, false, readOptions);
+    const receipt = read(root, ref, JSON_LIMIT, readOptions);
     const track = relevant.find(source => equal(source.ref, receipt.track));
     if (!track || linked.has(track.ref.path) || !equal(receipt.original, audio.output) || !equal(receipt.clock, audio.playable)
         || receipt.playableStart !== '0' || receipt.playableEnd !== audio.playable.length)

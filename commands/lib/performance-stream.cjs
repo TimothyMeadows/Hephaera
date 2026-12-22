@@ -4,6 +4,7 @@ const path = require('node:path');
 const { CACHE, collect, collectPolicy, budgets, fields, equal, evidenceIdentity, currentExpiry, read, readEvidence, fail, admitDialogue,
   observeFiles } =
   require('./performance-pipeline.cjs');
+const { assertDialogueMetadata } = require('./performance-voice-handoff.cjs');
 
 const PURPOSE = 'model-to-performance-buffered-live';
 const OPEN = 'bubo-buffered-live-open/v1';
@@ -23,6 +24,7 @@ function admit(root, selected, selection, profile) {
       || !/^[a-z][a-z0-9-]{1,15}-$/.test(profile.endpointPrefix))
     fail('The verified runtime lacks the supported local prepared playback transport.');
   const scope = new Map(), add = collect(root, scope);
+  assertDialogueMetadata(selection);
   const selectionRef = add(selection, 'input', undefined, true);
   const supplied = fields(read(root, selectionRef), ['schemaVersion', 'open', 'audio', 'budgets'], ['engine'], 'buffered playback selection');
   if (supplied.schemaVersion !== 'hephaera-performance-buffered-selection/v1') fail('Select the versioned buffered playback profile.');
@@ -30,6 +32,7 @@ function admit(root, selected, selection, profile) {
   if (bounds.timeoutSeconds > 900) fail('Buffered playback is limited to a fifteen-minute host session.');
   const policy = collectPolicy(root, selected.task, supplied, null, add);
   add(selected.taskRoot + '/TASK.md', 'policy', undefined, true);
+  assertDialogueMetadata(supplied.open, supplied.audio?.output);
   const sessionFiles = observeFiles(root, 'Buffered playback session-open or admission evidence changed during dialogue admission.');
   sessionFiles.observe(supplied.open);
   const open = add(supplied.open);
@@ -41,6 +44,9 @@ function admit(root, selected, selection, profile) {
       || ![value.playableStart, value.playableEnd].every(position => typeof position === 'string' && SAMPLE.test(position))
       || BigInt(value.playableEnd) <= BigInt(value.playableStart))
     fail('Use an opted-in buffered take with a fresh session UUID and exact playable interval.');
+  if (!equal(supplied.audio?.output, value.wav))
+    fail('The buffered interval must belong to the selected authorized dialogue take.');
+  for (const ref of [value.admission, value.face]) assertDialogueMetadata(ref, value.wav);
   sessionFiles.observe(value.admission);
   const admission = add(value.admission, 'rights');
   const rejectAdmission = () => fail('Buffered playback needs a current grant for the exact face, WAV and playback interval.');
@@ -58,8 +64,6 @@ function admit(root, selected, selection, profile) {
     sessionFiles.verify();
     if (!currentExpiry(initialExpiry)) rejectAdmission();
   }
-  if (!equal(supplied.audio?.output, value.wav))
-    fail('The buffered interval must belong to the selected authorized dialogue take.');
   add(value.face, 'input', FACE_LIMIT);
   const dialogue = admitDialogue(root, selected.task, PURPOSE, supplied.audio, VOICE_LIMIT, assertSessionAuthority);
   const { handoff } = dialogue;
