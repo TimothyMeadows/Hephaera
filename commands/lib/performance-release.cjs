@@ -848,7 +848,7 @@ function publishedReceipt(root, selected, intent, owner, { recoverExistingOnly =
   let receiptOwner, linked = false;
   function inspectOwned(file) {
     const entry = fileStat(file);
-    if (!entry?.isFile() || !sameEntry(entry, receiptOwner) || entry.size > BigInt(JSON_LIMIT)
+    if (!entry?.isFile() || !sameEntry(entry, receiptOwner)
         || (entry.nlink !== 1n && !(linked && entry.nlink === 2n))) return null;
     const peer = entry.nlink === 1n ? file : (file === receipt ? pendingFile : receipt);
     const current = () => sameChangeState(fileStat(file), entry) && sameChangeState(fileStat(peer), entry);
@@ -856,6 +856,8 @@ function publishedReceipt(root, selected, intent, owner, { recoverExistingOnly =
     // The temporary two-link state is allowed only for our exact pair of receipt names.
     checkReceiptNames();
     if (!current()) return null;
+    // Its size already rules out the expected receipt. Recover the owned entry without opening it.
+    if (entry.size > BigInt(JSON_LIMIT)) return { entry, matches: false };
     const digest = runtime.regularFile(file, (fd, size) => {
       const opened = () => sameChangeState(fs.fstatSync(fd, { bigint: true }), entry) && current();
       if (!opened()) return null;

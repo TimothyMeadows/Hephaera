@@ -2419,3 +2419,63 @@ test('an in-place edit to the owned two-link receipt is preserved under private 
   assert.equal(stat.ino, inode);
   assert.equal(stat.nlink, 1n);
 });
+
+test('oversized owned receipt pairs recover by metadata without opening protected or oversized files', async t => {
+  const { JSON_LIMIT } = require('../commands/lib/performance-pipeline.cjs');
+  for (const protectedBy of ['none', 'pending name', 'canonical name', 'expected digest']) {
+    await t.test(protectedBy, async t => {
+      const f = releaseFixture(t);
+      const approved = await f.review('reviewer-one');
+      const destination = 'assets/models/smith';
+      const grant = f.grantFor(destination, (await approved.record()).decision);
+      const link = fs.linkSync, open = fs.openSync;
+      const length = JSON_LIMIT + 1;
+      let pending, receipt, original, enlarged = false;
+      t.mock.method(fs, 'linkSync', (from, to) => {
+        link(from, to);
+        if (!to.endsWith('-published.json')) return;
+        pending = from;
+        receipt = to;
+        original = fs.statSync(to, { bigint: true });
+        assert.equal(original.nlink, 2n);
+        if (protectedBy !== 'none') {
+          let privatePath = protectedBy === 'pending name' ? pending : receipt;
+          if (protectedBy === 'expected digest') {
+            privatePath = path.join(f.root, f.scope.host, 'copied-transcript.json');
+            fs.copyFileSync(receipt, privatePath, fs.constants.COPYFILE_EXCL);
+          }
+          declareReleaseTranscript(f, path.relative(f.root, privatePath).split(path.sep).join('/'));
+        }
+        fs.truncateSync(receipt, length);
+        enlarged = true;
+      });
+      t.mock.method(fs, 'openSync', (file, ...args) => {
+        assert.ok(!enlarged || (file !== pending && file !== receipt), 'an oversized receipt must remain unopened');
+        return open(file, ...args);
+      });
+      await assert.rejects(f.promote(destination, grant), protectedBy === 'none'
+        ? /publication receipt must have a single link/ : /protected VOICE cloning reference/);
+      assert.ok(enlarged);
+      const folder = path.dirname(receipt);
+      const invalid = fs.readdirSync(folder).filter(name => name.endsWith('.invalid'));
+      if (protectedBy === 'none') {
+        assert.ok(!fs.existsSync(path.join(f.root, destination)));
+        assert.ok(!fs.existsSync(pending));
+        assert.ok(!fs.existsSync(receipt));
+        assert.equal(invalid.length, 1);
+        const saved = fs.statSync(path.join(folder, invalid[0]), { bigint: true });
+        assert.equal(saved.ino, original.ino);
+        assert.equal(saved.size, BigInt(length));
+        assert.equal(saved.nlink, 1n);
+      } else {
+        assert.equal(invalid.length, 0);
+        for (const file of [pending, receipt]) {
+          const saved = fs.statSync(file, { bigint: true });
+          assert.equal(saved.ino, original.ino);
+          assert.equal(saved.size, BigInt(length));
+          assert.equal(saved.nlink, 2n);
+        }
+      }
+    });
+  }
+});
