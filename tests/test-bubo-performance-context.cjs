@@ -69,7 +69,8 @@ function observeProtectedReads(t, watch, onEvent = () => {}, limit = () => undef
     return typeof name === 'string' && watch.has(path.resolve(name)) ? path.resolve(name) : descriptors.get(name);
   }
   t.mock.method(fs, 'openSync', (name, flags, ...args) => {
-    const reading = typeof flags === 'number' ? (flags & (fs.constants.O_WRONLY | fs.constants.O_RDWR)) === 0 : (flags ?? 'r').startsWith('r');
+    const reading = typeof flags === 'number' ? (flags & fs.constants.O_WRONLY) === 0
+      : (flags ?? 'r').startsWith('r') || flags?.includes('+');
     const fd = openSync(name, flags, ...args);
     const file = reading && watched(name);
     if (file) {
@@ -836,6 +837,20 @@ test('buffered metadata rejects selected WAV and face aliases before reading eit
   const admit = ref => bufferedPlayback.admit(root, selected, ref.path, { transport: 'local-named-pipe', endpointPrefix: 'bubo-face-' });
   const protectedFiles = new Set([output, copy, face, copiedFace].map(ref => projectFile(root, ref.path)));
   const events = observeProtectedReads(t, protectedFiles);
+  const outputFile = projectFile(root, output.path);
+  const descriptor = fs.openSync(outputFile, fs.constants.O_RDWR);
+  try {
+    const signature = Buffer.alloc(4);
+    assert.equal(fs.readSync(descriptor, signature, 0, signature.length, 0), signature.length);
+    assert.equal(signature.toString('ascii'), 'RIFF');
+    assert.deepEqual(fs.readFileSync(descriptor), wav);
+  } finally {
+    fs.closeSync(descriptor);
+  }
+  assert.ok(events.some(event => event.file === outputFile && event.kind === 'open'));
+  assert.ok(events.some(event => event.file === outputFile && event.kind === 'readSync' && event.count === 4));
+  assert.ok(events.some(event => event.file === outputFile && event.kind === 'readFileSync' && event.count === wav.length));
+  events.length = 0;
   const refused = /Dialogue audio cannot supply authorization or supporting metadata/;
   assert.throws(() => admit(output), refused);
   for (const ref of [output, copy]) {

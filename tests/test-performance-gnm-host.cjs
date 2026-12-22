@@ -854,7 +854,10 @@ process.stdout.write(JSON.stringify({ schemaVersion: 'bubo-execution-result/v1',
 function receivingAdapter(f, receiver) {
   const receivingVersion = 'receive';
   const selected = performanceLocations(receiver, 'actor', receivingVersion);
-  f.save(selected.taskRoot + '/TASK.md', '# Independent receiving fixture');
+  const policy = '# Independent receiving fixture\n\nExercise receiving-task policy and reuse of an authorized capture without invoking its producer.\n';
+  assert.notEqual(Buffer.byteLength(policy), fs.statSync(f.file(f.prep.timeline.path)).size,
+    'the bare task policy has a distinct size from the private capture timeline');
+  f.save(selected.taskRoot + '/TASK.md', policy);
   const build = { cliSha256: 'e'.repeat(64), resourceCatalogSha256: 'd'.repeat(64) };
   const runtimeBuildSha256 = createHash('sha256').update(JSON.stringify(build)).digest('hex');
   const calls = [];
@@ -1486,7 +1489,7 @@ test('an interrupted GNM result recovers exact copy custody from its dispatch wi
 });
 
 test('the GNM adapter publishes a bound outcome before its provenance link', {
-  skip: process.platform !== 'win32' && 'This adapter fixture requires its Windows dispatch platform.'
+  skip: dispatchSkip
 }, async t => {
   const f = fixture(t, 'capture');
   const link = fs.linkSync;
@@ -1522,11 +1525,11 @@ test('GNM inventory custody admits exact retained inventory and inspects the tas
     }
     return opendir(file, ...args);
   });
-  const readFiles = new Set([f.file(workerTrack.path), f.file(copy.path), ...probe.map(ref => f.file(ref.path))]);
+  const readFiles = new Set([workerTrack, copy, ...f.installValue.files, ...probe].map(ref => f.file(ref.path)));
   const accesses = [];
   monitorPathReads(t, file => { if (readFiles.has(file)) accesses.push(file); });
-  assert.ok(fs.readFileSync(f.file(copy.path), 'utf8').length > 0);
-  assert.deepEqual(accesses, [f.file(copy.path)]);
+  for (const file of readFiles) assert.ok(fs.readFileSync(file).length > 0);
+  assert.deepEqual(new Set(accesses), readFiles, 'the monitor sees actual reads of every watched inventory, track and copy');
   accesses.length = 0;
   assert.doesNotThrow(() => rejectPrivateProducerInventory(f.root, [...f.installValue.files, ...probe], admitted.gnm.installation));
   assert.equal(scans, 1);
@@ -1535,7 +1538,8 @@ test('GNM inventory custody admits exact retained inventory and inspects the tas
   assert.equal(scans, 2);
   assert.deepEqual(accesses, []);
   assert.deepEqual(f.admit().gnm, admitted.gnm);
-  assert.deepEqual(accesses, []);
+  assert.ok(accesses.includes(f.file(f.python.path)), 'authorized reuse verifies the actual executable');
+  assert.ok(accesses.every(file => file === f.file(f.python.path)), 'inventory reuse leaves the other watched bodies unread');
 });
 
 test('GNM installation refuses a copied native worker before hashing its proposed executable', t => {
