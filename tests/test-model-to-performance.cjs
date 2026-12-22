@@ -2535,6 +2535,44 @@ test('bake requires the exact independently reviewed rig and keeps the Blender s
       fs.unlinkSync(canonical);
       fs.renameSync(original, canonical);
     }
+    await t.test('legacy receipt custody is checked after opening and before reading', async sub => {
+      require('../commands/lib/media-pipeline-contract.cjs').generate({ root: f.root, domain: 'VOICE', inline: true });
+      const copy = f.save('private/admitted-legacy-receipt-copy.txt', fs.readFileSync(canonical));
+      const declare = cloneDeclarationFixture(f, copy);
+      const { openSync, readSync, closeSync } = fs;
+      let opened, stateFile, reads = 0;
+      const observeOpen = sub.mock.method(fs, 'openSync', (file, ...args) => {
+        const fd = openSync(file, ...args);
+        if (!stateFile && file === canonical) {
+          opened = fd;
+          ({ stateFile } = declare());
+        }
+        return fd;
+      });
+      const observeRead = sub.mock.method(fs, 'readSync', (fd, ...args) => {
+        if (fd === opened) reads++;
+        return readSync(fd, ...args);
+      });
+      const observeClose = sub.mock.method(fs, 'closeSync', fd => {
+        if (fd === opened) opened = undefined;
+        return closeSync(fd);
+      });
+      try {
+        await assert.rejects(bake(), /protected VOICE cloning reference/);
+        assert.ok(stateFile);
+        assert.equal(reads, 0);
+        assert.equal(f.calls.length, beforeRetry);
+      } finally {
+        observeOpen.mock.restore();
+        observeRead.mock.restore();
+        observeClose.mock.restore();
+        if (stateFile) {
+          const directory = path.dirname(f.file(stateFile));
+          fs.renameSync(directory, f.file('private/retained-legacy-receipt-custody'));
+          fs.rmdirSync(path.dirname(directory));
+        }
+      }
+    });
     assert.deepEqual((await bake()).bakeReceipt, baked.bakeReceipt);
     assert.equal(f.calls.length, beforeRetry + 1);
     assert.deepEqual(f.calls.at(-1).request.bakeReceipt, baked.bakeReceipt);

@@ -322,8 +322,25 @@ function readAdmittedStage(root, name, admission) {
   if (reference?.path !== name || !SHA.test(reference.sha256 || '') || !stat?.isFile() || !stat.ino
       || stat.nlink !== 1n || !equal(stagePhysical(stat), physical)) changed();
   assertNoProtectedVoiceIdentity(root, reference);
-  const { value, sha256 } = runtime.jsonWithIdentity(file, JSON_LIMIT, { singleLink: true, expectedFile: stat });
-  if (sha256 !== reference.sha256 || !value || typeof value !== 'object' || Array.isArray(value)) changed();
+  const matches = current => current?.isFile() && equal(stagePhysical(current), physical)
+    && ['mtimeNs', 'ctimeNs', 'size', 'mode', 'nlink'].every(key => current[key] === stat[key]);
+  const bytes = runtime.regularFile(file, (fd, size) => {
+    const unchanged = () => matches(fs.fstatSync(fd, { bigint: true }))
+      && matches(fs.lstatSync(file, { bigint: true, throwIfNoEntry: false }));
+    assertNoProtectedVoiceIdentity(root, reference);
+    if (!unchanged()) changed();
+    const bytes = Buffer.alloc(size);
+    for (let offset = 0; offset < size;) {
+      const count = fs.readSync(fd, bytes, offset, size - offset, null);
+      if (!count) changed();
+      offset += count;
+    }
+    if (!unchanged()) changed();
+    return bytes;
+  }, { singleLink: true, maximumBytes: JSON_LIMIT, expectedFile: stat });
+  if (crypto.createHash('sha256').update(bytes).digest('hex') !== reference.sha256) changed();
+  const value = JSON.parse(bytes.toString('utf8'));
+  if (!value || typeof value !== 'object' || Array.isArray(value)) changed();
   return { name, reference, value, exists: true };
 }
 
