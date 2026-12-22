@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const runtime = require('./bubo-runtime.cjs');
 const { CACHE, SHA, JSON_LIMIT, TRACK_LIMIT, fields, equal, currentExpiry, collect, collectPolicy, budgets, evidenceIdentity,
-  projectFile, read, fail, observeAuthorizations } = require('./performance-pipeline.cjs');
+  projectFile, read, fail, observeAuthorizations, protectProducerMetadata } = require('./performance-pipeline.cjs');
 const { MEDIA_STATE, locations, overlaps, verifyInferenceTool } = require('./performance-inference.cjs');
 const { assertNoProtectedVoiceReferences } = require('./performance-voice-handoff.cjs');
 
@@ -27,7 +27,7 @@ function installationDocument(root, ref, options) {
     ['glrPreset'], 'GNM installation');
 }
 
-function installation(root, selected, supplied, capability, operation, add) {
+function installation(root, supplied, capability, operation, add) {
   const ref = add(supplied.installation, 'input', 8 * MB);
   const install = installationDocument(root, ref);
   const { toolRoot } = install;
@@ -37,7 +37,7 @@ function installation(root, selected, supplied, capability, operation, add) {
       || !/^3\.12\.(0|[1-9][0-9]*)$/.test(install.pythonVersion || '') || typeof toolRoot !== 'string'
       || !Array.isArray(install.files) || install.files.length < 12 || install.files.length > 32768)
     fail('Select the exact pinned GNM backend and registered Windows x64 Python installation.');
-  if ([selected.taskRoot, MEDIA_STATE].some(scope => overlaps(root, scope, toolRoot)))
+  if ([CACHE + '/tasks', MEDIA_STATE].some(scope => overlaps(root, scope, toolRoot)))
     fail('The GNM installation overlaps task state or shared media state.');
   const entries = new Map();
   for (const file of install.files) {
@@ -92,7 +92,7 @@ function currentTerms(root, terms, task, backend, modelId, registration, readOpt
 }
 
 function installedGnm(root, selected, value, capability, operation, add) {
-  const admitted = installation(root, selected, value, capability, operation, add);
+  const admitted = installation(root, value, capability, operation, add);
   const terms = add(value.terms, 'rights');
   const expiresAt = currentTerms(root, terms, selected.task, value.backend, admitted.install.modelId, admitted.ref);
   const { python } = admitted.install;
@@ -107,7 +107,7 @@ function preparedCapture(root, selected, ref, capture, preparation, preset, add,
       || capture.minimumLandmarks < 364 || capture.minimumLandmarks > 729 || typeof capture.captureEyes !== 'boolean'
       || !Number.isInteger(capture.maximumGapMs) || capture.maximumGapMs < 0 || capture.maximumGapMs > 80)
     fail('Select one consented performer and the registered GNM capture preset and device.');
-  const prep = add(preparation, 'review');
+  const prep = add(preparation, 'review', JSON_LIMIT, 'preparation');
   verifyRights();
   const evidence = fields(read(root, prep, JSON_LIMIT, { assertReadAuthority: verifyRights }),
     ['schemaVersion', 'task', 'source', 'original', 'rgb', 'timeline', 'performer', 'decoder', 'evidence'],
@@ -116,8 +116,10 @@ function preparedCapture(root, selected, ref, capture, preparation, preset, add,
       || !equal(evidence.original, capture.original) || !equal(evidence.rgb, capture.rgb) || !equal(evidence.timeline, capture.timeline)
       || evidence.performer !== capture.performer || typeof evidence.decoder !== 'string' || !evidence.decoder.trim() || evidence.decoder.length > 256)
     fail('Prepared RGB and timeline must bind the consented original, performer and decoding evidence.');
-  add(evidence.evidence, 'review');
-  const original = add(capture.original, 'input', 2 * 1024 * MB), rgb = add(capture.rgb, 'input', 512 * MB + 4096), timeline = add(capture.timeline, 'input', 2 * MB);
+  add(evidence.evidence, 'review', JSON_LIMIT, 'preparationEvidence');
+  const original = add(capture.original, 'input', 2 * 1024 * MB, 'original');
+  const rgb = add(capture.rgb, 'input', 512 * MB + 4096, 'rgb');
+  const timeline = add(capture.timeline, 'input', 2 * MB, 'timeline');
   if (new Set([original.path, rgb.path, timeline.path].map(file => file.toLowerCase())).size !== 3
       || !['.mp4', '.mov', '.webm', '.mkv'].includes(path.posix.extname(original.path).toLowerCase())
       || !rgb.path.endsWith('.npy') || !timeline.path.endsWith('.json')) fail('Capture needs distinct approved video, RGB and timeline files.');
@@ -151,8 +153,14 @@ function assertCaptureGrant(grant, packet) {
 }
 
 function admitGnm(root, selected, options, operation, capability) {
-  const refs = new Map(), add = collect(root, refs);
-  const selection = add(options.selection, 'input', JSON_LIMIT, true);
+  const refs = new Map(), collectReference = collect(root, refs);
+  const protect = (reference, role) => protectProducerMetadata(root, reference, undefined,
+    role && { gnmRole: { role, task: selected.task, operation } });
+  function add(reference, kind, limit, discovered, role, readOptions) {
+    protect(reference, role);
+    return collectReference(reference, kind, limit, discovered, readOptions);
+  }
+  const selection = add(options.selection, 'input', JSON_LIMIT, true, 'selection');
   const value = fields(read(root, selection), ['schemaVersion', 'backend', 'installation', 'terms', 'source', 'authorization', 'budgets'],
     ['localSelection', 'engine', 'capturePreparation'], 'GNM inference selection');
   if (value.schemaVersion !== SELECTION || value.backend !== backends[operation] || capability?.id !== value.backend
@@ -160,26 +168,34 @@ function admitGnm(root, selected, options, operation, capability) {
     fail('Select the advertised GNM backend, operation and canonical shared media state.');
   const bounds = budgets(value.budgets);
   if (!bounds.maxPrivateBytes || bounds.maxLogBytes < 1024) fail('GNM needs a finite private-memory ceiling and at least 1024 log bytes.');
-  const policy = collectPolicy(root, selected.task, { selection: value.localSelection, engine: value.engine }, value.backend, add);
+  const policy = collectPolicy(root, selected.task, { selection: value.localSelection, engine: value.engine }, value.backend, add,
+    undefined, { beforeDiscoveredRead: protect });
   add(selected.taskRoot + '/TASK.md', 'policy', JSON_LIMIT, true);
   const poses = operation === 'poses';
   const rights = observeAuthorizations(root);
+  protect(value.authorization, 'authorization');
   rights.observe(value.authorization);
-  const authorization = add(value.authorization, poses ? 'rights' : 'consent');
+  const authorization = collectReference(value.authorization, poses ? 'rights' : 'consent');
   const grant = sourceGrant(root, authorization, selected.task, poses, value.source);
   if (!currentExpiry(grant.expiresAt)) fail('Current GNM source authority must bind the exact task, scope and source.');
   rights.deadline(authorization, grant.expiresAt);
+  protect(value.terms, 'terms');
   rights.observe(value.terms);
-  const { ref: registration, install, tool, toolRoot, terms, expiresAt } = installedGnm(root, selected, value, capability, operation, add);
+  const addInstallation = (reference, kind, limit) => add(reference, kind, limit, false, kind === 'rights' ? 'terms' : 'installation');
+  const { ref: registration, install, tool, toolRoot, terms, expiresAt } = installedGnm(root, selected, value, capability, operation, addInstallation);
   rights.deadline(terms, expiresAt);
-  function addAuthorized(reference, kind, limit, discovered) {
-    return add(reference, kind, limit, discovered, { assertReadAuthority: rights.verify });
+  if (value.capturePreparation !== undefined) {
+    if (poses) fail('GNM Head does not accept capture evidence.');
+    protect(value.capturePreparation, 'preparation');
   }
-  const source = addAuthorized(value.source);
+  function addAuthorized(reference, kind, limit, role) {
+    rights.verify();
+    return add(reference, kind, limit, false, role, { assertReadAuthority: rights.verify });
+  }
+  const source = addAuthorized(value.source, 'input', JSON_LIMIT, 'source');
   rights.verify();
   const packet = sourcePacket(root, source, poses, { assertReadAuthority: rights.verify });
   assertCaptureGrant(grant, packet);
-  if (poses && value.capturePreparation !== undefined) fail('GNM Head does not accept capture evidence.');
   const preparation = poses ? undefined : preparedCapture(root, selected, source, packet.capture, value.capturePreparation,
     install.glrPreset, addAuthorized, rights.verify);
   for (const item of refs.values()) {
@@ -326,10 +342,27 @@ function authenticatedDispatch(root, producer, { directory, id, proof, outcomes 
     report('The native GNM track differs from its original protected ' + missing[1] + ' reference.');
     return;
   }
-  return { proof, references, installation, attempt, operation };
+  const inputRoles = new Map([[installation.path, 'installation'], [terms.path, 'terms'],
+    [source.path, 'source'], [authorization.path, 'authorization']]);
+  if (references[0]?.kind === 'input' && references[0].path !== proof.request.path
+      && !inputRoles.has(references[0].path)) inputRoles.set(references[0].path, 'selection');
+  if (operation === 'capture') {
+    const start = references.findIndex(item => item?.path === proof.capturePreparation.path);
+    inputRoles.set(proof.capturePreparation.path, 'preparation');
+    // capture preparation, its decoder evidence, and its three inputs are
+    // appended in this order when the typed protected request is built.
+    const prepared = references.slice(start + 1, start + 5);
+    const kinds = ['review', 'input', 'input', 'input'];
+    const expected = ['preparationEvidence', 'original', 'rgb', 'timeline'];
+    if (prepared.length === kinds.length && prepared.every((item, index) => item?.kind === kinds[index]
+        && !inputRoles.has(item.path) && item.path !== proof.request.path)) {
+      for (const [index, item] of prepared.entries()) inputRoles.set(item.path, expected[index]);
+    }
+  }
+  return { proof, references, installation, attempt, operation, inputRoles };
 }
 
-function checkRetainedHostTracks(root, producer, digest, budget, reject, { onRecord, onAuthenticated } = {}) {
+function checkRetainedHostTracks(root, producer, digest, budget, reject, { onRecord, onUnresolvedRecord, onAuthenticated } = {}) {
   const identities = new Map(), unresolved = new Map();
   for (const dispatch of retainedHostDispatches(root, producer, budget)) {
     const records = [dispatch.proof, ...Object.values(dispatch.outcomes)].filter(Boolean);
@@ -346,6 +379,7 @@ function checkRetainedHostTracks(root, producer, digest, budget, reject, { onRec
     const authenticatedOutcome = admitted && dispatch.outcomes[admitted.operation];
     for (const record of records) {
       if (admitted && (record === admitted.proof || record === authenticatedOutcome)) continue;
+      onUnresolvedRecord?.(record);
       for (const ref of [record.track, record.workerTrack, record.evidence]) {
         if (typeof ref?.path === 'string' && nativeAttemptFile.test(ref.path)
             && ref.path.startsWith(producer.output + '/gnm/attempts/')) unresolved.set(path.posix.dirname(ref.path), reason);
@@ -461,7 +495,7 @@ function readNativeTrackCustody(root, producer, retained, files, identities, dig
   return { trackDigest, confirmedWorker };
 }
 
-function rejectPrivateProducerMetadata(root, reference) {
+function rejectPrivateProducerMetadata(root, reference, allowed) {
   const ref = typeof reference === 'string' ? { path: reference } : reference;
   const physical = name => process.platform === 'win32' ? name.toLowerCase() : name;
   const file = projectFile(root, ref.path);
@@ -469,7 +503,13 @@ function rejectPrivateProducerMetadata(root, reference) {
   const reject = () => fail('Private GNM producer data cannot supply performance metadata.');
   if (nativeAttemptFile.test(ref.path) || candidate?.nlink > 1n) reject();
   const budget = { entries: 65536 };
-  function reserve(artifact) {
+  function reserve(artifact, producer, operation, role) {
+    // Admit only the same protected input in its declared role. A copy at a
+    // different path, or reuse as grant, selection or other metadata, is denied.
+    if (role && allowed?.role === role && allowed.operation === operation
+        && (allowed.task === producer.task || role === 'installation')
+        && artifact.path === ref.path
+        && (ref.sha256 === artifact.sha256 || role === 'selection' && !ref.sha256)) return;
     if (physical(artifact.path) === physical(ref.path) || ref.sha256 && ref.sha256 === artifact.sha256) reject();
     // Without both byte identities, an equal-size file could be a renamed
     // copy. Check the filesystem identity and size without opening either body.
@@ -483,18 +523,22 @@ function rejectPrivateProducerMetadata(root, reference) {
     const producer = locations(task.name), declared = new Map();
     const { identities, unresolved } = checkRetainedHostTracks(root, producer, ref.sha256, budget, reject, {
       onRecord(record) {
-        for (const artifact of [record.track, record.workerTrack, record.evidence, record.capturePreparation]) {
+        for (const artifact of [record.track, record.workerTrack, record.evidence]) {
           if (exactRef(artifact, artifact?.path) && ref.sha256 === artifact.sha256) reject();
         }
       },
-      onAuthenticated({ proof, installation, references }) {
+      onUnresolvedRecord({ capturePreparation }) {
+        if (exactRef(capturePreparation, capturePreparation?.path)) reserve(capturePreparation);
+      },
+      onAuthenticated({ proof, installation, references, operation, inputRoles }) {
         for (const artifact of [proof.track, proof.workerTrack, proof.evidence].filter(Boolean)) {
           reserve(artifact);
           declared.set(artifact.path, artifact);
         }
         for (const item of references) {
           if (['input', 'review', 'consent', 'rights'].includes(item?.kind) && item.path !== proof.request.path
-              && exactRef({ path: item.path, sha256: item.sha256 }, item.path)) reserve(item);
+              && exactRef({ path: item.path, sha256: item.sha256 }, item.path))
+            reserve(item, producer, operation, inputRoles.get(item.path));
         }
         installations.set(installation.path + ':' + installation.sha256, installation);
       }
@@ -504,25 +548,40 @@ function rejectPrivateProducerMetadata(root, reference) {
     for (const attempt of boundedEntries(root, attempts, budget)) {
       if (!attempt.isDirectory() || !/^[a-f0-9]{32}$/.test(attempt.name)) continue;
       const base = attempts + '/' + attempt.name;
-      for (const name of ['track.json', 'worker-track.json', 'receipt.json', 'receipt.pending.json', 'worker-request.json', 'worker-evidence.json']) {
+      for (const name of ['receipt.json', 'receipt.pending.json', 'worker-request.json', 'worker-evidence.json']) {
         const privatePath = base + '/' + name;
         reserve(declared.get(privatePath) ?? { path: privatePath });
       }
       const files = nativeTrackCustody(root, base);
-      const missing = (name, custody) => custody && !declared.has(name) && !fs.existsSync(projectFile(root, name));
-      const archivedTrack = ref.sha256 && missing(files.trackPath, files.trackCustody);
-      const archivedWorker = ref.sha256 && missing(files.workerPath, files.workerCustody);
-      if (declared.has(files.trackPath) && !archivedWorker) continue;
+      function needsLegacyDigest(name, custody) {
+        const artifact = declared.get(name);
+        const owned = custody && !artifact && fs.lstatSync(projectFile(root, name), { throwIfNoEntry: false, bigint: true });
+        if (custody && !artifact && (!owned?.isFile() || candidate?.size === owned.size)) {
+          // A path alone cannot exclude a copy of a surviving private archive.
+          if (!ref.sha256) {
+            if (owned?.isFile()) reject();
+            fail('Private GNM producer data cannot supply performance metadata. Restore the original GNM artifact or its authenticated host declaration before using a path-only input.');
+          }
+          return true;
+        }
+        reserve(artifact ?? { path: name });
+        return false;
+      }
+      const unknownTrackDigest = needsLegacyDigest(files.trackPath, files.trackCustody);
+      const unknownWorkerDigest = needsLegacyDigest(files.workerPath, files.workerCustody);
+      if (declared.has(files.trackPath) && !unknownWorkerDigest) continue;
       const retained = retainedAttemptClaim(root, producer, base, attempt.name, budget, reject);
-      if (archivedTrack || archivedWorker) {
-        // Only old archives lack public track declarations and their bodies.
-        // Recover copy custody under the original current producer grants.
+      if (unknownTrackDigest || unknownWorkerDigest) {
+        // Recover typed copy custody under the original current producer grants
+        // without opening either the committed native track or the worker track.
         const { trackDigest, confirmedWorker } = readNativeTrackCustody(root, producer, retained, files, identities, ref.sha256, reject);
-        if (archivedTrack && !trackDigest || archivedWorker && !confirmedWorker) reject();
+        if (unknownTrackDigest && !trackDigest || unknownWorkerDigest && !confirmedWorker) reject();
       }
       if (!retained) continue;
       const { original, source, authorization, terms, installation } = retained.claim;
-      for (const artifact of [original, source, authorization, terms, installation]) reserve(artifact);
+      const operation = retained.claim.backend === backends.poses ? 'poses' : 'capture';
+      const inputs = { source, authorization, terms, installation, ...(!equal(original, source) && { original }) };
+      for (const [role, artifact] of Object.entries(inputs)) reserve(artifact, producer, operation, role);
       installations.set(installation.path + ':' + installation.sha256, installation);
     }
   }
