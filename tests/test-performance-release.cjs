@@ -1127,6 +1127,51 @@ test('unsuccessful current publication witnesses are retired so an exact retry c
   });
 });
 
+test('publication keeps the original composition evidence current through receipt and completion', async t => {
+  for (const source of ['native composition receipt', 'host composition result']) {
+    for (const boundary of ['receipt preparation', 'completion link']) await t.test(`${source} / ${boundary}`, async sub => {
+      const f = releaseFixture(sub), destination = 'assets/models/smith', target = path.join(f.root, destination);
+      const sourcePath = source === 'native composition receipt' ? f.scope.staging + '/composition/receipt.json' : f.scope.host + '/compose-result.json';
+      const composed = f.save(sourcePath, { fixture: source });
+      const absolute = path.join(f.root, composed.path), original = fs.readFileSync(absolute);
+      const { run } = f.adapter;
+      let sourceRechecks = 0, checkedAfterChange = false, changed = false;
+      sub.mock.method(f.adapter, 'run', async (...args) => {
+        const native = await run(...args);
+        const admitted = identity(f.root, composed.path);
+        return { ...native, revalidateSource() {
+          sourceRechecks++;
+          if (changed) checkedAfterChange = true;
+          identity(f.root, admitted);
+        } };
+      });
+      const approved = await f.review('reviewer-one');
+      const grant = f.grantFor(destination, (await approved.record()).decision);
+      assert.ok(sourceRechecks > 0);
+      const { linkSync } = fs;
+      const link = sub.mock.method(fs, 'linkSync', (from, to) => {
+        linkSync(from, to);
+        const reached = boundary === 'receipt preparation' ? to.endsWith('.pending.prepared.json') : to.endsWith('-complete.json');
+        if (reached && !changed) {
+          changed = true;
+          fs.appendFileSync(absolute, ' Changed retained composition evidence.');
+        }
+      });
+      const move = sub.mock.method(f.adapter, 'moveDirectory');
+      await assert.rejects(f.promote(destination, grant), error => error.message.includes(composed.path));
+      assert.ok(changed && checkedAfterChange);
+      assert.deepEqual(move.mock.calls.map(call => call.arguments[2].action), ['publish', 'withdraw']);
+      assert.equal(fs.existsSync(target), false);
+      const history = path.join(f.root, f.scope.host, 'promotion');
+      assert.ok(!fs.readdirSync(history).some(name => /-(?:published|complete)\.json$/.test(name)));
+      link.mock.restore();
+      fs.writeFileSync(absolute, original);
+      changed = false;
+      assert.equal((await f.promote(destination, grant)).promoted, true);
+    });
+  }
+});
+
 test('publication preserves the owned output when its newly issued receipt is lost or replaced', async t => {
   const cases = ['receipt link', 'completion link'].flatMap(boundary => [null, 'foreign short receipt'].map(replacement => ({ boundary, replacement })));
   for (const { boundary, replacement } of cases) await t.test(`${boundary} / ${replacement ?? 'missing receipt'}`, async sub => {
@@ -2402,6 +2447,7 @@ async function killPublicationWriter(f, destination, grant, stage) {
       linkSync(from, to);
       if (stage === 'linked-completion' && to.endsWith('-complete.json')) stop();
       if (stage === 'linked-receipt' && to.endsWith('-published.json')) stop();
+      if (stage === 'linked-preparation' && to.endsWith('.pending.prepared.json')) stop();
     };
     fs.openSync = (file, ...options) => {
       if (stage === 'before-receipt' && options[0] === 'wx' && typeof file === 'string'
@@ -2485,6 +2531,61 @@ test('cold publication recovers the exact receipt allocation prepared before its
     assert.ok(!fs.existsSync(pending));
     assert.ok(!fs.existsSync(marker));
     assert.ok(fs.readdirSync(folder).some(name => name.endsWith('-complete.json')));
+  });
+});
+
+test('cold publication settles only an exact interrupted preparation marker pair', async t => {
+  for (const situation of ['authorized', 'revoked', 'foreign marker alias']) await t.test(situation, async sub => {
+    const f = releaseFixture(sub), destination = 'assets/models/smith', target = path.join(f.root, destination);
+    const approved = await f.review('reviewer-one');
+    const grant = f.grantFor(destination, (await approved.record()).decision);
+    await killPublicationWriter(f, destination, grant, 'linked-preparation');
+    const folder = path.join(f.root, f.scope.host, 'promotion'), files = fs.readdirSync(folder);
+    const pending = path.join(folder, files.find(name => /-published\.json-.+\.pending$/.test(name)));
+    const marker = pending + '.prepared.json';
+    const alias = path.join(folder, files.find(name => name.startsWith(path.basename(marker) + '.') && name.endsWith('.pending')));
+    const owner = fs.statSync(pending, { bigint: true }), preparation = fs.statSync(marker, { bigint: true });
+    const directory = fs.statSync(target, { bigint: true });
+    assert.equal(owner.nlink, 1n);
+    assert.equal(preparation.nlink, 2n);
+    assert.equal(fs.statSync(alias, { bigint: true }).ino, preparation.ino);
+    assert.ok(!files.some(name => /-(?:published|complete)\.json$|\.pending\.witness\.json$/.test(name)));
+    const move = sub.mock.method(f.adapter, 'moveDirectory');
+    if (situation === 'revoked') {
+      const file = path.join(f.root, grant.path);
+      const authorization = JSON.parse(fs.readFileSync(file));
+      fs.writeFileSync(file, JSON.stringify({ ...authorization, authorized: false }));
+      await assert.rejects(f.promote(destination, grant), /Promotion authorization is stale/);
+      assert.deepEqual(move.mock.calls.map(call => call.arguments[2].action), ['withdraw']);
+      const archived = fs.statSync(marker + '.abandoned', { bigint: true });
+      assert.deepEqual([archived.ino, archived.nlink], [preparation.ino, 1n]);
+      for (const file of [target, marker, alias, pending]) assert.ok(!fs.existsSync(file), file);
+      return;
+    }
+    if (situation === 'foreign marker alias') {
+      const bytes = fs.readFileSync(alias), held = alias + '.held';
+      fs.renameSync(alias, held);
+      fs.writeFileSync(alias, bytes, { flag: 'wx' });
+      const foreign = fs.statSync(alias, { bigint: true });
+      const stop = monitorPathReads(sub, file => {
+        assert.ok(![marker, alias, held, pending].includes(file), 'a preparation without its exact marker alias remains unopened');
+      });
+      await assert.rejects(f.promote(destination, grant), /prepared publication receipt or its owner changed/);
+      stop();
+      assert.equal(move.mock.callCount(), 0);
+      assert.equal(fs.statSync(target, { bigint: true }).ino, directory.ino);
+      assert.equal(fs.statSync(alias, { bigint: true }).ino, foreign.ino);
+      assert.equal(fs.statSync(held, { bigint: true }).ino, preparation.ino);
+      fs.unlinkSync(alias);
+      fs.renameSync(held, alias);
+    }
+    const restored = await f.promote(destination, grant);
+    const receipt = fs.statSync(path.join(f.root, restored.receipt.path), { bigint: true });
+    assert.equal(restored.promoted, true);
+    assert.equal(move.mock.callCount(), 0);
+    assert.deepEqual([receipt.ino, receipt.nlink], [owner.ino, 1n]);
+    assert.equal(fs.statSync(target, { bigint: true }).ino, directory.ino);
+    for (const file of [marker, alias, pending]) assert.ok(!fs.existsSync(file), file);
   });
 });
 

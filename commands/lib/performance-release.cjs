@@ -1062,17 +1062,19 @@ function checkLibraryOverlap(file, policy) {
   }
 }
 
-function matchesPendingReceipt(file, alias, snapshot, digest) {
+function matchesPendingReceipt(file, alias, snapshot, digest, recheck) {
   if (snapshot.size < 1n || snapshot.size > 1048576n) return false;
   const stat = fd => fs.fstatSync(fd, { bigint: true });
   const current = () => sameChangeState(fileStat(file), snapshot) && sameChangeState(fileStat(alias), snapshot);
   const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0);
+  recheck?.();
   const fd = fs.openSync(file, flags);
   try {
     if (!sameChangeState(stat(fd), snapshot) || !current()) return false;
     const bytes = Buffer.alloc(Number(snapshot.size));
     let offset = 0;
     while (offset < bytes.length) {
+      recheck?.();
       const size = fs.readSync(fd, bytes, offset, bytes.length - offset, null);
       if (!size) return false;
       offset += size;
@@ -1151,24 +1153,44 @@ function preparedPublicationReceipt(root, intent, owner, expected, paths) {
   if (paths.length !== 1 || !owner?.ref || !owner.intent) changed();
   const pending = { path: paths[0].slice(0, -'.prepared.json'.length), sha256: expected.sha256 };
   const receipt = projectFile(root, expected.path), file = projectFile(root, pending.path);
-  const marker = projectFile(root, paths[0]), snapshot = fileStat(file), markerOwner = fileStat(marker);
-  if (!snapshot?.isFile() || snapshot.nlink !== 1n || !markerOwner?.isFile() || markerOwner.nlink !== 1n
+  const marker = projectFile(root, paths[0]), snapshot = fileStat(file);
+  let markerOwner = fileStat(marker);
+  if (!snapshot?.isFile() || snapshot.nlink !== 1n || !markerOwner?.isFile()
+      || markerOwner.nlink !== 1n && markerOwner.nlink !== 2n
       || snapshot.size !== BigInt(Buffer.byteLength(JSON.stringify(intent, null, 2) + '\n'))) changed();
   const value = publicationPreparation(intent, owner, expected, pending, snapshot);
   const ref = { path: paths[0], sha256: crypto.createHash('sha256').update(JSON.stringify(value, null, 2) + '\n').digest('hex') };
+  let alias = markerOwner.nlink === 2n ? pendingReceiptAlias(root, ref, markerOwner, '.') : null;
+  if (markerOwner.nlink === 2n && !alias) changed();
   const unchanged = () => {
     if (fileStat(receipt) || publicationReceiptWitnesses(root, expected).length
-        || !sameChangeState(fileStat(file), snapshot) || !sameChangeState(fileStat(marker), markerOwner)) changed();
+        || !sameChangeState(fileStat(file), snapshot) || !sameChangeState(fileStat(marker), markerOwner)
+        || alias && !sameChangeState(fileStat(projectFile(root, alias)), markerOwner)) changed();
   };
   function verify() {
     unchanged();
     for (const item of [expected, pending, ref]) voiceHandoff.assertNoProtectedVoiceIdentity(root, item);
-    evidenceIdentity(root, ref, JSON_LIMIT, true, { assertReadAuthority: unchanged });
-    if (!matchesPendingReceipt(file, file, snapshot, expected.sha256)) changed();
+    if (alias) {
+      voiceHandoff.assertNoProtectedVoiceIdentity(root, { path: alias, sha256: ref.sha256 });
+      if (!matchesPendingReceipt(marker, projectFile(root, alias), markerOwner, ref.sha256, unchanged)) changed();
+    } else evidenceIdentity(root, ref, JSON_LIMIT, true, { assertReadAuthority: unchanged });
+    if (!matchesPendingReceipt(file, file, snapshot, expected.sha256, unchanged)) changed();
     unchanged();
   }
-  function retire() {
+  function settle() {
     verify();
+    if (alias) {
+      const previous = markerOwner, temporary = projectFile(root, alias);
+      fs.unlinkSync(temporary);
+      markerOwner = fileStat(marker);
+      if (!sameEntry(markerOwner, previous) || markerOwner.nlink !== 1n || fileStat(temporary)) changed();
+      alias = null;
+      unchanged();
+    }
+    return markerOwner;
+  }
+  function retire() {
+    settle();
     const archived = projectFile(root, ref.path + '.abandoned');
     if (fileStat(archived)) changed();
     fs.renameSync(marker, archived);
@@ -1176,7 +1198,7 @@ function preparedPublicationReceipt(root, intent, owner, expected, paths) {
         || publicationReceiptWitnesses(root, expected).length || !sameChangeState(fileStat(file), snapshot)) changed();
     fs.unlinkSync(file);
   }
-  return { pending, snapshot, ref, markerOwner, verify, retire };
+  return { pending, snapshot, ref, verify, settle, retire };
 }
 
 function receiptLinkWitness(root, intent, owner, expected, snapshot, witnesses, { settled = true, issuedSize = snapshot?.size } = {}) {
@@ -1531,10 +1553,9 @@ function publishedReceipt(root, selected, intent, owner, { recoverExistingOnly =
   try {
     checkReceiptNames();
     if (prepared) {
-      prepared.verify();
+      witnessOwner = prepared.settle();
       receiptOwner = prepared.snapshot;
       witness = prepared.ref;
-      witnessOwner = prepared.markerOwner;
     } else {
       const fd = fs.openSync(pendingFile, 'wx', 0o600);
       try {
@@ -1784,6 +1805,11 @@ async function publish(root, selected, options, nativeAdapter, receiptsAtStart, 
 
   let publicationDialogue;
   function publicationChecks(reverified, owner, moveEvidence) {
+    function recheckRuntimeSources() {
+      current.recheck();
+      if (reverified !== current) reverified.recheck();
+    }
+    recheckRuntimeSources();
     const original = nativeAdapter.revalidatePublication(root, selected, reverified.state, reverified.packet.manifest,
       current.initialization, current.native.rigApproval, publicationDialogue);
     publicationDialogue ??= original?.revalidateDialogue;
@@ -1809,7 +1835,7 @@ async function publish(root, selected, options, nativeAdapter, receiptsAtStart, 
         if (!source?.prepareRecheck) source?.recheck();
         return () => {
           checkSource?.();
-          reverified.candidate.recheck();
+          recheckRuntimeSources();
           recheck();
         };
       };
