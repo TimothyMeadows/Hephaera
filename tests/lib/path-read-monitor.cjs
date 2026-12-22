@@ -12,13 +12,18 @@ function observePath(observe, file, flags) {
   if (typeof file === 'string') observe(path.resolve(file));
 }
 
-function monitorDirectPathReads(t, observe) {
+function monitorReadFileCalls(t, observePathRead, observeDescriptor) {
   const read = fs.readFileSync;
   const method = t.mock.method(fs, 'readFileSync', (file, options) => {
-    observePath(observe, file, options?.flag);
+    if (typeof file === 'number') observeDescriptor?.(file);
+    else if (observePathRead) observePath(observePathRead, file, options?.flag);
     return read(file, options);
   });
   return () => method.mock.restore();
+}
+
+function monitorDirectPathReads(t, observe) {
+  return monitorReadFileCalls(t, observe);
 }
 
 function monitorPathReads(t, observe) {
@@ -34,16 +39,13 @@ function monitorPathReads(t, observe) {
   };
 }
 
-function monitorDescriptorReads(t, observe) {
-  const read = fs.readSync, readFile = fs.readFileSync;
+function monitorDescriptorReads(t, observe, observePathRead) {
+  const read = fs.readSync;
   t.mock.method(fs, 'readSync', (fd, ...args) => {
     observe(fd);
     return read(fd, ...args);
   });
-  t.mock.method(fs, 'readFileSync', (file, ...args) => {
-    if (typeof file === 'number') observe(file);
-    return readFile(file, ...args);
-  });
+  monitorReadFileCalls(t, observePathRead, observe);
 }
 
 module.exports = { monitorPathReads, monitorDirectPathReads, monitorDescriptorReads };

@@ -552,21 +552,25 @@ test('different case spellings cannot reuse one physical runtime observation for
   await assert.rejects(f.review('runtime-reviewer', 'pass', evidence.path), /requires distinct build, playback and profiling artifacts/);
 });
 
-test('the descriptor monitor also catches a UTF-8 read on an already-open file', t => {
-  const fd = fs.openSync(__filename, 'r');
-  try {
-    monitorDirectPathReads(t, file => assert.notEqual(file, __filename, 'Unexpected direct read'));
-    const observed = [];
-    monitorDescriptorReads(t, descriptor => {
-      if (descriptor !== fd) return;
-      observed.push(descriptor);
-      throw new Error('Synthetic protected descriptor read');
-    });
-    assert.throws(() => fs.readSync(fd, Buffer.alloc(1)), /Synthetic protected descriptor read/);
-    assert.throws(() => fs.readFileSync(fd, 'utf8'), /Synthetic protected descriptor read/);
-    assert.throws(() => fs.readFileSync(__filename, 'utf8'), /Unexpected direct read/);
-    assert.deepEqual(observed, [fd, fd]);
-  } finally { fs.closeSync(fd); }
+test('the descriptor monitor catches UTF-8 reads and restores both filesystem methods', async t => {
+  const originalRead = fs.readSync, originalReadFile = fs.readFileSync;
+  await t.test('protected path and descriptor access', sub => {
+    const fd = fs.openSync(__filename, 'r');
+    try {
+      const observed = [];
+      monitorDescriptorReads(sub, descriptor => {
+        if (descriptor !== fd) return;
+        observed.push(descriptor);
+        throw new Error('Synthetic protected descriptor read');
+      }, file => assert.notEqual(file, __filename, 'Unexpected direct read'));
+      assert.throws(() => fs.readSync(fd, Buffer.alloc(1)), /Synthetic protected descriptor read/);
+      assert.throws(() => fs.readFileSync(fd, 'utf8'), /Synthetic protected descriptor read/);
+      assert.throws(() => fs.readFileSync(__filename, 'utf8'), /Unexpected direct read/);
+      assert.deepEqual(observed, [fd, fd]);
+    } finally { fs.closeSync(fd); }
+  });
+  assert.equal(fs.readSync, originalRead);
+  assert.equal(fs.readFileSync, originalReadFile);
 });
 
 test('an observation replaced with a private hard link during open is rejected before reading its descriptor', async t => {
@@ -576,9 +580,6 @@ test('an observation replaced with a private hard link during open is rejected b
   const open = fs.openSync, close = fs.closeSync;
   const protectedDescriptors = new Set();
   let substituted;
-  monitorDirectPathReads(t, name => {
-    assert.ok(name !== file && name !== privateFile, 'The private alias probe requires a guarded descriptor.');
-  });
   t.mock.method(fs, 'openSync', (name, ...args) => {
     if (name === file && !substituted) {
       substituted = true;
@@ -591,6 +592,8 @@ test('an observation replaced with a private hard link during open is rejected b
   });
   monitorDescriptorReads(t, fd => {
     assert.ok(!protectedDescriptors.has(fd), 'the newly linked private descriptor must be rejected before reading');
+  }, name => {
+    assert.ok(name !== file && name !== privateFile, 'The private alias probe requires a guarded descriptor.');
   });
   t.mock.method(fs, 'closeSync', fd => {
     close(fd);
@@ -2265,9 +2268,6 @@ test('staging never reads a protected alias substituted for the source or newly 
       const open = fs.openSync, close = fs.closeSync;
       const protectedDescriptors = new Set();
       let changed, stagedFd, stagedFile, reads = 0;
-      monitorDirectPathReads(t, file => {
-        if (file === protectedFile || file === changed) reads++;
-      });
       t.mock.method(fs, 'openSync', (file, flags, ...args) => {
         if (site === 'source descriptor' && !changed && file === source
             && fs.existsSync(path.join(f.root, 'assets/models'))
@@ -2296,6 +2296,8 @@ test('staging never reads a protected alias substituted for the source or newly 
       });
       monitorDescriptorReads(t, fd => {
         if (protectedDescriptors.has(fd)) reads++;
+      }, file => {
+        if (file === protectedFile || file === changed) reads++;
       });
       await assert.rejects(f.promote(destination, grant), /File changed before it could be read|Staged performance inventory changed/);
       assert.ok(changed);
