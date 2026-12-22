@@ -498,7 +498,7 @@ test('legacy consent recordings remain unopened until VOICE indexes its exact co
   assert.equal(f.lifecycle.identity(f.root, old.stateFile).sha256, original.identity.sha256);
   const later = monitorProtectedReads(t, f.root, monitored.slice(0, -1));
   for (const request of requests.slice(0, -1)) assert.throws(() => admit(f.root, performance, purpose, request), managed);
-  assert.throws(receive, protectedVoice);
+  assert.throws(receive, /Dialogue audio cannot supply authorization or supporting metadata/);
   assert.doesNotThrow(() => assertNoProtectedVoiceReference(f.root, independent));
   assert.deepEqual(admit(f.root, performance, purpose, requests.at(-1)).output, independent);
   assert.throws(() => admit(f.root, performance, purpose, f.selection('recording', preset.output)), managed);

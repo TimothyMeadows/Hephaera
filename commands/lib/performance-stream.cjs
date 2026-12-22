@@ -1,7 +1,7 @@
 'use strict';
 
 const path = require('node:path');
-const { CACHE, collect, collectPolicy, budgets, fields, equal, evidenceIdentity, currentExpiry, read, readEvidence, fail, admitDialogue,
+const { CACHE, SHA, projectFile, collect, collectPolicy, budgets, fields, equal, evidenceIdentity, currentExpiry, read, readEvidence, fail, admitDialogue,
   observeFiles } =
   require('./performance-pipeline.cjs');
 const { assertDialogueMetadata } = require('./performance-voice-handoff.cjs');
@@ -30,8 +30,6 @@ function admit(root, selected, selection, profile) {
   if (supplied.schemaVersion !== 'hephaera-performance-buffered-selection/v1') fail('Select the versioned buffered playback profile.');
   const bounds = budgets(supplied.budgets);
   if (bounds.timeoutSeconds > 900) fail('Buffered playback is limited to a fifteen-minute host session.');
-  const policy = collectPolicy(root, selected.task, supplied, null, add);
-  add(selected.taskRoot + '/TASK.md', 'policy', undefined, true);
   assertDialogueMetadata(supplied.open, supplied.audio?.output);
   const sessionFiles = observeFiles(root, 'Buffered playback session-open or admission evidence changed during dialogue admission.');
   sessionFiles.observe(supplied.open);
@@ -47,6 +45,23 @@ function admit(root, selected, selection, profile) {
   if (!equal(supplied.audio?.output, value.wav))
     fail('The buffered interval must belong to the selected authorized dialogue take.');
   for (const ref of [value.admission, value.face]) assertDialogueMetadata(ref, value.wav);
+  const face = fields(value.face, ['path', 'sha256'], [], 'prepared face identity');
+  projectFile(root, face.path);
+  if (typeof face.sha256 !== 'string' || !SHA.test(face.sha256)) fail('A SHA-256 prepared face identity is required.');
+  function guardMetadata(ref) {
+    const name = typeof ref === 'string' ? ref : ref?.path;
+    const physical = file => process.platform === 'win32' && typeof file === 'string' ? file.toLowerCase() : file;
+    if (physical(name) === physical(face.path) || ref?.sha256 === face.sha256)
+      fail('Prepared face data cannot supply buffered playback authorization or supporting metadata.');
+  }
+  guardMetadata(value.admission);
+  guardMetadata(supplied.audio?.output);
+  function addMetadata(ref, ...args) {
+    guardMetadata(ref);
+    return add(ref, ...args);
+  }
+  const policy = collectPolicy(root, selected.task, supplied, null, addMetadata, guardMetadata);
+  addMetadata(selected.taskRoot + '/TASK.md', 'policy', undefined, true);
   sessionFiles.observe(value.admission);
   const admission = add(value.admission, 'rights');
   const rejectAdmission = () => fail('Buffered playback needs a current grant for the exact face, WAV and playback interval.');
@@ -64,12 +79,12 @@ function admit(root, selected, selection, profile) {
     sessionFiles.verify();
     if (!currentExpiry(initialExpiry)) rejectAdmission();
   }
-  const dialogue = admitDialogue(root, selected.task, PURPOSE, supplied.audio, VOICE_LIMIT, assertSessionAuthority);
+  const dialogue = admitDialogue(root, selected.task, PURPOSE, supplied.audio, VOICE_LIMIT, assertSessionAuthority, guardMetadata);
   const { handoff } = dialogue;
   if (!equal(handoff.output, value.wav) || BigInt(value.playableEnd) > BigInt(handoff.playable.length))
     fail('The buffered interval must belong to the selected authorized dialogue take.');
-  add(value.face, 'input', FACE_LIMIT, false, { assertReadAuthority: dialogue.assertReadAuthority });
-  dialogue.registerReferences(add);
+  add(face, 'input', FACE_LIMIT, false, { assertReadAuthority: dialogue.assertReadAuthority });
+  dialogue.registerReferences(addMetadata);
   assertSessionAuthority();
   function revalidateVoice() {
     const expiresAt = verifyAdmission(read(root, open));

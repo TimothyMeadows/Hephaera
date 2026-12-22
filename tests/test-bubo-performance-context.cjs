@@ -809,7 +809,7 @@ test('pre-init speech registers exact takes and tools under shared state without
   }
 });
 
-test('buffered metadata rejects selected WAV paths and byte-identical renamed copies before reading them', t => {
+test('buffered metadata rejects selected WAV and face aliases before reading either protected body', t => {
   const { root, save } = fixture(t);
   const selected = bufferedPlayback.locations(task), purpose = 'model-to-performance-buffered-live';
   const wav = recordedPcm(Number(clock.length), clock.rate), output = save('inputs/buffered.wav', wav);
@@ -817,19 +817,23 @@ test('buffered metadata rejects selected WAV paths and byte-identical renamed co
   assert.equal(copy.sha256, output.sha256);
   save(selected.taskRoot + '/TASK.md', '# Synthetic buffered playback fixture');
   const take = { output, language: 'english', playable: clock };
-  const authorization = save('inputs/buffered-dialogue.json', { schemaVersion: 'hephaera-performance-dialogue-use/v1', task,
-    purpose, take, allowed: true, evidence: save('inputs/buffered-dialogue.txt', 'Original synthetic fixture.') });
-  const face = save('inputs/buffered-face.json', { fixture: true });
+  const dialogueGrant = { schemaVersion: 'hephaera-performance-dialogue-use/v1', task,
+    purpose, take, allowed: true, evidence: save('inputs/buffered-dialogue.txt', 'Original synthetic fixture.') };
+  const authorization = save('inputs/buffered-dialogue.json', dialogueGrant);
+  const faceValues = { schemaVersion: 'bubo-buffered-face-take/v1', rigFingerprint: 'a'.repeat(64),
+    clock, channels: ['jaw-open'], neutral: [.1], frames: [{ at: '0', values: [.1] }, { at: clock.length, values: [.7] }] };
+  const face = save('inputs/buffered-face.json', faceValues), copiedFace = save('inputs/renamed-face.json', faceValues);
+  assert.equal(face.sha256, copiedFace.sha256);
   const playableStart = '0', playableEnd = clock.length;
   const admission = save('inputs/buffered-admission.json', { schemaVersion: 'bubo-buffered-live-admission/v1',
     task, purpose, wav: output, face, playableStart, playableEnd, authorized: true, expiresAt: '2099-01-01T00:00:00Z' });
   const ticket = { session: '7d68baa9-1263-4030-ba58-121703508ddb', generation: 1 };
   const open = changes => save('inputs/buffered-open.json', { schemaVersion: 'bubo-buffered-live-open/v1', optIn: true,
     ticket, wav: output, admission, face, playableStart, playableEnd, limits: { audioChannels: 1 }, ...changes });
-  const config = ref => save('inputs/buffered-selection.json', { schemaVersion: 'hephaera-performance-buffered-selection/v1',
-    open: ref, audio: { kind: 'recording', ...take, authorization }, budgets: { timeoutSeconds: 30, maxLogBytes: 32768 } });
+  const config = (ref, useGrant = authorization) => save('inputs/buffered-selection.json', { schemaVersion: 'hephaera-performance-buffered-selection/v1',
+    open: ref, audio: { kind: 'recording', ...take, authorization: useGrant }, budgets: { timeoutSeconds: 30, maxLogBytes: 32768 } });
   const admit = ref => bufferedPlayback.admit(root, selected, ref.path, { transport: 'local-named-pipe', endpointPrefix: 'bubo-face-' });
-  const protectedFiles = new Set([output, copy].map(ref => projectFile(root, ref.path)));
+  const protectedFiles = new Set([output, copy, face, copiedFace].map(ref => projectFile(root, ref.path)));
   const events = observeProtectedReads(t, protectedFiles);
   const refused = /Dialogue audio cannot supply authorization or supporting metadata/;
   assert.throws(() => admit(output), refused);
@@ -837,11 +841,20 @@ test('buffered metadata rejects selected WAV paths and byte-identical renamed co
     assert.throws(() => admit(config(ref)), refused);
     for (const role of ['admission', 'face']) assert.throws(() => admit(config(open({ [role]: ref }))), refused);
   }
-  assert.deepEqual(events, [], 'metadata aliases never open or read either protected WAV location');
+  const refusedFace = /Prepared face data cannot supply buffered playback authorization or supporting metadata/;
+  for (const ref of [face, copiedFace]) {
+    assert.throws(() => admit(config(open({ admission: ref }))), refusedFace);
+    assert.throws(() => admit(config(open(), ref)), refusedFace);
+    const disguisedEvidence = save('inputs/disguised-evidence-grant.json', { ...dialogueGrant, evidence: ref });
+    assert.throws(() => admit(config(open(), disguisedEvidence)), refusedFace);
+  }
+  assert.deepEqual(events, [], 'metadata aliases never open or read either protected body or its renamed copy');
   assert.deepEqual(admit(config(open())).ticket, ticket);
   assert.ok(events.some(event => event.file === projectFile(root, output.path) && event.count > 0),
     'the same current take is read with its authorized dialogue role');
-  assert.ok(events.every(event => event.file !== projectFile(root, copy.path)));
+  assert.ok(events.some(event => event.file === projectFile(root, face.path) && event.count > 0),
+    'matching grants admit real reads of the selected face');
+  assert.ok(events.every(event => ![copy, copiedFace].some(ref => event.file === projectFile(root, ref.path))));
 });
 
 test('buffered face descriptors enforce both grants at intake, launch, and result acceptance', async t => {
@@ -918,13 +931,13 @@ test('buffered face descriptors enforce both grants at intake, launch, and resul
             status: 'succeeded', data: { stage: 'buffered-session-ended', profile: 'prepared-mono-pcm', terminal: 'closed',
               ticket, progress, evidence } };
         } });
-        async function stream() {
+        async function stream(useGrant = authorization) {
           step = 'intake';
           const ticket = { session: crypto.randomUUID(), generation: 1 };
           const open = save('inputs/session-open.json', { schemaVersion: 'bubo-buffered-live-open/v1', optIn: true, ticket,
             wav, face, admission, playableStart, playableEnd, limits });
           const selection = save('inputs/session-selection.json', { schemaVersion: 'hephaera-performance-buffered-selection/v1',
-            open, audio: { kind: 'recording', ...take, authorization }, budgets: { timeoutSeconds: 30, maxLogBytes: 32768 } });
+            open, audio: { kind: 'recording', ...take, authorization: useGrant }, budgets: { timeoutSeconds: 30, maxLogBytes: 32768 } });
           const result = await run(['stream', '--root', root, '--task', task, '--selection', selection.path], adapter);
           hostResults++;
           assert.deepEqual(result.ticket, ticket);
@@ -938,6 +951,17 @@ test('buffered face descriptors enforce both grants at intake, launch, and resul
             `current session authority reaches a real ${activePhase} face chunk`);
         assert.ok(events.some(event => event.file === outcome && event.count > 0), 'the current result reaches closure admission');
 
+        if (phase === 'intake' && dialogueAuthority && change === 'expires' && boundary === 'open') {
+          events.length = entries = launches = nativeReplies = hostResults = 0;
+          for (const invalid of [{ ...dialogueGrant, allowed: false },
+            { ...dialogueGrant, take: { ...take, language: 'french' } }]) {
+            const deniedGrant = save('inputs/denied-dialogue-use.json', invalid);
+            await assert.rejects(stream(deniedGrant), /Dialogue-use grant must be current and name the exact performance task, purpose and take/);
+          }
+          assert.deepEqual(events, [], 'an initially denied or mismatched dialogue grant allows zero face and WAV opens or reads');
+          assert.deepEqual([entries, launches, nativeReplies, hostResults], [0, 0, 0, 0]);
+          assert.deepEqual(identity(root, admission.path), admission, 'the session grant remains current and byte-identical');
+        }
         interrupt = true;
         outcome = undefined;
         events.length = entries = launches = nativeReplies = hostResults = 0;

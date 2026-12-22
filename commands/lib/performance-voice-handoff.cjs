@@ -530,11 +530,14 @@ function verifyWavClock(root, output, clock, maximumBytes, assertReadAuthority) 
   }, assertReadAuthority);
 }
 
-function recorded(root, task, purpose, audio, maximumBytes, verifyScope) {
+function recorded(root, task, purpose, audio, maximumBytes, verifyScope, guardMetadata) {
   fields(audio, ['kind', 'output', 'language', 'playable', 'authorization'], [], 'recorded dialogue');
   const { assertUnmanaged: unmanaged } = voiceOwnership(root, audio.output, undefined, { scanAudio: false });
   unmanaged(audio.output);
-  const { references, requireCurrentGrant } = grantFor(root, task, purpose, audio, unmanaged);
+  const { references, requireCurrentGrant } = grantFor(root, task, purpose, audio, ref => {
+    guardMetadata?.(ref);
+    unmanaged(ref);
+  });
   if (!audio.output.path.endsWith('.wav')) fail('Recorded dialogue must point to an exact approved WAV.');
   const clock = playable(audio.playable);
   const take = observeFiles(root, 'Approved recording changed during dialogue admission.');
@@ -561,12 +564,13 @@ function recorded(root, task, purpose, audio, maximumBytes, verifyScope) {
   return { handoff, eventHeadSha256: null, verify: assertReadAuthority, assertReadAuthority };
 }
 
-function preset(root, task, purpose, audio, maximumBytes, verifyScope) {
+function preset(root, task, purpose, audio, maximumBytes, verifyScope, guardMetadata) {
   fields(audio, ['kind', 'state', 'output', 'authorization'], [], 'VOICE take selection');
   if (!VOICE_STATE.test(audio.state?.path || '')) fail('Select the exact task-owned VOICE asset state.');
   const { assertNoProtected: denyDeclared } = voiceOwnership(root);
   const guarded = new Map();
   const assertNoProtected = ref => {
+    guardMetadata?.(ref);
     denyDeclared(ref);
     denyLinkedReference(root, ref);
     if (ref != null) guarded.set(typeof ref === 'string' ? ref : ref.path + ':' + ref.sha256, ref);
@@ -677,11 +681,11 @@ function preset(root, task, purpose, audio, maximumBytes, verifyScope) {
   return { handoff, eventHeadSha256: state.eventHeadSha256, verify, assertReadAuthority };
 }
 
-function admitSnapshot(root, task, purpose, audio, maximumBytes = BINARY_LIMIT, verifyScope) {
+function admitSnapshot(root, task, purpose, audio, maximumBytes = BINARY_LIMIT, verifyScope, guardMetadata) {
   verifyScope?.();
   if (audio?.kind === 'recording')
-    return recorded(root, task, purpose, audio, maximumBytes, verifyScope);
-  if (audio?.kind === 'VOICE') return preset(root, task, purpose, audio, maximumBytes, verifyScope);
+    return recorded(root, task, purpose, audio, maximumBytes, verifyScope, guardMetadata);
+  if (audio?.kind === 'VOICE') return preset(root, task, purpose, audio, maximumBytes, verifyScope, guardMetadata);
   fail('Select an explicitly approved recording or an exact reviewed VOICE output.');
 }
 
