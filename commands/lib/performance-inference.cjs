@@ -436,7 +436,8 @@ function checkOptionalSpeechOutput(receipt, track, install, mapping) {
   const clock = validatePlayableClock(track.clock), end = speechTick(clock.length);
   const providerEnd = Math.ceil(end * provider / clock.rate), callbackFirst = speechTick(receipt.firstCallback);
   const callbackEnd = speechTick(receipt.finalCallbackEnd), interval = Math.ceil(provider * denominator / numerator);
-  if (!Number.isSafeInteger(end) || !Number.isSafeInteger(callbackFirst) || !Number.isSafeInteger(callbackEnd)
+  if (!Number.isSafeInteger(end) || end > clock.rate * 3600
+      || !Number.isSafeInteger(callbackFirst) || !Number.isSafeInteger(callbackEnd)
       || callbackFirst < -30 * provider || callbackFirst > interval || callbackEnd <= callbackFirst
       || callbackEnd < providerEnd - interval || callbackEnd > providerEnd + 2 * interval)
     fail('Optional Audio2Face receipt has invalid signed callback timing.');

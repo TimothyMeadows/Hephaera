@@ -1284,10 +1284,13 @@ test('pre-init speech registers exact takes and tools under shared state without
       save(proof.result.path, originalOutcome);
       save(provenance, proof);
     });
+    const doubledClock = { rate: 2 * clock.rate, length: String(2 * Number(clock.length)) };
+    const doubledTicks = originalTrack.channels.map(channel => ({ ...channel, keys: channel.keys.map(key =>
+      ({ ...key, tick: String(2 * Number(key.tick)) })) }));
     for (const [change, diagnostic] of [[{ channels: [] }, /nonempty mapped channels/],
       [{ kind: 'capture' }, /retained Audio2Face track schema, kind or clock/i],
       [{ schemaVersion: 'bubo-face-track/v2' }, /retained Audio2Face track schema, kind or clock/i],
-      [{ clock: { ...clock, rate: 48000 } }, /retained Audio2Face track schema, kind or clock/i]]) {
+      [{ clock: doubledClock, channels: doubledTicks }, /retained Audio2Face track schema, kind or clock/i]]) {
       const track = save(accepted.track.path, { ...originalTrack, ...change });
       const evidence = save(accepted.evidence.path, { ...originalReceipt, track });
       const result = save(proof.result.path, { ...originalOutcome, track, evidence });
