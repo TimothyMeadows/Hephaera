@@ -309,13 +309,11 @@ function rejectCopiedNativeTrack(root, ref) {
           fail('Retained GNM worker provenance is invalid.');
         if (retained.track.sha256 === ref.sha256 || retained.workerTrack?.sha256 === ref.sha256)
           reject();
-      } else {
-        if (knownPendingTrack(readIfPresent(root, base + '/receipt.pending.json'), base, ref.sha256)) reject();
-        const observation = base + '/worker-evidence.json';
-        if (fs.existsSync(projectFile(root, observation))
-            && read(root, evidenceIdentity(root, observation, 2 * MB, true), 2 * MB).workerTrackSha256 === ref.sha256)
-          reject();
-      }
+      } else if (knownPendingTrack(readIfPresent(root, base + '/receipt.pending.json'), base, ref.sha256)) reject();
+      const observation = base + '/worker-evidence.json';
+      if (fs.existsSync(projectFile(root, observation))
+          && read(root, evidenceIdentity(root, observation, 2 * MB, true), 2 * MB).workerTrackSha256 === ref.sha256)
+        reject();
       for (const relative of [trackPath, workerPath]) {
         const file = projectFile(root, relative);
         if (fs.existsSync(file) && fs.statSync(file).size === size

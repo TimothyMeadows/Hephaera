@@ -350,6 +350,20 @@ test('worker-only output from an interrupted native pose cannot enter an authore
   assert.throws(artBrief(f, 'poses', copy), /original GNM track with its committed native provenance/);
 });
 
+test('worker observations identify a raw copy after cleanup leaves an incomplete native receipt', t => {
+  const f = fixture(t, 'poses'), result = f.result(f.admit());
+  const receipt = read(f.root, result.evidence);
+  const rawCopy = f.save('inputs/pre-cleanup-copy.json', fs.readFileSync(f.file(receipt.workerTrack.path), 'utf8'));
+  assert.equal(rawCopy.sha256, receipt.workerTrack.sha256);
+  assert.notEqual(rawCopy.sha256, result.track.sha256);
+  f.save(result.evidence.path, { ...receipt, workerTrack: undefined });
+  fs.unlinkSync(f.file(receipt.workerTrack.path));
+  fs.unlinkSync(f.file(result.track.path));
+  assert.throws(artBrief(f, 'poses', rawCopy), /original GNM track with its committed native provenance/);
+  const independent = f.save('inputs/unrelated-track.json', { ...read(f.root, rawCopy), channels: [] });
+  assert.doesNotThrow(artBrief(f, 'poses', independent));
+});
+
 function removeAttemptFiles(f, relative) {
   const directory = f.file(relative);
   for (const name of fs.readdirSync(directory)) fs.unlinkSync(path.join(directory, name));
