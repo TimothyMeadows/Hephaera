@@ -848,20 +848,34 @@ function publishedReceipt(root, selected, intent, owner, { recoverExistingOnly =
   let receiptOwner, linked = false;
   function inspectOwned(file) {
     const entry = fileStat(file);
-    if (!entry?.isFile() || !sameEntry(entry, receiptOwner) || (entry.nlink !== 1n && !(linked && entry.nlink === 2n))) return null;
+    if (!entry?.isFile() || !sameEntry(entry, receiptOwner) || entry.size > BigInt(JSON_LIMIT)
+        || (entry.nlink !== 1n && !(linked && entry.nlink === 2n))) return null;
     const peer = entry.nlink === 1n ? file : (file === receipt ? pendingFile : receipt);
     const current = () => sameChangeState(fileStat(file), entry) && sameChangeState(fileStat(peer), entry);
     if (!current()) return null;
     // The temporary two-link state is allowed only for our exact pair of receipt names.
     checkReceiptNames();
     if (!current()) return null;
-    const matches = matchesPendingReceipt(file, peer, entry, expected.sha256);
+    const digest = runtime.regularFile(file, (fd, size) => {
+      const opened = () => sameChangeState(fs.fstatSync(fd, { bigint: true }), entry) && current();
+      if (!opened()) return null;
+      const actual = Buffer.alloc(size);
+      for (let offset = 0; offset < size;) {
+        const count = fs.readSync(fd, actual, offset, size - offset, null);
+        if (!count) return null;
+        offset += count;
+      }
+      return opened() ? crypto.createHash('sha256').update(actual).digest('hex') : null;
+    }, { singleLink: entry.nlink === 1n, maximumBytes: JSON_LIMIT });
+    if (!digest || !current()) return null;
+    const matches = digest === expected.sha256;
+    if (!matches) voiceHandoff.assertNoProtectedVoiceDigest(root, digest);
     return current() ? { entry, matches } : null;
   }
   function retireOwned(file) {
     const inspected = inspectOwned(file);
     if (inspected?.matches) fs.unlinkSync(file);
-    else if (inspected?.entry.nlink === 1n) return inspected.entry;
+    else return inspected;
   }
   try {
     checkReceiptNames();
@@ -871,13 +885,17 @@ function publishedReceipt(root, selected, intent, owner, { recoverExistingOnly =
       fs.writeFileSync(fd, bytes);
       fs.fsyncSync(fd);
     } finally { fs.closeSync(fd); }
-    if (!inspectOwned(pendingFile)?.matches) fail('The pending performance publication receipt changed.');
+    const initial = inspectOwned(pendingFile);
+    if (!initial?.matches) fail('The pending performance publication receipt changed.');
     const inventory = checkInventory(root, intent.destination, intent.output, failure, owner, true);
     const evidence = checkCommit();
     const ledger = checkLedger();
     evidence?.();
     inventory();
     ledger?.();
+    checkReceiptNames();
+    if (!sameChangeState(fileStat(projectFile(root, pending.path)), initial.entry))
+      fail('The pending performance publication receipt changed before linking.');
     fs.linkSync(pendingFile, receipt);
     linked = true;
     if (!sameEntry(fileStat(receipt), receiptOwner)) fail('The publication receipt was replaced while committing.');
@@ -887,8 +905,13 @@ function publishedReceipt(root, selected, intent, owner, { recoverExistingOnly =
     return verifyReceipt(recorded);
   } catch (error) {
     if (linked && !isCompleted()) {
-      const changedReceipt = retireOwned(receipt);
-      if (changedReceipt && sameChangeState(fileStat(receipt), changedReceipt)) {
+      let changed = retireOwned(receipt);
+      if (changed?.entry.nlink === 2n && sameChangeState(fileStat(pendingFile), changed.entry)
+          && sameChangeState(fileStat(receipt), changed.entry)) {
+        fs.unlinkSync(pendingFile);
+        changed = inspectOwned(receipt);
+      }
+      if (changed?.entry.nlink === 1n && !changed.matches && sameChangeState(fileStat(receipt), changed.entry)) {
         const invalid = projectFile(root, name + '-' + crypto.randomUUID() + '.invalid');
         fs.linkSync(receipt, invalid);
         const saved = fileStat(invalid);

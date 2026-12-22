@@ -2353,3 +2353,69 @@ test('cleanup preserves ambiguous publication receipt links without opening them
   for (const file of [pending, receipt, privateAlias]) assert.equal(fs.statSync(file).nlink, 3);
   assert.ok(!fs.readdirSync(path.dirname(pending)).some(name => name.endsWith('.invalid')));
 });
+
+test('a pending receipt replaced during distribution verification cannot link under the canonical name', async t => {
+  const f = releaseFixture(t, { voiced: true, publishedAudio: true });
+  const approved = await f.review('reviewer-one');
+  const destination = 'assets/models/smith';
+  const grant = f.grantFor(destination, (await approved.record()).decision);
+  const authority = JSON.parse(fs.readFileSync(path.join(f.root, grant.path), 'utf8'));
+  const rights = path.join(f.root, authority.audioDistribution.rights.path);
+  const open = fs.openSync, link = fs.linkSync, hash = runtimeFiles.hash;
+  let pending, original, linked = false;
+  t.mock.method(fs, 'openSync', (file, flags, ...args) => {
+    if (typeof file === 'string' && flags === 'wx' && /-published\.json-[a-f0-9-]{36}\.pending$/.test(file)) pending = file;
+    return open(file, flags, ...args);
+  });
+  t.mock.method(runtimeFiles, 'hash', (file, ...args) => {
+    const digest = hash(file, ...args);
+    if (file === rights && pending && !original) {
+      original = pending + '.moved';
+      fs.renameSync(pending, original);
+      fs.copyFileSync(original, pending, fs.constants.COPYFILE_EXCL);
+    }
+    return digest;
+  });
+  t.mock.method(fs, 'linkSync', (from, to) => {
+    if (to.endsWith('-published.json')) linked = true;
+    return link(from, to);
+  });
+  await assert.rejects(f.promote(destination, grant), /pending performance publication receipt changed before linking/);
+  assert.ok(original);
+  assert.equal(linked, false);
+  assert.ok(!fs.existsSync(path.join(f.root, destination)));
+  assert.deepEqual(fs.readFileSync(pending), fs.readFileSync(original));
+  assert.notEqual(fs.statSync(pending, { bigint: true }).ino, fs.statSync(original, { bigint: true }).ino);
+});
+
+test('an in-place edit to the owned two-link receipt is preserved under private recovery', async t => {
+  const f = releaseFixture(t);
+  const approved = await f.review('reviewer-one');
+  const destination = 'assets/models/smith';
+  const grant = f.grantFor(destination, (await approved.record()).decision);
+  const link = fs.linkSync;
+  const edit = 'Private recovery retains these edited receipt bytes.';
+  let pending, receipt, inode;
+  t.mock.method(fs, 'linkSync', (from, to) => {
+    link(from, to);
+    if (to.endsWith('-published.json')) {
+      pending = from;
+      receipt = to;
+      assert.equal(fs.statSync(receipt).nlink, 2);
+      inode = fs.statSync(receipt, { bigint: true }).ino;
+      fs.writeFileSync(receipt, edit);
+    }
+  });
+  await assert.rejects(f.promote(destination, grant), /publication receipt must have a single link/);
+  assert.ok(!fs.existsSync(path.join(f.root, destination)));
+  assert.ok(!fs.existsSync(pending));
+  assert.ok(!fs.existsSync(receipt));
+  const folder = path.dirname(receipt);
+  const invalid = fs.readdirSync(folder).filter(name => name.endsWith('.invalid'));
+  assert.equal(invalid.length, 1);
+  const retained = path.join(folder, invalid[0]);
+  assert.equal(fs.readFileSync(retained, 'utf8'), edit);
+  const stat = fs.statSync(retained, { bigint: true });
+  assert.equal(stat.ino, inode);
+  assert.equal(stat.nlink, 1n);
+});
