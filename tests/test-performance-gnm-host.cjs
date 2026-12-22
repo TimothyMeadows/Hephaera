@@ -1502,11 +1502,63 @@ test('the GNM adapter publishes a bound outcome before its provenance link', {
   const call = f.calls[0];
   const result = read(f.root, call.dispatch + '/capture-result.json');
   assert.equal(result.qualified, false);
+  assert.ok(result.dispatch.controls.some(control => control.reference.path === 'inputs/selection.json'));
   assert.deepEqual(result.dispatch, gnmDispatchBinding(identity(f.root, call.dispatch + '/request.json'),
-    identity(f.root, call.dispatch + '/context.json'), f.capturePreparation));
+    identity(f.root, call.dispatch + '/context.json'), f.capturePreparation, result.dispatch.controls));
   assert.equal(fs.existsSync(f.file(call.dispatch + '/gnm-provenance.json')), false);
   assert.doesNotThrow(() => f.admit());
   assert.throws(artBrief(f, 'capture', result.track), /requires its committed native provenance/);
+});
+
+test('repeat GNM dispatch admits unchanged controls against a large inventory with deliberate size conflicts', t => {
+  const f = fixture(t, 'poses');
+  const installationPath = 'inputs/bounded-large-installation.json', termsPath = 'inputs/bounded-large-terms.json';
+  const makeSelection = files => {
+    const installation = f.save(installationPath, { ...f.installValue, files });
+    const terms = f.save(termsPath, { ...f.termsValue, installation });
+    return { installation, terms };
+  };
+  const firstOptions = f.config(makeSelection(f.installValue.files));
+  const controlPaths = [firstOptions.selection, 'STYLE.md', f.selected.taskRoot + '/TASK.md'];
+  const lengths = controlPaths.map(name => fs.statSync(f.file(name)).size);
+  const matchingSizes = lengths.map((size, index) => f.save(f.installValue.toolRoot + '/dependency-matching-' + index + '.py', 'x'.repeat(size)));
+  const dependencies = Array.from({ length: 512 }, (_, index) =>
+    f.save(f.installValue.toolRoot + '/validation/dependency-' + index + '.py', 'Synthetic dependency ' + index + '\n'));
+  const settings = makeSelection([...f.installValue.files, ...matchingSizes, ...dependencies]);
+  const { admitted, data, output, proof, proofPath, outcome, context } = retainOlderDispatch(f, 'poses', settings);
+  assert.deepEqual(controlPaths.map(name => fs.statSync(f.file(name)).size), lengths, 'all three control sizes match real tool files');
+  assert.ok(admitted.scope.size > controlPaths.length);
+  assert.ok(controlPaths.every(name => admitted.controls.some(control => control.reference.path === name)));
+  const native = read(f.root, data.evidence);
+  fs.unlinkSync(f.file(proofPath));
+  fs.unlinkSync(f.file(outcome.path));
+  const readSelection = controls => admitGnm(f.root, f.selected, firstOptions, 'poses', f.backend, controls);
+  assert.deepEqual(readSelection(admitted.controls).gnm, admitted.gnm, 'the current dispatch can finish before its result binds the controls');
+
+  const dispatch = gnmDispatchBinding(proof.request, context, undefined, admitted.controls);
+  const completed = f.save(outcome.path, { ...output, workerTrack: native.workerTrack, dispatch });
+  f.save(proofPath, { ...proof, result: completed, workerTrack: native.workerTrack });
+  const controlReads = [];
+  const toolReads = [];
+  monitorPathReads(t, file => {
+    if (controlPaths.some(name => f.file(name) === file)) controlReads.push(file);
+    if (matchingSizes.some(ref => f.file(ref.path) === file)) toolReads.push(file);
+  });
+  assert.deepEqual(readSelection().gnm, admitted.gnm, 'an ordinary second full admission needs no internal prior-control argument');
+  assert.deepEqual(new Set(controlReads), new Set(controlPaths.map(f.file)));
+  assert.deepEqual(toolReads, [], 'matching tool files are never opened to compare their sizes or identities');
+
+  const renamedTool = 'x'.repeat(lengths[0]);
+  assert.equal(createHash('sha256').update(renamedTool).digest('hex'), matchingSizes[0].sha256);
+  fs.writeFileSync(f.file(firstOptions.selection), renamedTool);
+  controlReads.length = 0;
+  assert.throws(() => readSelection(), /Private GNM producer data cannot supply performance metadata/);
+  assert.deepEqual(controlReads, [], 'replacing an approved control with the same-size tool bytes never opens the replacement');
+  fs.unlinkSync(f.file(firstOptions.selection));
+  fs.linkSync(f.file(matchingSizes[0].path), f.file(firstOptions.selection));
+  assert.throws(() => readSelection(), /single-link file/);
+  assert.deepEqual(controlReads, [], 'a physical tool alias at the approved path also stays unopened');
+  assert.deepEqual(toolReads, []);
 });
 
 test('GNM inventory custody admits exact retained inventory and inspects the task index only once for the batch', t => {

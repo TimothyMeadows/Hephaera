@@ -762,8 +762,8 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
       const capability = requireCapability(info, operation, provider);
       const backend = advertisedBackend(capability, operation, provider);
       if (!speech && process.platform !== 'win32') fail('GNM requires its registered Windows x64 Python and owned memory profile.');
-      const admit = () => speech ? localInference.admitSpeech(root, selected, options)
-        : gnmInference.admitGnm(root, selected, options, operation, backend);
+      const admit = controls => speech ? localInference.admitSpeech(root, selected, options)
+        : gnmInference.admitGnm(root, selected, options, operation, backend, controls);
       const admitted = admit();
       const { tool, toolRoot } = admitted, scope = new Map(admitted.scope);
       const key = speech ? 'speech' : 'gnm';
@@ -780,11 +780,16 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
         policy: admitted.policy, references: [...scope.values()].map(({ path, sha256, kind }) => ({ path, sha256, kind })), tools: [tool],
         budgets: admitted.bounds, permissions: { provisioning: false, promotion: false } };
       const nativeOptions = new Map([['root', root], ['request', requestRef.path]]);
+      const revalidate = verifyAdmission(admitted);
       const prepared = { root, task: selected.task, stateRoot, context, options: nativeOptions, scope, requestRef, requestId, tool,
-        inference: admitted, backend, revalidateAdmission: verifyAdmission(admitted) };
+        inference: admitted, backend, revalidateAdmission() {
+          admitted.verifyControls?.();
+          return revalidate();
+        } };
       const { data, launched } = await dispatch(root, selected, operation, prepared, info);
-      const fresh = admit();
+      const fresh = admit(admitted.controls);
       if (!equal(fresh[key], admitted[key]) || !equal(fresh.policy, admitted.policy) || !equal(fresh.tool, tool)
+          || !equal(fresh.controls, admitted.controls)
           || !equal([...fresh.scope.values()], [...admitted.scope.values()])) fail('The inference selection changed during execution.');
       const pinned = diagnosticIdentity(info);
       const verifyCommit = pipeline.admitAtCommit(prepared.revalidateAdmission, prepared.receiptEvidence?.verify);
@@ -794,7 +799,7 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
       // The outcome remains a custody record if the host stops before publishing provenance.
       const dispatchEvidence = speech
         ? { speechDispatch: { request: requestRef, context: contextRef } }
-        : { dispatch: gnmInference.gnmDispatchBinding(requestRef, contextRef, admitted.preparation) };
+        : { dispatch: gnmInference.gnmDispatchBinding(requestRef, contextRef, admitted.preparation, admitted.controls) };
       const outcome = writeResult(root, stateRoot + '/' + operation + '-result.json',
         { ...data, pinned, requestId, ...workerEvidence, ...dispatchEvidence });
       prepared.receiptEvidence?.observe(outcome);

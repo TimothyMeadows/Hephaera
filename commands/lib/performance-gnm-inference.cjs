@@ -21,6 +21,16 @@ const nativeAttemptFile = /^\.hephaera\/\.cache\/tasks\/[a-z0-9][a-z0-9_-]{0,63}
 const contextFile = /^(?:context\.json|bubo-host\/[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\/host-context\.json)$/;
 const proofName = 'gnm-provenance.json';
 const originalTrackRequired = 'Use the original GNM track with its committed native provenance.';
+const fixedPolicies = new Set(['STYLE.md', 'ENGINE.md', 'ARCHITECTURE.md']);
+
+function isFixedPolicy(selected, name) {
+  return fixedPolicies.has(name) || name === selected.taskRoot + '/TASK.md';
+}
+
+function physicalControl(stat) {
+  if (!stat?.isFile() || stat.nlink !== 1n || !stat.ino) return undefined;
+  return [stat.dev, stat.ino, stat.birthtimeNs, stat.mtimeNs, stat.ctimeNs, stat.size, stat.mode].map(String).join('/');
+}
 
 function installationDocument(root, ref, options) {
   return fields(read(root, ref, 8 * MB, options),
@@ -153,16 +163,41 @@ function assertCaptureGrant(grant, packet) {
     fail('GNM consent does not cover the exact original or selected performer.');
 }
 
-function admitGnm(root, selected, options, operation, capability) {
-  const refs = new Map(), collectReference = collect(root, refs);
-  const protect = (reference, role) => protectProducerMetadata(root, reference, undefined,
-    role && { gnmRole: { role, task: selected.task, operation } });
+function admitGnm(root, selected, options, operation, capability, priorControls = []) {
+  const refs = new Map(), collectReference = collect(root, refs), controls = new Map();
+  const protect = (reference, role, bindControl) => protectProducerMetadata(root, reference, undefined,
+    role && { gnmRole: { role, task: selected.task, operation, bindControl } });
+  const controlIdentity = name => physicalControl(fs.lstatSync(projectFile(root, name), { bigint: true, throwIfNoEntry: false }));
+  function verifyControl(name, expected) {
+    if (controlIdentity(name) !== expected) fail('The GNM dispatch control changed: ' + name);
+  }
+  function verifyControls() {
+    for (const [name, control] of controls) verifyControl(name, control.physical);
+  }
   function add(reference, kind, limit, discovered, role, readOptions) {
-    protect(reference, role);
-    return collectReference(reference, kind, limit, discovered, readOptions);
+    const name = typeof reference === 'string' ? reference : reference?.path;
+    const controlRole = role === 'selection' ? role : kind === 'policy' && isFixedPolicy(selected, name) ? 'policy' : undefined;
+    const state = controlRole && controlIdentity(name);
+    if (!state) {
+      protect(reference, role);
+      return collectReference(reference, kind, limit, discovered, readOptions);
+    }
+    const prior = priorControls.find(control => control.reference.path === name && control.physical === state);
+    let input = prior && typeof reference === 'string' ? prior.reference : reference;
+    protect(input, controlRole, expected => {
+      if (typeof input !== 'string' && !equal(input, expected)) fail('The retained GNM control identities disagree: ' + name);
+      input = expected;
+    });
+    const ref = collectReference(input, kind, limit, discovered, { assertReadAuthority: () => {
+      readOptions?.assertReadAuthority?.();
+      verifyControl(name, state);
+    } });
+    controls.set(name, { reference: ref, physical: state });
+    return ref;
   }
   const selection = add(options.selection, 'input', JSON_LIMIT, true, 'selection');
-  const value = fields(read(root, selection), ['schemaVersion', 'backend', 'installation', 'terms', 'source', 'authorization', 'budgets'],
+  const value = fields(read(root, selection, JSON_LIMIT, { assertReadAuthority: verifyControls }),
+    ['schemaVersion', 'backend', 'installation', 'terms', 'source', 'authorization', 'budgets'],
     ['localSelection', 'engine', 'capturePreparation'], 'GNM inference selection');
   if (value.schemaVersion !== SELECTION || value.backend !== backends[operation] || capability?.id !== value.backend
       || capability.operation !== operation || capability.sharedMediaState !== MEDIA_STATE)
@@ -170,7 +205,7 @@ function admitGnm(root, selected, options, operation, capability) {
   const bounds = budgets(value.budgets);
   if (!bounds.maxPrivateBytes || bounds.maxLogBytes < 1024) fail('GNM needs a finite private-memory ceiling and at least 1024 log bytes.');
   const policy = collectPolicy(root, selected.task, { selection: value.localSelection, engine: value.engine }, value.backend, add,
-    undefined, { beforeDiscoveredRead: protect });
+    undefined, { beforeDiscoveredRead: protect, assertReadAuthority: verifyControls });
   add(selected.taskRoot + '/TASK.md', 'policy', JSON_LIMIT, true);
   const poses = operation === 'poses';
   const rights = observeAuthorizations(root);
@@ -204,6 +239,7 @@ function admitGnm(root, selected, options, operation, capability) {
       fail('Inference inputs overlap mutable execution state or the immutable installation.');
   }
   return { scope: refs, policy, bounds, tool, toolRoot, inventoryFiles: install.files, preparation, revalidateRights: rights.verify,
+    controls: [...controls.values()], verifyControls,
     clock: packet.clock, original: poses ? source : packet.capture.original,
     gnm: { backend: value.backend, installation: registration, terms, source, authorization } };
 }
@@ -299,8 +335,9 @@ function validPinned(pinned) {
     && typeof pinned.resourceCatalogSha256 === 'string' && SHA.test(pinned.resourceCatalogSha256);
 }
 
-function gnmDispatchBinding(request, context, capturePreparation) {
-  return { schemaVersion: dispatchSchema, request, context, ...(capturePreparation && { capturePreparation }) };
+function gnmDispatchBinding(request, context, capturePreparation, controls) {
+  return { schemaVersion: dispatchSchema, request, context, ...(capturePreparation && { capturePreparation }),
+    ...(controls?.length && { controls }) };
 }
 
 function authenticatedDispatch(root, producer, { directory, id, proof, outcomes }, report = () => {}) {
@@ -323,7 +360,8 @@ function authenticatedDispatch(root, producer, { directory, id, proof, outcomes 
       || !exactRef(binding.request, directory + '/request.json')
       || !exactRef(binding.context, binding.context?.path) || !binding.context.path.startsWith(directory + '/')
       || !contextFile.test(binding.context.path.slice(directory.length + 1))) return;
-  const dispatch = gnmDispatchBinding(binding.request, binding.context, binding.capturePreparation);
+  const controls = outcomes[operation]?.dispatch?.controls;
+  const dispatch = gnmDispatchBinding(binding.request, binding.context, binding.capturePreparation, controls);
   if (interrupted && !equal(binding, dispatch)) return;
   if (!interrupted && (proof.schemaVersion !== 'hephaera-performance-verified-gnm/v1'
       || !exactRef(proof.result, directory + '/' + operation + '-result.json'))) return;
@@ -360,6 +398,13 @@ function authenticatedDispatch(root, producer, { directory, id, proof, outcomes 
     [source.path, 'source'], [authorization.path, 'authorization']]);
   if (references[0]?.kind === 'input' && references[0].path !== binding.request.path
       && !inputRoles.has(references[0].path)) inputRoles.set(references[0].path, 'selection');
+  if (controls !== undefined && (!Array.isArray(controls) || !controls.length || controls.length > fixedPolicies.size + 2
+      || new Set(controls.map(control => control?.reference?.path)).size !== controls.length
+      || controls.some(control => !control || Object.keys(control).length !== 2
+          || typeof control.physical !== 'string' || control.physical.length > 192
+          || !/^-?[0-9]+(?:\/-?[0-9]+){6}$/.test(control.physical)
+          || !(inputRoles.get(control.reference?.path) === 'selection' && registered(control.reference, 'input')
+            || isFixedPolicy(producer, control.reference?.path) && registered(control.reference, 'policy'))))) return;
   if (operation === 'capture') {
     const start = references.findIndex(item => item?.path === binding.capturePreparation.path);
     inputRoles.set(binding.capturePreparation.path, 'preparation');
@@ -373,7 +418,7 @@ function authenticatedDispatch(root, producer, { directory, id, proof, outcomes 
       for (const [index, item] of prepared.entries()) inputRoles.set(item.path, expected[index]);
     }
   }
-  return { proof: declaration, request: binding.request, references, installation, attempt, operation, inputRoles };
+  return { proof: declaration, request: binding.request, references, installation, attempt, operation, inputRoles, controls };
 }
 
 function checkRetainedHostTracks(root, producer, matchesDigest, budget, reject, { onRecord, onUnresolvedRecord, onAuthenticated } = {}) {
@@ -519,6 +564,17 @@ function rejectPrivateProducerMetadata(root, reference, allowed) {
   const reject = () => fail('Private GNM producer data cannot supply performance metadata.');
   if (nativeAttemptFile.test(ref.path) || candidate?.nlink > 1n) reject();
   const matchesDigest = digest => Boolean(ref.sha256 && digest === ref.sha256);
+  const approvedControls = new Map();
+  function observeDispatch(producer, { controls, operation, installation, inputRoles }) {
+    if (ref.sha256 || allowed?.task !== producer.task || allowed.operation !== operation) return;
+    const role = inputRoles.get(ref.path) === 'selection' ? 'selection' : isFixedPolicy(producer, ref.path) ? 'policy' : undefined;
+    if (!role || role !== allowed.role) return;
+    const known = controls?.find(control => control.reference.path === ref.path);
+    if (known && known.physical === physicalControl(candidate)) {
+      allowed.bindControl?.(known.reference);
+      approvedControls.set(installation.path + ':' + installation.sha256, known.reference.sha256);
+    }
+  }
   function reserve(artifact, producer, operation, role) {
     // Admit only the same protected input in its declared role. A copy at a
     // different path, or reuse as grant, selection or other metadata, is denied.
@@ -535,7 +591,14 @@ function rejectPrivateProducerMetadata(root, reference, allowed) {
   }
   checkProtectedInputs(root, { reject, reserve, matchesDigest, pathOnly: !ref.sha256,
     matchesSize: size => candidate?.size === size,
-    reserveInventory: (_registration, files) => files.forEach(file => reserve(file)) });
+    observeDispatch,
+    reserveInventory(registration, files) {
+      const knownDigest = approvedControls.get(registration.path + ':' + registration.sha256);
+      for (const file of files) {
+        if (!knownDigest) reserve(file);
+        else if (physicalKey(file.path) === physicalKey(ref.path) || file.sha256 === knownDigest) reject();
+      }
+    } });
 }
 
 function rejectPrivateProducerInventory(root, references, allowedInstallation) {
@@ -577,7 +640,7 @@ function rejectPrivateProducerInventory(root, references, allowedInstallation) {
   for (const { ref, size } of candidates) if (unresolvedSizes.has(size) && !approved.has(ref)) reject();
 }
 
-function checkProtectedInputs(root, { reject, reserve, matchesDigest, matchesSize, pathOnly, reserveInventory }) {
+function checkProtectedInputs(root, { reject, reserve, matchesDigest, matchesSize, pathOnly, reserveInventory, observeDispatch }) {
   const budget = { entries: 65536 };
   const installations = new Map();
   for (const task of boundedEntries(root, CACHE + '/tasks', budget)) {
@@ -593,7 +656,9 @@ function checkProtectedInputs(root, { reject, reserve, matchesDigest, matchesSiz
         const capturePreparation = record.capturePreparation ?? record.dispatch?.capturePreparation;
         if (exactRef(capturePreparation, capturePreparation?.path)) reserve(capturePreparation);
       },
-      onAuthenticated({ proof, request, installation, references, operation, inputRoles }) {
+      onAuthenticated(bound) {
+        const { proof, request, installation, references, operation, inputRoles } = bound;
+        observeDispatch?.(producer, bound);
         for (const artifact of [proof.track, proof.workerTrack, proof.evidence].filter(Boolean)) {
           reserve(artifact);
           declared.set(artifact.path, artifact);
@@ -783,7 +848,8 @@ function requireGnmProvenance(root, ref, kind, add, rights) {
   const output = read(root, addAuthorized(proof.result, 'review'), JSON_LIMIT, readOptions);
   const evidence = addAuthorized(proof.evidence, 'review');
   if (output.requestId !== id || !equal(output.pinned, proof.pinned) || !equal(output.track, ref) || !equal(output.evidence, evidence)
-      || output.dispatch !== undefined && !equal(output.dispatch, gnmDispatchBinding(proof.request, proof.context, proof.capturePreparation)))
+      || output.dispatch !== undefined
+        && !equal(output.dispatch, gnmDispatchBinding(proof.request, proof.context, proof.capturePreparation, output.dispatch.controls)))
     fail('The native GNM track differs from its verified request, context or result.');
   const { requestId, pinned, workerTrack, dispatch, ...nativeOutput } = output;
   const retainedEvidence = gnmResultEvidence(root, producer, operation, nativeOutput,
