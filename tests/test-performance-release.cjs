@@ -3593,8 +3593,20 @@ test('decision recovery stops reading when its witnessed alias or marker changes
       fs.unlinkSync(pending);
       fs.renameSync(held, pending);
     }
+    sub.mock.method(fs, 'unlinkSync', (file, ...args) => {
+      if (monitored.has(file)) {
+        removed.push(file);
+        const owned = fs.statSync(file, { bigint: true });
+        for (const field of ['dev', 'ino', 'birthtimeNs']) assert.equal(owned[field], entry[field]);
+        assert.equal(owned.nlink, 2n);
+      }
+      return unlinkSync(file, ...args);
+    });
     assert.deepEqual((await f.call('record', options)).decision, decision);
-    assert.equal(fs.statSync(canonical, { bigint: true }).ino, entry.ino);
+    assert.deepEqual(removed, [pending], 'recovery removes only the exact original pending link');
+    const recovered = fs.statSync(canonical, { bigint: true });
+    assert.equal(recovered.nlink, 1n);
+    for (const field of ['dev', 'ino', 'birthtimeNs']) assert.equal(recovered[field], entry[field]);
     assert.equal(fs.existsSync(pending), false);
     assert.equal(createHash('sha256').update(fs.readFileSync(canonical)).digest('hex'), decision.sha256);
   });
