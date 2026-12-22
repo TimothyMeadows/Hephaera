@@ -275,7 +275,7 @@ async function claimReleaseLock(root, folder, work) {
   let prior = null;
   if (claimNames.length) {
     const head = folder + '/' + claimName(claimNames.length);
-    prior = identity(root, head + '.json');
+    prior = identity(root, head + '.json', undefined, singleLink);
     const owner = read(root, prior);
     const done = head + '.done.json';
     if (fs.existsSync(projectFile(root, done))) {
@@ -650,8 +650,19 @@ async function promote(root, selected, options, nativeAdapter) {
   }
 
   async function withdrawIncomplete(owner, state) {
-    if (!isCompleted(owner))
-      await withdrawOwned(root, intent, owner, file => checkLibraryOverlap(file, state), moveFor(state, owner.ref));
+    if (isCompleted(owner) || !owns(fileStat(target), owner.directory)) return;
+    // A matching durable receipt is itself recoverable if the completion write
+    // was interrupted. A conflicting receipt cannot protect a new exposure.
+    const receipt = projectFile(root, expectedReceipt.path);
+    if (fileStat(receipt)) {
+      try {
+        persistedIdentity(root, expectedReceipt, undefined, singleLink);
+        return;
+      } catch (error) {
+        if (error.code && error.code !== 'ENOENT') throw error;
+      }
+    }
+    await withdrawOwned(root, intent, owner, file => checkLibraryOverlap(file, state), moveFor(state, owner.ref));
   }
 
   async function finish(owner, state, recoveringReceipt = false) {
@@ -807,7 +818,7 @@ async function runReviewLoop(rootValue, initial, native, session) {
     async currentCandidate() { return load(current); },
     async revise(candidate, receipt) {
       const corrected = await session.revise(candidate, receipt);
-      const prior = identity(root, current.manifest);
+      const prior = taskFile(root, current.selected, current.manifest);
       const replacement = read(root, corrected.manifest);
       if (!equal(replacement.parentManifest, prior)) fail('A correction must retain the exact previous performance manifest.');
       const next = await load(corrected);

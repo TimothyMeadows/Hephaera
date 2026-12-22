@@ -668,6 +668,38 @@ test('a successful native rename followed by adapter rejection withdraws the own
   assert.equal(fs.readFileSync(authorization, 'utf8'), 'withdrawn by the fixture owner');
 });
 
+test('adapter rejection after a durable receipt preserves the physically owned publication', async t => {
+  const f = releaseFixture(t);
+  const approved = await f.review('reviewer-one');
+  const destination = 'assets/models/smith';
+  const grant = f.grantFor(destination, (await approved.record()).decision);
+  const publication = path.join(f.root, f.scope.host, 'promotion');
+  const target = path.join(f.root, destination);
+  const move = f.adapter.moveDirectory, actions = [];
+  let receipt, inode;
+  const mocked = t.mock.method(f.adapter, 'moveDirectory', async (root, selected, request, ...args) => {
+    const outcome = await move(root, selected, request, ...args);
+    actions.push(request.action);
+    if (request.action === 'publish' && outcome === 'moved') {
+      inode = fs.statSync(target, {bigint:true}).ino;
+      const [intent] = fs.readdirSync(publication).filter(name => name.endsWith('-intent.json'));
+      receipt = path.join(publication, intent.replace(/-intent\.json$/, '-published.json'));
+      fs.copyFileSync(path.join(publication, intent), receipt, fs.constants.COPYFILE_EXCL);
+      throw new Error('The adapter result could not be read after a durable receipt.');
+    }
+    return outcome;
+  });
+  await assert.rejects(f.promote(destination, grant), /after a durable receipt/);
+  assert.deepEqual(actions, ['publish']);
+  assert.equal(fs.statSync(target, {bigint:true}).ino, inode);
+  assert.ok(!fs.readdirSync(publication).some(name => name.endsWith('-complete.json')));
+  const exact = identity(f.root, path.relative(f.root, receipt).split(path.sep).join('/'));
+  mocked.mock.restore();
+  const result = await f.promote(destination, grant);
+  assert.deepEqual(result.receipt, exact);
+  assert.equal(fs.statSync(target, {bigint:true}).ino, inode);
+});
+
 test('post-publication verification preserves a destination directory replaced by another writer', async t => {
   const f = releaseFixture(t);
   const approved = await f.review('reviewer-one');
@@ -729,6 +761,35 @@ test('publication receipt commit rehashes the actual engine build and all observ
       assert.ok(linked);
       assert.equal(fs.existsSync(path.join(f.root, destination)), false);
       assert.equal(fs.readFileSync(file, 'utf8'), 'new external observation evidence');
+      assert.ok(!fs.readdirSync(path.join(f.root, f.scope.host, 'promotion'))
+        .some(entry => /-(?:published|complete)\.json$/.test(entry)));
+    });
+  }
+});
+
+test('receipt linking revalidates exact observations, audio and distribution rights', async t => {
+  for (const name of ['observation', 'audio', 'distribution rights', 'promotion authorization']) {
+    await t.test(name, async t => {
+      const f = releaseFixture(t, {voiced:true, publishedAudio:true});
+      const approved = await f.review('reviewer-one');
+      const destination = 'assets/models/smith';
+      const grant = f.grantFor(destination, (await approved.record()).decision);
+      const authority = JSON.parse(fs.readFileSync(path.join(f.root, grant.path), 'utf8'));
+      const paths = { observation:f.scope.host + '/device.json', audio:f.observations.audioFile.path,
+        'distribution rights':authority.audioDistribution.rights.path, 'promotion authorization':grant.path };
+      const file = path.join(f.root, paths[name]);
+      const link = fs.linkSync;
+      let linked = false;
+      t.mock.method(fs, 'linkSync', (from, to) => {
+        link(from, to);
+        if (to.endsWith('-published.json')) {
+          linked = true;
+          fs.appendFileSync(file, ' ');
+        }
+      });
+      await assert.rejects(f.promote(destination, grant), /Performance input changed|stale/);
+      assert.ok(linked);
+      assert.equal(fs.existsSync(path.join(f.root, destination)), false);
       assert.ok(!fs.readdirSync(path.join(f.root, f.scope.host, 'promotion'))
         .some(entry => /-(?:published|complete)\.json$/.test(entry)));
     });
