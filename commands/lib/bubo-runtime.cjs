@@ -44,12 +44,18 @@ function regularFile(file, action, options = {}) {
   // Windows still uses descriptor/path identity checks; callers retain the
   // project-component guard and cooperative filesystem ownership contract.
   const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0);
+  function requireExpected(stat) {
+    if (['dev', 'ino', 'birthtimeNs', 'mtimeNs', 'ctimeNs', 'size', 'mode', 'nlink'].some(key => stat[key] !== options.expectedFile[key]))
+      fail('Retained file identity changed before reading.');
+  }
+  if (options.expectedFile) requireExpected(fs.lstatSync(file, { bigint: true }));
   const fd = fs.openSync(file, flags);
   try {
     const opened = fs.fstatSync(fd);
     if (!opened.isFile() || signature(before) !== signature(opened)) fail('File changed before it could be read.');
     if (options.singleLink && opened.nlink !== 1) fail('Expected a single-link file before reading.');
     if (options.maximumBytes !== undefined && opened.size > options.maximumBytes) fail('Input exceeds its byte bound.');
+    if (options.expectedFile) requireExpected(fs.fstatSync(fd, { bigint: true }));
     const value = action(fd, opened.size);
     const current = fs.lstatSync(file), after = fs.fstatSync(fd);
     if (!current.isFile() || current.isSymbolicLink() || signature(opened) !== signature(after)

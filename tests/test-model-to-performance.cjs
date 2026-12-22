@@ -2555,6 +2555,42 @@ test('bake requires the exact independently reviewed rig and keeps the Blender s
       if (inserted) fs.renameSync(canonical, held);
     }
   });
+  await t.test('launch verifies the already admitted stage receipt before reading a same-path replacement', async sub => {
+    const canonical = f.file(hostBake), held = canonical + '.held';
+    const source = f.save('private/substituted-bake-transcript.txt', 'A separately declared synthetic cloning transcript.');
+    const { stateFile } = cloneDeclarationFixture(f, source)();
+    const start = f.calls.length, hash = runtimeFiles.hash;
+    let launching = false, substituted = false, opened = 0;
+    beforeBakeConsumer = operation => { if (operation === 'verify-package') launching = true; };
+    const stopMonitoring = monitorPathReads(sub, file => {
+      if (substituted && (file === canonical || file === f.file(source.path))) opened++;
+    });
+    const replacement = sub.mock.method(runtimeFiles, 'hash', (file, ...args) => {
+      if (launching && file === canonical && !substituted) {
+        fs.renameSync(canonical, held);
+        fs.copyFileSync(f.file(source.path), canonical);
+        substituted = true;
+      }
+      return hash(file, ...args);
+    });
+    try {
+      await assert.rejects(cli('verify-package'), /Retained file identity changed before reading/);
+      assert.equal(substituted, true);
+      assert.equal(opened, 0);
+      assert.equal(f.calls.length, start);
+    } finally {
+      replacement.mock.restore();
+      stopMonitoring();
+      beforeBakeConsumer = () => {};
+      if (substituted) {
+        fs.unlinkSync(canonical);
+        fs.renameSync(held, canonical);
+      }
+      const declaration = path.dirname(f.file(stateFile));
+      fs.renameSync(declaration, f.file('private/retained-replaced-bake-custody'));
+      fs.rmdirSync(path.dirname(declaration));
+    }
+  });
   const candidateGlb = identity(f.root, path.posix.dirname(baked.package.path) + '/performance.glb');
   const probeValue = { schemaVersion: 'bubo-performance-contact-probes/v1', glb: candidateGlb, clip: 'PerformanceFace', clock, units: 'meters',
     probes: [{ id: 'seal', kind: 'lip-contact', maximumGap: .002 }], windows: [{ id: 'closure', startTick: '24000', endTick: '24000', stepTicks: '1', probes: ['seal'] }] };
@@ -2606,7 +2642,7 @@ test('bake requires the exact independently reviewed rig and keeps the Blender s
   });
   await t.test('native bake consumers leave newly protected candidate bytes unread through result commitment', async sub => {
     for (const [operation, source, boundary] of [
-      ['verify-package', { path: hostBake }, 'result'], ['validate', baked.blend, 'result'], ['contact-qa', candidateGlb, 'commit']
+      ['verify-package', { path: hostBake }, 'result'], ['validate', baked.blend, 'result'], ['contact-qa', baked.blend, 'commit']
     ]) {
       await sub.test(`${operation} at ${boundary}`, async phase => {
         const original = f.file(source.path), copy = f.save('private/bake-postflight-copy.txt', fs.readFileSync(original));

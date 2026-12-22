@@ -167,7 +167,7 @@ function bakedInventory(root, selected, baked, observe, expectedRig) {
   if (baked.receipt?.path !== selected.output + '/bake-receipt.json')
     fail('The bake receipt escaped its allocated version.');
   function bind(reference, limit) {
-    observe?.(reference);
+    observe?.(reference, limit);
     return evidenceIdentity(root, reference, limit);
   }
   const receipt = bind(baked.receipt);
@@ -236,36 +236,58 @@ function admitBakeComposition(root, selected, manifest, observe, expected, requi
 
 function verifyRetainedBake(root, selected, baked, approval, retained, observe, expectedComposition) {
   const custody = pipeline.observeReceiptEvidence(root, 'Retained bake evidence changed during native verification:');
-  if (retained && !equal(stageReceipt(root, selected, 'bake', custody.observe), baked))
+  const files = new Map();
+  function retainFile(ref, maximumBytes = JSON_LIMIT) {
+    custody.observe(ref);
+    const name = typeof ref === 'string' ? ref : ref.path;
+    if (!files.has(name)) files.set(name, { physical: fs.lstatSync(projectFile(root, name), { bigint: true, throwIfNoEntry: false }) });
+    if (typeof ref !== 'string') {
+      const file = files.get(name);
+      if (file.ref && !equal(file.ref, ref)) fail('Conflicting retained bake evidence: ' + name);
+      file.ref = ref;
+      file.maximumBytes = Math.min(file.maximumBytes ?? maximumBytes, maximumBytes);
+    }
+  }
+  if (retained && !equal(stageReceipt(root, selected, 'bake', retainFile), baked))
     fail('The retained bake changed before native verification.');
-  const rig = stageReceipt(root, selected, 'rig', custody.observe);
+  const rig = stageReceipt(root, selected, 'rig', retainFile);
   if (!equal(rig?.inspection, approval.inspection) || !equal(rig?.receipt, approval.receipt))
     fail('The retained rig changed before native verification.');
   custody.observe(selected.host + '/decisions/rig');
   const latest = require('./performance-release.cjs').latest(root, selected, 'rig')?.ref ?? null;
   if (!equal(latest, approval.decision)) fail('The latest rig review changed before native verification.');
-  if (latest) custody.observe(latest);
+  if (latest) retainFile(latest);
   rigEvidence(root, selected, approval, ref => {
-    custody.observe(ref);
+    retainFile(ref);
     return evidenceIdentity(root, ref);
   });
-  custody.observe(approval.review);
+  retainFile(approval.review);
   requireRigDecision(root, selected, approval.review, approval.inspection.sha256);
-  const inventory = bakedInventory(root, selected, baked, custody.observe, approval);
+  const inventory = bakedInventory(root, selected, baked, retainFile, approval);
   custody.observe(selected.output + '/composition');
   const composition = admitBakeComposition(root, selected, inventory.manifest, (reference, limit) => {
-    custody.observe(reference);
+    retainFile(reference, limit);
     observe?.(reference, limit);
   }, expectedComposition, true);
   if (!equal(composition.curves, inventory.curves)) fail('The composition differs from the exact baked curves.');
-  for (const item of inventory.items) custody.observe(item);
+  for (const item of inventory.items) retainFile(item, item.path === inventory.package.path ? JSON_LIMIT : pipeline.BINARY_LIMIT);
   function recheck() {
     const settled = custody.verify();
     inventory.recheck();
     settled();
   }
+  function rehash() {
+    recheck();
+    for (const { ref, physical, maximumBytes } of files.values()) {
+      if (!ref) continue;
+      assertNoProtectedVoiceReference(root, ref);
+      const observed = runtime.hash(projectFile(root, ref.path), { singleLink: true, maximumBytes, expectedFile: physical });
+      if (observed !== ref.sha256) fail('Retained bake input changed: ' + ref.path);
+    }
+    recheck();
+  }
   recheck();
-  return { composition, recheck };
+  return { composition, recheck, rehash };
 }
 
 function verifyBlender(root, selection) {
@@ -356,15 +378,14 @@ function nativeAuthoring(root, selected, operation, admitted, options, add, requ
   const { inspection, review } = rigApproval;
   if (operation === 'bake') Object.assign(request, { rigReview: review, bodyClip, audio });
   const retainedBake = request.bakeReceipt && baked;
-  const verifyBake = composition => verifyRetainedBake(root, selected, retainedBake, rigApproval, !recoveredBake, observe, composition);
   if (retainedBake) admitted.revalidateRights();
-  const retained = retainedBake ? verifyBake(expectedComposition) : undefined;
+  const retained = retainedBake
+    ? verifyRetainedBake(root, selected, retainedBake, rigApproval, !recoveredBake, observe, expectedComposition)
+    : undefined;
   let retainedComposition = retained?.composition ?? expectedComposition;
   const revalidateRetainedBake = retained ? () => {
     admitted.revalidateRights();
-    retained.recheck();
-    verifyBake(retained.composition);
-    retained.recheck();
+    retained.rehash();
   } : operation === 'bake' ? () => {
     retainedComposition = admitBakeComposition(root, selected, request.manifest, observe, retainedComposition, false);
   } : undefined;
@@ -372,8 +393,12 @@ function nativeAuthoring(root, selected, operation, admitted, options, add, requ
   const contact = operation === 'contact-qa' ? contactQa.admit(root, selected, admitted.brief.mode,
     { baked, rig, inspection, review, manifest: request.manifest, bakeReceipt: request.bakeReceipt }, options.probes, add) : undefined;
   if (contact) request.contactProbes = contact.probes;
+  const recheckRetainedBake = retained ? () => {
+    retained.recheck();
+    admitted.revalidateRights();
+  } : undefined;
   return { tool, rigApproval, contact, retainedBake, retainedComposition,
-    recheckRetainedBake: retained?.recheck, revalidateRetainedBake };
+    recheckRetainedBake, revalidateRetainedBake };
 }
 
 function protectedScope(root, selected, admitted, manifest, parentManifest, observe) {
@@ -519,7 +544,7 @@ function checkedResult(prepared, selected, operation, result, launched) {
     prepared.gnmWorkerTrack = workerTrack;
     return result.data;
   }
-  if (prepared.rigApproval && !equal(prepared.rigApproval.decision,
+  if (prepared.rigApproval && !prepared.recheckRetainedBake && !equal(prepared.rigApproval.decision,
     require('./performance-release.cjs').latest(root, selected, 'rig')?.ref ?? null)) fail('The latest rig review changed during execution.');
   if (prepared.diagnostic) return calibration.checkedResult(root, selected, prepared.diagnostic, result.data, observe);
   if (prepared.contact) return contactQa.checkedResult(root, selected, prepared.contact, result.data, observe);
@@ -640,14 +665,13 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
         owner?.beforeLaunch(ownership, prepared.requestRef, prepared.stateRoot, prepared.stageBuild);
         try {
           const permission = prepared.revalidateAdmission?.();
-          if (prepared.revalidateRetainedBake) {
-            prepared.revalidateRetainedBake();
-            permission?.();
-          }
+          prepared.revalidateRetainedBake?.();
+          if (prepared.revalidateRetainedBake && !prepared.recheckRetainedBake) permission?.();
           prepared.revalidateRetiredBake?.();
           prepared.recheckBakeAdmission?.();
           if (operation === 'bake' || prepared.retainedComposition) prepared.stageEvidence?.verify();
           prepared.recheckRetainedBake?.();
+          if (prepared.recheckRetainedBake) permission?.();
         } catch (error) {
           // The transport has not reached spawn. Close the retained launch
           // intent through the same no-child path as a synchronous spawn failure.
@@ -1058,8 +1082,9 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
           const receipt = contactQa.retain(root, prepared, launched, diagnosticIdentity(info), data);
           return { ...data, receipt };
         } else {
-          prepared.revalidateAdmission?.();
+          const permission = prepared.revalidateAdmission?.();
           prepared.recheckRetainedBake?.();
+          if (prepared.recheckRetainedBake) permission?.();
         }
         if (operation === 'verify-package' && options.forPublication === true)
           return { ...data, rigApproval: { ...prepared.rigApproval, bakeReceipt: prepared.bakeReceipt } };
