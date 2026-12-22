@@ -2633,13 +2633,26 @@ test('bake requires the exact independently reviewed rig and keeps the Blender s
   });
   await t.test('an exact bake receipt cannot be bound after missing its original physical snapshot', async sub => {
     const canonical = f.file(hostBake), start = f.calls.length, stat = fs.lstatSync;
-    let snapshots = 0;
+    const pipeline = require('../commands/lib/performance-pipeline.cjs');
+    const observeReceiptEvidence = pipeline.observeReceiptEvidence;
+    let awaitingRetainedStat = false, omitted = false;
+    sub.mock.method(pipeline, 'observeReceiptEvidence', (root, message) => {
+      const custody = observeReceiptEvidence(root, message);
+      if (message !== 'Retained bake evidence changed during native verification:') return custody;
+      return { ...custody, observe(ref) {
+        custody.observe(ref);
+        if (ref === hostBake) awaitingRetainedStat = true;
+      } };
+    });
     sub.mock.method(fs, 'lstatSync', (file, options) => {
-      if (file === canonical && options?.bigint && options.throwIfNoEntry === false && ++snapshots === 2) return undefined;
+      if (awaitingRetainedStat && !omitted && file === canonical && options?.bigint && options.throwIfNoEntry === false) {
+        omitted = true;
+        return undefined;
+      }
       return stat(file, options);
     });
     await assert.rejects(cli('verify-package'), /A retained bake file has no original single-link identity: .*\/bake-result\.json/);
-    assert.equal(snapshots, 2);
+    assert.equal(omitted, true);
     assert.equal(f.calls.length, start);
   });
   await t.test('a distinct latest rig approval remains verified during launch and result reads', async sub => {
