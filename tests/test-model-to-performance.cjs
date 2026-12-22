@@ -538,18 +538,15 @@ test('later admission rejects a rehashed manifest that switched to the public re
   const f = fixture(t), result = await f.init();
   const manifest = f.save(scope.manifest, { ...read(f.root, result.manifest), recipe: f.briefValue.recipe });
   const resultPath = scope.host + '/init-result.json';
-  f.save(resultPath, { ...read(f.root, resultPath), manifest });
+  const original = read(f.root, resultPath);
+  f.save(resultPath, { ...original, manifest });
   await assert.rejects(f.later('compose'), /settled performance stage result does not match its retained publication:.*init-result\.json/);
   assert.equal((await f.later('status')).stage, 'stale');
   assert.equal(f.calls.length, 1);
 
-  // Exercise the recipe binding independently with a historical installation that predates the owner ledger.
-  const ledger = f.file(scope.host + '/native-operations');
-  fs.renameSync(ledger, f.file('fixture-modern-init-ledger'));
-  assert.equal(fs.existsSync(ledger), false);
-  await assert.rejects(f.later('compose'), /native performance manifest does not bind the exact admitted recipe/);
-  assert.equal((await f.later('status')).stage, 'stale');
-  assert.equal(f.calls.length, 1);
+  const { boundRecipe } = require('../commands/lib/performance-init.cjs');
+  assert.throws(() => boundRecipe(f.root, scope, f.briefValue.recipe, original.reservation, manifest),
+    /native performance manifest does not bind the exact admitted recipe/);
 });
 
 test('final publication admission pins the verified manifest and protected initialization result', async t => {
@@ -779,6 +776,50 @@ isolatedTest('ownership', 'settled modern initialization requires its original r
       assert.deepEqual(fs.readFileSync(receipt), bytes);
     });
   }
+});
+
+isolatedTest('ownership', 'lost initialization history cannot make a modern receipt historical', async t => {
+  for (const marker of ['retained reservation marker', 'reservation in receipt only']) await t.test(marker, async sub => {
+    const f = fixture(sub);
+    await f.init();
+    assert.equal((await f.later('compose')).stage, 'composed');
+    const ledger = f.file(scope.host + '/native-operations');
+    const reservation = f.file(scope.host + '/init-reservation.json');
+    const receipt = f.file(scope.host + '/init-result.json');
+    const original = fs.statSync(receipt, { bigint:true }), bytes = fs.readFileSync(receipt);
+    assert.equal(JSON.parse(bytes).reservation.path, scope.host + '/init-reservation.json');
+    fs.renameSync(ledger, ledger + '.held');
+    const retained = marker === 'retained reservation marker';
+    if (!retained) fs.renameSync(reservation, reservation + '.held');
+    const held = receipt + '.held';
+    fs.renameSync(receipt, held);
+    fs.copyFileSync(held, receipt, fs.constants.COPYFILE_EXCL);
+    assert.notEqual(fs.statSync(receipt, { bigint:true }).ino, original.ino);
+    assert.deepEqual(fs.readFileSync(receipt), bytes);
+    assert.equal(fs.existsSync(ledger), false);
+    assert.equal(fs.existsSync(reservation), retained);
+
+    const reads = [];
+    const stopMonitoring = monitorPathReads(sub, file => { if (file === receipt) reads.push(file); });
+    const before = f.calls.length;
+    const rejected = await f.later('status');
+    assert.equal(rejected.stage, 'stale');
+    assert.match(rejected.reason, /initialization is incomplete/);
+    await assert.rejects(f.later('compose'), /initialization is incomplete/);
+    await assert.rejects(f.init({ version:'take-02', 'parent-manifest':scope.manifest }), /initialization is incomplete/);
+    assert.equal(f.calls.length, before);
+    if (retained) assert.deepEqual(reads, []);
+    else assert.ok(reads.length > 0);
+    stopMonitoring();
+
+    fs.renameSync(receipt, receipt + '.foreign');
+    fs.renameSync(held, receipt);
+    if (!retained) fs.renameSync(reservation + '.held', reservation);
+    fs.renameSync(ledger + '.held', ledger);
+    assert.equal((await f.later('status')).stage, 'composed');
+    assert.equal(fs.statSync(receipt, { bigint:true }).ino, original.ino);
+    assert.deepEqual(fs.readFileSync(receipt), bytes);
+  });
 });
 
 test('a killed init resumes from its owned reservation before native creation or recovers the verified manifest', async t => {

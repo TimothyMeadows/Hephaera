@@ -970,6 +970,23 @@ function expectedPublicationReceipt(selected, intent) {
     sha256: crypto.createHash('sha256').update(JSON.stringify(intent, null, 2) + '\n').digest('hex') };
 }
 
+function observePublicationReceipts(root, selected) {
+  const receipts = new Map(), folder = selected.host + '/promotion';
+  const directory = projectFile(root, folder);
+  if (!fileStat(directory)) return receipts;
+  const entries = fs.opendirSync(directory);
+  try {
+    let count = 0;
+    for (let entry; (entry = entries.readSync()) !== null;) {
+      if (++count > 4096) fail('Performance publication history exceeds its recovery bound.');
+      if (!/^[a-f0-9]{64}-published\.json$/.test(entry.name)) continue;
+      const name = folder + '/' + entry.name, snapshot = fileStat(projectFile(root, name));
+      if (snapshot) receipts.set(name, snapshot);
+    }
+  } finally { entries.closeSync(); }
+  return receipts;
+}
+
 function publicationCompletion(root, file, intentRef, allowInterrupted = false) {
   const snapshot = fileStat(projectFile(root, file));
   if (!snapshot) return null;
@@ -1198,7 +1215,7 @@ function recoveryIndexPath(selected, intent, owner) {
   return destinationHistory(selected, intent.destination) + '/' + path.posix.basename(owner.ref.path);
 }
 
-async function reconcilePublication(root, selected, destination, native) {
+async function reconcilePublication(root, selected, destination, native, receiptsAtStart) {
   const target = fileStat(projectFile(root, destination));
   if (!target?.isDirectory()) return;
   const index = destinationHistory(selected, destination);
@@ -1250,7 +1267,8 @@ async function reconcilePublication(root, selected, destination, native) {
         || intent.output.some(item => !SHA.test(item.sha256 || '')))
       fail('Retained publication history is inconsistent with the owned destination.');
     verifyPublicationOwner(owner, ref, intent);
-    await withdrawIncomplete(root, selected, intent, owner, native, originalPublicationMove(root, selected, intent, owner));
+    const receipt = receiptsAtStart.get(expectedPublicationReceipt(selected, intent).path);
+    await withdrawIncomplete(root, selected, intent, owner, native, originalPublicationMove(root, selected, intent, owner), receipt);
   }
 }
 
@@ -1476,15 +1494,16 @@ async function promote(root, selected, options, nativeAdapter) {
   const destination = options.destination;
   if (!/^assets\/models\/[a-z0-9][a-z0-9_-]{0,63}$/.test(destination || ''))
     fail('Select a fresh destination in assets/models with a stable lowercase name.');
+  const receiptsAtStart = observePublicationReceipts(root, selected);
   let active;
   try {
-    return await publish(root, selected, options, nativeAdapter, (intent, owner, moveEvidence, retainedReceipt) => {
+    return await publish(root, selected, options, nativeAdapter, receiptsAtStart, (intent, owner, moveEvidence, retainedReceipt) => {
       active = { intent, owner, moveEvidence, retainedReceipt };
     });
   } catch (error) {
     try {
       if (active) await withdrawIncomplete(root, selected, active.intent, active.owner, nativeAdapter, active.moveEvidence, active.retainedReceipt);
-      else await reconcilePublication(root, selected, destination, nativeAdapter);
+      else await reconcilePublication(root, selected, destination, nativeAdapter, receiptsAtStart);
     } catch (recoveryError) {
       throw new AggregateError([error, recoveryError], error.message + ' Recovery also failed. ' + recoveryError.message);
     }
@@ -1492,7 +1511,7 @@ async function promote(root, selected, options, nativeAdapter) {
   }
 }
 
-async function publish(root, selected, options, nativeAdapter, retainRecovery) {
+async function publish(root, selected, options, nativeAdapter, receiptsAtStart, retainRecovery) {
   const destination = options.destination;
   if (!fileStat(projectFile(root, selected.host + '/init-result.json')))
     fail('Initialize the performance version before recording or publishing its evidence.');
@@ -1524,11 +1543,12 @@ async function publish(root, selected, options, nativeAdapter, retainRecovery) {
   const legacy = publicationTransaction(publicationFields);
   const history = selected.host + '/promotion/';
   const inHistory = (transaction, suffix) => fileStat(projectFile(root, history + transaction + suffix));
-  const hasModernHistory = ['-intent.json', '-ownership', '-published.json', '-complete.json']
-    .some(suffix => inHistory(modern.transaction, suffix));
+  const hasModernHistory = receiptsAtStart.has(expectedPublicationReceipt(selected, modern).path)
+    || ['-intent.json', '-ownership', '-published.json', '-complete.json'].some(suffix => inHistory(modern.transaction, suffix));
   const targetStat = fileStat(target);
   const legacyIntent = inHistory(legacy.transaction, '-intent.json');
-  const legacyReceipt = inHistory(legacy.transaction, '-published.json');
+  const legacyReceipt = receiptsAtStart.get(expectedPublicationReceipt(selected, legacy).path)
+    ?? inHistory(legacy.transaction, '-published.json');
   const legacyCompletion = inHistory(legacy.transaction, '-complete.json');
   if (!legacyIntent && (legacyReceipt || legacyCompletion))
     fail('Legacy publication evidence is missing its original intent.');
@@ -1539,7 +1559,11 @@ async function publish(root, selected, options, nativeAdapter, retainRecovery) {
   const ownershipFolder = transactionPath + '-ownership';
   const completionPath = transactionPath + '-complete.json';
   const expectedReceipt = expectedPublicationReceipt(selected, intent);
-  const previouslyReceipted = fileStat(projectFile(root, expectedReceipt.path));
+  const receiptAtStart = receiptsAtStart.get(expectedReceipt.path);
+  const observedReceipt = fileStat(projectFile(root, expectedReceipt.path));
+  if (receiptAtStart && !sameChangeState(observedReceipt, receiptAtStart))
+    fail('The retained publication receipt changed during recovery.');
+  const previouslyReceipted = receiptAtStart ?? observedReceipt;
   let intentRef = fileStat(projectFile(root, intentPath)) ? taskFile(root, selected, intentPath) : null;
   if (intentRef && !equal(read(root, intentRef, undefined, singleLink), intent)) fail('Retained performance publication intent changed.');
   const completion = publicationCompletion(root, completionPath, intentRef,

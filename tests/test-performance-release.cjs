@@ -1553,7 +1553,11 @@ test('a receipt substituted after retry admits the genuine settled receipt canno
 });
 
 test('an interrupted receipt must survive runtime revalidation before recovery can complete', async t => {
-  for (const change of ['disappears', 'is replaced by different-sized bytes']) await t.test(change, async t => {
+  const phases = [{ name:'first successful verification', at:1 }, { name:'first rejected verification', at:1, reject:true },
+    { name:'second successful verification', at:2 }];
+  const changes = ['disappears', 'is replaced by different-sized bytes'];
+  const cases = phases.flatMap(phase => changes.map(change => ({ ...phase, change })));
+  for (const { name, at, reject, change } of cases) await t.test(`${name} / ${change}`, async t => {
     const f = releaseFixture(t), destination = 'assets/models/smith', target = path.join(f.root, destination);
     const approved = await f.review('reviewer-one');
     const grant = f.grantFor(destination, (await approved.record()).decision);
@@ -1571,7 +1575,7 @@ test('an interrupted receipt must survive runtime revalidation before recovery c
     const links = [], reads = [], unlinks = [];
     const instrument = t.mock.method(f.adapter, 'run', async (...args) => {
       const result = await run(...args);
-      if (args[0] === 'verify-package' && ++verifications === 2) {
+      if (args[0] === 'verify-package' && ++verifications === at) {
         fs.renameSync(receipt, held);
         if (change.startsWith('is replaced')) {
           fs.writeFileSync(receipt, replacement, { flag:'wx' });
@@ -1579,6 +1583,7 @@ test('an interrupted receipt must survive runtime revalidation before recovery c
           assert.notEqual(foreign.ino, original.ino);
         }
         changed = true;
+        if (reject) return { ...result, valid:false };
       }
       return result;
     });
@@ -1592,13 +1597,14 @@ test('an interrupted receipt must survive runtime revalidation before recovery c
       return unlinkSync(file);
     });
     const move = t.mock.method(f.adapter, 'moveDirectory', () => { throw new Error('The observed receipt forbids another directory move.'); });
-    await assert.rejects(f.promote(destination, grant), /retained publication receipt changed during recovery/);
+    await assert.rejects(f.promote(destination, grant), reject ? /Native verification must pass before runtime review/
+      : /retained publication receipt changed during recovery/);
     instrument.mock.restore();
     monitor();
     link.mock.restore();
     unlink.mock.restore();
     assert.ok(changed);
-    assert.equal(verifications, 2);
+    assert.equal(verifications, at);
     assert.deepEqual([reads, links, unlinks], [[], [], []]);
     assert.equal(move.mock.callCount(), 0);
     assert.equal(fs.statSync(held, { bigint:true }).ino, original.ino);

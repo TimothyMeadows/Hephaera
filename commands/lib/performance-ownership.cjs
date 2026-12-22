@@ -335,10 +335,24 @@ function unsettledInitialization(root, selected, file, history) {
     && outcome(root, current.prior).state !== 'completed';
 }
 
+const incompleteInitialization = () =>
+  fail('Performance initialization is incomplete. Retry init with the exact retained inputs to settle its single-link receipt.');
+
+function historicalInitialization(root, selected, name, optional) {
+  const reservation = projectFile(root, selected.host + '/init-reservation.json');
+  if (fs.lstatSync(reservation, { throwIfNoEntry: false })) incompleteInitialization();
+  if (optional && !fs.lstatSync(projectFile(root, name), { throwIfNoEntry: false })) return { name };
+  const reference = evidenceIdentity(root, name, JSON_LIMIT, true);
+  const value = read(root, reference);
+  if (!value || typeof value !== 'object' || Array.isArray(value)) invalid();
+  if (['reservation', 'recoveredFrom', 'recoveredContext'].some(key => Object.hasOwn(value, key))
+      || fs.lstatSync(reservation, { throwIfNoEntry: false })) incompleteInitialization();
+  return { name, reference, value };
+}
+
 function settledInitialization(root, selected, history = latest(root, selected)) {
   const name = selected.host + '/init-result.json';
-  const incomplete = () => fail('Performance initialization is incomplete. Retry init with the exact retained inputs to settle its single-link receipt.');
-  if (unsettledInitialization(root, selected, undefined, history)) incomplete();
+  if (unsettledInitialization(root, selected, undefined, history)) incompleteInitialization();
   let recovery;
   for (const { owner, retired } of retirementHistory(root, history, 'init')) {
     if (owner.value.manifest !== selected.manifest) invalid();
@@ -348,7 +362,7 @@ function settledInitialization(root, selected, history = latest(root, selected))
       const launch = event(root, owner, 'launch');
       if (!published || published.publication?.sha256 !== recovery.witness.resultSha256
           || owner.value.initializationSha256 !== recovery.initialization
-          || !retiredNativePublication(root, owner, retired, launch, true)) incomplete();
+          || !retiredNativePublication(root, owner, retired, launch, true)) incompleteInitialization();
       return readPublishedStage(root, name, published.publication, published.result);
     }
     if (retired.state !== 'completed') continue;
@@ -359,11 +373,11 @@ function settledInitialization(root, selected, history = latest(root, selected))
       recovery = { witness, initialization: owner.value.initializationSha256 };
       continue;
     }
-    if (owner.value.initializationSha256) incomplete();
-    return { name };
+    if (owner.value.initializationSha256) incompleteInitialization();
+    return historicalInitialization(root, selected, name, true);
   }
-  if (recovery) incomplete();
-  return { name };
+  if (recovery) incompleteInitialization();
+  return historicalInitialization(root, selected, name, true);
 }
 
 function requireSettledInitialization(root, selected, history) {
@@ -373,8 +387,7 @@ function requireSettledInitialization(root, selected, history) {
 function readSettledInitialization(root, selected) {
   const settlement = settledInitialization(root, selected);
   if (settlement.reference) return settlement;
-  const reference = evidenceIdentity(root, settlement.name, JSON_LIMIT, true);
-  return { ...settlement, reference, value: read(root, reference) };
+  return historicalInitialization(root, selected, settlement.name);
 }
 
 function readPublishedStage(root, name, publication, result) {
