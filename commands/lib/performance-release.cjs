@@ -272,6 +272,7 @@ function decision(root, selected, options, subject) {
 const decisionName = /^[0-9]{6}\.json$/;
 const decisionPendingName = new RegExp('^([0-9]{6}\\.json)\\.(' + uuid + ')\\.pending$');
 const abandonedDecisionBinding = new RegExp('^[a-f0-9]{64}\\.abandoned\\.' + uuid + '$');
+const preparedDecisionBinding = new RegExp('^[a-f0-9]{64}\\.allocation\\.' + uuid + '$');
 const decisionWitnessName = new RegExp('^pending\\.(' + uuid + ')\\.([0-9]{1,24})\\.([0-9]{1,24})\\.(-?[0-9]{1,24})$');
 
 function activeDecisionBinding(root, folder, name, directory, digest) {
@@ -323,25 +324,17 @@ function activeDecisionBinding(root, folder, name, directory, digest) {
       if (!pendingWitness || markers.has('committed') || !owns(entry, pendingWitness.owner))
         fail('An interrupted performance review record needs its original uncommitted pending witness: ' + name);
       return { path: pendingWitness.path };
-    },
-    witness(staged) {
-      const match = decisionPendingName.exec(staged.pending.slice(folder.length + 1));
-      const { device, inode, birthtimeNs } = staged.physical;
-      const marker = 'pending.' + match?.[2] + '.' + device + '.' + inode + '.' + birthtimeNs;
-      if (staged.sha256 !== digest || !staged.pending.startsWith(folder + '/') || match?.[1] !== name
-          || !decisionWitnessName.test(marker)) changed();
-      mark(marker);
     }
   };
 }
 
-function decisionBinding(root, folder, name, expected) {
+function decisionBinding(root, folder, name, expected, staged) {
   const directory = folder + '-bindings/' + name.slice(0, -5);
   const file = projectFile(root, directory);
   const entries = fs.existsSync(file) ? fs.readdirSync(file, { withFileTypes: true }) : [];
   const digestName = value => value.length === 64 && SHA.test(value);
   if (entries.length > 512 || entries.some(entry => !entry.isDirectory()
-      || !digestName(entry.name) && !abandonedDecisionBinding.test(entry.name)))
+      || !digestName(entry.name) && !abandonedDecisionBinding.test(entry.name) && !preparedDecisionBinding.test(entry.name)))
     fail('Retained performance decision bindings changed.');
   const active = entries.filter(entry => digestName(entry.name));
   if (active.length > 1) fail('A performance review record has conflicting decision bindings.');
@@ -349,13 +342,28 @@ function decisionBinding(root, folder, name, expected) {
   const binding = digest ? activeDecisionBinding(root, folder, name, directory, digest) : null;
   if (expected === undefined) return binding;
   if (fileStat(projectFile(root, folder + '/' + name))) fail('The existing decision cannot acquire a new content binding.');
+  const match = decisionPendingName.exec(staged.pending.slice(folder.length + 1));
+  const { device, inode, birthtimeNs } = staged.physical;
+  const marker = 'pending.' + match?.[2] + '.' + device + '.' + inode + '.' + birthtimeNs;
+  const changed = () => fail('Retained performance decision bindings changed.');
+  if (staged.sha256 !== expected || !staged.pending.startsWith(folder + '/') || match?.[1] !== name
+      || !decisionWitnessName.test(marker)) changed();
   if (binding) {
     binding.assertUncommitted();
     const relative = directory + '/' + digest;
     fs.renameSync(projectFile(root, relative), projectFile(root, relative + '.abandoned.' + crypto.randomUUID()));
   }
   fs.mkdirSync(file, { recursive: true, mode: 0o700 });
-  fs.mkdirSync(projectFile(root, directory + '/' + expected), { mode: 0o700 });
+  // Only a directory containing its original pending-owner witness becomes
+  // active. A stopped preparer can leave a private directory without blocking a retry.
+  const prepared = projectFile(root, directory + '/' + expected + '.allocation.' + crypto.randomUUID());
+  const activeFile = projectFile(root, directory + '/' + expected);
+  fs.mkdirSync(prepared, { mode: 0o700 });
+  const owner = fileStat(prepared);
+  fs.mkdirSync(path.join(prepared, marker), { mode: 0o700 });
+  if (!sameEntry(fileStat(prepared), owner) || !equal(fs.readdirSync(prepared), [marker]) || fileStat(activeFile)) changed();
+  fs.renameSync(prepared, activeFile);
+  if (!sameEntry(fileStat(activeFile), owner) || !equal(fs.readdirSync(activeFile), [marker])) changed();
   return activeDecisionBinding(root, folder, name, directory, expected);
 }
 
@@ -710,8 +718,7 @@ async function record(root, selected, options, native) {
   try {
     ref = write(root, folder + '/' + name, retainedValue, staged => {
       recheck?.();
-      binding = decisionBinding(root, folder, name, expected);
-      binding.witness(staged);
+      binding = decisionBinding(root, folder, name, expected, staged);
       return () => {
         binding.recheck();
         recheck?.();
@@ -1319,7 +1326,7 @@ async function reconcilePublication(root, selected, destination, native, receipt
 }
 
 function publishedReceipt(root, selected, intent, owner, { recoverExistingOnly = false, resuming = false, retainedWitness = false,
-  isCompleted = () => false, checkCommit = () => {}, checkLedger = () => {}, onNewReceipt, retainedReceipt } = {}) {
+  isCompleted = () => false, checkCommit = () => {}, checkLedger = () => {}, onNewReceipt, onReceiptWitness, retainedReceipt } = {}) {
   const failure = 'Published performance inventory changed.';
   const expected = expectedPublicationReceipt(selected, intent);
   const name = expected.path;
@@ -1382,7 +1389,7 @@ function publishedReceipt(root, selected, intent, owner, { recoverExistingOnly =
     voiceHandoff.assertNoProtectedVoiceIdentity(root, expected);
     voiceHandoff.assertNoProtectedVoiceIdentity(root, pending);
   }
-  let receiptOwner, witness, witnessOwner, linkAttempted = false, linked = false;
+  let receiptOwner, witness, witnessOwner, pendingAtLink, ordinaryLinkFailure = false, linked = false;
   function inspectOwned(file) {
     const entry = fileStat(file);
     if (!entry?.isFile() || !sameEntry(entry, receiptOwner)
@@ -1431,7 +1438,9 @@ function publishedReceipt(root, selected, intent, owner, { recoverExistingOnly =
         || fileStat(receipt) || fileStat(pendingFile)) return false;
     fs.unlinkSync(original);
     const settled = fileStat(retired);
-    return !fileStat(original) && sameEntry(settled, archived) && settled.nlink === 1n;
+    const archivedExactly = !fileStat(original) && sameEntry(settled, archived) && settled.nlink === 1n;
+    if (archivedExactly) onReceiptWitness?.(false);
+    return archivedExactly;
   }
   function discardReceipt() {
     if (!sameEntry(fileStat(receipt), receiptOwner)) return false;
@@ -1489,7 +1498,8 @@ function publishedReceipt(root, selected, intent, owner, { recoverExistingOnly =
     verifyWitness();
     if (!sameChangeState(fileStat(projectFile(root, pending.path)), initial.entry))
       fail('The pending performance publication receipt changed before linking.');
-    linkAttempted = true;
+    pendingAtLink = initial.entry;
+    onReceiptWitness?.(true);
     fs.linkSync(pendingFile, receipt);
     linked = true;
     if (!sameEntry(fileStat(receipt), receiptOwner)) fail('The publication receipt was replaced while committing.');
@@ -1508,10 +1518,15 @@ function publishedReceipt(root, selected, intent, owner, { recoverExistingOnly =
     return verified;
   } catch (error) {
     if (linked && !isCompleted()) discardReceipt();
+    // A normal link failure with both original names unchanged proves that
+    // this witness was only prepared. An ambiguous outcome stays recoverable.
+    ordinaryLinkFailure = Boolean(pendingAtLink && !linked && error?.syscall === 'link'
+      && ['EACCES', 'EPERM', 'ENOSPC', 'EDQUOT', 'EXDEV', 'EMLINK', 'EROFS'].includes(error.code)
+      && !fileStat(receipt) && sameChangeState(fileStat(pendingFile), pendingAtLink));
     throw error;
   } finally {
     retireOwned(pendingFile);
-    if (!linkAttempted) retireWitness();
+    if (!pendingAtLink || ordinaryLinkFailure) retireWitness();
   }
 }
 
@@ -1575,13 +1590,14 @@ async function promote(root, selected, options, nativeAdapter) {
   const receiptsAtStart = observePublicationReceipts(root, selected);
   let active;
   try {
-    return await publish(root, selected, options, nativeAdapter, receiptsAtStart, (intent, owner, moveEvidence, retainedReceipt) => {
-      active = { intent, owner, moveEvidence, retainedReceipt };
+    return await publish(root, selected, options, nativeAdapter, receiptsAtStart, (intent, owner, moveEvidence, retainedReceipt, witnessed) => {
+      active = { intent, owner, moveEvidence, retainedReceipt, witnessed };
     });
   } catch (error) {
     try {
       if (active) await withdrawIncomplete(root, selected, active.intent, active.owner, nativeAdapter,
-        active.moveEvidence, active.retainedReceipt, receiptsAtStart.witnessed.has(expectedPublicationReceipt(selected, active.intent).path));
+        active.moveEvidence, active.retainedReceipt,
+        active.witnessed || receiptsAtStart.witnessed.has(expectedPublicationReceipt(selected, active.intent).path));
       else await reconcilePublication(root, selected, destination, nativeAdapter, receiptsAtStart);
     } catch (recoveryError) {
       throw new AggregateError([error, recoveryError], error.message + ' Recovery also failed. ' + recoveryError.message);
@@ -1734,9 +1750,10 @@ async function publish(root, selected, options, nativeAdapter, receiptsAtStart, 
     const receipt = publishedReceipt(root, selected, intent, owner, {
       isCompleted: () => isCompleted(owner), ...publicationChecks(reverified, owner, moveEvidence),
       retainedReceipt: previouslyReceipted, resuming, retainedWitness: witnessAtStart,
+      onReceiptWitness(witnessed) { retainRecovery(intent, owner, moveEvidence, previouslyReceipted, witnessed); },
       onNewReceipt(issued) {
         newReceipt = issued;
-        retainRecovery(intent, owner, moveEvidence, issued.snapshot);
+        retainRecovery(intent, owner, moveEvidence, issued.snapshot, true);
       }
     });
     try {
@@ -1748,8 +1765,7 @@ async function publish(root, selected, options, nativeAdapter, receiptsAtStart, 
         newReceipt?.verify();
       }, () => { rejectedAtCompletion = true; });
     } catch (error) {
-      if (rejectedAtCompletion && newReceipt && !isCompleted(owner) && newReceipt.discard())
-        retainRecovery(intent, owner, moveEvidence, previouslyReceipted);
+      if (rejectedAtCompletion && newReceipt && !isCompleted(owner)) newReceipt.discard();
       throw error;
     }
     return { promoted: true, destination, output, receipt };

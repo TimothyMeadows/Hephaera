@@ -1084,7 +1084,7 @@ test('completion preserves a byte-identical publication receipt with a foreign p
 });
 
 test('unsuccessful current publication witnesses are retired so an exact retry can publish', async t => {
-  for (const boundary of ['before receipt link', 'after completion link']) await t.test(boundary, async sub => {
+  for (const boundary of ['before receipt link', 'ordinary receipt link failure', 'after completion link']) await t.test(boundary, async sub => {
     const f = releaseFixture(sub), destination = 'assets/models/smith', target = path.join(f.root, destination);
     const approved = await f.review('reviewer-one');
     const grant = f.grantFor(destination, (await approved.record()).decision);
@@ -1092,6 +1092,10 @@ test('unsuccessful current publication witnesses are retired so an exact retry c
     const { linkSync } = fs, { revalidatePublication } = f.adapter;
     let invalidated = false, receiptLinked = false;
     const link = sub.mock.method(fs, 'linkSync', (from, to) => {
+      if (boundary === 'ordinary receipt link failure' && to.endsWith('-published.json')) {
+        invalidated = true;
+        throw Object.assign(new Error('Fixture denies creating the receipt link.'), { code:'EACCES', syscall:'link' });
+      }
       linkSync(from, to);
       if (to.endsWith('-published.json')) receiptLinked = true;
       if (boundary === 'before receipt link' ? /-published\.json-.+\.witness\.json$/.test(to) : to.endsWith('-complete.json'))
@@ -1101,7 +1105,8 @@ test('unsuccessful current publication witnesses are retired so an exact retry c
       if (invalidated) throw new Error('Fixture temporarily invalidated publication before commitment.');
       return revalidatePublication(...args);
     });
-    await assert.rejects(f.promote(destination, grant), /temporarily invalidated publication/);
+    await assert.rejects(f.promote(destination, grant), boundary === 'ordinary receipt link failure'
+      ? /denies creating the receipt link/ : /temporarily invalidated publication/);
     assert.equal(invalidated, true);
     assert.equal(receiptLinked, boundary === 'after completion link');
     assert.equal(fs.existsSync(target), false);
@@ -1120,8 +1125,9 @@ test('unsuccessful current publication witnesses are retired so an exact retry c
   });
 });
 
-test('completion does not withdraw an output when its newly issued receipt is lost or replaced', async t => {
-  for (const replacement of [null, 'foreign short receipt']) await t.test(replacement ?? 'missing receipt', async sub => {
+test('publication preserves the owned output when its newly issued receipt is lost or replaced', async t => {
+  const cases = ['receipt link', 'completion link'].flatMap(boundary => [null, 'foreign short receipt'].map(replacement => ({ boundary, replacement })));
+  for (const { boundary, replacement } of cases) await t.test(`${boundary} / ${replacement ?? 'missing receipt'}`, async sub => {
     const f = releaseFixture(sub), destination = 'assets/models/smith', target = path.join(f.root, destination);
     const approved = await f.review('reviewer-one');
     const grant = f.grantFor(destination, (await approved.record()).decision);
@@ -1131,11 +1137,13 @@ test('completion does not withdraw an output when its newly issued receipt is lo
     const reads = [], unlinks = [];
     const link = sub.mock.method(fs, 'linkSync', (from, to) => {
       linkSync(from, to);
-      if (!to.endsWith('-complete.json')) return;
+      const justLinked = boundary === 'receipt link';
+      if (!to.endsWith(justLinked ? '-published.json' : '-complete.json')) return;
       receipt = path.join(folder, fs.readdirSync(folder).find(name => name.endsWith('-published.json')));
       receiptOwner = fs.statSync(receipt, { bigint:true });
       directoryOwner = fs.statSync(target, { bigint:true });
-      assert.equal(receiptOwner.nlink, 1n);
+      assert.equal(receiptOwner.nlink, justLinked ? 2n : 1n);
+      if (justLinked) protectedNames.add(from);
       fs.renameSync(receipt, held);
       if (replacement) {
         fs.writeFileSync(receipt, replacement, { flag:'wx' });
@@ -1156,7 +1164,8 @@ test('completion does not withdraw an output when its newly issued receipt is lo
       actions.push(args[2].action);
       return moveDirectory(...args);
     });
-    await assert.rejects(f.promote(destination, grant), /new publication receipt changed before completion/);
+    await assert.rejects(f.promote(destination, grant), boundary === 'receipt link'
+      ? /publication receipt was replaced while committing/ : /new publication receipt changed before completion/);
     assert.deepEqual([reads, unlinks, actions], [[], [], ['publish']]);
     assert.equal(fs.statSync(held, { bigint:true }).ino, receiptOwner.ino);
     assert.equal(fs.statSync(target, { bigint:true }).ino, directoryOwner.ino);
@@ -4259,7 +4268,7 @@ test('publication withdraws a runtime member registered as VOICE during the fina
 
 test('review decisions recover before and after a killed writer links its record', async t => {
   const { setTimeout: sleep } = require('node:timers/promises');
-  for (const checkpoint of ['before link', 'after link', 'after pending unlink']) {
+  for (const checkpoint of ['after allocation', 'before link', 'after link', 'after pending unlink']) {
     await t.test(checkpoint, async t => {
       const data = { schemaVersion: 'bubo-performance-blender-inspection/v1', rigFingerprint: 'a'.repeat(64),
         input: { path: 'assets/actor.blend', sha256: 'b'.repeat(64) } };
@@ -4275,8 +4284,11 @@ test('review decisions recover before and after a killed writer links its record
         release: require.resolve('../commands/lib/performance-release.cjs') };
       const child = spawn(process.execPath, ['-e', `
         const fs = require('node:fs');
+        const path = require('node:path');
         const { options, inspection, canonical, signal, checkpoint, release } = JSON.parse(process.argv[1]);
-        const { linkSync, unlinkSync } = fs;
+        const { linkSync, unlinkSync, openSync, mkdirSync } = fs;
+        const bindings = path.dirname(canonical) + '-bindings';
+        let pending;
         function pause(from) {
           fs.writeFileSync(signal + '.tmp', from);
           fs.renameSync(signal + '.tmp', signal);
@@ -4291,6 +4303,18 @@ test('review decisions recover before and after a killed writer links its record
           unlinkSync(from);
           if (checkpoint === 'after pending unlink' && from.startsWith(canonical + '.') && from.endsWith('.pending')) pause(from);
         };
+        fs.openSync = (file, ...args) => {
+          const fd = openSync(file, ...args);
+          if (typeof file === 'string' && file.startsWith(canonical + '.') && file.endsWith('.pending')) pending = file;
+          return fd;
+        };
+        fs.mkdirSync = (file, ...args) => {
+          const result = mkdirSync(file, ...args);
+          if (checkpoint === 'after allocation' && typeof file === 'string'
+              && path.dirname(path.dirname(file)) === bindings
+              && /^[a-f0-9]{64}(?:[.]allocation[.][a-f0-9-]{36})?$/.test(path.basename(file))) pause(pending);
+          return result;
+        };
         require(release).run('record', options, { run: async () => inspection })
           .catch(error => { console.error(error); process.exitCode = 1; });
       `, JSON.stringify(request)], { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true });
@@ -4303,7 +4327,7 @@ test('review decisions recover before and after a killed writer links its record
         assert.ok(fs.existsSync(signal), 'Node did not reach the decision write checkpoint. ' + diagnostic);
         pending = fs.readFileSync(signal, 'utf8');
         if (passing) assert.equal(fs.existsSync(pending), false);
-        else assert.equal(fs.statSync(pending).nlink, checkpoint === 'before link' ? 1 : 2);
+        else assert.equal(fs.statSync(pending).nlink, checkpoint === 'after link' ? 2 : 1);
       } finally {
         child.kill('SIGKILL');
         await closed;
@@ -4326,6 +4350,15 @@ test('review decisions recover before and after a killed writer links its record
         assert.ok(fs.statSync(marker).isDirectory());
         return;
       }
+      const unlinked = checkpoint === 'before link' || checkpoint === 'after allocation';
+      if (checkpoint === 'after allocation') {
+        const slot = path.join(f.root, f.scope.host, 'decisions/rig-bindings/000001');
+        const names = fs.readdirSync(slot);
+        assert.equal(names.length, 1);
+        assert.match(names[0], /^[a-f0-9]{64}\.allocation\.[a-f0-9-]{36}$/);
+        assert.deepEqual(fs.readdirSync(path.join(slot, names[0])), []);
+        assert.equal(fs.existsSync(canonical), false);
+      }
       const unrelated = canonical + '.' + randomUUID() + '.pending';
       fs.writeFileSync(unrelated, 'unrelated decision data', { flag: 'wx' });
       monitorPathReads(t, file => {
@@ -4333,8 +4366,8 @@ test('review decisions recover before and after a killed writer links its record
       });
       const existing = latest(f.root, f.scope, 'rig');
       assert.equal(existing?.value.verdict, checkpoint === 'after link' ? 'revise' : undefined);
-      assert.equal(fs.statSync(pending).nlink, checkpoint === 'before link' ? 1 : 2);
-      if (checkpoint === 'before link') assert.equal((await f.call('record', recordOptions)).verdict, 'revise');
+      assert.equal(fs.statSync(pending).nlink, unlinked ? 1 : 2);
+      if (unlinked) assert.equal((await f.call('record', recordOptions)).verdict, 'revise');
 
       const branch = { sharedRoot: f.root, parentManifest: f.manifest };
       const fixed = fixture(t, { ...branch, version: 'line-v2', inspectionData: { ...data, rigFingerprint: 'c'.repeat(64) } });
@@ -4345,7 +4378,7 @@ test('review decisions recover before and after a killed writer links its record
       assert.equal(retried.decision.path, name);
       if (existing) assert.deepEqual(retried.decision, existing.ref);
       assert.equal(await fs.promises.readFile(unrelated, 'utf8'), 'unrelated decision data');
-      assert.equal(fs.existsSync(pending), checkpoint === 'before link');
+      assert.equal(fs.existsSync(pending), unlinked);
       assert.equal(fs.statSync(canonical).nlink, 1);
       assert.equal(fs.existsSync(path.join(path.dirname(canonical), '000002.json')), false);
 
