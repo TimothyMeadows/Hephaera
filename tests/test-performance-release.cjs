@@ -1499,6 +1499,69 @@ test('a changed or missing publication owner or intent prevents commitment after
   }
 });
 
+test('the last runtime inventory scan cannot skip a late publication ledger change', async t => {
+  for (const key of ['ownership', 'intent']) {
+    await t.test(key, async t => {
+      const f = releaseFixture(t);
+      const accepted = await f.review('reviewer-one'), destination = 'assets/models/smith';
+      const grant = f.grantFor(destination, (await accepted.record()).decision);
+      const target = path.join(f.root, destination), normalHash = runtimeFiles.hash, link = fs.linkSync;
+      let prefix, outputHashes = 0, changed;
+      t.mock.method(fs, 'linkSync', (from, to) => {
+        link(from, to);
+        if (to.endsWith('-published.json')) prefix = to.slice(0, -'-published.json'.length);
+      });
+      t.mock.method(runtimeFiles, 'hash', (file, ...options) => {
+        const digest = normalHash(file, ...options);
+        if (prefix && file === path.join(target, 'performance.glb') && ++outputHashes === 2) {
+          if (key === 'intent') changed = prefix + '-intent.json';
+          else {
+            const directory = prefix + '-ownership';
+            changed = path.join(directory, fs.readdirSync(directory).find(name => !name.endsWith('.move.json')));
+          }
+          fs.appendFileSync(changed, '\nchanged on the final inventory scan');
+        }
+        return digest;
+      });
+      await assert.rejects(f.promote(destination, grant), /Performance input changed/);
+      assert.ok(changed);
+      assert.equal(fs.existsSync(target), false);
+      assert.equal(fs.existsSync(prefix + '-published.json'), false);
+      assert.equal(fs.existsSync(prefix + '-complete.json'), false);
+    });
+  }
+});
+
+test('an altered original dispatch record cannot authorize commitment or withdrawal', async t => {
+  const f = releaseFixture(t);
+  const accepted = await f.review('reviewer-one'), destination = 'assets/models/smith';
+  const grant = f.grantFor(destination, (await accepted.record()).decision);
+  const target = path.join(f.root, destination), move = f.adapter.moveDirectory;
+  let sidecar, original;
+  const replaced = t.mock.method(f.adapter, 'moveDirectory', async (...args) => {
+    const [root, , request, , , publication] = args;
+    const result = await move(...args);
+    if (request.action === 'publish') {
+      sidecar = path.join(root, publication.ownership.path.replace(/\.json$/, '.move.json'));
+      original = fs.readFileSync(sidecar);
+      fs.appendFileSync(sidecar, '\n');
+    }
+    return result;
+  });
+  await assert.rejects(f.promote(destination, grant), /Performance input changed.*\.move\.json/);
+  assert.equal(replaced.mock.callCount(), 1);
+  assert.ok(fs.existsSync(target));
+  replaced.mock.restore();
+  const denyMove = t.mock.method(f.adapter, 'moveDirectory', () => { throw new Error('Unverified dispatch must not move the directory.'); });
+  await assert.rejects(f.promote(destination, grant), /Performance input changed.*\.move\.json/);
+  assert.equal(denyMove.mock.callCount(), 0);
+  const inode = fs.statSync(target, { bigint: true }).ino;
+  fs.writeFileSync(sidecar, original);
+  assert.equal((await f.promote(destination, grant)).promoted, true);
+  assert.equal(fs.statSync(target, { bigint: true }).ino, inode);
+  assert.equal(denyMove.mock.callCount(), 0);
+});
+
 function declareReleaseTranscript(f, name) {
   const transcript = identity(f.root, name);
   const asset = { task: 'voice-test', domain: 'VOICE', modality: 'consented-cloning', asset: 'clone', version: 'v1' };
@@ -1547,6 +1610,22 @@ test('release does not open actual retained records declared as VOICE cloning tr
       assert.equal(opened, 0);
     });
   }
+});
+
+test('an exact protected publication receipt remains unopened and cannot trigger withdrawal', async t => {
+  const { f, grant, destination, directory, receiptRef, inode } = await interruptCompletion(t);
+  const receipt = declareReleaseTranscript(f, receiptRef.path), open = fs.openSync;
+  let opened = 0;
+  t.mock.method(fs, 'openSync', (file, ...args) => {
+    if (path.resolve(file) === receipt) opened++;
+    return open(file, ...args);
+  });
+  const move = t.mock.method(f.adapter, 'moveDirectory', () => { throw new Error('A protected receipt cannot authorize withdrawal.'); });
+  await assert.rejects(f.promote(destination, grant), /protected VOICE cloning reference/);
+  assert.equal(opened, 0);
+  assert.equal(move.mock.callCount(), 0);
+  assert.equal(fs.statSync(directory, { bigint: true }).ino, inode);
+  assert.ok(fs.existsSync(receipt));
 });
 
 test('a matching completion recorded during receipt verification prevents destructive rollback', async t => {
