@@ -331,6 +331,48 @@ test('approved portable fixtures publish only the runtime inventory and preserve
   assert.deepEqual(await f.promote(destination, grant), promoted);
 });
 
+test('a performance author cannot record a passing review or authorize promotion', async t => {
+  for (const route of ['record', 'review loop']) {
+    await t.test(route, async t => {
+      const f = releaseFixture(t);
+      const independentReviewer = /Use an independent adversarial reviewer or a strictly higher reasoning effort/;
+      if (route === 'record') {
+        const selfReview = await f.review('author');
+        await assert.rejects(selfReview.record(), independentReviewer);
+      } else {
+        const workers = [{id:'author', model:'fixture', effort:'low'}];
+        const profile = {model:'fixture', mode:'higher-effort', effort:'high'};
+        let invocations = 0;
+        const session = {
+          availableReviewers: () => [profile],
+          review(candidate, selected) {
+            assert.deepEqual(selected, profile);
+            assert.match(candidate.subject, /^final-model\/[a-f0-9]{64}$/);
+            invocations++;
+            return {subject:candidate.subject, reviewer:{...selected, id:'author'}, verdict:'pass',
+              summary:'Synthetic playback review from the author invocation.', findings:[]};
+          },
+          revise() { assert.fail('A self-review must be refused before any revision or record.'); }
+        };
+        await assert.rejects(runReviewLoop(f.root, {manifest:f.manifest.path, runtimeEvidence:f.scope.host + '/device.json', workers},
+          f.adapter, session), /Use an independent adversarial reviewer|Reviewer invocation did not match the selected fresh profile/);
+        assert.equal(invocations, 1);
+        assert.equal(fs.existsSync(path.join(f.root, f.scope.host, 'model-receipts')), false);
+      }
+      assert.equal(latest(f.root, f.scope, 'final-model'), undefined);
+      const blockedDestination = 'assets/models/unreviewed-smith';
+      await assert.rejects(f.promote(blockedDestination, f.grantFor(blockedDestination, f.verified)), /current passing final model review/);
+      assert.equal(fs.existsSync(path.join(f.root, blockedDestination)), false);
+
+      const accepted = await f.review('independent-reviewer');
+      const decision = (await accepted.record()).decision;
+      assert.equal(latest(f.root, f.scope, 'final-model').value.verdict, 'pass');
+      const destination = 'assets/models/smith';
+      assert.equal((await f.promote(destination, f.grantFor(destination, decision))).promoted, true);
+    });
+  }
+});
+
 test('a completed promotion retry rejects changes during the final destination hash without withdrawing it', async t => {
   for (const changed of ['profile', 'authorization']) {
     await t.test(changed, async t => {
