@@ -165,13 +165,13 @@ function evidenceIdentity(root, value, limit, discovered = false) {
   return ref;
 }
 
-function readEvidence(root, value, limit = JSON_LIMIT) {
+function readEvidence(root, value, limit = JSON_LIMIT, { assertReadAuthority } = {}) {
   const discovered = typeof value === 'string';
-  const ref = discovered ? evidenceIdentity(root, value, limit, true)
+  const ref = discovered ? evidenceIdentity(root, value, limit, true, { assertReadAuthority })
     : fields(value, ['path', 'sha256'], [], 'persisted file identity');
   if (typeof ref.sha256 !== 'string' || !SHA.test(ref.sha256)) fail('A SHA-256 file identity is required.');
   if (!discovered) guardEvidence(root, ref);
-  return document(projectFile(root, ref.path), limit, ref.sha256, { singleLink: true });
+  return document(projectFile(root, ref.path), limit, ref.sha256, { singleLink: true, assertReadAuthority });
 }
 
 const read = readEvidence;
