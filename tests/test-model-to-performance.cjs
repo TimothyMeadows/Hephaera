@@ -73,6 +73,36 @@ function fixtureWav() {
   return wav;
 }
 
+function fixtureBake(root, request, stage, save, bind) {
+  const fs = require('node:fs'), path = require('node:path');
+  const output = path.posix.dirname(request.manifest.path);
+  const bakePath = output + '/bake-receipt.json';
+  if (request.bakeReceipt) {
+    const ref = bind(bakePath);
+    if (JSON.stringify(ref) !== JSON.stringify(request.bakeReceipt)) throw new Error('Invalid protected bake receipt.');
+    const baked = JSON.parse(fs.readFileSync(path.join(root, bakePath)));
+    return { blend: baked.blend, package: baked.package, verification: baked.verification, bakeReceipt: ref };
+  }
+  if (fs.existsSync(path.join(root, bakePath))) throw new Error('Existing native bake requires a protected receipt.');
+  const attempt = stage + '/bake-' + 'a'.repeat(32), portable = attempt + '/portable';
+  const glb = save(portable + '/performance.glb', 'synthetic receiving fixture');
+  const bindings = save(portable + '/bindings.json', { channels: ['lid-left'] });
+  const portableRef = ref => ({ path: path.posix.basename(ref.path), sha256: ref.sha256, bytes: fs.statSync(path.join(root, ref.path)).size });
+  const blend = save(stage + '/editable.blend', 'synthetic fixture only');
+  const pkg = save(portable + '/package.json', { schemaVersion: 'hephaera-performance-package/v1',
+    rigFingerprint: '3'.repeat(64), clip: 'PerformanceFace', clock: { rate: 24000, length: '96000' },
+    channels: [], glb: portableRef(glb), bindings: portableRef(bindings) });
+  const verification = save(stage + '/verification.json', { valid: true });
+  const bakeReceipt = save(bakePath, {
+    schemaVersion: 'bubo-performance-bake-receipt/v1', manifest: request.manifest, attempt, blend, package: pkg, verification,
+    rigReceipt: bind(output + '/rig-receipt.json'), rigReview: request.rigReview,
+    curves: save(output + '/composition/curves.json', { schemaVersion: 'bubo-face-curves/v1' }),
+    authoredGlb: save(stage + '/authored.glb', 'synthetic authored input'),
+    authoredBindings: save(stage + '/authored-bindings.json', { fixture: true })
+  });
+  return { blend, package: pkg, verification, bakeReceipt };
+}
+
 function fixture(t, response = {}, capability = true, beforeNativeLaunch = () => {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hephaera-performance-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -121,7 +151,8 @@ function fixture(t, response = {}, capability = true, beforeNativeLaunch = () =>
     execute: async (workflow, operation, options, prepared, _info, emit, hooks) => {
       assert.equal(emit, false);
       const request = read(root, options.get('request'));
-      const context = save(prepared.stateRoot + '/context.json', prepared.context);
+      const context = save(prepared.stateRoot + (operation === 'bake'
+        ? '/bubo-host/' + crypto.randomUUID() + '/host-context.json' : '/context.json'), prepared.context);
       beforeNativeLaunch(operation);
       hooks.beforeLaunch({ hostContextSha256: context.sha256, contextFile: context.path });
       calls.push({ workflow, operation, request, context: prepared.context });
@@ -189,31 +220,8 @@ function fixture(t, response = {}, capability = true, beforeNativeLaunch = () =>
             schemaVersion: 'bubo-performance-calibration-receipt/v1', source: receipt.source, runtimeBuildSha256, result }) };
         }
         if (['bake', 'export', 'verify-package'].includes(operation) || operation === 'validate' && request.bakeReceipt) {
-          data.stage = 'baked';
-          const bakePath = output + '/bake-receipt.json';
-          const existing = request.bakeReceipt || (fs.existsSync(file(bakePath)) ? identity(root, bakePath) : null);
-          if (existing) {
-            const baked = read(root, existing);
-            Object.assign(data, { blend: baked.blend, package: baked.package, verification: baked.verification, bakeReceipt: existing });
-          } else {
-            const stage = prepared.context.roots.staging, attempt = stage + '/bake-' + 'a'.repeat(32), portable = attempt + '/portable';
-            const glb = save(portable + '/performance.glb', 'synthetic receiving fixture');
-            const bindings = save(portable + '/bindings.json', { channels: ['lid-left'] });
-            const portableRef = ref => ({ path: path.posix.basename(ref.path), sha256: ref.sha256, bytes: fs.statSync(file(ref.path)).size });
-            data.blend = save(stage + '/editable.blend', 'synthetic fixture only');
-            data.package = save(portable + '/package.json', { schemaVersion: 'hephaera-performance-package/v1',
-              rigFingerprint: '3'.repeat(64), clip: 'PerformanceFace', clock, channels: [], glb: portableRef(glb), bindings: portableRef(bindings) });
-            data.verification = save(prepared.context.roots.staging + '/verification.json', { valid: true });
-            data.bakeReceipt = save(bakePath, {
-              schemaVersion: 'bubo-performance-bake-receipt/v1', manifest: request.manifest, attempt,
-              blend: data.blend, package: data.package, verification: data.verification,
-              rigReceipt: identity(root, output + '/rig-receipt.json'), rigReview: request.rigReview,
-              curves: save(output + '/composition/curves.json', { schemaVersion: 'bubo-face-curves/v1' }),
-              authoredGlb: save(stage + '/authored.glb', 'synthetic authored input'),
-              authoredBindings: save(stage + '/authored-bindings.json', { fixture: true })
-            });
-          }
-          data.valid = true;
+          Object.assign(data, { valid: true, stage: 'baked' },
+            fixtureBake(root, request, prepared.context.roots.staging, save, name => identity(root, name)));
         }
         if (operation === 'contact-qa') {
           const bake = read(root, request.bakeReceipt), spec = read(root, request.contactProbes);
@@ -231,7 +239,11 @@ function fixture(t, response = {}, capability = true, beforeNativeLaunch = () =>
       }
       const envelope = { schemaVersion: 'bubo-execution-result/v1', apiVersion: 2, workflow, operation, status: 'succeeded',
         requestId: request.requestId, requestSha256: prepared.requestRef.sha256, hostContextSha256: context.sha256, data };
-      return typeof response === 'function' ? response(envelope, save) : { ...envelope, ...response };
+      const received = typeof response === 'function' ? response(envelope, save) : { ...envelope, ...response };
+      if (operation === 'bake' && received.status === 'succeeded') hooks.closed?.({
+        pid: process.pid, status: 0, signal: null, spawned: true, launchState: 'started', bakeEnvelope: received
+      });
+      return received;
     }
   });
   const init = (changes = {}) => native.run('init', { root, task, asset, version, actor: 'smith', brief: brief.path, ...changes });
@@ -1082,6 +1094,105 @@ adapter.run('prepare-rig', ${JSON.stringify(options)}).catch(error => { console.
   assert.equal(fs.statSync(nativeReceipt, { bigint: true }).ino, nativeBefore.ino);
   assert.deepEqual(read(f.root, scope.host + '/rig-result.json'), { inspection: adopted.inspection, receipt: adopted.rigReceipt });
   assert.equal(fs.readFileSync(nativeLog, 'utf8').trim(), 'prepare-rig');
+});
+
+test('interrupted bake retries verify the exact completed native bake without authoring again', async t => {
+  const f = fixture(t);
+  const source = f.save('models/bake-rig.blend', 'synthetic reviewed Blender source');
+  const authorization = f.save('models/bake-rig-use.json', { schemaVersion: 'bubo-performance-input-authorization/v1', task,
+    purpose: 'model-to-performance', scope: 'rig-authoring', source, expiresAt: '2099-01-01T00:00:00Z', authorized: true });
+  const executable = f.save('tools/bake-blender', 'synthetic executable identity');
+  f.save(f.brief.path, { ...f.briefValue, authoring: { source, authorization, correspondence: fixtureCorrespondence(f, source),
+    blender: { path: f.file(executable.path), sha256: executable.sha256 } } });
+  const { manifest } = await f.init();
+  const inspected = await f.later('prepare-rig');
+  const reviewer = { id: 'fixture-bake-reviewer', model: 'fixture', effort: 'high', mode: 'higher-effort' };
+  const review = f.save(scope.taskRoot + '/reviews/bake-rig.json', {
+    kind: 'rig', human: false, reviewer: reviewer.id, decision: 'approved', fingerprint: inspected.inspection.sha256,
+    modelReview: { schemaVersion: 'hephaera-model-review/v1', subject: inspected.review.subject, reviewer,
+      workers: [{ id: 'fixture-bake-author', model: 'fixture', effort: 'medium' }], verdict: 'pass', summary: 'Fixture.', findings: [] }
+  });
+  const nativeReceipt = scope.output + '/bake-receipt.json';
+  const hostReceipt = scope.host + '/bake-result.json';
+  const metadata = { executable: process.execPath, pinned: { revision, apiVersion: 2, resourceCatalogSha256 },
+    capability: { apiVersions: [2], build: fixtureBuild, performance: { schemaVersions: { request: 'bubo-performance-request/v1' },
+      operations: ['bake'], backends: [] } } };
+  f.save('model-to-performance', `
+const assert = require('node:assert/strict'), fs = require('node:fs'), path = require('node:path'), crypto = require('node:crypto');
+const bake = ${fixtureBake.toString()};
+const [operation, ...args] = process.argv.slice(2), flags = Object.fromEntries(Array.from({length: args.length / 2}, (_, index) => args.slice(index * 2, index * 2 + 2)));
+const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
+const requestBytes = fs.readFileSync(flags['--request']), contextBytes = fs.readFileSync(flags['--host-context']);
+const request = JSON.parse(requestBytes), context = JSON.parse(contextBytes);
+function bind(name) { return { path: name, sha256: hash(fs.readFileSync(name)) }; }
+function save(name, value) {
+  fs.mkdirSync(path.posix.dirname(name), { recursive: true });
+  fs.writeFileSync(name, typeof value === 'string' ? value : JSON.stringify(value), { flag: 'wx' });
+  return bind(name);
+}
+if (request.bakeReceipt) {
+  assert.deepEqual(context.references.find(ref => ref.path === request.bakeReceipt.path), { ...request.bakeReceipt, kind: 'input' });
+}
+const result = bake(process.cwd(), request, context.roots.staging, save, bind);
+fs.appendFileSync('bake-native-log', (request.bakeReceipt ? 'verify' : 'author') + '\\n');
+process.stdout.write(JSON.stringify({ schemaVersion: 'bubo-execution-result/v1', apiVersion: 2, workflow: 'model-to-performance',
+  operation, status: 'succeeded', requestId: request.requestId, requestSha256: hash(requestBytes), hostContextSha256: hash(contextBytes),
+  data: { manifest: request.manifest, stage: 'baked', valid: true, ...result } }));
+`);
+  const options = { root: f.root, manifest: manifest.path };
+  async function interruptedBake(suffix, stageOptions) {
+    const checkpoint = 'bake-checkpoint-' + suffix + '.json';
+    const script = f.save('bake-host-' + suffix + '.cjs', `
+const fs = require('node:fs'), path = require('node:path');
+const { createAdapter } = require(${JSON.stringify(require.resolve('../commands/lib/bubo-performance-adapter.cjs'))});
+const adapter = createAdapter({ metadata: { verified: () => (${JSON.stringify(metadata)}) } });
+const unlink = fs.unlinkSync;
+fs.unlinkSync = file => {
+  unlink(file);
+  if (path.basename(file).startsWith('closed.json.') && file.endsWith('.pending')) {
+    const name = path.join(path.dirname(file), 'closed.json');
+    if (!fs.existsSync(name) || !JSON.parse(fs.readFileSync(name)).bakeEnvelope) return;
+    fs.writeFileSync(${JSON.stringify(checkpoint + '.pending')}, JSON.stringify({ path: path.relative(process.cwd(), name).split(path.sep).join('/') }));
+    fs.renameSync(${JSON.stringify(checkpoint + '.pending')}, ${JSON.stringify(checkpoint)});
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30000);
+  }
+};
+adapter.run('bake', ${JSON.stringify(stageOptions)}).catch(error => { console.error(error); process.exitCode = 1; });
+`);
+    const host = startTestHost(f.root, f.file(script.path));
+    t.after(async () => {
+      if (host.child.exitCode === null && host.child.signalCode === null) host.child.kill('SIGKILL');
+      await host.closed;
+    });
+    const closed = await waitUntil(() => {
+      if (host.child.exitCode !== null) assert.fail(host.errors);
+      return fs.existsSync(f.file(checkpoint)) && read(f.root, checkpoint);
+    }, 'the owned native bake close witness');
+    assert.equal(fs.existsSync(f.file(hostReceipt)), false);
+    assert.ok(host.child.kill('SIGKILL'));
+    await host.closed;
+    return read(f.root, closed.path);
+  }
+  const first = await interruptedBake('first', { ...options, 'rig-review': review.path });
+  const original = identity(f.root, nativeReceipt);
+  assert.equal(first.status, 0);
+  assert.deepEqual(first.bakeEnvelope.data.bakeReceipt, original);
+  const originalStat = fs.statSync(f.file(nativeReceipt), { bigint: true });
+  const adapter = createAdapter({ metadata: { verified: () => metadata } });
+  const bindings = read(f.root, original).authoredBindings;
+  const bytes = fs.readFileSync(f.file(bindings.path));
+  fs.writeFileSync(f.file(bindings.path), Buffer.alloc(bytes.length, 0x20));
+  await assert.rejects(adapter.run('bake', options), /input changed/);
+  assert.equal(fs.readFileSync(f.file('bake-native-log'), 'utf8').trim(), 'author');
+  fs.writeFileSync(f.file(bindings.path), bytes);
+  const second = await interruptedBake('second', options);
+  assert.deepEqual(second.bakeEnvelope.data.bakeReceipt, original);
+  const recovered = await adapter.run('bake', options);
+  assert.deepEqual(recovered.bakeReceipt, original);
+  assert.equal(fs.statSync(f.file(nativeReceipt), { bigint: true }).ino, originalStat.ino);
+  assert.equal(fs.statSync(f.file(nativeReceipt), { bigint: true }).mtimeNs, originalStat.mtimeNs);
+  assert.deepEqual(read(f.root, hostReceipt).receipt, original);
+  assert.deepEqual(fs.readFileSync(f.file('bake-native-log'), 'utf8').trim().split('\n'), ['author', 'verify', 'verify']);
 });
 
 test('a terminated performance host leaves a live native owner protected and admits retry after it exits', async t => {
@@ -1950,6 +2061,13 @@ test('bake requires the exact independently reviewed rig and keeps the Blender s
   missingVerification = true;
   await assert.rejects(bake(), /omitted the exact verification artifact/);
   missingVerification = false;
+  await assert.rejects(bake(), /omitted the exact verification artifact/);
+  const malformedReceipt = scope.output + '/bake-receipt.json';
+  const malformed = read(f.root, malformedReceipt);
+  const malformedPackage = path.posix.dirname(malformed.package.path);
+  for (const name of [malformedReceipt, malformed.blend.path, malformed.verification.path, malformed.authoredGlb.path,
+    malformed.authoredBindings.path, malformed.package.path, malformedPackage + '/performance.glb', malformedPackage + '/bindings.json'])
+    fs.unlinkSync(f.file(name));
   const baked = await bake();
   assert.equal(baked.valid, true);
   assert.equal(f.calls.at(-1).request.bodyClip, 'Forge idle');

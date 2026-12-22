@@ -3,7 +3,7 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const crypto = require('node:crypto');
-const { SHA, equal, fail, fields, evidenceIdentity, projectFile, read, write } = require('./performance-pipeline.cjs');
+const { JSON_LIMIT, SHA, equal, fail, fields, evidenceIdentity, projectFile, read, write } = require('./performance-pipeline.cjs');
 const { assertNoProtectedVoiceIdentity } = require('./performance-voice-handoff.cjs');
 
 const SCHEMA = 'hephaera-performance-operation-owner/v1';
@@ -112,7 +112,7 @@ function event(root, owner, name, reference) {
   const location = owner.directory + '/' + name + '.json';
   if (!fs.existsSync(projectFile(root, location))) return null;
   if (reference && reference.path !== location) invalid();
-  const value = read(root, reference ?? location, 16384);
+  const value = read(root, reference ?? location, name === 'closed' ? JSON_LIMIT : 16384);
   if (value.schemaVersion !== EVENT || value.ownerSha256 !== owner.ref.sha256 || value.event !== name) invalid();
   return value;
 }
@@ -188,7 +188,7 @@ function retiredNativePublication(root, owner, observed, dispatch) {
   if (!dispatch || !['failed', 'recoverable'].includes(observed.state)) return null;
   const name = owner.directory + '/closed.json';
   if (!fs.existsSync(projectFile(root, name))) return null;
-  const reference = evidenceIdentity(root, name, 16384, true);
+  const reference = evidenceIdentity(root, name, JSON_LIMIT, true);
   const closed = event(root, owner, 'closed', reference), child = event(root, owner, 'child');
   return closed?.state === 'started' && closed.spawned === true && validPid(closed.pid)
     && closed.status === 0 && closed.signal === null && equal(closed.context, dispatch.context)
@@ -319,6 +319,26 @@ function acquire(root, selected, operation, initializationSha256, recoverInitRes
         }
       };
     },
+    previousBakeCompletion() {
+      if (operation !== 'bake' || launch) invalid();
+      const nativeReceipt = selected.output + '/bake-receipt.json';
+      if (fs.existsSync(projectFile(root, selected.host + '/bake-result.json')) || !fs.existsSync(projectFile(root, nativeReceipt))) return;
+      for (const previous of operationHistory(root, history)) {
+        if (previous.value.manifest !== selected.manifest) invalid();
+        if (previous.value.operation !== operation) continue;
+        const retired = outcome(root, previous);
+        if (retired.state === 'completed' || !retired.observation) break;
+        const dispatch = event(root, previous, 'launch');
+        const reference = retiredNativePublication(root, previous, retired, dispatch);
+        if (!reference) continue;
+        const closed = event(root, previous, 'closed', reference);
+        if (!closed.bakeEnvelope) continue;
+        if (!SHA.test(dispatch.stageBuild || '') || closed.bakeEnvelope.data?.bakeReceipt?.path !== nativeReceipt)
+          fail('The retired bake result does not bind the exact native receipt.');
+        return { launch: dispatch, closed: reference, build: dispatch.stageBuild, envelope: closed.bakeEnvelope };
+      }
+      fail('The native bake receipt has no exact retired successful result. Preserve the existing bake files.');
+    },
     retainInitReservation(reservation) {
       for (const previous of priorInits()) {
         const witness = event(root, previous, 'init-reservation');
@@ -381,11 +401,11 @@ function acquire(root, selected, operation, initializationSha256, recoverInitRes
               && equal(closed.context, launch.context))) yield launch;
       }
     },
-    beforeLaunch(ownership, request, dispatch) {
+    beforeLaunch(ownership, request, dispatch, stageBuild) {
       const context = { path: ownership.contextFile, sha256: ownership.hostContextSha256 };
       if (launch || !context.path?.startsWith(dispatch + '/') || !SHA.test(context.sha256 || '')) invalid();
       const ref = evidenceIdentity(root, context);
-      launch = { context: ref, request };
+      launch = { context: ref, request, ...(stageBuild && { stageBuild }) };
       safeToFinish = false;
       recordEvent('launch', launch);
     },
@@ -393,9 +413,14 @@ function acquire(root, selected, operation, initializationSha256, recoverInitRes
       if (!launch || !validPid(pid)) invalid();
       recordEvent('child', { pid, context: launch.context });
     },
-    closed({ pid, launchState, spawned, status, signal }) {
+    closed({ pid, launchState, spawned, status, signal, bakeEnvelope }) {
       if (!launch) invalid();
-      recordEvent('closed', { pid, state: launchState, spawned, status, signal, context: launch.context });
+      if (bakeEnvelope && (operation !== 'bake' || launchState !== 'started' || spawned !== true || status !== 0 || signal !== null
+          || bakeEnvelope.schemaVersion !== 'bubo-execution-result/v1' || bakeEnvelope.apiVersion !== 2
+          || bakeEnvelope.workflow !== 'model-to-performance' || bakeEnvelope.operation !== operation
+          || bakeEnvelope.status !== 'succeeded' || bakeEnvelope.requestSha256 !== launch.request.sha256
+          || bakeEnvelope.hostContextSha256 !== launch.context.sha256)) invalid();
+      recordEvent('closed', { pid, state: launchState, spawned, status, signal, context: launch.context, ...(bakeEnvelope && { bakeEnvelope }) });
       safeToFinish = launchState === 'started' && validPid(pid) || launchState === 'spawn-failed' && pid === null && !spawned;
     },
     returned() { safeToFinish = true; },

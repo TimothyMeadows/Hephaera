@@ -248,10 +248,10 @@ function admitRigApproval(root, selected, { rig, baked, explicit, baking = false
   return { inspection, receipt, review, decision: retained?.ref ?? null };
 }
 
-function nativeAuthoring(root, selected, operation, admitted, options, add, request, info, observe, recovering) {
+function nativeAuthoring(root, selected, operation, admitted, options, add, request, info, observe, { recovery, recoveredBake }) {
   if (!authoringOperations.has(operation) && operation !== 'validate') return {};
-  const baked = ['calibrate', 'prepare-rig'].includes(operation) || recovering && operation === 'bake'
-    ? null : stageReceipt(root, selected, 'bake');
+  const baked = recoveredBake ?? (['calibrate', 'prepare-rig'].includes(operation) || recovery && operation === 'bake'
+    ? null : stageReceipt(root, selected, 'bake'));
   const rig = operation === 'prepare-rig' ? null : stageReceipt(root, selected, 'rig', operation === 'bake' ? observe : undefined);
   if (!authoringOperations.has(operation) && !(operation === 'validate' && (rig || baked))) return {};
   if (!admitted.authoring) fail('The immutable brief must name an authorized editable source and Blender executable.');
@@ -317,8 +317,9 @@ function verifyAdmission(admitted, dialogue = admitted.revalidateVoice) {
   };
 }
 
-function prepare(root, selected, operation, admitted, manifest, parentManifest, info, command, stageEvidence, recovery) {
+function prepare(root, selected, operation, admitted, manifest, parentManifest, info, command, stageEvidence, stageOptions = {}) {
   const observe = stageEvidence?.observe;
+  const { recovery, recoveredBake } = stageOptions;
   const { scope, add } = protectedScope(root, selected, admitted, manifest, parentManifest, observe);
   let original, dispatch, requestId;
   if (recovery) {
@@ -337,6 +338,8 @@ function prepare(root, selected, operation, admitted, manifest, parentManifest, 
   } else {
     requestId = 'perf-' + crypto.randomUUID();
     dispatch = selected.host + '/dispatch/' + requestId;
+    if (recoveredBake && command['rig-review'] === undefined)
+      command = { ...command, 'rig-review': recoveredBake.rigReview?.path };
   }
   const request = { schemaVersion: REQUEST, requestId, operation };
   if (operation === 'init') {
@@ -344,7 +347,12 @@ function prepare(root, selected, operation, admitted, manifest, parentManifest, 
     if (parentManifest) request.parentManifest = parentManifest;
   }
   else request.manifest = manifest;
-  const { tool, rigApproval, contact, retainedBake, diagnostic } = nativeAuthoring(root, selected, operation, admitted, command, add, request, info, observe, recovery);
+  const verifiedReplay = original?.bakeReceipt && operation === 'bake' ? {
+    receipt: original.bakeReceipt, rigReview: original.rigReview, package: recovery.envelope.data?.package,
+    blend: recovery.envelope.data?.blend, verification: recovery.envelope.data?.verification
+  } : undefined;
+  const authoring = verifiedReplay ? { ...stageOptions, recoveredBake: verifiedReplay } : stageOptions;
+  const { tool, rigApproval, contact, retainedBake, diagnostic } = nativeAuthoring(root, selected, operation, admitted, command, add, request, info, observe, authoring);
   if (recovery && !equal(original, request)) fail('The interrupted stage differs from the exact current request.');
   const requestRef = recovery?.launch.request ?? write(root, dispatch + '/request.json', request);
   add(requestRef);
@@ -357,7 +365,8 @@ function prepare(root, selected, operation, admitted, manifest, parentManifest, 
       fail('The interrupted stage differs from the exact current context or runtime build.');
   }
   return { root, task: selected.task, stateRoot: dispatch, context, options, scope, requestRef, requestId, tool, rigApproval,
-    bakeReceipt: request.bakeReceipt, contact, retainedBake, diagnostic, stageEvidence, stageBuild, revalidateAdmission: verifyAdmission(admitted) };
+    bakeReceipt: request.bakeReceipt, contact, retainedBake, diagnostic, stageEvidence, stageBuild,
+    retiredBakeEvidence: stageOptions.retiredBakeEvidence, revalidateAdmission: verifyAdmission(admitted) };
 }
 
 function checkedResult(prepared, selected, operation, result, launched) {
@@ -382,6 +391,7 @@ function checkedResult(prepared, selected, operation, result, launched) {
     observe?.(plain(ref));
     (ref.protectedEvidence ? evidenceIdentity : persistedIdentity)(root, plain(ref), ref.limit);
   }
+  for (const ref of prepared.retiredBakeEvidence ?? []) bind(ref);
   prepared.receiptEvidence = custody;
   verifyProtectedTool(root, prepared);
   if (!result.data || typeof result.data !== 'object' || Array.isArray(result.data)) fail('Native performance data envelope is missing.');
@@ -486,6 +496,16 @@ function recoverStage(root, selected, operation, stage, prepared, admitted, witn
   return data;
 }
 
+function verifyRetiredBake(selected, prepared, admitted, witness) {
+  const context = witness.launch.context;
+  prepared.stageEvidence.observe(witness.closed);
+  evidenceIdentity(prepared.root, witness.closed);
+  const data = checkedResult(prepared, selected, 'bake', witness.envelope, { contextFile: context.path, hostContextSha256: context.sha256 });
+  prepared.receiptEvidence.observe(witness.closed);
+  stageCommitCheck(prepared, admitted)()();
+  return stageResult('bake', prepared, data);
+}
+
 function createAdapter({ metadata = runtime, execute = transport.execute, lease = maintenance.run } = {}) {
   async function dispatch(root, selected, operation, prepared, info, owner) {
     let launched;
@@ -496,7 +516,7 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
         verifyProtectedTool(root, prepared);
         prepared.auditLaunch?.({ request: prepared.requestRef,
           context: { path: ownership.contextFile, sha256: ownership.hostContextSha256 } });
-        owner?.beforeLaunch(ownership, prepared.requestRef, prepared.stateRoot);
+        owner?.beforeLaunch(ownership, prepared.requestRef, prepared.stateRoot, prepared.stageBuild);
         try {
           prepared.revalidateAdmission?.();
         } catch (error) {
@@ -840,9 +860,13 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
       return nativeOwnership.run(root, selected, operation, async owner => {
         const recovery = stage && owner.previousStagePublication();
         if (recovery) {
-          const prepared = prepare(root, selected, operation, admitted, manifest, parentManifest, info, options, stageEvidence, recovery);
+          const prepared = prepare(root, selected, operation, admitted, manifest, parentManifest, info, options, stageEvidence, { recovery });
           return recoverStage(root, selected, operation, stage, prepared, admitted, recovery);
         }
+        const retiredBake = operation === 'bake' ? owner.previousBakeCompletion() : undefined;
+        const recoveredBake = retiredBake && verifyRetiredBake(selected,
+          prepare(root, selected, operation, admitted, manifest, parentManifest, info, options, stageEvidence, { recovery: retiredBake }),
+          admitted, retiredBake);
         let resumed, reservation;
         if (operation === 'init') {
           reservation = initialization.reserve(root, selected, state, admitted.recipe, initBinding, owner);
@@ -855,7 +879,9 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
           if (resumed) requireCapability(info, 'validate');
         }
         const nativeOperation = resumed ? 'validate' : operation;
-        const prepared = prepare(root, selected, nativeOperation, admitted, resumed?.manifest ?? manifest, parentManifest, info, options, stageEvidence);
+        const retiredBakeEvidence = retiredBake && [retiredBake.closed, retiredBake.launch.request, retiredBake.launch.context];
+        const prepared = prepare(root, selected, nativeOperation, admitted, resumed?.manifest ?? manifest, parentManifest, info, options,
+          stageEvidence, { recoveredBake, retiredBakeEvidence });
         if (initInputs) {
           for (const ref of prepared.scope.values()) initInputs.observe(ref);
           prepared.auditLaunch = ({ context }) => initInputs.observe(context);
