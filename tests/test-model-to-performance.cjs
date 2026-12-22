@@ -62,41 +62,108 @@ function test(...args) {
   return isolatedTest('general', ...args);
 }
 
-test('a retired provider writer leaves an exact recoverable publication link', t => {
+test('a retired provider writer leaves an exact recoverable publication link', async t => {
   const f = fixture(t);
   const producer = speechInference.locations('interrupted-control');
   const request = 'perf-02000000-0000-4000-8000-000000000001';
   const dispatch = producer.host + '/dispatch/' + request;
   const pipelineModule = require.resolve('../commands/lib/performance-pipeline.cjs');
-  const childCode = `
+  const childCode = (name, operation, checkpoint) => `
     const fs = require('node:fs');
     const path = require('node:path');
-    const [library, root, name, operation] = process.argv.slice(1);
+    const [library, root, name, operation, checkpoint] = ${JSON.stringify([pipelineModule, f.root, name, operation, checkpoint])};
     const pipeline = require(library);
     const destination = path.resolve(root, name);
     const link = fs.linkSync;
     fs.linkSync = (pending, committed) => {
       link(pending, committed);
-      if (committed === destination) process.exit(86);
+      if (committed !== destination) return;
+      if (checkpoint) {
+        fs.writeFileSync(checkpoint, String(process.pid), { flag: 'wx' });
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 120000);
+      }
+      process.exit(86);
     };
     pipeline.writeProducerControl(root, name, { operation, stage: 'completed fixture control' }, () => () => {});
   `;
+  const speechResult = dispatch + '/speech-result.json';
+  const speechWitness = speechResult + '.publication-witness.json';
+  const unrelated = f.save(dispatch + '/unrelated.pending', 'an unrelated synthetic staging file');
+  const snapshot = file => {
+    const entry = fs.statSync(file, { bigint: true });
+    return { device: entry.dev, inode: entry.ino, birthtime: entry.birthtimeNs, links: entry.nlink, bytes: fs.readFileSync(file) };
+  };
+  function refuse(name, pending, diagnostic) {
+    const committed = f.file(name);
+    const protectedFiles = [committed, pending, f.file(unrelated.path)];
+    const before = protectedFiles.map(snapshot);
+    const stop = monitorPathReads(t, file => {
+      assert.ok(!protectedFiles.includes(file), 'refused publication reconciliation must leave the retained files unopened');
+    });
+    try { assert.throws(() => settleProducerControl(f.root, name), diagnostic); }
+    finally { stop(); }
+    assert.deepEqual(protectedFiles.map(snapshot), before);
+  }
+  const checkpoint = f.file('provider-control-checkpoint');
+  const script = f.save('paused-provider-writer.cjs', childCode(speechResult, 'speech', checkpoint));
+  const live = startTestHost(f.root, f.file(script.path));
+  t.after(async () => {
+    if (live.child.exitCode === null && live.child.signalCode === null) live.child.kill('SIGKILL');
+    await live.closed;
+  });
+  await waitUntil(() => {
+    if (live.child.exitCode !== null || live.child.signalCode !== null) assert.fail(live.errors);
+    return fs.existsSync(checkpoint);
+  }, 'the live producer publication link');
+  const liveWitness = read(f.root, speechWitness);
+  const livePending = f.file(liveWitness.publication.pending);
+  assert.equal(Number(fs.readFileSync(checkpoint, 'utf8')), live.child.pid);
+  assert.equal(liveWitness.pid, live.child.pid);
+  const liveOriginal = snapshot(f.file(speechResult));
+  assert.equal(liveOriginal.links, 2n);
+  assert.deepEqual(snapshot(livePending), liveOriginal);
+  refuse(speechResult, livePending, /original producer publication writer is still active/);
+  assert.ok(live.child.kill('SIGKILL'));
+  await live.closed;
+  settleProducerControl(f.root, speechResult);
+  assert.deepEqual(snapshot(f.file(speechResult)), { ...liveOriginal, links: 1n });
+  assert.equal(fs.existsSync(livePending), false);
+  assert.deepEqual(read(f.root, speechResult), { operation: 'speech', stage: 'completed fixture control' });
+
   for (const [operation, name] of [
-    ['speech', dispatch + '/speech-result.json'], ['poses', dispatch + '/poses-result.json'],
+    ['poses', dispatch + '/poses-result.json'],
     ['capture', dispatch + '/gnm-provenance.json'], ['speech', producer.host + '/verified-speech/' + 'b'.repeat(32) + '.json']
   ]) {
-    const execution = spawnSync(process.execPath, ['-e', childCode, pipelineModule, f.root, name, operation],
-      { encoding: 'utf8', windowsHide: true });
+    const execution = spawnSync(process.execPath, ['-e', childCode(name, operation)], { encoding: 'utf8', windowsHide: true });
     assert.ifError(execution.error);
     assert.equal(execution.status, 86, execution.stderr);
-    const witness = read(f.root, name + '.publication-witness.json');
+    const witnessName = name + '.publication-witness.json';
+    const witness = read(f.root, witnessName);
     const pending = f.file(witness.publication.pending);
-    assert.equal(fs.statSync(f.file(name)).nlink, 2);
+    const original = snapshot(f.file(name));
+    assert.equal(original.links, 2n);
+    assert.deepEqual(snapshot(pending), original);
+    if (operation === 'poses') {
+      const target = f.file(witnessName), held = target + '.retained';
+      const other = snapshot(f.file(speechWitness));
+      fs.renameSync(target, held);
+      fs.copyFileSync(f.file(speechWitness), target, fs.constants.COPYFILE_EXCL);
+      try {
+        refuse(name, pending, /producer publication must be reconciled by the original host after its writer retires/i);
+        assert.deepEqual(snapshot(f.file(speechWitness)), other);
+        assert.deepEqual(snapshot(f.file(speechResult)), { ...liveOriginal, links: 1n });
+        assert.deepEqual(fs.readFileSync(target), other.bytes);
+      } finally {
+        fs.unlinkSync(target);
+        fs.renameSync(held, target);
+      }
+    }
     settleProducerControl(f.root, name);
-    assert.equal(fs.statSync(f.file(name)).nlink, 1);
+    assert.deepEqual(snapshot(f.file(name)), { ...original, links: 1n });
     assert.equal(fs.existsSync(pending), false);
     assert.deepEqual(read(f.root, name), { operation, stage: 'completed fixture control' });
   }
+  assert.deepEqual(identity(f.root, unrelated.path), unrelated);
 });
 
 const task = 'forge-line', asset = 'smith', version = 'take-01', purpose = 'Animate the forge reaction';
