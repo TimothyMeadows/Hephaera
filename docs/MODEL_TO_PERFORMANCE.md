@@ -264,6 +264,17 @@ The verified Bubo `model-to-performance/engines` resources include the shared pa
 
 The browser and Godot fixtures verify rendered motion against playback clocks with synthetic audio. Production speech timing still needs an independently observed performance in the game's actual build, camera and device. Godot's exported pack played in the official local engine. A separately distributed game executable requires its own check.
 
+## Provider and asset verification
+
+| Path | Evidence |
+| --- | --- |
+| Directed and hybrid fixture | Both installed layouts compose authored curves. The hybrid fixture moves the lid accent from 250 ms to 500 ms, keeps the replacement jaw and lip seal, and reuses both inputs for a smile-only revision. The fixture launches zero provider workers. |
+| GNM Head | A protected CPU run used the public decoder and weights to produce a repeatable left wink. Blender 4.5.18 applied the same track to two separately calibrated synthetic rigs and preserved the body clip. |
+| GNM Prediction | A protected CPU run processed Google's public synthetic clip. The track drove a Blender-exported character played back in a two-actor Three.js fixture. Canonical gaze was unavailable on this input. The asymmetric target movement came from the rig's authored mapping of the captured jaw signal. |
+| Audio2Face and inferred live | The managed integration and bounded local session have fixture coverage. Qualifying NVIDIA speech and live playback requires a supported native SDK, compatible CUDA and TensorRT, verified model files, an authorized take and measurements on the target device. |
+
+Provider evidence applies to the tested input and platform. Review the exact game candidate with its final audio, camera, build and device for production acceptance.
+
 ## Buffered local NPC playback
 
 Use this optional path when the pinned runtime advertises `performance.bufferedPlayback` and you have a completed dialogue take and a prepared face track. The game supplies the cursor for audio actually played by its device.
