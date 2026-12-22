@@ -180,20 +180,27 @@ function voiceOwnership(root, recording, observe, { assertReadAuthority, scanAud
       if (!asset.references.some(item => equal(item, ref))) voiceMetadataError();
       protectedInputs.add(ref);
       const key = ref.sha256;
-      const previous = protectedFiles.get(key);
-      let size = sizeFacts.get(ref.path);
-      if (size === undefined && previous === undefined) {
-        const stat = fs.lstatSync(projectFile(root, ref.path), { bigint: true, throwIfNoEntry: false });
-        const recorded = Date.parse(asset.createdAt);
-        if (stat?.isFile() && Number.isFinite(recorded)) {
-          // A legacy timestamp records only whole milliseconds. Files changed
-          // within that same millisecond cannot establish an original extent.
-          const created = BigInt(recorded) * 1_000_000n;
-          if (stat.mtimeNs < created && stat.ctimeNs < created) size = stat.size;
+      const extent = protectedFiles.get(key) ?? { verified: undefined, legacy: new Set(), uncertain: false };
+      protectedFiles.set(key, extent);
+      const verified = sizeFacts.get(ref.path);
+      if (verified !== undefined) {
+        if (extent.verified !== undefined && extent.verified !== verified) voiceMetadataError();
+        extent.verified = verified;
+        return;
+      }
+      if (extent.verified !== undefined) return;
+      const stat = fs.lstatSync(projectFile(root, ref.path), { bigint: true, throwIfNoEntry: false });
+      const recorded = Date.parse(asset.createdAt);
+      if (stat?.isFile() && Number.isFinite(recorded)) {
+        // A legacy timestamp records only whole milliseconds. Files changed
+        // within that same millisecond cannot establish an original extent.
+        const created = BigInt(recorded) * 1_000_000n;
+        if (stat.mtimeNs < created && stat.ctimeNs < created) {
+          extent.legacy.add(stat.size);
+          return;
         }
       }
-      if (previous !== undefined && size !== undefined && previous !== size) voiceMetadataError();
-      protectedFiles.set(key, size ?? previous);
+      extent.uncertain = true;
     };
     const sources = asset.cloningConsentSources;
     if (sources !== undefined && (!Array.isArray(sources) || sources.length !== brief.request.items.length)) voiceMetadataError();
@@ -342,10 +349,10 @@ function voiceOwnership(root, recording, observe, { assertReadAuthority, scanAud
     if (typeof ref !== 'string') return;
     const offered = fs.lstatSync(projectFile(root, ref), { bigint: true, throwIfNoEntry: false });
     if (!offered?.isFile()) return;
-    for (const size of protectedFiles.values()) {
-      if (size === undefined)
+    for (const { verified, legacy, uncertain } of protectedFiles.values()) {
+      if (verified === undefined && (uncertain || legacy.size !== 1))
         fail('A path-only metadata input could be a protected VOICE cloning reference. Verify the legacy reference sizes through an authorized VOICE revision: ' + ref);
-      if (size === offered.size)
+      if (verified === offered.size || verified === undefined && legacy.has(offered.size))
         fail('A path-only metadata input could be a protected VOICE cloning reference. Use an exact metadata reference: ' + ref);
     }
     for (const { ref: output } of currentOutputs.values()) {

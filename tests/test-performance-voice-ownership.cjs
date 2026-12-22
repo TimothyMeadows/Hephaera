@@ -1952,6 +1952,7 @@ test('a VOICE revision restores verified sizes for a touched legacy cloning decl
   assert.equal(revised.generation, false);
   assert.deepEqual(f.lifecycle.identity(f.root, clone.stateFile), originalState);
   const revisedState = f.lifecycle.loadHeader({ root: f.root, stateFile: revised.stateFile }).asset;
+  assert.deepEqual(revisedState.parent, originalState);
   assert.deepEqual(revisedState.cloningReferenceSizes.find(item => item.path === original.path), { ...original, bytes: expectedBytes });
 
   const reads = monitorProtectedReads(t, f.root, [original, archived]);
@@ -1974,35 +1975,60 @@ test('verified VOICE extents apply across cloned paths in either declaration ord
   const current = await f.makeCandidate('consented-cloning', 'verified-copied-source', .375, {
     transcript: verified, pending: true, referenceFolder: 'other-source', localUsePath: 'voice-admin/other-local-use.json'
   });
+  const { asset: currentAsset } = f.lifecycle.loadHeader({ root: f.root, stateFile: current.stateFile });
   const copied = f.save('recordings/declared-copy.txt', fs.readFileSync(path.join(f.root, original.path)));
   const assetFolder = state => path.posix.basename(path.posix.dirname(path.posix.dirname(state.stateFile)));
   const voiceFolder = path.resolve(f.root, path.posix.dirname(path.posix.dirname(path.posix.dirname(prior.stateFile))));
-  for (const order of [[prior, current], [current, prior]]) await t.test(order[0] === prior ? 'legacy first' : 'verified first', sub => {
-    const names = order.map(assetFolder);
-    const visited = [];
-    const open = fs.opendirSync;
-    observeMethod(sub, fs, 'opendirSync', (name, opts) => {
-      const handle = open(name, opts);
-      if (path.resolve(name) !== voiceFolder) return handle;
-      const entries = new Map();
-      try {
-        for (let entry = handle.readSync(); entry; entry = handle.readSync()) entries.set(entry.name, entry);
-      } finally { handle.closeSync(); }
-      assert.deepEqual(new Set(entries.keys()), new Set(names));
-      let index = 0;
-      return { readSync() {
-        const next = names[index++];
-        if (!next) return null;
-        visited.push(next);
-        return entries.get(next);
-      }, closeSync() {} };
-    });
-    const reads = monitorProtectedReads(sub, f.root, [original, verified, copied]);
-    assert.doesNotThrow(() => assertNoManagedVoiceMetadata(f.root, audio.path));
-    assert.throws(() => assertNoManagedVoiceMetadata(f.root, copied.path), protectedVoice);
-    assert.deepEqual(visited, [...names, ...names]);
-    assert.deepEqual(reads, []);
-  });
+  const originalFile = path.join(f.root, original.path);
+  const verifiedFile = path.join(f.root, verified.path);
+  const beforeDeclaration = asset => BigInt(Date.parse(asset.createdAt) - 2000) * 1_000_000n;
+  const sizeFacts = currentAsset.cloningReferenceSizes;
+  for (const exact of [true, false]) {
+    if (!exact) f.save(current.stateFile, { ...currentAsset,
+      cloningReferenceSizes: sizeFacts.filter(item => item.path !== verified.path) });
+    for (const order of [[prior, current], [current, prior]]) {
+      const extentLabel = exact ? 'verified extent' : 'disagreeing legacy estimates';
+      const visitLabel = order[0] === prior ? 'original path first' : 'copied path first';
+      await t.test(`${extentLabel}, ${visitLabel}`, sub => {
+        const names = order.map(assetFolder);
+        const visited = [];
+        const stat = fs.lstatSync;
+        observeMethod(sub, fs, 'lstatSync', (name, opts) => {
+          const result = stat(name, opts);
+          if (!opts?.bigint || !result?.isFile() || name !== originalFile && name !== verifiedFile) return result;
+          const isOriginal = name === originalFile;
+          const earlier = beforeDeclaration(isOriginal ? priorAsset : currentAsset);
+          result.mtimeNs = earlier;
+          result.ctimeNs = earlier;
+          if (isOriginal) result.size += 1n;
+          return result;
+        });
+        const open = fs.opendirSync;
+        observeMethod(sub, fs, 'opendirSync', (name, opts) => {
+          const handle = open(name, opts);
+          if (path.resolve(name) !== voiceFolder) return handle;
+          const entries = new Map();
+          try {
+            for (let entry = handle.readSync(); entry; entry = handle.readSync()) entries.set(entry.name, entry);
+          } finally { handle.closeSync(); }
+          assert.deepEqual(new Set(entries.keys()), new Set(names));
+          let index = 0;
+          return { readSync() {
+            const next = names[index++];
+            if (!next) return null;
+            visited.push(next);
+            return entries.get(next);
+          }, closeSync() {} };
+        });
+        const reads = monitorProtectedReads(sub, f.root, [original, verified, copied]);
+        if (exact) assert.doesNotThrow(() => assertNoManagedVoiceMetadata(f.root, audio.path));
+        else assert.throws(() => assertNoManagedVoiceMetadata(f.root, audio.path), /Verify the legacy reference sizes/);
+        assert.throws(() => assertNoManagedVoiceMetadata(f.root, copied.path), protectedVoice);
+        assert.deepEqual(visited, [...names, ...names]);
+        assert.deepEqual(reads, []);
+      });
+    }
+  }
 });
 
 test('the protected VOICE hook rejects an actual hard link under a task-local observation name', async t => {
