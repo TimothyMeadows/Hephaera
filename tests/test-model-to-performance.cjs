@@ -1295,6 +1295,7 @@ test('publication verifies the staged candidate, source deadlines and policy fil
     { name: 'default engine before link', change: 'engine', afterLink: false },
     { name: 'default engine after link', change: 'engine', afterLink: true },
     { name: 'new conflicting engine during linked receipt privacy scan', change: 'engine-marker', afterLink: true },
+    { name: 'new engine marker during the last package evidence read', change: 'engine-marker-read', afterLink: true },
     { name: 'task policy removal after link', change: 'task', afterLink: true },
     { name: 'staged candidate changed after link', change: 'candidate', afterLink: true },
     ...['model', 'track', 'authoring'].map(change => ({ name: change + ' expiry after link', change, afterLink: true }))
@@ -1302,7 +1303,9 @@ test('publication verifies the staged candidate, source deadlines and policy fil
   for (const { name, change, afterLink } of cases) await t.test(name, async phase => {
     const f = fixture(phase);
     fs.unlinkSync(f.file('ENGINE.md'));
-    if (change === 'engine-marker') fs.mkdirSync(f.file('ProjectSettings'));
+    const markerChange = change === 'engine-marker' || change === 'engine-marker-read';
+    if (markerChange) fs.mkdirSync(f.file('ProjectSettings'));
+    if (change === 'engine-marker-read') f.save('package.json', { dependencies: { three: '0.182.0' } });
     const source = f.save('models/release.blend', 'Owned fixture Blender source');
     const blenderFile = f.save('tools/release-blender', 'Verified fixture Blender identity');
     const blender = { path: f.file(blenderFile.path), sha256: blenderFile.sha256 };
@@ -1351,23 +1354,34 @@ test('publication verifies the staged candidate, source deadlines and policy fil
       task, manifest, package: baked.package, decision: accepted.decision, destination, authorized: true, expiresAt: late, evidence });
     const start = f.calls.length, link = fs.linkSync, hash = runtimeFiles.hash;
     const stageGlb = path.posix.dirname(baked.package.path) + '/performance.glb';
-    let linked = false, changed = false;
+    let linked = false, changed = false, scannedLinkedReceipt = false;
     phase.mock.method(fs, 'linkSync', (from, to) => {
       link(from, to);
       if (to.endsWith('-published.json')) linked = true;
     });
+    function installEngineMarker() {
+      changed = true;
+      fs.writeFileSync(f.file('ProjectSettings/ProjectVersion.txt'), 'm_EditorVersion: 6000.0.0f1\n');
+    }
     const guardReferences = voiceHandoff.assertNoProtectedVoiceReferences;
-    if (change === 'engine-marker') phase.mock.method(voiceHandoff, 'assertNoProtectedVoiceReferences', (root, references) => {
+    if (markerChange) phase.mock.method(voiceHandoff, 'assertNoProtectedVoiceReferences', (root, references) => {
       const result = guardReferences(root, references);
       if (linked && !changed && references[0]?.path?.endsWith('-published.json')) {
-        changed = true;
-        fs.writeFileSync(f.file('ProjectSettings/ProjectVersion.txt'), 'm_EditorVersion: 6000.0.0f1\n');
+        scannedLinkedReceipt = true;
+        if (change === 'engine-marker') installEngineMarker();
       }
       return result;
     });
+    if (change === 'engine-marker-read') {
+      const open = fs.openSync;
+      phase.mock.method(fs, 'openSync', (file, ...args) => {
+        if (scannedLinkedReceipt && !changed && file === f.file('package.json')) installEngineMarker();
+        return open(file, ...args);
+      });
+    }
     phase.mock.method(runtimeFiles, 'hash', (file, ...args) => {
       const digest = hash(file, ...args);
-      if (change !== 'engine-marker' && !changed && linked === afterLink
+      if (!markerChange && !changed && linked === afterLink
           && file === f.file(evidence.path) && fs.existsSync(f.file(destination))) {
         changed = true;
         if (change === 'engine') generate(f.root, 'BABYLONJS', { inline: true });
@@ -1377,11 +1391,12 @@ test('publication verifies the staged candidate, source deadlines and policy fil
       }
       return digest;
     });
-    const offender = { engine: 'ENGINE.md', 'engine-marker': 'UNITY', task: 'TASK.md', candidate: stageGlb, model: modelUse.path,
-      track: trackGrant.path, authoring: authorization.path }[change];
+    const offender = { engine: 'ENGINE.md', 'engine-marker': 'UNITY', 'engine-marker-read': 'Engine discovery',
+      task: 'TASK.md', candidate: stageGlb, model: modelUse.path, track: trackGrant.path, authoring: authorization.path }[change];
     const expectedMessage = {
       engine: 'Source or rig evidence changed during final publication checks.',
       'engine-marker': 'Existing engine evidence (UNITY) conflicts with THREEJS.',
+      'engine-marker-read': 'Engine discovery changed during receipt commitment.',
       task: 'Source or rig evidence changed during final publication checks.',
       candidate: 'The verified portable candidate changed during publication checks.'
     }[change] ?? 'The performance source authorization expired:';
@@ -1392,15 +1407,14 @@ test('publication verifies the staged candidate, source deadlines and policy fil
     });
     assert.equal(linked, afterLink);
     assert.ok(changed);
+    assert.ok(!fs.existsSync(f.file(destination)));
     assert.ok(!fs.readdirSync(f.file(scope.host + '/promotion')).some(file => /-(published|complete)\.json$/.test(file)));
-    if (change === 'engine-marker') {
+    assert.deepEqual(f.calls.slice(start).filter(item => item.operation === 'move-directory').map(item => item.request.directoryMove.action),
+      ['publish', 'withdraw']);
+    if (markerChange) {
       fs.unlinkSync(f.file('ProjectSettings/ProjectVersion.txt'));
       const result = await cli('promote', '--destination', destination, '--authorization', grant.path);
       assert.equal(result.promoted, true);
-    } else {
-      assert.ok(!fs.existsSync(f.file(destination)));
-      assert.deepEqual(f.calls.slice(start).filter(item => item.operation === 'move-directory').map(item => item.request.directoryMove.action),
-        ['publish', 'withdraw']);
     }
   });
 });

@@ -891,7 +891,7 @@ async function withdrawIncomplete(root, selected, intent, owner, native, origina
   if (complete && equal(complete.ownership, owner.ref) && equal(complete.receipt, receipt)) return;
   if (hasPublicationReceipt(root, receipt)) return;
   const { ref: attempt } = admittedMoveEvidence(root, selected, intent, owner, originalMove);
-  const policy = native.publicationPolicy(root, selected);
+  const policy = native.withdrawalPolicy(root, selected);
   checkLibraryOverlap(target, policy);
   await withdrawOwned(root, intent, owner, file => checkLibraryOverlap(file, policy),
     (action, source, destination, physical) => native.moveDirectory(root, selected,

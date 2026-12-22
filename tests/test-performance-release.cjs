@@ -255,7 +255,7 @@ function releaseFixture(t, options = {}) {
       return {valid:true, manifest:f.manifest, package:packageRef, verification:verified};
     },
     revalidatePublication(root) { identity(root, rights); },
-    publicationPolicy() { return policy; },
+    withdrawalPolicy() { return policy; },
     async moveDirectory(root, selected, move, _policy, grant, publication) {
       identity(root, grant);
       const source = path.join(root, move.source), destination = path.join(root, move.destination);
@@ -1010,7 +1010,7 @@ test('real promotion automatically reconciles an owned native move after STYLE c
       fs.appendFileSync(path.join(f.root, 'STYLE.md'), '\nVerified fixture policy revision.\n');
     return value;
   } });
-  const policy = adapter.publicationPolicy(f.root, f.scope);
+  const policy = adapter.withdrawalPolicy(f.root, f.scope);
   const state = path.join(f.root, f.scope.host, 'state.json');
   fs.writeFileSync(state, JSON.stringify({ ...JSON.parse(fs.readFileSync(state, 'utf8')), policy }));
   const { effectiveEngine:id, contractSha256, registrySha256, definitionSha256 } = policy.engine;

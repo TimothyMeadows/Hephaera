@@ -348,7 +348,7 @@ function policyBytes(root, reference) {
   return boundedBytes(projectFile(root, reference.path), JSON_LIMIT, reference.sha256, { singleLink: true });
 }
 
-function collectPolicy(root, task, brief, provider, add, observe) {
+function collectPolicy(root, task, brief, provider, add, observe, { readDiscovery, withdrawal = false } = {}) {
   const style = add('STYLE.md', 'policy', JSON_LIMIT, true);
   const styleInfo = styles.validate(projectFile(root, style.path), () => policyBytes(root, style));
   const policyFiles = ['ENGINE.md', 'ARCHITECTURE.md'];
@@ -356,7 +356,9 @@ function collectPolicy(root, task, brief, provider, add, observe) {
   const admitted = new Map();
   for (const name of policyFiles)
     if (fs.existsSync(projectFile(root, name))) admitted.set(name, add(name, 'policy', JSON_LIMIT, true));
-  const engine = engines.resolve(root, {
+  const resolveEngine = withdrawal ? engines.resolveForWithdrawal : engines.resolve;
+  const engine = resolveEngine(root, {
+    readDiscovery,
     readEvidence(file) {
       const name = path.relative(root, file).split(path.sep).join('/');
       observe?.(name);
@@ -519,8 +521,17 @@ function admitBrief(root, name, selected, operation, observe) {
   const policy = collectPolicy(root, selected.task, brief, provider, add, observe);
   const revalidatePolicy = observe ? () => {
     // Engine discovery includes directory membership and paths absent at admission.
-    const current = collectPolicy(root, selected.task, brief, provider, collect(root, new Map()), observe);
+    const discoveries = [];
+    const current = collectPolicy(root, selected.task, brief, provider, collect(root, new Map()), observe, {
+      readDiscovery(read) {
+        const original = read();
+        discoveries.push({ read, original });
+        return original;
+      }
+    });
     if (!equal(current, policy)) fail('Performance source policy changed before receipt commitment.');
+    for (const { read, original } of discoveries)
+      if (!equal(read(), original)) fail('Engine discovery changed during receipt commitment.');
   } : undefined;
   return { briefRef, brief, recipe, provider, budgets: budgets(brief.budgets), references,
     policy, authoring, revalidateVoice, revalidateRights: rights.verify, revalidatePolicy };

@@ -562,7 +562,9 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
       fail('The pinned runtime lacks a native atomic no-replace move for this host.');
     const scope = new Map(), add = pipeline.collect(root, scope);
     const publishing = move.action === 'publish';
-    const current = pipeline.collectPolicy(root, selected.task, publishing ? {engine:policy.engine.effectiveEngine} : {}, null, add);
+    const current = publishing
+      ? pipeline.collectPolicy(root, selected.task, { engine: policy.engine.effectiveEngine }, null, add)
+      : withdrawalPolicy(root, selected, add);
     if (publishing && !equal(current, policy)) fail('The protected publication policy changed before the directory move.');
     for (const relative of [move.source, move.destination]) {
       const file = projectFile(root, relative);
@@ -629,8 +631,8 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
     evidence.verify();
     return { initialization: init, prepareRecheck, recheck: () => prepareRecheck()(), revalidateDialogue };
   }
-  function publicationPolicy(root, selected) {
-    return pipeline.collectPolicy(root, selected.task, {}, null, pipeline.collect(root, new Map()));
+  function withdrawalPolicy(root, selected, add = pipeline.collect(root, new Map())) {
+    return pipeline.collectPolicy(root, selected.task, {}, null, add, undefined, { withdrawal: true });
   }
   async function run(operation, options) {
     const root = rootDirectory(options.root);
@@ -749,7 +751,7 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
       }, initBinding?.initializationSha256);
     });
   }
-  return { doctor, run, moveDirectory, revalidatePublication, publicationPolicy };
+  return { doctor, run, moveDirectory, revalidatePublication, withdrawalPolicy };
 }
 
 module.exports = { requireCapability, createAdapter, ...createAdapter() };
