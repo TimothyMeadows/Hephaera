@@ -1,7 +1,8 @@
 'use strict';
 
 const assert = require('node:assert/strict');
-const { spawn, spawnSync } = require('node:child_process');
+const processes = require('node:child_process');
+const { spawn, spawnSync } = processes;
 const { once } = require('node:events');
 const fs = require('node:fs');
 const { createHash, randomUUID } = require('node:crypto');
@@ -2046,37 +2047,96 @@ test('durable dispatch bookkeeping cannot release a changed staged inventory', a
   assert.equal(fs.readFileSync(replacedFile, 'utf8'), 'different member in the owned staging directory');
 });
 
+function fixtureMoveProcess() {
+  const assert = require('node:assert/strict'), fs = require('node:fs'), path = require('node:path');
+  const { createHash } = require('node:crypto');
+  const [workflow, operation, ...args] = process.argv.slice(1);
+  assert.equal(workflow, 'model-to-performance');
+  assert.equal(operation, 'move-directory');
+  const option = name => args[args.indexOf(name) + 1];
+  const root = option('--root');
+  const context = fs.readFileSync(option('--host-context'));
+  const requestBytes = fs.readFileSync(path.join(root, option('--request')));
+  const { requestId, directoryMove } = JSON.parse(requestBytes);
+  const destination = path.join(root, directoryMove.destination);
+  const occupied = fs.existsSync(destination);
+  if (!occupied) fs.renameSync(path.join(root, directoryMove.source), destination);
+  const digest = bytes => createHash('sha256').update(bytes).digest('hex');
+  process.stdout.write(JSON.stringify({ schemaVersion:'bubo-execution-result/v1', apiVersion:2, workflow, operation,
+    status:'succeeded', requestId, requestSha256:digest(requestBytes), hostContextSha256:digest(context),
+    data:{...directoryMove, status:occupied ? 'destination-exists' : 'moved'} }));
+}
+
 test('the native publication launch rechecks authority, source rights and the current review', async t => {
+  const pinned = require('../runtime/bubo.lock.json');
+  const executable = testDirectoryMover || process.execPath;
+  let capability = { apiVersions:[2], performance:{ schemaVersions:{request:'bubo-performance-request/v1'},
+    operations:['move-directory'], backends:[],
+    directoryMove:{ operation:'move-directory', mode:'atomic-no-replace', scope:'performance-publication', platformSupported:true } } };
+  if (testDirectoryMover) {
+    const result = spawnSync(executable, ['capabilities', '--api-version', '2'], {encoding:'utf8'});
+    assert.equal(result.status, 0, result.stderr);
+    capability = JSON.parse(result.stdout);
+    assert.equal(capability.build.resourceCatalogSha256, pinned.resourceCatalogSha256);
+  }
   for (const [change, failure] of [
+    ['current authority reaches the child launch', null],
     ['authorization expires', /Promotion authorization is stale/],
     ['source rights change', /Performance input changed: .*model-rights\.json/],
     ['passing review disappears', /missing a committed or unwitnessed decision/]
   ]) {
     await t.test(change, async t => {
       const f = releaseFixture(t);
-      const approved = await f.review('reviewer-one'), destination = 'assets/models/smith';
+      fs.copyFileSync(path.join(__dirname, '..', 'STYLE.md'), path.join(f.root, 'STYLE.md'));
+      generate(f.root, 'THREEJS', {inline:true});
+      const adapter = createAdapter({ metadata:{ verified:() => ({ capability, executable, pinned }) } });
+      const policy = adapter.withdrawalPolicy(f.root, f.scope);
+      const state = path.join(f.root, f.scope.host, 'state.json');
+      fs.writeFileSync(state, JSON.stringify({ ...JSON.parse(fs.readFileSync(state, 'utf8')), policy }));
+      const { effectiveEngine:id, contractSha256, registrySha256, definitionSha256 } = policy.engine;
+      const observed = f.save(f.scope.host + '/prelaunch-runtime-observation.json',
+        { ...f.observations, engine:{ id, contractSha256, registrySha256, definitionSha256 } });
+      const approved = await f.review('reviewer-one', 'pass', observed.path), destination = 'assets/models/smith';
       const { decision } = await approved.record();
       const expiresAt = '2099-01-01T00:00:00Z';
       const grant = f.grantFor(destination, decision, expiresAt);
       const target = path.join(f.root, destination);
-      const link = fs.linkSync, rename = fs.renameSync, now = Date.now;
-      let armed = false, publicMoves = 0;
+      const link = fs.linkSync, now = Date.now;
+      let armed = false, childLaunches = 0;
       t.mock.method(Date, 'now', () => armed && change === 'authorization expires' ? Date.parse(expiresAt) : now());
       t.mock.method(fs, 'linkSync', (from, to) => {
         link(from, to);
         if (!to.includes(path.sep + 'promotion-destinations' + path.sep)) return;
+        const index = JSON.parse(fs.readFileSync(to, 'utf8'));
+        const launch = JSON.parse(fs.readFileSync(path.join(f.root, index.moveEvidence.path), 'utf8'));
+        assert.deepEqual(identity(f.root, launch.request), launch.request);
+        assert.deepEqual(identity(f.root, launch.context), launch.context);
+        const context = JSON.parse(fs.readFileSync(path.join(f.root, launch.context.path), 'utf8'));
+        assert.equal(context.permissions.promotion, true);
+        assert.ok(context.references.some(ref => ref.path === grant.path && ref.sha256 === grant.sha256));
         armed = true;
         if (change === 'source rights change') fs.appendFileSync(path.join(f.root, f.rights.path), '\n');
         if (change === 'passing review disappears') fs.unlinkSync(path.join(f.root, decision.path));
       });
-      t.mock.method(fs, 'renameSync', (from, to) => {
-        if (to === target) publicMoves++;
-        return rename(from, to);
+      t.mock.method(processes, 'spawn', (file, args, options) => {
+        assert.equal(file, executable);
+        assert.ok(armed, 'the protected launch hook writes move evidence before spawning');
+        assert.deepEqual(args.slice(0, 2), ['model-to-performance', 'move-directory']);
+        childLaunches++;
+        return testDirectoryMover ? spawn(file, args, options)
+          : spawn(file, ['-e', '(' + fixtureMoveProcess.toString() + ')()', ...args], options);
       });
-      await assert.rejects(f.promote(destination, grant), failure);
+      const port = { ...f.adapter, moveDirectory:adapter.moveDirectory, withdrawalPolicy:adapter.withdrawalPolicy };
+      if (failure) {
+        await assert.rejects(f.promote(destination, grant, port), failure);
+        assert.equal(childLaunches, 0);
+        assert.equal(fs.existsSync(target), false);
+      } else {
+        assert.equal((await f.promote(destination, grant, port)).promoted, true);
+        assert.equal(childLaunches, 1);
+        assert.ok(fs.statSync(target).isDirectory());
+      }
       assert.ok(armed, 'the request, protected context and move ownership have been retained');
-      assert.equal(publicMoves, 0);
-      assert.equal(fs.existsSync(target), false);
     });
   }
 });
