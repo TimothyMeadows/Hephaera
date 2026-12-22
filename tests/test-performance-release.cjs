@@ -1500,6 +1500,89 @@ test('a stopped publication writer leaves a witnessed durable receipt for recove
   assert.ok(fs.readdirSync(publication).some(name => name.endsWith('-complete.json')));
 });
 
+test('a cold retry preserves a witnessed original receipt that is absent or physically replaced', async t => {
+  const cases = [{}, { replacement:'foreign receipt' }, { invalid:true }, { invalid:true, replacement:'foreign receipt' },
+    { missingDestination:true }];
+  for (const { invalid, replacement, missingDestination } of cases) {
+    const name = missingDestination ? 'missing receipt and destination'
+      : `${invalid ? 'failed' : 'successful'} first verification / ${replacement ?? 'missing receipt'}`;
+    await t.test(name, async sub => {
+      const f = releaseFixture(sub), destination = 'assets/models/smith', target = path.join(f.root, destination);
+      const approved = await f.review('reviewer-one');
+      const grant = f.grantFor(destination, (await approved.record()).decision);
+      await killPublicationWriter(f, destination, grant, 'settled-receipt');
+      const folder = path.join(f.root, f.scope.host, 'promotion'), entries = fs.readdirSync(folder).sort();
+      const name = entries.find(file => file.endsWith('-published.json'));
+      const receipt = path.join(folder, name), held = path.join(f.root, f.scope.host, 'original-cold-receipt.json');
+      const witness = path.join(folder, entries.find(file => file.startsWith(name + '-') && file.endsWith('.pending.witness.json')));
+      const original = fs.statSync(receipt, { bigint:true }), output = fs.statSync(target, { bigint:true });
+      const bytes = fs.readFileSync(receipt), witnessBytes = fs.readFileSync(witness);
+      assert.equal(JSON.parse(witnessBytes).physical.ino, String(original.ino));
+      assert.equal(original.nlink, 1n);
+      assert.ok(!entries.some(file => file.endsWith('-complete.json') || file.endsWith('.pending')));
+      fs.renameSync(receipt, held);
+      const heldDirectory = target + '-original';
+      if (missingDestination) fs.renameSync(target, heldDirectory);
+      let foreign;
+      if (replacement) {
+        fs.writeFileSync(receipt, replacement, { flag:'wx' });
+        foreign = fs.statSync(receipt, { bigint:true });
+        assert.notEqual(foreign.ino, original.ino);
+        assert.notEqual(foreign.size, original.size);
+      }
+
+      const reads = [], links = [], unlinks = [];
+      const watched = new Set([receipt, held]);
+      const stop = monitorPathReads(sub, file => { if (watched.has(file)) reads.push(file); });
+      const { linkSync, unlinkSync } = fs;
+      const link = sub.mock.method(fs, 'linkSync', (from, to) => {
+        if (/-published\.json(?:-.+\.witness\.json)?$|-complete\.json$/.test(to)) links.push(to);
+        return linkSync(from, to);
+      });
+      const unlink = sub.mock.method(fs, 'unlinkSync', file => {
+        if (watched.has(file) || file === witness) unlinks.push(file);
+        return unlinkSync(file);
+      });
+      const move = sub.mock.method(f.adapter, 'moveDirectory', () => { throw new Error('A cold retry must not move the owned output.'); });
+      const { run } = f.adapter;
+      let verifications = 0;
+      const native = sub.mock.method(f.adapter, 'run', async (...args) => {
+        const result = await run(...args);
+        if (args[0] === 'verify-package' && ++verifications === 1 && invalid) return { ...result, valid:false };
+        return result;
+      });
+      const diagnostic = missingDestination ? /requires its original runtime destination to be restored/ : invalid
+        ? /Native verification must pass before runtime review/ : replacement ? /Performance input changed: .*published\.json/
+          : /receipt is missing despite its original physical link witness/;
+      await assert.rejects(f.promote(destination, grant), diagnostic);
+      assert.equal(verifications, invalid || missingDestination ? 1 : 2);
+      assert.deepEqual([reads, links, unlinks], [[], [], []]);
+      assert.equal(move.mock.callCount(), 0);
+      assert.equal(fs.statSync(missingDestination ? heldDirectory : target, { bigint:true }).ino, output.ino);
+      if (missingDestination) assert.equal(fs.existsSync(target), false);
+      assert.equal(fs.statSync(held, { bigint:true }).ino, original.ino);
+      assert.deepEqual(fs.readFileSync(witness), witnessBytes);
+      stop();
+      link.mock.restore();
+      unlink.mock.restore();
+      native.mock.restore();
+      assert.deepEqual(fs.readdirSync(folder).sort(), replacement ? entries : entries.filter(file => file !== name));
+      if (foreign) {
+        assert.equal(fs.statSync(receipt, { bigint:true }).ino, foreign.ino);
+        assert.equal(fs.readFileSync(receipt, 'utf8'), replacement);
+        fs.renameSync(receipt, held + '.foreign');
+      }
+      fs.renameSync(held, receipt);
+      if (missingDestination) fs.renameSync(heldDirectory, target);
+      assert.deepEqual(fs.readFileSync(receipt), bytes);
+      assert.equal((await f.promote(destination, grant)).promoted, true);
+      assert.equal(fs.statSync(receipt, { bigint:true }).ino, original.ino);
+      assert.equal(fs.statSync(target, { bigint:true }).ino, output.ino);
+      assert.equal(move.mock.callCount(), 0);
+    });
+  }
+});
+
 test('a receipt substituted after retry admits the genuine settled receipt cannot finish publication', async t => {
   const f = releaseFixture(t), destination = 'assets/models/smith', target = path.join(f.root, destination);
   const approved = await f.review('reviewer-one');
@@ -1914,8 +1997,7 @@ test('revoked publication authority still withdraws an indexed interrupted move 
 });
 
 test('revoked authority withdraws an interrupted pre-index publication', async t => {
-  const { f, grant, destination, directory, receiptRef } = await interruptCompletion(t);
-  fs.unlinkSync(path.join(f.root, receiptRef.path));
+  const { f, grant, destination, directory } = await interruptBeforeReceipt(t);
   const index = path.join(f.root, f.scope.host, 'promotion-destinations', path.posix.basename(destination));
   const [entry] = fs.readdirSync(index), indexFile = path.join(index, entry);
   const { ownership, moveEvidence } = JSON.parse(fs.readFileSync(indexFile, 'utf8'));
@@ -2002,8 +2084,7 @@ test('an unavailable historical owner does not block recovery of a separate exac
 test('locked recovery can withdraw an interrupted publication after initialization evidence is lost', async t => {
   for (const missing of ['init-result', 'changed manifest']) {
     await t.test(missing, async t => {
-      const { f, grant, destination, directory, receiptRef } = await interruptCompletion(t);
-      fs.unlinkSync(path.join(f.root, receiptRef.path));
+      const { f, grant, destination, directory } = await interruptBeforeReceipt(t);
       if (missing === 'init-result') fs.unlinkSync(path.join(f.root, f.scope.host, 'init-result.json'));
       else fs.appendFileSync(path.join(f.root, f.manifest.path), ' ');
       await assert.rejects(f.promote(destination, grant), /Initialize the performance version|Performance input changed/);
@@ -2114,6 +2195,18 @@ test('a completion write failure preserves its verified receipt and finishes wit
   assert.ok(fs.readdirSync(publication).some(name => name.endsWith('-complete.json')));
 });
 
+async function interruptBeforeReceipt(t) {
+  const f = releaseFixture(t), destination = 'assets/models/smith';
+  const approved = await f.review('reviewer-one');
+  const grant = f.grantFor(destination, (await approved.record()).decision);
+  await killPublicationWriter(f, destination, grant, 'before-receipt');
+  const directory = path.join(f.root, destination);
+  const publication = fs.readdirSync(path.join(f.root, f.scope.host, 'promotion'));
+  assert.deepEqual(fs.readdirSync(directory).sort(), ['bindings.json', 'package.json', 'performance.glb']);
+  assert.ok(!publication.some(name => /-(published|complete)\.json/.test(name)));
+  return { f, grant, destination, directory };
+}
+
 async function killPublicationWriter(f, destination, grant, stage) {
   const args = { root:f.root, manifest:f.scope.manifest, destination, authorization:grant.path };
   const verified = await f.adapter.run('verify-package');
@@ -2124,18 +2217,22 @@ async function killPublicationWriter(f, destination, grant, stage) {
     const { write, identity } = require(${JSON.stringify(require.resolve('../commands/lib/performance-pipeline.cjs'))});
     const { args, verified, rights, policy, stage } = JSON.parse(process.argv[1]);
     const f = { save: (name, value) => write(args.root, name, value) };
-    const link = fs.linkSync;
-    const unlink = fs.unlinkSync;
+    const { openSync, linkSync, unlinkSync } = fs;
     function stop() {
       fs.writeSync(1, stage);
       process.kill(process.pid, 'SIGKILL');
     }
     fs.linkSync = (from, to) => {
-      link(from, to);
+      linkSync(from, to);
       if (stage === 'linked-completion' && to.endsWith('-complete.json')) stop();
     };
+    fs.openSync = (file, ...options) => {
+      if (stage === 'before-receipt' && options[0] === 'wx' && typeof file === 'string'
+          && /-published[.]json-[a-f0-9-]{36}[.]pending$/.test(path.basename(file))) stop();
+      return openSync(file, ...options);
+    };
     fs.unlinkSync = file => {
-      unlink(file);
+      unlinkSync(file);
       if (stage === 'settled-receipt' && /-published[.]json-[a-f0-9-]{36}[.]pending$/.test(path.basename(file))) stop();
     };
     run('promote', args, {
@@ -2301,10 +2398,12 @@ test('completed publication requires recorded dispatch evidence and can still re
   assert.equal(move.mock.callCount(), 0);
 });
 
-test('retry withdraws an owned incomplete destination when an unrelated receipt replaced the original', async t => {
+test('retry withdraws an owned incomplete destination when the witnessed receipt was edited in place', async t => {
   const { f, grant, destination, directory, receiptRef, publication } = await interruptCompletion(t);
   const receipt = path.join(f.root, receiptRef.path);
+  const original = fs.statSync(receipt, { bigint:true });
   fs.writeFileSync(receipt, 'unrelated receipt retained as evidence');
+  assert.equal(fs.statSync(receipt, { bigint:true }).ino, original.ino);
   const move = f.adapter.moveDirectory, actions = [];
   t.mock.method(f.adapter, 'moveDirectory', (...args) => {
     actions.push(args[2].action);

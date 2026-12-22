@@ -971,20 +971,23 @@ function expectedPublicationReceipt(selected, intent) {
 }
 
 function observePublicationReceipts(root, selected) {
-  const receipts = new Map(), folder = selected.host + '/promotion';
+  const receipts = new Map(), witnessed = new Set(), folder = selected.host + '/promotion';
   const directory = projectFile(root, folder);
-  if (!fileStat(directory)) return receipts;
+  if (!fileStat(directory)) return { receipts, witnessed };
   const entries = fs.opendirSync(directory);
+  const witness = new RegExp('^([a-f0-9]{64}-published\\.json)-' + uuid + '\\.pending\\.witness\\.json$');
   try {
     let count = 0;
     for (let entry; (entry = entries.readSync()) !== null;) {
       if (++count > 4096) fail('Performance publication history exceeds its recovery bound.');
+      const match = witness.exec(entry.name);
+      if (match) witnessed.add(folder + '/' + match[1]);
       if (!/^[a-f0-9]{64}-published\.json$/.test(entry.name)) continue;
       const name = folder + '/' + entry.name, snapshot = fileStat(projectFile(root, name));
       if (snapshot) receipts.set(name, snapshot);
     }
   } finally { entries.closeSync(); }
-  return receipts;
+  return { receipts, witnessed };
 }
 
 function publicationCompletion(root, file, intentRef, allowInterrupted = false) {
@@ -1081,15 +1084,18 @@ function publicationPair(root, intent, owner, expected, snapshot, separator) {
 
 function publicationReceiptWitnesses(root, expected) {
   const receipt = projectFile(root, expected.path);
+  const directory = path.dirname(receipt);
+  if (!fileStat(directory)) return [];
   const prefix = path.posix.basename(expected.path) + '-';
   const suffix = new RegExp('^' + uuid + '\\.pending\\.witness\\.json$');
-  const names = fs.readdirSync(path.dirname(receipt))
+  const names = fs.readdirSync(directory)
     .filter(name => name.startsWith(prefix) && suffix.test(name.slice(prefix.length)));
   if (names.length > 512) fail('The publication receipt witness history exceeds its bound.');
   return names.map(name => path.posix.dirname(expected.path) + '/' + name);
 }
 
-function settledReceiptWitness(root, intent, owner, expected, snapshot, witnesses) {
+function receiptLinkWitness(root, intent, owner, expected, snapshot, witnesses, { settled = true, issuedSize = snapshot?.size } = {}) {
+  if (!snapshot?.isFile()) return undefined;
   if (!owner) return undefined;
   const receipt = projectFile(root, expected.path);
   const unchanged = () => {
@@ -1097,13 +1103,14 @@ function settledReceiptWitness(root, intent, owner, expected, snapshot, witnesse
   };
   for (const witnessPath of witnesses) {
     const pending = { path: witnessPath.slice(0, -'.witness.json'.length), sha256: expected.sha256 };
-    if (fileStat(projectFile(root, pending.path))) continue;
+    if (settled && fileStat(projectFile(root, pending.path))) continue;
     const recheck = rememberEvidence(root, [witnessPath, pending.path], 'The retained publication link witness changed.');
     const witness = publicationLinkWitness(intent.transaction, owner, expected, pending, snapshot);
+    witness.physical.size = String(issuedSize);
     const sha256 = crypto.createHash('sha256').update(JSON.stringify(witness, null, 2) + '\n').digest('hex');
     const ref = evidenceIdentity(root, witnessPath, JSON_LIMIT, true, { assertReadAuthority: unchanged });
     recheck();
-    if (ref.sha256 !== sha256 || fileStat(projectFile(root, pending.path))) continue;
+    if (ref.sha256 !== sha256 || settled && fileStat(projectFile(root, pending.path))) continue;
     return () => {
       unchanged();
       recheck();
@@ -1131,7 +1138,7 @@ function hasPublicationReceipt(root, expected, intent, owner) {
   }
   if (snapshot.nlink !== 1n) return false;
   const witnesses = publicationReceiptWitnesses(root, expected);
-  const recheck = settledReceiptWitness(root, intent, owner, expected, snapshot, witnesses);
+  const recheck = receiptLinkWitness(root, intent, owner, expected, snapshot, witnesses);
   // An unproven but size-compatible public receipt may be a replacement.
   // Preserve it and its destination without treating it as accepted.
   if ((owner?.dispatchBound || witnesses.length) && !recheck)
@@ -1160,19 +1167,28 @@ function admittedMoveEvidence(root, selected, intent, owner, retained) {
   return { ref, recheck };
 }
 
-async function withdrawIncomplete(root, selected, intent, owner, native, originalMove, retainedReceipt) {
+async function withdrawIncomplete(root, selected, intent, owner, native, originalMove, retainedReceipt, retainedWitness) {
   const target = projectFile(root, intent.destination);
   if (!owns(fileStat(target), owner.directory)) return;
   const receipt = expectedPublicationReceipt(selected, intent);
-  const receiptChanged = () => retainedReceipt && !sameChangeState(fileStat(projectFile(root, receipt.path)), retainedReceipt);
-  if (receiptChanged()) return;
+  const preserveReceipt = () => {
+    const snapshot = fileStat(projectFile(root, receipt.path));
+    if (retainedReceipt && !sameChangeState(snapshot, retainedReceipt)) return true;
+    if (!retainedWitness) return false;
+    const witnesses = publicationReceiptWitnesses(root, receipt);
+    // A cold retry may clean up a proven damaged original. A witness with no
+    // matching physical receipt makes ownership uncertain and leaves the output in place.
+    const issuedSize = Buffer.byteLength(JSON.stringify(intent, null, 2) + '\n');
+    return !receiptLinkWitness(root, intent, owner, receipt, snapshot, witnesses, { settled: false, issuedSize });
+  };
+  if (preserveReceipt()) return;
   const complete = publicationCompletion(root, receipt.path.replace(/-published\.json$/, '-complete.json'), owner.intent);
   if (complete && equal(complete.ownership, owner.ref) && equal(complete.receipt, receipt)) return;
   if (hasPublicationReceipt(root, receipt, intent, owner)) return;
   const { ref: attempt } = admittedMoveEvidence(root, selected, intent, owner, originalMove);
   const policy = native.withdrawalPolicy(root, selected);
   checkLibraryOverlap(target, policy);
-  if (receiptChanged()) return;
+  if (preserveReceipt()) return;
   await withdrawOwned(root, intent, owner, file => checkLibraryOverlap(file, policy),
     (action, source, destination, physical) => native.moveDirectory(root, selected,
       moveRequest(action, source, destination, physical), policy, attempt));
@@ -1267,12 +1283,13 @@ async function reconcilePublication(root, selected, destination, native, receipt
         || intent.output.some(item => !SHA.test(item.sha256 || '')))
       fail('Retained publication history is inconsistent with the owned destination.');
     verifyPublicationOwner(owner, ref, intent);
-    const receipt = receiptsAtStart.get(expectedPublicationReceipt(selected, intent).path);
-    await withdrawIncomplete(root, selected, intent, owner, native, originalPublicationMove(root, selected, intent, owner), receipt);
+    const issued = expectedPublicationReceipt(selected, intent).path;
+    await withdrawIncomplete(root, selected, intent, owner, native, originalPublicationMove(root, selected, intent, owner),
+      receiptsAtStart.receipts.get(issued), receiptsAtStart.witnessed.has(issued));
   }
 }
 
-function publishedReceipt(root, selected, intent, owner, { recoverExistingOnly = false,
+function publishedReceipt(root, selected, intent, owner, { recoverExistingOnly = false, resuming = false, retainedWitness = false,
   isCompleted = () => false, checkCommit = () => {}, checkLedger = () => {}, onNewReceipt, retainedReceipt } = {}) {
   const failure = 'Published performance inventory changed.';
   const expected = expectedPublicationReceipt(selected, intent);
@@ -1295,7 +1312,7 @@ function publishedReceipt(root, selected, intent, owner, { recoverExistingOnly =
     if (snapshot.nlink !== 1n) fail('The publication receipt must have a single link.');
     if (snapshot.size !== BigInt(bytes.length)) fail('Performance input changed: ' + expected.path);
     const witnesses = publicationReceiptWitnesses(root, expected);
-    const recheck = settledReceiptWitness(root, intent, owner, expected, snapshot, witnesses);
+    const recheck = receiptLinkWitness(root, intent, owner, expected, snapshot, witnesses);
     if ((owner?.dispatchBound || witnesses.length) && !recheck)
       fail('The retained publication receipt requires its original physical link witness.');
     const ref = evidenceIdentity(root, expected, JSON_LIMIT, false, { assertReadAuthority: recheck });
@@ -1323,6 +1340,8 @@ function publishedReceipt(root, selected, intent, owner, { recoverExistingOnly =
   if (retainedReceipt && !sameChangeState(existing, retainedReceipt))
     fail('The retained publication receipt changed during recovery.');
   if (existing) return existing.nlink === 1n ? verifyReceipt(existing) : reconcileReceipt(existing);
+  if (retainedWitness || (resuming || recoverExistingOnly) && publicationReceiptWitnesses(root, expected).length)
+    fail('The retained publication receipt is missing despite its original physical link witness.');
   if (recoverExistingOnly) fail('The runtime destination already exists without a verified publication receipt or retained ownership.');
   checkInventory(root, intent.destination, intent.output, failure, owner, true);
   checkCommit();
@@ -1502,7 +1521,8 @@ async function promote(root, selected, options, nativeAdapter) {
     });
   } catch (error) {
     try {
-      if (active) await withdrawIncomplete(root, selected, active.intent, active.owner, nativeAdapter, active.moveEvidence, active.retainedReceipt);
+      if (active) await withdrawIncomplete(root, selected, active.intent, active.owner, nativeAdapter,
+        active.moveEvidence, active.retainedReceipt, receiptsAtStart.witnessed.has(expectedPublicationReceipt(selected, active.intent).path));
       else await reconcilePublication(root, selected, destination, nativeAdapter, receiptsAtStart);
     } catch (recoveryError) {
       throw new AggregateError([error, recoveryError], error.message + ' Recovery also failed. ' + recoveryError.message);
@@ -1543,23 +1563,26 @@ async function publish(root, selected, options, nativeAdapter, receiptsAtStart, 
   const legacy = publicationTransaction(publicationFields);
   const history = selected.host + '/promotion/';
   const inHistory = (transaction, suffix) => fileStat(projectFile(root, history + transaction + suffix));
-  const hasModernHistory = receiptsAtStart.has(expectedPublicationReceipt(selected, modern).path)
+  const modernReceipt = expectedPublicationReceipt(selected, modern).path;
+  const hasModernHistory = receiptsAtStart.receipts.has(modernReceipt) || receiptsAtStart.witnessed.has(modernReceipt)
     || ['-intent.json', '-ownership', '-published.json', '-complete.json'].some(suffix => inHistory(modern.transaction, suffix));
   const targetStat = fileStat(target);
   const legacyIntent = inHistory(legacy.transaction, '-intent.json');
-  const legacyReceipt = receiptsAtStart.get(expectedPublicationReceipt(selected, legacy).path)
-    ?? inHistory(legacy.transaction, '-published.json');
+  const legacyPath = expectedPublicationReceipt(selected, legacy).path;
+  const legacyReceipt = receiptsAtStart.receipts.get(legacyPath) ?? inHistory(legacy.transaction, '-published.json');
+  const legacyWitness = receiptsAtStart.witnessed.has(legacyPath);
   const legacyCompletion = inHistory(legacy.transaction, '-complete.json');
-  if (!legacyIntent && (legacyReceipt || legacyCompletion))
+  if (!legacyIntent && (legacyReceipt || legacyWitness || legacyCompletion))
     fail('Legacy publication evidence is missing its original intent.');
-  const resumeLegacy = !hasModernHistory && legacyIntent && (targetStat || legacyReceipt || legacyCompletion);
+  const resumeLegacy = !hasModernHistory && legacyIntent && (targetStat || legacyReceipt || legacyWitness || legacyCompletion);
   const intent = resumeLegacy ? legacy : modern;
   const transactionPath = history + intent.transaction;
   const intentPath = transactionPath + '-intent.json';
   const ownershipFolder = transactionPath + '-ownership';
   const completionPath = transactionPath + '-complete.json';
   const expectedReceipt = expectedPublicationReceipt(selected, intent);
-  const receiptAtStart = receiptsAtStart.get(expectedReceipt.path);
+  const receiptAtStart = receiptsAtStart.receipts.get(expectedReceipt.path);
+  const witnessAtStart = receiptsAtStart.witnessed.has(expectedReceipt.path);
   const observedReceipt = fileStat(projectFile(root, expectedReceipt.path));
   if (receiptAtStart && !sameChangeState(observedReceipt, receiptAtStart))
     fail('The retained publication receipt changed during recovery.');
@@ -1637,7 +1660,7 @@ async function publish(root, selected, options, nativeAdapter, receiptsAtStart, 
     return { checkCommit, checkLedger };
   }
 
-  async function finish(owner, state, moveEvidence) {
+  async function finish(owner, state, moveEvidence, resuming = false) {
     if (!equal(owner.initialization, current.initialization))
       fail('The retained publication belongs to a different performance initialization.');
     if (!equal(owner.rigApproval, current.native.rigApproval))
@@ -1652,7 +1675,7 @@ async function publish(root, selected, options, nativeAdapter, receiptsAtStart, 
     let newReceipt, rejectedAtCompletion = false;
     const receipt = publishedReceipt(root, selected, intent, owner, {
       isCompleted: () => isCompleted(owner), ...publicationChecks(reverified, owner, moveEvidence),
-      retainedReceipt: previouslyReceipted,
+      retainedReceipt: previouslyReceipted, resuming, retainedWitness: witnessAtStart,
       onNewReceipt(issued) { newReceipt = issued; }
     });
     try {
@@ -1686,17 +1709,18 @@ async function publish(root, selected, options, nativeAdapter, receiptsAtStart, 
           && !equal(retained.rigApproval ?? null, current.native.rigApproval ?? null))
         fail('The retained publication belongs to a different performance rig approval.');
       const receipt = publishedReceipt(root, selected, intent, retained, {
-        recoverExistingOnly: true, ...publicationChecks(current, retained, retainedMove), retainedReceipt: previouslyReceipted
+        recoverExistingOnly: true, ...publicationChecks(current, retained, retainedMove),
+        retainedReceipt: previouslyReceipted, retainedWitness: witnessAtStart
       });
       if (completion && !equal(completion.receipt, receipt)) fail('The completed publication receipt changed.');
       return { promoted: true, destination, output, receipt };
     }
     const { ref: attempt } = admittedMoveEvidence(root, selected, intent, retained, retainedMove);
     retainRecovery(intent, retained, attempt, previouslyReceipted);
-    return finish(retained, current.state, attempt);
+    return finish(retained, current.state, attempt, true);
   }
   if (completion) fail('The completed runtime destination is no longer present.');
-  if (previouslyReceipted)
+  if (previouslyReceipted || witnessAtStart || publicationReceiptWitnesses(root, expectedReceipt).length)
     fail('The retained publication receipt requires its original runtime destination to be restored.');
   const stagePath = path.posix.dirname(destination) + '/.performance-' + crypto.randomUUID();
   const stage = projectFile(root, stagePath);
