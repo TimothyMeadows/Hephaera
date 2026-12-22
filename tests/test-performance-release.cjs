@@ -479,6 +479,10 @@ test('runtime audio checks approved bytes and protected VOICE ownership before o
   const f = releaseFixture(t, {voiced:true});
   const protectedPath = f.scope.host + '/protected-clone.wav';
   const protectedFile = path.join(f.root, protectedPath);
+  let protectedReads = 0;
+  monitorPathReads(t, file => {
+    if (file === protectedFile) protectedReads++;
+  });
   const hash = runtimeFiles.hash;
   t.mock.method(runtimeFiles, 'hash', file => {
     assert.notEqual(file, protectedFile, 'private runtime candidate must not be opened for hashing');
@@ -503,12 +507,17 @@ test('runtime audio checks approved bytes and protected VOICE ownership before o
   const same = evidence('matching-digest', f.observations.audioFile.sha256);
   await assert.rejects(f.call('review', {'runtime-evidence':same.path}, f.adapter), /Protected VOICE cloning reference/);
   assert.equal(protectedCalls, 1);
+  assert.equal(protectedReads, 0);
 });
 
 test('every supplied runtime observation is checked for clone protection before hashing', async t => {
   const f = releaseFixture(t);
   const privateFile = f.save(f.scope.host + '/protected-clone.txt', 'Synthetic private source');
   const absolute = path.join(f.root, privateFile.path);
+  let protectedReads = 0;
+  monitorPathReads(t, file => {
+    if (file === absolute) protectedReads++;
+  });
   const hash = runtimeFiles.hash;
   const guard = voiceHandoff.assertNoProtectedVoiceReference;
   t.mock.method(runtimeFiles, 'hash', file => {
@@ -529,6 +538,7 @@ test('every supplied runtime observation is checked for clone protection before 
     const ref = f.save(f.scope.host + '/private-observation-' + index + '.json', observation);
     await assert.rejects(f.call('review', {'runtime-evidence':ref.path}, f.adapter), /Protected VOICE observation/);
   }
+  assert.equal(protectedReads, 0);
 });
 
 test('different case spellings cannot reuse one physical runtime observation for two roles', async t => {
@@ -639,6 +649,10 @@ test('final-model record protects the decision and canonical reviewed packet bef
   const evidence = f.save(f.scope.host + '/supplied-review.json', {reviewedRuntimePath:protectedPacket.path});
   const alias = f.save(f.scope.host + '/supplied-alias.json', {reviewedRuntimePath:noncanonical.path});
   const forbidden = [protectedDecision, protectedPacket, noncanonical].map(file => path.join(f.root, file.path));
+  const opened = [];
+  monitorPathReads(t, file => {
+    if (forbidden.includes(file)) opened.push(file);
+  });
   const originalHash = runtimeFiles.hash, originalGuard = voiceHandoff.assertNoProtectedVoiceReference;
   t.mock.method(runtimeFiles, 'hash', file => {
     assert.ok(!forbidden.includes(file), 'unadmitted runtime review metadata must not be opened');
@@ -653,6 +667,7 @@ test('final-model record protects the decision and canonical reviewed packet bef
     await assert.rejects(f.call('record', {kind:'final-model', reviewer:'fixture', evidence:ref.path}, f.adapter), /Protected VOICE review/);
   }
   await assert.rejects(f.call('record', {kind:'final-model', reviewer:'fixture', evidence:alias.path}, f.adapter), /canonical digest-named path/);
+  assert.deepEqual(opened, []);
 });
 
 test('promotion rejects a retained pass event whose real review rejected the candidate', async t => {
