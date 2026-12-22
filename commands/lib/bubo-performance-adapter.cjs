@@ -515,6 +515,7 @@ function prepare(root, selected, operation, admitted, manifest, parentManifest, 
 
 function checkedResult(prepared, selected, operation, result, launched) {
   const { root, requestRef, requestId } = prepared;
+  const verifyGnmRights = prepared.inference?.gnm ? prepared.inference.revalidateRights : undefined;
   const custody = prepared.stageEvidence || prepared.inference || prepared.diagnostic || prepared.contact
     ? pipeline.observeReceiptEvidence(root) : undefined;
   if (prepared.priorStageReference) custody.observe(prepared.priorStageReference);
@@ -532,8 +533,10 @@ function checkedResult(prepared, selected, operation, result, launched) {
     fail('Native performance result does not bind the exact workflow, operation, request and context.');
   }
   prepared.recheckRetainedBake?.();
+  verifyGnmRights?.();
   bind({ path: launched.contextFile, sha256: launched.hostContextSha256 });
   for (const ref of prepared.scope.values()) {
+    verifyGnmRights?.();
     observe?.(plain(ref));
     (ref.protectedEvidence ? evidenceIdentity : persistedIdentity)(root, plain(ref), ref.limit);
   }
@@ -548,6 +551,7 @@ function checkedResult(prepared, selected, operation, result, launched) {
     if (host) bind(host);
   }
   prepared.receiptEvidence = custody;
+  verifyGnmRights?.();
   verifyProtectedTool(root, prepared);
   if (!result.data || typeof result.data !== 'object' || Array.isArray(result.data)) fail('Native performance data envelope is missing.');
   if (prepared.registration)

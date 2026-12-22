@@ -189,8 +189,15 @@ function gnmResultEvidence(root, selected, operation, data, admitted, capability
     fail('The GNM result differs from its allocated private attempt.');
   observe?.(data.track);
   observe?.(data.evidence);
-  const track = evidenceIdentity(root, data.track, TRACK_LIMIT), evidence = evidenceIdentity(root, data.evidence);
-  const receipt = read(root, evidence), canonical = read(root, track, TRACK_LIMIT), request = admitted.gnm;
+  const verifyRights = admitted.revalidateRights;
+  verifyRights?.();
+  const track = evidenceIdentity(root, data.track, TRACK_LIMIT);
+  verifyRights?.();
+  const evidence = evidenceIdentity(root, data.evidence);
+  verifyRights?.();
+  const receipt = read(root, evidence);
+  verifyRights?.();
+  const canonical = read(root, track, TRACK_LIMIT), request = admitted.gnm;
   if (canonical.schemaVersion !== 'bubo-face-track/v1' || canonical.kind !== (operation === 'poses' ? 'authored' : 'capture')
       || !equal(canonical.clock, admitted.clock) || receipt.schemaVersion !== 'bubo-performance-gnm/v1'
       || receipt.backend !== request.backend || receipt.sourceRevision !== capability.sourceRevision || receipt.operation !== operation
@@ -198,13 +205,16 @@ function gnmResultEvidence(root, selected, operation, data, admitted, capability
       || !['source', 'installation', 'terms', 'authorization'].every(name => equal(receipt[name], request[name]))
       || !exactRef(receipt.observations, attempt + '/worker-evidence.json')) fail('The GNM result does not bind the selected source, model and protected request.');
   observe?.(receipt.observations);
+  verifyRights?.();
   const observations = evidenceIdentity(root, receipt.observations, 2 * MB);
   const workerTrack = receipt.workerTrack;
+  verifyRights?.();
   const observedWorker = read(root, observations, 2 * MB).workerTrackSha256;
   if (!exactRef(workerTrack, attempt + '/worker-track.json') || observedWorker !== workerTrack.sha256)
     fail('The GNM worker track differs from its retained native observations.');
   if (!historical) {
     observe?.(workerTrack);
+    verifyRights?.();
     evidenceIdentity(root, workerTrack, TRACK_LIMIT);
   }
   return { workerTrack, observations };
@@ -238,24 +248,13 @@ function exactRef(ref, name) {
     && typeof ref.sha256 === 'string' && SHA.test(ref.sha256) && Object.keys(ref).length === 2;
 }
 
-function nativeAttempt(producer, track) {
-  const match = nativeTrackPath.exec(track?.path);
-  if (!match) return undefined;
-  const folder = producer.output + '/gnm/attempts/' + match[2];
-  return exactRef(track, folder + '/track.json') ? folder : undefined;
-}
-
 function readIfPresent(root, file) {
   return fs.existsSync(projectFile(root, file)) ? read(root, file) : undefined;
 }
 
-function selectedDigest(record, folder, digest) {
-  return record.track.sha256 === digest
-    || exactRef(record.workerTrack, folder + '/worker-track.json') && record.workerTrack.sha256 === digest;
-}
-
 function retainedHostTrack(root, producer, digest, budget) {
   // Surviving dispatch records establish ownership even after native cleanup.
+  // A damaged record can still reserve an exact digest.
   // Only requireGnmProvenance can admit the original track for reuse.
   const dispatch = producer.host + '/dispatch';
   for (const entry of boundedEntries(root, dispatch, budget)) {
@@ -266,15 +265,7 @@ function retainedHostTrack(root, producer, digest, budget) {
       if (outcome?.track?.sha256 === digest || outcome?.workerTrack?.sha256 === digest) return true;
     }
     const proof = readIfPresent(root, directory + '/' + proofName);
-    if (proof?.track?.sha256 !== digest && proof?.workerTrack?.sha256 !== digest) continue;
-    const folder = nativeAttempt(producer, proof.track);
-    const operation = Object.keys(backends).find(name => exactRef(proof.result, directory + '/' + name + '-result.json'));
-    if (folder && selectedDigest(proof, folder, digest)
-        && operation && proof.requestId === entry.name && proof.schemaVersion === 'hephaera-performance-verified-gnm/v1'
-        && exactRef(proof.evidence, folder + '/receipt.json') && exactRef(proof.request, directory + '/request.json')
-        && typeof proof.context?.path === 'string' && proof.context.path.startsWith(directory + '/')
-        && exactRef(proof.context, proof.context.path) && Boolean(proof.capturePreparation) === (operation === 'capture')
-        && validPinned(proof.pinned)) return true;
+    if (proof?.track?.sha256 === digest || proof?.workerTrack?.sha256 === digest) return true;
   }
   return false;
 }
