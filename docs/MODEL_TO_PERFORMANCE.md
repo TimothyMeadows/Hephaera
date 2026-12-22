@@ -44,6 +44,12 @@ bash "$performance" status --manifest "$manifest"
 
 `status` reports `composed`. The retained curve peaks at `0.8` at sample `12000`. Use your own project-local assets and evidence for production. This fixture exercises the pinned Bubo CLI with synthetic input and needs neither Blender nor model downloads. `doctor` reports the live pinned capability or the dependency blocker. `setup` reports dependency eligibility without installation.
 
+### Interrupted native operations
+
+`status` reports `nativeOperation` when the version has a retained operation claim. A live host or native process retains its claim. Once the current host proves that the previous owner exited and the recorded Bubo child closed or exited, the next command can take a new claim on the same version. A host that exited before recording launch intent can also be followed. The new claim retains the prior observation. The command reuses any immutable result that Bubo verifies and leaves incomplete attempt files available for diagnosis.
+
+An interrupted launch with no recorded native PID or verified close remains unresolved. The status points to the retained claim and launch evidence. An older `running` directory has no native process identity. Preserve that state until the earlier operation can be accounted for. Managed installations also enforce their existing baseline maintenance lease.
+
 | Mode | Prepare |
 | --- | --- |
 | Directed | An exact model and rig map, authored semantic track and timed cues |

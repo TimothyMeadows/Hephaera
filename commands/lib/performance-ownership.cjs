@@ -1,0 +1,192 @@
+'use strict';
+
+const fs = require('node:fs');
+const os = require('node:os');
+const crypto = require('node:crypto');
+const { SHA, equal, fail, fields, identity, projectFile, read, write } = require('./performance-pipeline.cjs');
+
+const SCHEMA = 'hephaera-performance-operation-owner/v1';
+const EVENT = 'hephaera-performance-operation-event/v1';
+const MAX_ATTEMPTS = 8192;
+const TOKEN = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+const INDEX = /^claim-([0-9]{6})\.json$/;
+const invalid = () => fail('Performance operation ownership is unverified. Preserve its original files.');
+
+function recordPath(folder, number) {
+  return folder + '/claim-' + String(number).padStart(6, '0') + '.json';
+}
+
+function validPid(pid) {
+  return Number.isSafeInteger(pid) && pid > 0 && pid <= 2147483647;
+}
+
+function processState(pid) {
+  try { process.kill(pid, 0); return 'live'; }
+  catch (error) { return error.code === 'ESRCH' ? 'exited' : 'unverified'; }
+}
+
+function equalEntry(left, right) {
+  return left.isFile() && right.isFile() && left.nlink === 2n && right.nlink === 2n
+    && left.dev === right.dev && left.ino === right.ino && left.size === right.size
+    && left.mtimeNs === right.mtimeNs && left.ctimeNs === right.ctimeNs;
+}
+
+function ownerAt(root, folder, sequence) {
+  const index = recordPath(folder, sequence);
+  const indexFile = projectFile(root, index);
+  const before = fs.lstatSync(indexFile, { bigint: true });
+  if (!before.isFile() || before.nlink !== 2n || before.size > 16384n) invalid();
+  const ref = identity(root, index, 16384), value = read(root, ref, 16384);
+  fields(value, ['schemaVersion', 'sequence', 'id', 'host', 'pid', 'createdAt', 'operation', 'manifest', 'previous'], [], 'performance owner');
+  if (value.schemaVersion !== SCHEMA || value.sequence !== sequence || !TOKEN.test(value.id || '')
+      || typeof value.host !== 'string' || !value.host.length || !validPid(value.pid)
+      || !Number.isFinite(Date.parse(value.createdAt)) || !/^[a-z-]+$/.test(value.operation || '')
+      || typeof value.manifest !== 'string') invalid();
+  const directory = folder + '/attempt-' + value.id;
+  const origin = fs.lstatSync(projectFile(root, directory + '/owner.json'), { bigint: true });
+  const after = fs.lstatSync(indexFile, { bigint: true });
+  if (!equalEntry(before, after) || !equalEntry(origin, after)) invalid();
+  return { ref, value, directory };
+}
+
+function latest(root, selected) {
+  if (fs.existsSync(projectFile(root, selected.host + '/running')))
+    fail('The legacy performance running directory has no verifiable process owner. Preserve it until the prior operation is accounted for.');
+  const folder = selected.host + '/native-operations', absolute = projectFile(root, folder);
+  if (!fs.existsSync(absolute)) return { folder, prior: null };
+  const numbers = [];
+  let count = 0;
+  const contents = fs.opendirSync(absolute);
+  try {
+    for (let entry; (entry = contents.readSync()) !== null;) {
+      if (++count > MAX_ATTEMPTS * 3) invalid();
+      const match = INDEX.exec(entry.name);
+      if (match && entry.isFile()) numbers.push(Number(match[1]));
+      else if (!entry.isDirectory() || !entry.name.startsWith('attempt-') || !TOKEN.test(entry.name.slice(8))) invalid();
+    }
+  } finally { contents.closeSync(); }
+  numbers.sort((a, b) => a - b);
+  if (numbers.some((number, offset) => number !== offset + 1)) invalid();
+  if (!numbers.length) return { folder, prior: null };
+  const sequence = numbers.at(-1);
+  const prior = ownerAt(root, folder, sequence);
+  const previous = prior.value.previous;
+  if (prior.value.manifest !== selected.manifest || (sequence === 1 ? previous !== null
+    : previous?.sha256 !== ownerAt(root, folder, sequence - 1).ref.sha256
+      || !['completed', 'failed', 'interrupted-before-launch', 'observed-close', 'native-process-exited'].includes(previous.observation))) invalid();
+  return { folder, prior };
+}
+
+function event(root, owner, name) {
+  const location = owner.directory + '/' + name + '.json';
+  if (!fs.existsSync(projectFile(root, location))) return null;
+  const value = read(root, location, 16384);
+  if (value.schemaVersion !== EVENT || value.ownerSha256 !== owner.ref.sha256 || value.event !== name) invalid();
+  return value;
+}
+
+function outcome(root, owner) {
+  const finished = event(root, owner, 'finished');
+  if (finished) {
+    if (!['completed', 'failed'].includes(finished.outcome)) invalid();
+    return { state: finished.outcome, observation: finished.outcome };
+  }
+  if (owner.value.host !== os.hostname()) return { state: 'unverified-host' };
+  const host = processState(owner.value.pid);
+  if (host !== 'exited') return { state: host === 'live' ? 'active-host' : 'unverified-host' };
+  const launch = event(root, owner, 'launch');
+  const child = event(root, owner, 'child');
+  const closed = event(root, owner, 'closed');
+  if (!launch && !child && !closed) return { state: 'recoverable', observation: 'interrupted-before-launch' };
+  if (!launch || typeof launch.context?.path !== 'string' || !SHA.test(launch.context.sha256 || '')
+      || child && (!validPid(child.pid) || !equal(child.context, launch.context))
+      || closed && (!equal(closed.context, launch.context) || child && closed.pid !== child.pid)) invalid();
+  if (closed?.state === 'started' && closed.spawned === true && validPid(closed.pid)
+      || closed?.state === 'spawn-failed' && closed.spawned === false && closed.pid === null && !child)
+    return { state: 'recoverable', observation: 'observed-close' };
+  if (!child) return { state: 'unverified-native-launch' };
+  const native = processState(child.pid);
+  // An exited Bubo PID establishes no further canonical host/native receipt
+  // commits. A former Blender descendant may still finish its unique staging
+  // attempt. The successor neither removes nor certifies that private attempt.
+  if (native === 'exited') return { state: 'recoverable', observation: 'native-process-exited', nativePid: child.pid };
+  return { state: native === 'live' ? 'active-native' : 'unverified-native', nativePid: child.pid };
+}
+
+function describe(root, selected) {
+  try {
+    const { prior } = latest(root, selected);
+    if (prior) return { operation: prior.value.operation, pid: prior.value.pid, attempt: prior.directory, ...outcome(root, prior) };
+  } catch (error) {
+    return { state: 'unverified', reason: error.message };
+  }
+  return null;
+}
+
+function acquire(root, selected, operation) {
+  const { folder, prior } = latest(root, selected);
+  const observed = prior && outcome(root, prior);
+  if (observed && !observed.observation) fail('Performance operation ownership is ' + observed.state + '; inspect status before retrying.');
+  const sequence = (prior?.value.sequence ?? 0) + 1;
+  if (sequence > MAX_ATTEMPTS) fail('Performance operation history exceeds its retained attempt bound.');
+  const id = crypto.randomUUID(), directory = folder + '/attempt-' + id;
+  fs.mkdirSync(projectFile(root, folder), { recursive: true, mode: 0o700 });
+  fs.mkdirSync(projectFile(root, directory), { mode: 0o700 });
+  const record = { schemaVersion: SCHEMA, sequence, id, host: os.hostname(), pid: process.pid,
+    createdAt: new Date().toISOString(), operation, manifest: selected.manifest,
+    previous: prior ? { sha256: prior.ref.sha256, observation: observed.observation } : null };
+  const source = directory + '/owner.json', absolute = projectFile(root, source);
+  const fd = fs.openSync(absolute, 'wx', 0o600);
+  try { fs.writeFileSync(fd, JSON.stringify(record) + '\n'); fs.fsyncSync(fd); }
+  finally { fs.closeSync(fd); }
+  if (prior && (!equal(ownerAt(root, folder, sequence - 1).ref, prior.ref) || !equal(outcome(root, prior), observed))) invalid();
+  // The two permanent links publish exactly one owner for each ordinal.
+  // Contenders can leave an uncommitted attempt but cannot replace a claim.
+  try { fs.linkSync(absolute, projectFile(root, recordPath(folder, sequence))); }
+  catch (error) {
+    if (error.code !== 'EEXIST') throw error;
+    fail('Another performance operation acquired this version. Inspect status before retrying.');
+  }
+  const owner = ownerAt(root, folder, sequence);
+  if (!equal(owner.value, record)) invalid();
+  let launch, safeToFinish = true;
+  const recordEvent = (name, detail) => {
+    if (!equal(ownerAt(root, folder, sequence).ref, owner.ref)) invalid();
+    write(root, directory + '/' + name + '.json', { schemaVersion: EVENT, event: name, ownerSha256: owner.ref.sha256, ...detail });
+  };
+  return {
+    beforeLaunch(ownership, request, dispatch) {
+      const context = { path: ownership.contextFile, sha256: ownership.hostContextSha256 };
+      if (launch || !context.path?.startsWith(dispatch + '/') || !SHA.test(context.sha256 || '')) invalid();
+      const ref = identity(root, context);
+      launch = { context: ref, request };
+      safeToFinish = false;
+      recordEvent('launch', launch);
+    },
+    spawned({ pid }) {
+      if (!launch || !validPid(pid)) invalid();
+      recordEvent('child', { pid, context: launch.context });
+    },
+    closed({ pid, launchState, spawned, status, signal }) {
+      if (!launch) invalid();
+      recordEvent('closed', { pid, state: launchState, spawned, status, signal, context: launch.context });
+      safeToFinish = launchState === 'started' && validPid(pid) || launchState === 'spawn-failed' && pid === null && !spawned;
+    },
+    returned() { safeToFinish = true; },
+    finish(result) {
+      if (safeToFinish) recordEvent('finished', { outcome: result });
+    }
+  };
+}
+
+async function run(root, selected, operation, work) {
+  const owner = acquire(root, selected, operation);
+  let result = 'failed';
+  try {
+    const output = await work(owner);
+    result = 'completed';
+    return output;
+  } finally { owner.finish(result); }
+}
+
+module.exports = { describe, run };

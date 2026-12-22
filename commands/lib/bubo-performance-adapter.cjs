@@ -7,6 +7,7 @@ const runtime = require('./bubo-runtime.cjs');
 const transport = require('./bubo-host-adapter.cjs');
 const maintenance = require('./installation-maintenance.cjs');
 const pipeline = require('./performance-pipeline.cjs');
+const nativeOwnership = require('./performance-ownership.cjs');
 const localInference = require('./performance-inference.cjs');
 const gnmInference = require('./performance-gnm-inference.cjs');
 const providerRegistration = require('./performance-registration.cjs');
@@ -58,6 +59,8 @@ function stateDetail(root, selected) {
     fail('Performance host state belongs to another task, asset or version.');
   const initPath = selected.host + '/init-result.json';
   const status = { stage: 'initialization-incomplete', manifest: selected.manifest, mode: record.mode, pinned: record.pinned };
+  const nativeOperation = nativeOwnership.describe(root, selected);
+  if (nativeOperation) status.nativeOperation = nativeOperation;
   if (!fs.existsSync(projectFile(root, initPath))) return status;
   try {
     const retained = read(root, initPath).manifest;
@@ -302,15 +305,18 @@ function retainStage(root, selected, name, result) {
 }
 
 function createAdapter({ metadata = runtime, execute = transport.execute, lease = maintenance.run } = {}) {
-  async function dispatch(root, selected, operation, prepared, info) {
+  async function dispatch(root, selected, operation, prepared, info, owner) {
     let launched;
     const result = await execute(WORKFLOW, operation, prepared.options, prepared, info, false, {
       beforeLaunch(ownership) {
         for (const ref of prepared.scope.values())
           if (ref.protectedEvidence) evidenceIdentity(root, plain(ref), ref.limit);
+        owner?.beforeLaunch(ownership, prepared.requestRef, prepared.stateRoot);
         launched = ownership;
-      }
+      },
+      ...(owner && { spawned: owner.spawned, closed: owner.closed })
     });
+    owner?.returned();
     return { data: checkedResult(prepared, selected, operation, result, launched), launched };
   }
 
@@ -519,11 +525,9 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
           actor: options.actor, mode: admitted.brief.mode, brief: admitted.briefRef, parentManifest,
           policy: admitted.policy, pinned: diagnosticIdentity(info) });
       } else ({ admitted, manifest } = nextState(root, selected, info, operation));
-      const lock = projectFile(root, selected.host + '/running');
-      fs.mkdirSync(lock);
-      try {
+      return nativeOwnership.run(root, selected, operation, async owner => {
         const prepared = prepare(root, selected, operation, admitted, manifest, parentManifest, info, options);
-        const { data, launched } = await dispatch(root, selected, operation, prepared, info);
+        const { data, launched } = await dispatch(root, selected, operation, prepared, info, owner);
         const fresh = admitBrief(root, admitted.briefRef, selected, operation);
         if (!equal(fresh.policy, admitted.policy) || !equal([...fresh.references.values()], [...admitted.references.values()]))
           fail('Performance source policy or evidence changed during execution.');
@@ -542,9 +546,7 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
           return { ...data, receipt };
         }
         return data;
-      } finally {
-        fs.rmdirSync(lock);
-      }
+      });
     });
   }
   return { doctor, run, moveDirectory };

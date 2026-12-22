@@ -1,10 +1,12 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
+const { setTimeout: delay } = require('node:timers/promises');
 const { createAdapter } = require('../commands/lib/bubo-performance-adapter.cjs');
 const { generate } = require('../commands/lib/engine-contract.cjs');
 const { parse, run } = require('../commands/lib/model-to-performance-command.cjs');
@@ -19,6 +21,29 @@ const revision = '1'.repeat(40), resourceCatalogSha256 = '2'.repeat(64);
 const runtimeBuildSha256 = '4'.repeat(64);
 const calibrationSchema = 'bubo-performance-calibration-plan/v1';
 const clock = { rate: 24000, length: '96000' };
+const operationFolder = scope.host + '/native-operations';
+
+async function waitUntil(check, description) {
+  const deadline = Date.now() + 15000;
+  while (Date.now() < deadline) {
+    const value = await check();
+    if (value) return value;
+    await delay(30);
+  }
+  assert.fail('Timed out waiting for ' + description);
+}
+
+function startTestHost(root, script) {
+  const child = spawn(process.execPath, [script], { cwd: root, windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
+  const details = { child, errors: '' };
+  child.stderr.on('data', chunk => { details.errors += chunk; });
+  details.exited = new Promise(resolve => child.once('exit', resolve));
+  details.closed = new Promise((resolve, reject) => {
+    child.once('error', reject);
+    child.once('close', resolve);
+  });
+  return details;
+}
 
 function fixtureCorrespondence(f, source, bodyClip) {
   const inputs = { model:f.briefValue.model, source, rig:f.recipeValue.rig, bodyClip };
@@ -262,6 +287,136 @@ test('host pins exact inputs and results to an immutable directed version', asyn
   f.save('inputs/directed.json', 'mutated input');
   await assert.rejects(f.later('compose'), /Performance input changed/);
   assert.equal((await f.later('status')).stage, 'stale');
+});
+
+test('a terminated performance host leaves a live native owner protected and admits retry after it exits', async t => {
+  const f = fixture(t);
+  await f.init();
+  const metadata = { executable: process.execPath, pinned: { revision, apiVersion: 2, resourceCatalogSha256 },
+    capability: { apiVersions: [2], performance: { schemaVersions: { request: 'bubo-performance-request/v1' },
+      operations: ['compose'], backends: [] } } };
+  const composeOptions = { root: f.root, manifest: scope.manifest };
+  const release = f.file('release-native');
+  f.save('model-to-performance', `
+const fs = require('node:fs'), path = require('node:path'), crypto = require('node:crypto');
+const [operation, ...args] = process.argv.slice(2);
+const workflow = 'model-to-performance';
+const flags = Object.fromEntries(Array.from({length: args.length / 2}, (_, i) => args.slice(i * 2, i * 2 + 2)));
+const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
+const requestBytes = fs.readFileSync(flags['--request']), request = JSON.parse(requestBytes);
+const folder = path.posix.dirname(request.manifest.path) + '/composition';
+fs.mkdirSync(folder, { recursive: true });
+function durable(name, contents) {
+  const file = folder + '/' + name;
+  if (!fs.existsSync(file)) fs.writeFileSync(file, contents, { flag: 'wx' });
+  else if (fs.readFileSync(file, 'utf8') !== contents) throw Error('Retained native output changed.');
+  return { path: file, sha256: hash(fs.readFileSync(file)) };
+}
+const curves = durable('curves.json', '{"schemaVersion":"bubo-face-curves/v1"}');
+const composition = durable('receipt.json', '{"schemaVersion":"bubo-performance-composition/v1"}');
+const result = { schemaVersion: 'bubo-execution-result/v1', apiVersion: 2, workflow, operation,
+  requestId: request.requestId, requestSha256: hash(requestBytes), hostContextSha256: hash(fs.readFileSync(flags['--host-context'])),
+  status: 'succeeded', data: { manifest: request.manifest, stage: 'composed', valid: true, curves, composition } };
+process.stdout.on('error', () => process.exit(0));
+function done() { process.stdout.write(JSON.stringify(result)); }
+if (fs.existsSync('release-native')) done();
+else {
+  fs.writeFileSync('native-running.json', JSON.stringify({ pid: process.pid }), { flag: 'wx' });
+  const timer = setInterval(() => {
+    if (fs.existsSync('release-native')) { clearInterval(timer); done(); }
+  }, 20);
+  setTimeout(() => process.exit(2), 20000).unref();
+}
+`);
+  const script = f.save('test-host.cjs', `
+const { createAdapter } = require(${JSON.stringify(require.resolve('../commands/lib/bubo-performance-adapter.cjs'))});
+const adapter = createAdapter({ metadata: { verified: () => (${JSON.stringify(metadata)}) } });
+adapter.run('compose', ${JSON.stringify(composeOptions)}).catch(error => { console.error(error); process.exitCode = 1; });
+`);
+  const host = startTestHost(f.root, f.file(script.path));
+  t.after(async () => {
+    if (fs.existsSync(f.root) && !fs.existsSync(release)) fs.writeFileSync(release, '');
+    if (host.child.exitCode === null && host.child.signalCode === null) host.child.kill('SIGKILL');
+    await host.closed;
+  });
+  const active = await waitUntil(async () => {
+    const status = await f.later('status');
+    if (host.child.exitCode !== null) assert.fail(host.errors);
+    return fs.existsSync(f.file('native-running.json')) && status.nativeOperation?.operation === 'compose' && status.nativeOperation;
+  }, 'the committed running native command');
+  assert.equal(active.state, 'active-host');
+  const child = read(f.root, 'native-running.json').pid;
+  await waitUntil(() => fs.existsSync(f.file(active.attempt + '/child.json')), 'the native child ownership receipt');
+  assert.doesNotThrow(() => process.kill(child, 0));
+  const adapter = createAdapter({ metadata: { verified: () => metadata } });
+  await assert.rejects(adapter.run('compose', composeOptions), /active-host/);
+  assert.ok(host.child.kill('SIGKILL'));
+  await host.exited;
+  const orphan = (await f.later('status')).nativeOperation;
+  assert.equal(orphan.nativePid, child);
+  if (process.platform === 'linux') assert.equal(orphan.state, 'active-native');
+  if (orphan.state === 'active-native') await assert.rejects(adapter.run('compose', composeOptions), /active-native/);
+  else {
+    // A container or Windows job can retire a child when its ancestor dies.
+    assert.equal(orphan.state, 'recoverable');
+    assert.equal(orphan.observation, 'native-process-exited');
+  }
+  const outputs = ['curves.json', 'receipt.json'].map(name => identity(f.root, scope.output + '/composition/' + name));
+  const originalTimes = outputs.map(ref => fs.statSync(f.file(ref.path), { bigint: true }).mtimeNs);
+  fs.writeFileSync(release, '', { flag: 'wx' });
+  const recovered = await waitUntil(async () => {
+    const state = (await f.later('status')).nativeOperation;
+    return state?.state === 'recoverable' && state;
+  }, 'the previously native process to exit');
+  assert.equal(recovered.observation, 'native-process-exited');
+  assert.equal(fs.existsSync(f.file(active.attempt + '/finished.json')), false);
+  const result = await adapter.run('compose', composeOptions);
+  assert.deepEqual([result.curves, result.composition], outputs);
+  assert.deepEqual(outputs.map(ref => fs.statSync(f.file(ref.path), { bigint: true }).mtimeNs), originalTimes);
+  const completed = await f.later('status');
+  assert.equal(completed.stage, 'composed');
+  assert.equal(completed.nativeOperation.state, 'completed');
+  assert.notEqual(completed.nativeOperation.attempt, active.attempt);
+  assert.equal(read(f.root, completed.nativeOperation.attempt + '/owner.json').previous.observation, 'native-process-exited');
+  const close = read(f.root, completed.nativeOperation.attempt + '/closed.json');
+  assert.equal(close.state, 'started');
+  assert.equal(close.status, 0);
+  assert.equal(close.pid, read(f.root, completed.nativeOperation.attempt + '/child.json').pid);
+  assert.equal(read(f.root, active.attempt + '/child.json').pid, child);
+  assert.equal(fs.readdirSync(f.file(operationFolder)).filter(name => name.startsWith('claim-')).length, 3);
+});
+
+test('interrupted launch without a known child stays indeterminate and keeps its history', async t => {
+  const f = fixture(t);
+  await f.init();
+  const selected = { ...scope };
+  const dispatch = scope.host + '/dispatch/ambiguous';
+  const request = f.save(dispatch + '/request.json', { fixture: true });
+  const context = f.save(dispatch + '/context.json', { fixture: true });
+  const script = f.save('interrupted-launch.cjs', `
+const { run } = require(${JSON.stringify(require.resolve('../commands/lib/performance-ownership.cjs'))});
+run(process.cwd(), ${JSON.stringify(selected)}, 'compose', owner => {
+  owner.beforeLaunch(${JSON.stringify({ contextFile: context.path, hostContextSha256: context.sha256 })},
+    ${JSON.stringify(request)}, ${JSON.stringify(dispatch)});
+  return new Promise(() => setInterval(() => {}, 1000));
+}).catch(error => { console.error(error); process.exitCode = 1; });
+`);
+  const host = startTestHost(f.root, f.file(script.path));
+  t.after(async () => {
+    if (host.child.exitCode === null && host.child.signalCode === null) host.child.kill('SIGKILL');
+    await host.closed;
+  });
+  const active = await waitUntil(async () => {
+    const status = (await f.later('status')).nativeOperation;
+    if (host.child.exitCode !== null) assert.fail(host.errors);
+    return status?.state === 'active-host' && fs.existsSync(f.file(status.attempt + '/launch.json')) && status;
+  }, 'the durable launch with no child identity');
+  assert.ok(host.child.kill('SIGKILL'));
+  await host.closed;
+  assert.equal((await f.later('status')).nativeOperation.state, 'unverified-native-launch');
+  await assert.rejects(f.later('compose'), /unverified-native-launch/);
+  assert.equal(fs.existsSync(f.file(active.attempt + '/launch.json')), true);
+  assert.equal(fs.readdirSync(f.file(operationFolder)).filter(name => name.startsWith('claim-')).length, 2);
 });
 
 test('old compatibility pin provides diagnostics and never launches or reserves a version', async t => {
