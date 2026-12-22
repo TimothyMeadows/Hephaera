@@ -1033,7 +1033,9 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
         ? [path.relative(root, info.folder).split(path.sep).join('/')] : [];
       if (inputs.some(folder => [stateRoot, state, staging].some(output => localInference.overlaps(root, folder, output))))
         fail('Rig-copy preparation overlaps the verified Bubo dependency.');
-      const admitted = rigCopy.admit(root, selected, staging, options.selection, verifyBlender), scope = new Map(admitted.scope);
+      const admitted = rigCopy.admit(root, selected, staging, options.selection,
+        (projectRoot, selection, assertReadAuthority) => verifyBlender(projectRoot, selection, undefined, assertReadAuthority));
+      const scope = new Map(admitted.scope);
       if (admitted.policy.libraries.some(({ root: library }) => [stateRoot, state, staging].some(name => {
         const output = projectFile(root, name), directory = runtime.native(library);
         return runtime.within(directory, output) || runtime.within(output, directory);
