@@ -1602,6 +1602,48 @@ test('the final published inventory hash cannot bypass linked promotion evidence
   }
 });
 
+test('final runtime publication checks bind current engine evidence and the already verified output', async t => {
+  for (const mutation of ['engine profile', 'engine build', 'output during grant read']) {
+    await t.test(mutation, async t => {
+      const f = releaseFixture(t);
+      const accepted = await f.review('reviewer-one'), destination = 'assets/models/smith';
+      const grant = f.grantFor(destination, (await accepted.record()).decision);
+      const promotionEvidence = JSON.parse(fs.readFileSync(path.join(f.root, grant.path), 'utf8')).evidence;
+      const target = path.join(f.root, destination), targetGlb = path.join(target, 'performance.glb');
+      const hash = runtimeFiles.hash, link = fs.linkSync;
+      let receipt, writes = 0, outputHashes = 0;
+      t.mock.method(fs, 'linkSync', (from, to) => {
+        link(from, to);
+        if (to.endsWith('-published.json')) receipt = to;
+      });
+      t.mock.method(runtimeFiles, 'hash', (file, ...options) => {
+        const digest = hash(file, ...options);
+        if (receipt && file === targetGlb) outputHashes++;
+        if (mutation !== 'output during grant read' && receipt && file === targetGlb && outputHashes === 2) {
+          const evidence = mutation === 'engine profile' ? f.observations.artifacts.profile : f.observations.build;
+          fs.appendFileSync(path.join(f.root, evidence.path), '\n');
+          writes++;
+        }
+        if (mutation === 'output during grant read' && receipt && outputHashes === 2
+            && file === path.join(f.root, promotionEvidence.path)) {
+          fs.renameSync(targetGlb, path.join(target, 'displaced.glb'));
+          fs.copyFileSync(path.join(target, 'displaced.glb'), targetGlb);
+          fs.unlinkSync(path.join(target, 'displaced.glb'));
+          writes++;
+        }
+        return digest;
+      });
+      const expected = mutation === 'output during grant read' ? /Published performance inventory changed/
+        : /Performance input changed|Runtime review evidence changed/;
+      await assert.rejects(f.promote(destination, grant), expected);
+      assert.equal(writes, 1);
+      assert.equal(fs.existsSync(target), false);
+      assert.equal(fs.existsSync(receipt), false);
+      assert.equal(fs.existsSync(receipt.replace(/-published\.json$/, '-complete.json')), false);
+    });
+  }
+});
+
 test('an altered original dispatch record cannot authorize commitment or withdrawal', async t => {
   const f = releaseFixture(t);
   const accepted = await f.review('reviewer-one'), destination = 'assets/models/smith';
@@ -1778,6 +1820,83 @@ test('runtime inventory verification never opens a published file selected as a 
   assert.equal(move.mock.callCount(), 0);
   assert.equal(fs.statSync(directory, { bigint: true }).ino, inode);
   assert.ok(fs.existsSync(path.join(f.root, receiptRef.path)));
+});
+
+test('staging never reads a protected alias substituted for the source or newly copied GLB', async t => {
+  for (const site of ['source descriptor', 'staged copy']) {
+    await t.test(site, async t => {
+      const f = releaseFixture(t);
+      const accepted = await f.review('reviewer-one'), destination = 'assets/models/smith';
+      const grant = f.grantFor(destination, (await accepted.record()).decision);
+      const source = path.join(f.root, f.scope.staging, 'portable', 'performance.glb');
+      const privateInput = f.save('private/standalone-transcript.txt', 'Owned private fixture.');
+      const protectedFile = declareReleaseTranscript(f, privateInput.path);
+      const open = fs.openSync, close = fs.closeSync, readBytes = fs.readSync;
+      let changed, stagedFd, stagedFile, protectedFd, reads = 0;
+      t.mock.method(fs, 'openSync', (file, flags, ...args) => {
+        if (site === 'source descriptor' && !changed && file === source
+            && fs.existsSync(path.join(f.root, 'assets/models'))
+            && fs.readdirSync(path.join(f.root, 'assets/models')).some(name => name.startsWith('.performance-'))) {
+          fs.unlinkSync(source);
+          fs.linkSync(protectedFile, source);
+          changed = source;
+        }
+        const fd = open(file, flags, ...args);
+        if (file === changed) protectedFd = fd;
+        if (site === 'staged copy' && flags === 'wx' && file.includes('.performance-') && path.basename(file) === 'performance.glb') {
+          stagedFile = file;
+          stagedFd = fd;
+        }
+        return fd;
+      });
+      t.mock.method(fs, 'closeSync', fd => {
+        close(fd);
+        if (fd === protectedFd) protectedFd = undefined;
+        if (fd === stagedFd) {
+          stagedFd = undefined;
+          fs.unlinkSync(stagedFile);
+          fs.linkSync(protectedFile, stagedFile);
+          changed = stagedFile;
+        }
+      });
+      t.mock.method(fs, 'readSync', (fd, ...args) => {
+        if (fd === protectedFd) reads++;
+        return readBytes(fd, ...args);
+      });
+      await assert.rejects(f.promote(destination, grant), /File changed before it could be read|Staged performance inventory changed/);
+      assert.ok(changed);
+      assert.equal(reads, 0);
+      assert.equal(fs.existsSync(path.join(f.root, destination)), false);
+    });
+  }
+});
+
+test('withdrawal cleanup keeps a changed owned file protected by its original runtime path', async t => {
+  const f = releaseFixture(t);
+  const accepted = await f.review('reviewer-one'), destination = 'assets/models/smith';
+  const grant = f.grantFor(destination, (await accepted.record()).decision);
+  const runtimeFile = destination + '/performance.glb', absolute = path.join(f.root, runtimeFile);
+  const open = fs.openSync, move = f.adapter.moveDirectory;
+  let declared = false, recoveryFile, opened = 0;
+  t.mock.method(fs, 'openSync', (file, ...args) => {
+    if (declared && (file === absolute || file === recoveryFile)) opened++;
+    return open(file, ...args);
+  });
+  t.mock.method(f.adapter, 'moveDirectory', async (...args) => {
+    const request = args[2], result = await move(...args);
+    if (request.action === 'publish') {
+      fs.writeFileSync(absolute, Buffer.alloc(fs.statSync(absolute).size, 0x41));
+      declareReleaseTranscript(f, runtimeFile);
+      declared = true;
+    } else recoveryFile = path.join(f.root, request.destination, 'performance.glb');
+    return result;
+  });
+  await assert.rejects(f.promote(destination, grant), /protected VOICE cloning reference/);
+  assert.equal(opened, 0);
+  assert.equal(fs.existsSync(absolute), false);
+  assert.ok(fs.existsSync(recoveryFile));
+  const history = path.join(f.root, f.scope.host, 'promotion');
+  assert.ok(!fs.readdirSync(history).some(name => /-(published|complete)\.json$/.test(name)));
 });
 
 test('a matching completion recorded during receipt verification prevents destructive rollback', async t => {

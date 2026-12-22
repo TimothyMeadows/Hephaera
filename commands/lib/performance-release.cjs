@@ -421,9 +421,58 @@ function checkInventory(root, folder, output, message, ownership, requireSingleL
       || ownership && !owns(stat, ownership.files[path.posix.basename(file)]))) fail(message);
   voiceHandoff.assertNoProtectedVoiceReferences(root, output);
   for (const file of output) identity(root, file, BINARY_LIMIT, { singleLink: requireSingleLink });
-  if (!equal(fs.readdirSync(projectFile(root, folder)).sort(), names)
-      || files.some(([file, stat]) => !sameChangeState(fileStat(projectFile(root, file)), stat))
-      || !sameChangeState(fileStat(projectFile(root, folder)), before)) fail(message);
+  function checkSnapshot() {
+    if (!sameChangeState(fileStat(projectFile(root, folder)), before)
+        || !equal(fs.readdirSync(projectFile(root, folder)).sort(), names)
+        || files.some(([file, stat]) => !sameChangeState(fileStat(projectFile(root, file)), stat))) fail(message);
+  }
+  checkSnapshot();
+  return checkSnapshot;
+}
+
+function copyVerifiedSource(root, source, destination, stageOwner, markOwned) {
+  const sourceFile = projectFile(root, source.path);
+  const target = projectFile(root, destination);
+  voiceHandoff.assertNoProtectedVoiceReference(root, source);
+  runtime.regularFile(sourceFile, (input, size) => {
+    const parent = path.dirname(target);
+    if (!owns(fileStat(parent), stageOwner)) fail('The private performance staging directory changed before the copy.');
+    const output = fs.openSync(target, 'wx', 0o600);
+    const digest = crypto.createHash('sha256'), buffer = Buffer.allocUnsafe(65536);
+    let finished = false;
+    try {
+      for (let offset = 0; offset < size;) {
+        const count = fs.readSync(input, buffer, 0, Math.min(buffer.length, size - offset), offset);
+        if (count < 1) fail('The portable source was truncated during staging.');
+        digest.update(buffer.subarray(0, count));
+        for (let written = 0; written < count;) {
+          const bytes = fs.writeSync(output, buffer, written, count - written);
+          if (bytes < 1) fail('Could not finish writing the private performance copy.');
+          written += bytes;
+        }
+        offset += count;
+      }
+      if (size < 1 || digest.digest('hex') !== source.sha256) fail('Performance input changed: ' + source.path);
+      fs.fsyncSync(output);
+      finished = true;
+    } finally {
+      const snapshot = fs.fstatSync(output, { bigint: true });
+      fs.closeSync(output);
+      if (finished) markOwned(fileOwner(snapshot));
+      else if (owns(fileStat(parent), stageOwner) && sameChangeState(fileStat(target), snapshot)) fs.unlinkSync(target);
+    }
+  }, { singleLink: true, maximumBytes: BINARY_LIMIT });
+}
+
+function rememberEvidence(root, refs) {
+  const states = refs.filter(Boolean).map(ref => {
+    const file = projectFile(root, ref.path);
+    return { file, snapshot: fileStat(file) };
+  });
+  return () => {
+    if (states.some(({ file, snapshot }) => !sameChangeState(fileStat(file), snapshot)))
+      fail('Runtime review evidence changed during final publication checks.');
+  };
 }
 
 function cleanOwned(root, folder, directoryOwner, fileOwners, output) {
@@ -436,6 +485,7 @@ function cleanOwned(root, folder, directoryOwner, fileOwners, output) {
     const current = fileStat(file);
     if (!owns(current, owner) || String(current.size) !== owner.size || current.nlink !== 1n) continue;
     const admitted = projectFile(root, relative);
+    voiceHandoff.assertNoProtectedVoiceIdentity(root, { path: original, sha256 });
     voiceHandoff.assertNoProtectedVoiceReference(root, { path: relative, sha256 });
     if (runtime.hash(admitted, singleLink) === sha256 && owns(fileStat(directory), directoryOwner)
       && sameChangeState(fileStat(admitted), current)) fs.unlinkSync(admitted);
@@ -757,9 +807,11 @@ function publishedReceipt(root, selected, intent, owner, { recoverExistingOnly =
     if (snapshot.nlink !== 1n) fail('The publication receipt must have a single link.');
     const ref = evidenceIdentity(root, expected);
     checkInventory(root, intent.destination, intent.output, failure, owner, true);
-    checkCommit();
-    checkInventory(root, intent.destination, intent.output, failure, owner, true);
+    const inventory = checkInventory(root, intent.destination, intent.output, failure, owner, true);
+    const evidence = checkCommit();
     checkLedger();
+    evidence?.();
+    inventory();
     if (!sameChangeState(fileStat(receipt), snapshot)) fail('The publication receipt changed during inventory verification.');
     return ref;
   }
@@ -781,8 +833,11 @@ function publishedReceipt(root, selected, intent, owner, { recoverExistingOnly =
   try {
     if (!equal(read(root, pending), intent) || !sameEntry(fileStat(pendingFile), receiptOwner))
       fail('The pending performance publication receipt changed.');
-    checkInventory(root, intent.destination, intent.output, failure, owner, true);
+    const inventory = checkInventory(root, intent.destination, intent.output, failure, owner, true);
+    const evidence = checkCommit();
     checkLedger();
+    evidence?.();
+    inventory();
     fs.linkSync(pendingFile, receipt);
     linked = true;
     if (!sameEntry(fileStat(receipt), receiptOwner)) fail('The publication receipt was replaced while committing.');
@@ -906,6 +961,9 @@ async function publish(root, selected, options, nativeAdapter, retainRecovery) {
       current.initialization, current.native.rigApproval);
     let observedAtCommit;
     function checkCommit() {
+      const observe = reverified.observed.value;
+      const recheck = rememberEvidence(root, [last.ref, last.value.evidence, reviewed, packet.verification, packet.evidence,
+        observe.build, ...Object.values(observe.artifacts), observe.audioFile]);
       const latestDecision = latest(root, selected, 'final-model');
       if (!equal(last.ref, latestDecision?.ref)) fail('Model review changed while publishing performance.');
       runtimeReviewPacket(root, selected, reviewed.path);
@@ -917,6 +975,7 @@ async function publish(root, selected, options, nativeAdapter, retainRecovery) {
         reverified.state, brief);
       nativeAdapter.revalidatePublication(root, selected, stateAtCommit, reverified.packet.manifest,
         current.initialization, current.native.rigApproval);
+      return recheck;
     }
     function checkLedger() {
       retainedTaskFile(root, selected, intentRef);
@@ -958,14 +1017,15 @@ async function publish(root, selected, options, nativeAdapter, retainRecovery) {
   fs.mkdirSync(projectFile(root, stagePath), { mode: 0o700 });
   const stageOwner = fileOwner(fileStat(stage));
   const files = {};
+  const stagedOutput = output.map(file => ({ path: stagePath + '/' + path.posix.basename(file.path), sha256: file.sha256 }));
   try {
+    voiceHandoff.assertNoProtectedVoiceReferences(root, current.candidate.items);
     for (const file of current.candidate.items) {
       const name = path.posix.basename(file.path);
-      const staged = projectFile(root, stagePath + '/' + name);
-      fs.copyFileSync(projectFile(root, file.path), staged, fs.constants.COPYFILE_EXCL);
-      files[name] = fileOwner(fileStat(staged));
-      identity(root, { path: stagePath + '/' + name, sha256: file.sha256 }, BINARY_LIMIT);
+      copyVerifiedSource(root, file, stagePath + '/' + name, stageOwner, owner => { files[name] = owner; });
     }
+    checkInventory(root, stagePath, stagedOutput, 'Staged performance inventory changed before publication.',
+      { directory: stageOwner, files }, true);
     const renewed = await runtimeSubject(root, selected, nativeAdapter, packet.evidence);
     if (!equal(packet, renewed.packet) || !equal(current.candidate.items, renewed.candidate.items)
         || !equal(current.initialization, renewed.initialization)
@@ -977,7 +1037,6 @@ async function publish(root, selected, options, nativeAdapter, retainRecovery) {
     checkLibraryOverlap(projectFile(root, destination), renewed.state.policy);
     checkLibraryOverlap(projectFile(root, stagePath), renewed.state.policy);
     if (!intentRef) intentRef = write(root, intentPath, intent);
-    const stagedOutput = output.map(file => ({ path: stagePath + '/' + path.posix.basename(file.path), sha256: file.sha256 }));
     const owner = { schemaVersion: 'hephaera-performance-publication-ownership/v2', intent: intentRef,
       directory: stageOwner, stagePath, stageOwner, files, initialization: current.initialization,
       ...(current.native.rigApproval && { rigApproval: current.native.rigApproval }), dispatchBound: true };

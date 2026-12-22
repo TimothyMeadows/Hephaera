@@ -165,5 +165,5 @@ function main(args) {
   if (args.length === 2 && args[0] === 'resource') { console.log(resource(args[1])); return; }
   fail('Use bubo-runtime.cjs verify | resource RESOURCE_RELATIVE_PATH.');
 }
-module.exports = { BASE, dependency, verified, resource, projectPath, components, syntax, hash, json, jsonWithIdentity, run, git, native, canonical, within, samePath };
+module.exports = { BASE, dependency, verified, resource, projectPath, components, syntax, regularFile, hash, json, jsonWithIdentity, run, git, native, canonical, within, samePath };
 if (require.main === module) { try { main(process.argv.slice(2)); } catch (error) { console.error(error.message); process.exitCode = 1; } }
