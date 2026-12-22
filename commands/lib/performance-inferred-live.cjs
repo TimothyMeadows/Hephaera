@@ -88,16 +88,18 @@ function verifyClaim(root, selected, stream, outcome, attempt, buildSha256, requ
   const { wav, installation, terms } = stream.speech;
   const expected = speech.MEDIA_STATE + '/model-to-performance/audio2face/' + wav.sha256 + '/claim-' + attempt + '.json';
   if (!Object.hasOwn(outcome, 'claim')) {
-    if (stream.terminalClaim && outcome.terminal === 'canceled') {
+    if (stream.terminalClaim && attempt !== undefined && ['canceled', 'disconnected'].includes(outcome.terminal)) {
       stream.revalidateRights();
-      if (outcome.progress.handedToPlayback !== '0' || physical(projectFile(root, expected)))
-        fail('Charged incremental Audio2Face cancellation requires its original reservation.');
+      if (outcome.progress.handedToPlayback !== '0' || physical(projectFile(root, expected))) {
+        const terminal = outcome.terminal === 'canceled' ? 'cancellation' : 'disconnection';
+        fail('Charged incremental Audio2Face ' + terminal + ' requires its original reservation.');
+      }
     }
     if (stream.terminalClaim && outcome.terminal === 'closed') fail('Incremental Audio2Face closure requires its original reservation.');
     return;
   }
   const claim = fields(outcome.claim, ['path', 'sha256'], [], 'incremental Audio2Face reservation identity');
-  if (!['closed', 'canceled'].includes(outcome.terminal) || claim.path !== expected || typeof claim.sha256 !== 'string'
+  if (attempt === undefined || claim.path !== expected || typeof claim.sha256 !== 'string'
       || !SHA.test(claim.sha256) || claim.sha256 === wav.sha256)
     fail('Incremental Audio2Face closure does not bind its exact reserved attempt.');
 

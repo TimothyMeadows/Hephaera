@@ -96,7 +96,7 @@ function fixture(t) {
       open, speechSelection });
     return { select, open, admission, speech, speechSelection, audio, output, clock };
   }
-  function adapter({ oldPin, terminalClaim = true, terminal = 'closed', charged = true,
+  function adapter({ oldPin, terminalClaim = true, terminal = 'closed', opened = true, charged = true, played = charged,
     nativeSupported = realArch === 'x64' && !fixtureUnavailable,
     beforeLaunch, afterReply, editResult, editStarted, editOutcome, editClaim } = {}) {
     const capability = { apiVersions: [2], build, performance: {
@@ -117,17 +117,17 @@ function fixture(t) {
         calls.push({ workflow, operation, request, requestRef: prepared.requestRef, context: prepared.context, contextRef: context });
         assert.equal(request.stream.profile, profile, 'incremental selection must never fall back to a prepared stream');
         const open = read(root, request.stream.open);
-        const position = charged ? open.speech.clock.length : '0';
+        const position = played ? open.speech.clock.length : '0';
         const progress = { queued: position, handedToPlayback: position, presented: position };
         const folder = prepared.context.roots.state + '/audio2face/live/' + '1'.repeat(32);
         const startedData = { schemaVersion: 'bubo-audio2face-live-attempt/v1', request: prepared.requestRef, open: request.stream.open,
           ticket: open.ticket, hostContextSha256: context.sha256, runtimeBuildSha256: build.cliSha256, startedAt: '2040-01-01T00:00:00Z' };
         const started = save(folder + '/started.json', editStarted?.(startedData) ?? startedData);
-        const attemptId = '2'.repeat(32), workerAttempt = scope.output + '/audio2face/attempts/' + attemptId;
+        const attemptId = '2'.repeat(32), workerAttempt = opened ? scope.output + '/audio2face/attempts/' + attemptId : undefined;
         const claimData = { task, attempt: workerAttempt, requestId: request.requestId, wav: open.speech.wav,
           installation: open.speech.installation, terms: open.speech.terms, runtimeBuildSha256: build.cliSha256,
           reservedAt: '2040-01-01T00:00:00Z' };
-        const claim = terminalClaim && charged ? save(MEDIA_STATE + '/model-to-performance/audio2face/' + open.speech.wav.sha256
+        const claim = terminalClaim && opened && charged ? save(MEDIA_STATE + '/model-to-performance/audio2face/' + open.speech.wav.sha256
           + '/claim-' + attemptId + '.json', editClaim?.(claimData) ?? claimData) : undefined;
         const outcomeData = { schemaVersion: 'bubo-audio2face-live-outcome/v1', started, ticket: open.ticket, terminal, progress,
           workerAttempt, claim, finishedAt: '2040-01-01T00:00:01Z' };
@@ -412,6 +412,22 @@ test('inferred cancellation preserves the claimless early outcome and verifies a
   await assert.rejects(invoke({ afterReply: ({ claim }) => fs.appendFileSync(f.file(claim.path), '\n') }),
     /reservation changed after native closure/);
   assert.equal((await invoke({ terminalClaim: false })).terminal, 'canceled');
+});
+
+test('inferred disconnection verifies an issued claim even if no PCM was played', { skip: fixtureUnavailable }, async t => {
+  asSyntheticX64(t);
+  const f = fixture(t), selected = f.selection();
+  const invoke = options => f.invoke(selected.select, { nativeSupported: true, terminal: 'disconnected', ...options });
+  assert.equal((await invoke({ opened: false, charged: false })).terminal, 'disconnected');
+  assert.equal((await invoke({ charged: false })).terminal, 'disconnected');
+  let evidence;
+  assert.equal((await invoke({ played: false, afterReply: refs => { evidence = refs; } })).terminal, 'disconnected');
+  assert.deepEqual(read(f.root, evidence.evidence).claim, evidence.claim);
+  await assert.rejects(invoke({ played: false, editOutcome: outcome => ({ ...outcome, claim: undefined }) }),
+    /disconnection requires its original reservation/);
+  await assert.rejects(invoke({ afterReply: ({ claim }) => fs.appendFileSync(f.file(claim.path), '\n') }),
+    /reservation changed after native closure/);
+  assert.equal((await invoke({ terminalClaim: false })).terminal, 'disconnected');
 });
 
 test('inferred closure rejects invalid, aliased and unauthorized reservation files before reading them', { skip: fixtureUnavailable }, async t => {
