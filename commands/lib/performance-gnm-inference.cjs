@@ -7,6 +7,7 @@ const { CACHE, SHA, JSON_LIMIT, TRACK_LIMIT, fields, equal, currentExpiry, colle
   projectFile, read, fail, observeAuthorizations, protectProducerMetadata, protectProducerInventory,
   settleProducerControl } = require('./performance-pipeline.cjs');
 const { MEDIA_STATE, locations, overlaps, verifyInferenceTool } = require('./performance-inference.cjs');
+const nativePreparation = require('./performance-prepare-capture.cjs');
 
 const backends = Object.freeze({ poses: 'gnm-head', capture: 'gnm-prediction' });
 const ModelId = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}$/;
@@ -112,30 +113,49 @@ function installedGnm(root, selected, value, capability, operation, add) {
   return { ...admitted, tool, terms, expiresAt };
 }
 
-function preparedCapture(root, selected, ref, capture, preparation, preset, add, verifyRights) {
+function preparedCapture(root, selected, ref, capture, preparation, preset, clock, pinned, add, rights) {
   fields(capture, ['original', 'rgb', 'timeline', 'performer', 'accelerator', 'preset', 'minimumLandmarks', 'captureEyes', 'maximumGapMs'], [], 'prepared GNM capture');
   if (capture.preset !== preset || !['edge_xxs', 'vit_large'].includes(preset) || !ModelId.test(capture.performer || '')
       || !['cpu', 'gpu'].includes(capture.accelerator) || !Number.isInteger(capture.minimumLandmarks)
       || capture.minimumLandmarks < 364 || capture.minimumLandmarks > 729 || typeof capture.captureEyes !== 'boolean'
       || !Number.isInteger(capture.maximumGapMs) || capture.maximumGapMs < 0 || capture.maximumGapMs > 80)
     fail('Select one consented performer and the registered GNM capture preset and device.');
+  const managed = [capture.rgb, capture.timeline].some(nativePreparation.ownsPath);
+  if (managed && !nativePreparation.ownsHandoffPath(selected.task, preparation))
+    fail('Managed capture inputs require their verified native preparation and current separate consent.');
   const prep = add(preparation, 'review', JSON_LIMIT, 'preparation');
-  verifyRights();
-  const evidence = fields(read(root, prep, JSON_LIMIT, { assertReadAuthority: verifyRights }),
-    ['schemaVersion', 'task', 'source', 'original', 'rgb', 'timeline', 'performer', 'decoder', 'evidence'],
-    [], 'capture preparation evidence');
-  if (evidence.schemaVersion !== CAPTURE || evidence.task !== selected.task || !equal(evidence.source, ref)
-      || !equal(evidence.original, capture.original) || !equal(evidence.rgb, capture.rgb) || !equal(evidence.timeline, capture.timeline)
-      || evidence.performer !== capture.performer || typeof evidence.decoder !== 'string' || !evidence.decoder.trim() || evidence.decoder.length > 256)
-    fail('Prepared RGB and timeline must bind the consented original, performer and decoding evidence.');
-  add(evidence.evidence, 'review', JSON_LIMIT, 'preparationEvidence');
-  const original = add(capture.original, 'input', 2 * 1024 * MB, 'original');
-  const rgb = add(capture.rgb, 'input', 512 * MB + 4096, 'rgb');
-  const timeline = add(capture.timeline, 'input', 2 * MB, 'timeline');
-  if (new Set([original.path, rgb.path, timeline.path].map(file => file.toLowerCase())).size !== 3
+  rights.verify();
+  const evidence = read(root, prep, JSON_LIMIT, { assertReadAuthority: rights.verify });
+  let original, expiresAt;
+  if (evidence.schemaVersion === nativePreparation.HOST_RECEIPT) {
+    const addManaged = (reference, kind, limit, _discovered, options) => add(reference, kind, limit, 'managedPreparation', options);
+    expiresAt = nativePreparation.receive(root, selected.task, prep, evidence, capture, clock, pinned, addManaged, rights);
+    original = addManaged(capture.original, 'input', 2 * 1024 * MB);
+  } else {
+    if (managed) fail('Managed capture inputs require their verified native preparation and current separate consent.');
+    fields(evidence, ['schemaVersion', 'task', 'source', 'original', 'rgb', 'timeline', 'performer', 'decoder', 'evidence'],
+      [], 'capture preparation evidence');
+    if (evidence.schemaVersion !== CAPTURE || evidence.task !== selected.task || !equal(evidence.source, ref)
+        || !equal(evidence.original, capture.original) || !equal(evidence.rgb, capture.rgb) || !equal(evidence.timeline, capture.timeline)
+        || evidence.performer !== capture.performer || typeof evidence.decoder !== 'string' || !evidence.decoder.trim() || evidence.decoder.length > 256)
+      fail('Prepared RGB and timeline must bind the consented original, performer and decoding evidence.');
+    add(evidence.evidence, 'review', JSON_LIMIT, 'preparationEvidence');
+    original = add(capture.original, 'input', 2 * 1024 * MB, 'original');
+    add(capture.rgb, 'input', 512 * MB + 4096, 'rgb');
+    add(capture.timeline, 'input', 2 * MB, 'timeline');
+  }
+  if (new Set([original.path, capture.rgb.path, capture.timeline.path].map(file => file.toLowerCase())).size !== 3
       || !['.mp4', '.mov', '.webm', '.mkv'].includes(path.posix.extname(original.path).toLowerCase())
-      || !rgb.path.endsWith('.npy') || !timeline.path.endsWith('.json')) fail('Capture needs distinct approved video, RGB and timeline files.');
-  return prep;
+      || !capture.rgb.path.endsWith('.npy') || !capture.timeline.path.endsWith('.json')) fail('Capture needs distinct approved video, RGB and timeline files.');
+  return { reference: prep, expiresAt };
+}
+
+function noLaterThan(expiry, maximum) {
+  const milliseconds = Date.parse(expiry) - Date.parse(maximum);
+  if (milliseconds !== 0) return milliseconds < 0;
+  // Bubo's DateTimeOffset can retain seven fractional digits. Preserve sub-millisecond ordering.
+  const fraction = value => (value.match(/\.(\d{1,7})/)?.[1] ?? '').padEnd(7, '0');
+  return fraction(expiry) <= fraction(maximum);
 }
 
 function sourcePacket(root, source, poses, readOptions) {
@@ -164,7 +184,7 @@ function assertCaptureGrant(grant, packet) {
     fail('GNM consent does not cover the exact original or selected performer.');
 }
 
-function admitGnm(root, selected, options, operation, capability, priorControls = []) {
+function admitGnm(root, selected, options, operation, capability, pinned, priorControls = []) {
   const refs = new Map(), collectReference = collect(root, refs), controls = new Map();
   const protect = (reference, role, bindControl) => protectProducerMetadata(root, reference, undefined,
     role && { gnmRole: { role, task: selected.task, operation, bindControl } });
@@ -225,21 +245,28 @@ function admitGnm(root, selected, options, operation, capability, priorControls 
     if (poses) fail('GNM Head does not accept capture evidence.');
     protect(value.capturePreparation, 'preparation');
   }
-  function addAuthorized(reference, kind, limit, role) {
+  function addAuthorized(reference, kind, limit, role, options) {
     rights.verify();
-    return add(reference, kind, limit, false, role, { assertReadAuthority: rights.verify });
+    const specific = options?.assertReadAuthority;
+    const assertReadAuthority = specific && specific !== rights.verify ? () => {
+      rights.verify();
+      specific();
+    } : rights.verify;
+    return add(reference, kind, limit, false, role, { ...options, assertReadAuthority });
   }
   const source = addAuthorized(value.source, 'input', JSON_LIMIT, 'source');
   rights.verify();
   const packet = sourcePacket(root, source, poses, { assertReadAuthority: rights.verify });
   assertCaptureGrant(grant, packet);
   const preparation = poses ? undefined : preparedCapture(root, selected, source, packet.capture, value.capturePreparation,
-    install.glrPreset, addAuthorized, rights.verify);
+    install.glrPreset, packet.clock, pinned, addAuthorized, rights);
+  if (preparation?.expiresAt && ![grant.expiresAt, expiresAt].some(deadline => noLaterThan(deadline, preparation.expiresAt)))
+    fail('The native GNM authority deadline must be no later than the approved capture preparation expiry.');
   for (const item of refs.values()) {
     if ([selected.output, selected.host, selected.staging, MEDIA_STATE, toolRoot].some(scope => overlaps(root, scope, item.path)))
       fail('Inference inputs overlap mutable execution state or the immutable installation.');
   }
-  return { scope: refs, policy, bounds, tool, toolRoot, inventoryFiles: install.files, preparation, revalidateRights: rights.verify,
+  return { scope: refs, policy, bounds, tool, toolRoot, inventoryFiles: install.files, preparation: preparation?.reference, revalidateRights: rights.verify,
     controls: [...controls.values()], verifyControls,
     clock: packet.clock, original: poses ? source : packet.capture.original,
     gnm: { backend: value.backend, installation: registration, terms, source, authorization } };
@@ -409,14 +436,20 @@ function authenticatedDispatch(root, producer, { directory, id, proof, outcomes 
   if (operation === 'capture') {
     const start = references.findIndex(item => item?.path === binding.capturePreparation.path);
     inputRoles.set(binding.capturePreparation.path, 'preparation');
-    // capture preparation, its decoder evidence, and its three inputs are
-    // appended in this order when the typed protected request is built.
-    const prepared = references.slice(start + 1, start + 5);
-    const kinds = ['review', 'input', 'input', 'input'];
-    const expected = ['preparationEvidence', 'original', 'rgb', 'timeline'];
-    if (prepared.length === kinds.length && prepared.every((item, index) => item?.kind === kinds[index]
-        && !inputRoles.has(item.path) && item.path !== binding.request.path)) {
-      for (const [index, item] of prepared.entries()) inputRoles.set(item.path, expected[index]);
+    if (nativePreparation.ownsHandoffPath(producer.task, binding.capturePreparation)) {
+      for (const item of references.slice(start + 1)) {
+        if (['review', 'consent', 'input'].includes(item?.kind) && !inputRoles.has(item.path) && item.path !== binding.request.path)
+          inputRoles.set(item.path, 'managedPreparation');
+      }
+    } else {
+      // Independent preparation appends its decoder evidence, original, RGB and timeline in order.
+      const prepared = references.slice(start + 1, start + 5);
+      const kinds = ['review', 'input', 'input', 'input'];
+      const expected = ['preparationEvidence', 'original', 'rgb', 'timeline'];
+      if (prepared.length === kinds.length && prepared.every((item, index) => item?.kind === kinds[index]
+          && !inputRoles.has(item.path) && item.path !== binding.request.path)) {
+        for (const [index, item] of prepared.entries()) inputRoles.set(item.path, expected[index]);
+      }
     }
   }
   return { proof: declaration, request: binding.request, references, installation, attempt, operation, inputRoles, controls };

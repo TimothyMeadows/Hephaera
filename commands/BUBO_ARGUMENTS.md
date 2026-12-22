@@ -66,13 +66,19 @@ Use `model-to-performance.sh --help` for operation-specific arguments. `doctor` 
 
 Use `setup --task TASK --selection FILE` for offline inventory verification. `provision --task TASK --selection FILE --execute` records the exact verified local installation with separate setup authorization. [Provider registration](../docs/MODEL_TO_PERFORMANCE.md#register-an-existing-offline-provider)
 
-When the pinned runtime advertises the corresponding backend, use `poses --task TASK --selection FILE` or `capture --task TASK --selection FILE` before `init`. These operations receive a registered local GNM installation and explicit source authorization. `capture` requires the exact consented original, chosen performer and independently prepared RGB and timestamp evidence. [Local GNM sources](../docs/MODEL_TO_PERFORMANCE.md#local-gnm-sources)
+Before `init`, use `prepare-capture --task TASK --selection FILE` when the pinned Bubo runtime advertises it. It decodes one explicitly selected video stream to private RGB and timestamp files with an exact local FFmpeg executable, performer ROI and cut selections, and current preparation consent. `poses` and `capture` use `--task TASK --selection FILE` with a registered local GNM installation and separate source authorization. `capture` accepts the retained protected preparation or exact independently prepared RGB and timeline evidence. [Local GNM sources](../docs/MODEL_TO_PERFORMANCE.md#local-gnm-sources)
 
 Use `stream --task TASK --selection FILE` for an explicitly opted-in local session with an approved, completed PCM take and prepared face curves. The game connects over the verified local pipe while the command runs and supplies the device playback cursor. [Buffered local NPC playback](../docs/MODEL_TO_PERFORMANCE.md#buffered-local-npc-playback)
 
+Add `--profile audio2face-3d-regression` to select incremental inference over the same pipe when the pinned runtime advertises the profile for this host. Supply the exact live selection, registered streaming-capable worker and approved completed mono take. [Incremental local NPC playback](../docs/MODEL_TO_PERFORMANCE.md#incremental-local-npc-playback)
+
 Use `contact-qa --manifest MANIFEST --probes FILE` with a compatible Bubo pin after baking. The command checks the exact exported GLB in a fresh Blender process and returns a private report. A completed measurement may report `passed: false` and a nonzero `failureCount`. [Calibrated contact measurements](../docs/MODEL_TO_PERFORMANCE.md#calibrated-contact-measurements)
 
+When the pinned runtime also advertises `contact-timing`, use `contact-timing --manifest MANIFEST --measurement CONTACT_QA_RECEIPT --annotations FILE` to score the retained measurements on the CPU. The command resolves the raw report and calibrated probes from the original private receipt. [Independent visual timing](../docs/MODEL_TO_PERFORMANCE.md#independent-visual-timing)
+
 Use `calibrate --manifest MANIFEST --calibration PLAN` after `prepare-rig` to verify a private diagnostic of neutral, isolated peaks and declared pairs. Select the exact rig receipt and inspection returned by Bubo in the plan. [Rig control calibration](../docs/MODEL_TO_PERFORMANCE.md#rig-control-calibration)
+
+When `doctor` advertises `prepare-rig-copy` and the `rigPreparation` schema, use `prepare-rig-copy --task TASK --selection FILE` before `init` to attach a reviewed rigid facial insert to one existing deform bone. [Editable rigid facial insert](../docs/MODEL_TO_PERFORMANCE.md#prepare-an-editable-rigid-facial-insert)
 
 ## Floor plan to model
 

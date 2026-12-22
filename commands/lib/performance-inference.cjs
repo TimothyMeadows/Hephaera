@@ -77,6 +77,7 @@ function installedSpeech(root, installation, selected, supplied, add, { offline 
 function admitSpeech(root, selected, options) {
   if (typeof options.purpose !== 'string' || !options.purpose.trim() || options.purpose.length > 256 || options.purpose.includes('\0'))
     fail('Speech inference requires the approved bounded dialogue use purpose.');
+  options.assertLiveAuthority?.();
   const references = new Map(), add = collect(root, references);
   protectProducerMetadata(root, options.selection);
   const selection = add(options.selection, 'input', JSON_LIMIT, true);
@@ -113,16 +114,21 @@ function admitSpeech(root, selected, options) {
   const mapping = fields(read(root, map), ['schemaVersion', 'bindings'], [], 'Audio2Face channel mapping');
   if (mapping.schemaVersion !== 'bubo-audio2face-map/v1' || !Array.isArray(mapping.bindings) || !mapping.bindings.length || mapping.bindings.length > 512)
     fail('A bounded explicit Audio2Face channel mapping is required.');
-  const dialogue = admitDialogue(root, selected.task, options.purpose, supplied.audio, WAV_LIMIT, rights.verify,
+  function verifyAuthority() {
+    options.assertLiveAuthority?.();
+    rights.verify();
+  }
+  const dialogue = admitDialogue(root, selected.task, options.purpose, supplied.audio, WAV_LIMIT, verifyAuthority,
     dialogueMetadataGuard(root, supplied.audio.output));
   const { handoff, revalidateVoice } = dialogue;
   dialogue.registerReferences(add);
+  const revalidateRights = options.assertLiveAuthority ? dialogue.assertReadAuthority : rights.verify;
   for (const item of references.values()) {
     if ([selected.output, selected.host, selected.staging, MEDIA_STATE, toolRoot].some(scope => overlaps(root, scope, item.path)))
       fail('Inference inputs overlap mutable execution state or the immutable installation.');
   }
   const { output: wav, playable: clock } = handoff;
-  return { scope: references, policy, bounds, tool, toolRoot, inventoryFiles: install.files, revalidateVoice, revalidateRights: rights.verify,
+  return { scope: references, policy, bounds, tool, toolRoot, inventoryFiles: install.files, revalidateVoice, revalidateRights,
     speech: { wav, authorization, installation, terms, map, clock, playableStart: '0', playableEnd: clock.length } };
 }
 

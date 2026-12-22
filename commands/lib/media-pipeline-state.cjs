@@ -139,7 +139,8 @@ function init(options) {
   lock(root,directory,() => put(root,stateFile,assetRecord));
   return {stateFile,asset:assetRecord};
 }
-const lifecycleReadOptions = options => options.singleLink === true ? {singleLink:true,maximumBytes:1048576} : undefined;
+const lifecycleReadOptions = options => options.singleLink === true
+  ? {singleLink:true,maximumBytes:1048576,assertReadAuthority:options.assertReadAuthority} : undefined;
 function lifecycleRecord(root, nameOrRef, readOptions, guardMetadata) {
   guardMetadata?.(nameOrRef);
   const name = typeof nameOrRef === 'string' ? nameOrRef : nameOrRef?.path;

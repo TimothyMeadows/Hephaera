@@ -81,6 +81,22 @@ Older VOICE cloning states may lack exact consent-source identities or reference
 
 Generated and hybrid briefs set `speechAncestry` to the exact receipt for each speech track. The receipt binds the canonical track, original WAV digest, clock and approved playable interval. An Audio2Face `bubo-performance-speech/v1` receipt must match the exact verified host dispatch and retained result. An explicitly imported source can supply `hephaera-performance-speech-ancestry/v1` with the same fields, a separate hashed `evidence` record and an independent passing `reviewer` and `modelReview`. Use `importedSpeechSubject` from `performance-pipeline.cjs` to bind the review to the exact take, track, evidence and timing. A different recording requires matching speech ancestry even when its duration is unchanged.
 
+### Layer expression over speech
+
+When `doctor` reports `recipeExpressionResidual` as `bubo-performance-recipe/v2` and `expressionResidual` as `bubo-performance-expression-residual/v1` under `capability.schemaVersions`, use that v2 recipe schema to opt into calibrated expression over generated or replacement speech. Add an `expressionResidual` profile with `schemaVersion` set to `bubo-performance-expression-residual/v1` and a `rules` array. This example selects an authored smile over a separately calibrated lip seal.
+
+```json
+{
+  "channel": "smile-left",
+  "closureChannel": "lip-seal",
+  "expressionSource": "authored",
+  "maximumResidual": 0.5,
+  "closureThreshold": 0.75
+}
+```
+
+Choose unsigned shape controls from the rig's expression and articulation regions and set the speech closure threshold at least 0.001 above its calibrated neutral. The replacement speech track owns the closure on the approved playable audio clock. A hybrid recipe can explicitly select `capture` for a named expression on its already authorized capture track. The separate track scopes and exact speech ancestry still apply. A `bubo-performance-recipe/v1` continues to use its original mixer and package format. An older pinned runtime reports the missing v2 capability before native dispatch.
+
 ## Local speech source
 
 Run `speech --task TASK --purpose PURPOSE --selection SPEECH_JSON` before `init` when the pinned runtime advertises `audio2face-3d-regression`. `hephaera-performance-speech-selection/v1` names that `backend`, the usual approved `audio` selection, a `speech-analysis` `authorization` for the exact WAV, an exact local `installation`, its current SDK/model `terms`, a named `map`, and finite `budgets`. Bind the task-local `localSelection` when the project's primary pipeline differs from LOCAL. The host uses the existing LOCAL media policy and canonical shared media state. The native runtime verifies the bounded installation and reserves the source's attempt before running the worker. This route accepts a registered versioned local installation, and leaves provider qualification pending until measured playback evidence exists.
@@ -98,9 +114,37 @@ bash "$performance" capture --task forge-line --selection private/capture-select
 
 Use `hephaera-performance-gnm-selection/v1` with `backend` (`gnm-head` for `poses`, `gnm-prediction` for `capture`), exact `installation`, `terms`, `source` and `authorization` references, and `budgets` including `maxPrivateBytes`. Set `localSelection` to the task's LOCAL selection when STYLE has a different primary pipeline. The optional `engine` only asserts the current project engine. Use the pinned Bubo provider guide for the source, installation and authority document fields. Every persisted file reference includes its canonical project-relative path and SHA-256.
 
-For capture, supply `capturePreparation` as a digest-bound `hephaera-performance-capture-preparation/v1` record containing `task`, exact `source`, `original` video, prepared `rgb`, `timeline`, the selected `performer`, the `decoder` identity, and an exact `evidence` reference documenting the preparation. Consent must cover this same source, original and performer. Preparation happens separately with authorized footage. The command opens the exact prepared buffers and does not acquire footage or select a performer. The original recording stays out of the GNM worker and portable package.
+For footage already prepared elsewhere, supply `capturePreparation` as the exact `hephaera-performance-capture-preparation/v1` record containing `task`, exact `source`, `original` video, prepared `rgb`, `timeline`, the selected `performer`, the `decoder` identity, and an exact `evidence` reference documenting preparation. The separate `gnm-capture` consent covers the same source, original and performer. The GNM worker receives the prepared buffers and leaves the original recording outside the worker and portable package.
+
+### Prepare an authorized video locally
+
+When `doctor` advertises `prepare-capture` and the `captureSelection` schema, run the CPU preparation before creating the GNM source packet.
+
+```bash
+bash "$performance" prepare-capture --task forge-line --selection private/prepare-capture.json
+```
+
+`hephaera-performance-prepare-capture-selection/v1` contains exact project-local file identities for `original`, `captureSelection` and `authorization`, plus `ffmpeg` with its absolute executable path and SHA-256. Specify finite `budgets.timeoutSeconds` up to 900 and `budgets.maxLogBytes` between 1 KiB and 2 MiB. Use `engine` to assert the current engine if needed. Use `maxPrivateBytes` only with the supported Windows process limit. CPU preparation uses the current art policy and an existing compatible FFmpeg, independently of LOCAL media selection and GNM setup. The native fixture was verified with FFmpeg 8.0.1 on Linux ARM64.
+
+Linux CI verifies the archive and executable of the [pinned FFmpeg 8.0.1 x64 build](https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/tag/autobuild-2026-02-28-12-59). The installed clone and submodule tests record the decoder SHA-256, selected frame timestamps and prepared output identities using a synthetic clip with an unused audio stream. Run the same checks on a clean checkout with `python3 tests/test-performance-installed.py --evidence .local/capture-check --capture-ffmpeg /absolute/path/to/ffmpeg` after building the recorded Bubo runtime.
+
+The `bubo-performance-capture-selection/v1` file names the exact `original`, one `performer`, a zero-based `videoStream` among video streams excluding attached pictures, `width` and `height`, and the exact decimal source `origin`, master-clock `offset`, rational `timebase` and sample `clock`. Set `mirrored` to match the prepared pixels. Supply the exact decoded `pts`, a `shot` ID for each frame's cut segment, and one `roi` as `[left, top, right, bottom]` in oriented, letterboxed raster pixels or `null` for explicit tracking loss. The decoder checks the complete selected frame list. It decodes video only. Use MP4, MOV, MKV or WebM up to 2 GiB, with at most 6,000 frames, 4,096 pixels per side and 512 MiB of RGB.
+
+The `bubo-performance-capture-preparation-consent/v1` grant binds `task`, `purpose` set to `model-to-performance`, `scope` set to `prepare-gnm-capture`, the exact `original` and ROI `selection`, `performer`, `decoderSha256`, `expiresAt` and `authorized: true`. The private preparation result returns exact `rgb`, `timeline`, `evidence` and host `capturePreparation` references. Use its `rgb` and `timeline` and the same original, performer and clock in the immutable `bubo-gnm-source/v1` capture file. Set `capturePreparation` in the GNM operation selection to the returned host reference. Keep the preparation consent current and obtain separate `gnm-capture` consent for that exact source. Keep both preparation and capture evidence under the task's protected storage.
 
 Both commands return the private `track` and `evidence` identities. Hephaera retains the request, protected context, result and preparation lineage under the task's inference dispatch. Use the authored pose or separately authorize the captured result for retargeting in the performance recipe. These tracks remain unqualified until the actual rig, performance and runtime playback pass review. `node --test tests/test-performance-gnm-host.cjs` exercises the host boundary using synthetic inputs and a fixture transport.
+
+## Prepare an editable rigid facial insert
+
+When `doctor` lists `prepare-rig-copy` and schema `bubo-performance-rig-preparation/v1`, you can attach an existing unweighted facial piece, such as a lower-teeth insert, to an existing single-segment deform bone before `init`.
+
+```bash
+bash "$performance" prepare-rig-copy --task forge-line --selection private/rig-copy.json
+```
+
+In the `hephaera-performance-rig-copy-selection/v1` document, supply exact `{ "path", "sha256" }` references for `source`, `plan`, `review` and `authorization`. Supply the absolute executable path and digest for `blender`, finite `budgets` and optionally the current `engine`. Use the existing `rig-authoring` grant for the original editable `.blend`. The `bubo-performance-rig-preparation/v1` plan names those exact source bytes and their existing rig fingerprint, one isolated `mesh`, its existing `armature` and `modifier`, the existing deform `bone`, one full-strength authored `mask` covering the insert, and `vertexCount` from 3 to 16,384. Obtain an independent model decision for `rig-preparation/<plan SHA-256>` using the existing review receipt format.
+
+The command keeps the original editable source intact and retains a private `rigCopy` host receipt alongside the native candidate, inspection and verification references. For a performance version that uses the new candidate, select its exact `.blend` and new rig fingerprint, supply current authorization for that copy, and obtain the ordinary editable-source correspondence and rig review. Run calibration on the selected copy before proceeding to bake. This capability covers one rigid insert with authored inputs. Flexible facial weights, bone changes and topology repairs use the existing rigging workflow.
 
 ## Corrections and review
 
@@ -160,6 +204,20 @@ python tests/test-performance-installed.py --evidence .local/contact-check --ble
 
 The test keeps both private measurement outcomes and rejects stale probes. The default installed fixture runs without Blender.
 
+### Independent visual timing
+
+With a pin that advertises `contact-timing`, score a previously retained contact measurement against independently annotated visual windows. Set `measurement` to the private `receipt.path` returned by `contact-qa` for the same version.
+
+```bash
+bash "$performance" contact-timing --manifest "$manifest" --measurement "$measurement" --annotations "$visual_events"
+```
+
+Use a `bubo-performance-contact-timing-annotations/v1` document with exact `package` and `probes` path and SHA-256 references, `clip` set to `PerformanceFace`, the same master `clock`, and up to 48 `events`. Each event supplies a unique `id`, its measured `window` and `probe`, a `close` or `open` transition, and the independently marked `earliestTick` and `latestTick` as decimal sample strings. Mark the visible articulation interval against the approved audio, including any expected anticipatory motion.
+
+This stage uses the existing probe samples and preserves the raw measurement. A crossing is bounded by the previous and current observed samples. The private timing report distinguishes early, late, in-window, uncertain, missing and ambiguous events. It gives median and p95 absolute timing error ranges only after five and twenty matched events respectively. Pass requires complete unambiguous coverage and upper error bounds of 40 ms for the median and 80 ms for p95. The result is technical evidence for the reviewer.
+
+When testing with a compatible pin, add `--contact-timing` to the installed contact fixture above. The synthetic closure lands between samples 23,700 and 23,800 in both disposable layouts.
+
 ## Runtime acceptance and promotion
 
 Store runtime evidence inside the active task. A `hephaera-performance-runtime/v1` document records `qualification` as `production` or `fixture`, exact manifest and package references, `clip`, `clock`, and the engine receipt identity. The `engine` object uses `id`, `contractSha256`, `definitionSha256` and `registrySha256`. Include the hashed game `build` evidence, observations for the actual `device`, and the exact runtime `audio` interval and hashed `audioFile` for voiced performances.
@@ -175,6 +233,22 @@ bash "$performance" promote --manifest "$manifest" --destination assets/models/s
 The final decision binds the exact portable package fingerprint and the task-local `reviewedRuntimePath` printed by `review`. Its `modelReview.subject` binds the SHA-256 of that runtime packet. Fixture evidence can be recorded for development. Promotion requires current production evidence, a passing independent final model decision and an explicit `hephaera-performance-promotion-authorization/v1` grant tying the task, exact manifest, package, decision event, destination, expiry and separate rights evidence to the release. Voiced clips require the separately distributed audio file matching the approved and reviewed WAV bytes. Promotion copies only `package.json`, `performance.glb` and `bindings.json` into the fresh destination.
 
 After an interrupted promotion, rerun it with the same manifest and destination. The destination's private recovery records bind the exact stage directory and native move. Current verification can finish a valid interrupted receipt. Expired or revoked authority can still withdraw a physically verified unreceipted directory. The command preserves any replacement entries it detects and reports the private recovery location if a replacement appears during withdrawal.
+
+## Private Three.js review preview
+
+Use this local preview when the installed Bubo pin includes the audited module. From the game project, resolve it through the [Bubo resource verifier](../wiki/Bubo-Runtime.md#resource-ownership).
+
+```bash
+node .hephaera/commands/lib/bubo-runtime.cjs resource model-to-performance/engines/threejs-performance-review.mjs
+```
+
+After `verify-package`, call the module's `openThreePerformanceReview` from a private review scene. Supply the exact package digest, inventory and bounded local reader, plus the project's locked Three.js build identity, installed `GLTFLoader` and a callback that uses the host renderer. Call `present()` from your review render loop. Supply camera objects for `selectView('close-up')`, `selectView('three-quarter')` and `selectView('gameplay')`. Use the actual host gameplay camera for the gameplay view.
+
+For a voiced take, use the [separately authorized dialogue take](#preparing-inputs) and supply its local bytes through `localAudio: { approval, bytes }`. The approval identifies the exact file digest, audio asset ID, playable sample interval, sample rate and decoded frame count. Use that sample rate for the review AudioContext and resume it from the reviewer's play gesture. The portable package refers to the dialogue by asset ID and interval. Keep the audio bytes, approval and private notes in authorized storage.
+
+The preview opens paused at sample zero. Use `play()`, `pause()`, `seek(sample)` and `step(1)` or `step(-1)` to inspect beats. Select normal speed with `setSpeed(1)` or half speed with `setSpeed(0.5)`. The `picture-and-audio`, `muted-motion` and `audio-only` passes let you check combined playback, posing and dialogue separately. Audio-only requires a voiced take. Call `dispose()` when the review closes.
+
+For the [runtime evidence packet](#runtime-acceptance-and-promotion), use `inspect()` to confirm the candidate, clip, audio and sample positions. Capture the full line at normal speed with final audio and record close-up and gameplay views, timing and the playback log using the actual game build and target device. Mark synthetic tests as `fixture` evidence. Promotion requires current production evidence and an independent decision on the exact packet.
 
 ## Engine qualification
 
@@ -198,4 +272,16 @@ bash "$performance" stream --task forge-line --selection private/buffered-line-s
 
 A `hephaera-performance-buffered-selection/v1` document binds the exact Bubo `open` JSON, the approved `audio` selection and finite `budgets`. Optional `engine` asserts the selected engine. The open request has `optIn: true`, a fresh UUID and positive actor generation, exact WAV and prepared face references, an authorized sample interval and its session limits. The dialogue grant and separate buffered playback grant use purpose `model-to-performance-buffered-live`. Verify the game actor's rig and channel order before presenting a pose.
 
-Start the command and connect a same-user local client to the endpoint named by the verified prefix (currently `bubo-face-`) followed by the lowercase, dash-free session UUID. Follow the [Bubo protocol](../runtime/bubo/docs/BUFFERED_FACE_PLAYBACK.md) to open, push, read and present audio, then flush and close or cancel. The command emits its final JSON after the session ends. Closure evidence lives in the task's private `performance-stream` directory. The game supplies its audio driver and handles interruptions and speaker reuse. The available profile uses prepared PCM and face curves. Native live inference, synthesis and latency on an actual playback device require separate qualification.
+Start the command and connect a same-user local client to the endpoint named by the verified prefix (currently `bubo-face-`) followed by the lowercase, dash-free session UUID. Follow the [Bubo protocol](../runtime/bubo/docs/BUFFERED_FACE_PLAYBACK.md) to open, push, read and present audio, then flush and close or cancel. The command emits its final JSON after the session ends. Closure evidence lives in the task's private `performance-stream` directory. The game supplies its audio driver and handles interruptions and speaker reuse.
+
+## Incremental local NPC playback
+
+When the pinned runtime advertises `performance.audio2FaceLive`, a compatible x64 Windows or Linux host can select the streaming-capable Audio2Face regression worker. Use the same rig and approved mono WAV that the project has authorized for the live dialogue purpose.
+
+```bash
+bash "$performance" stream --task forge-line --selection private/inferred-line-selection.json --profile audio2face-3d-regression
+```
+
+Use `hephaera-performance-inferred-live-selection/v1` with the exact `open` and `speechSelection` file references. The speech selection is the existing `hephaera-performance-speech-selection/v1` document with the scoped `LOCAL` policy, verified installation and named articulation mapping. The dialogue authorization uses `model-to-performance-audio2face-live`. The Bubo `bubo-audio2face-live-open/v1` document binds the exact speech parameters, calibrated `rig`, live `admission`, `limits`, `ticket` and `optIn: true`. The `bubo-audio2face-live-admission/v1` decision identifies the task, the same speech parameters and rig, `authorized: true`, a current `expiresAt`, and the same purpose. Follow the [Audio2Face worker guide](../runtime/bubo/resources/model-to-performance/audio2face/README.md).
+
+The game uses the same local pipe, queues approved sample ranges, and reads PCM as facial inference covers the corresponding positions. It samples the current rig pose at its audio device's playback position. Cancel on interruption and use a fresh actor generation when reusing an NPC. Session health and closure are private to the task. This initial profile takes a completed WAV. Streaming speech synthesis and actual GPU or device latency have no qualification evidence in the ARM64 test environment. The CPU fixture exercises the protected named pipe, incremental callback timings, revoked rights and cleanup with a deterministic provider.

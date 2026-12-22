@@ -1,0 +1,398 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { createHash } = require('node:crypto');
+const { test } = require('node:test');
+const { createAdapter } = require('../commands/lib/bubo-performance-adapter.cjs');
+const { generate } = require('../commands/lib/engine-contract.cjs');
+const { parse, run } = require('../commands/lib/model-to-performance-command.cjs');
+const { MEDIA_STATE } = require('../commands/lib/performance-inference.cjs');
+const { identity, read } = require('../commands/lib/performance-pipeline.cjs');
+const { locations } = require('../commands/lib/performance-stream.cjs');
+const { monitorPathReads } = require('./lib/path-read-monitor.cjs');
+const { reviewedLocalPreset, wav } = require('./lib/performance-inferred-live-voice-fixture.cjs');
+
+const task = 'inferred-live-fixture', scope = locations(task);
+const profile = 'audio2face-3d-regression', purpose = 'model-to-performance-audio2face-live';
+const endpointPrefix = 'bubo-face-', session = '5d415294-c8ce-460e-8aa5-4994d83065af';
+const ticket = { session, generation: 4 };
+const build = { cliSha256: 'b'.repeat(64), resourceCatalogSha256: 'c'.repeat(64) };
+const pinned = { apiVersion: 2, revision: 'd'.repeat(40), resourceCatalogSha256: build.resourceCatalogSha256 };
+const platform = process.platform, realArch = process.arch;
+const fixtureUnavailable = !['win32', 'linux'].includes(platform);
+const expiresAt = '2099-01-01T00:00:00Z';
+const media = '# MEDIA.md\nGenerated from Hephaera media pipeline templates:\n- CLOUD\n- LOCAL\n---\n'
+  + ['Pipeline Availability', 'Capability Matrix', 'Destinations And Budgets', 'Rights, Consent, And Provenance', 'Review And Promotion']
+    .map(title => '## ' + title + '\n').join('\n')
+  + 'Image, music, sound-effect SFX and voice are independent. Require the user to choose a provider. Never switch or fall back between providers silently.\n';
+
+function asSyntheticX64(t) {
+  // Only the fake provider runs in this fixture. Production and the separate unsupported-host test use the original architecture.
+  if (process.arch === 'x64') return;
+  const previous = Object.getOwnPropertyDescriptor(process, 'arch');
+  Object.defineProperty(process, 'arch', { ...previous, value: 'x64' });
+  t.after(() => Object.defineProperty(process, 'arch', previous));
+}
+
+function fixture(t) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hephaera-inferred-live-'));
+  t.after(() => {
+    assert.equal(path.dirname(root), path.resolve(os.tmpdir()));
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  const file = name => path.resolve(root, name);
+  const save = (name, body) => {
+    fs.mkdirSync(path.dirname(file(name)), { recursive: true });
+    fs.writeFileSync(file(name), Buffer.isBuffer(body) || typeof body === 'string' ? body : JSON.stringify(body));
+    return identity(root, name);
+  };
+  const mediaPolicy = save('MEDIA.md', media);
+  const style = save('STYLE.md', fs.readFileSync(path.join(__dirname, '..', 'STYLE.md'), 'utf8'));
+  generate(root, 'THREEJS', { inline: true });
+  const taskPolicy = save(scope.taskRoot + '/TASK.md', '# Synthetic inferred stream test');
+  const localSelection = save(scope.taskRoot + '/local.json', { schemaVersion: 1, pipeline: 'LOCAL', fallbackPolicy: 'stop',
+    styleContract: style.path, styleSha256: style.sha256, selectionSource: 'prompt' });
+  const grantEvidence = save('private/use-evidence.txt', 'Synthetic fixture. No media permission, licensing or acceptance.');
+  const toolRoot = 'tools/a2f', target = platform === 'win32' ? 'win-x64' : 'linux-x64';
+  const worker = save(toolRoot + '/bubo-audio2face' + (platform === 'win32' ? '.exe' : ''), 'Inert worker bytes. Never execute.');
+  const model = save(toolRoot + '/model.json', { fixture: true });
+  const files = [worker, model, save(toolRoot + '/weights.bin', 'Synthetic data'), save(toolRoot + '/NOTICE', 'Synthetic terms')];
+  const installation = save('private/installation.json', { schemaVersion: 'bubo-audio2face-installation/v1',
+    sdkRevision: 'e'.repeat(40), target, profile: 'regression', modelId: 'fixture', toolRoot, worker, model, files, samplingRate: 16000 });
+  const rig = save('private/rig.json', { schemaVersion: 'bubo-face-rig/v1', rigFingerprint: 'a'.repeat(64),
+    channels: [{ id: 'jaw', region: 'articulation', target: { kind: 'shapeKeyWeight', object: 'Face', name: 'Jaw' },
+      neutral: 0, minimum: 0, maximum: 1 }] });
+  const map = save('private/map.json', { schemaVersion: 'bubo-audio2face-map/v1',
+    bindings: [{ group: 'skin', name: 'JawOpen', channel: 'jaw', neutral: 0, gain: 1 }] });
+  const calls = [];
+  function selection({ voice, editAnalysis, editTerms, editGrant, editOpen, editSpeech, editDialogue } = {}) {
+    const output = voice?.output ?? save('private/line.wav', wav(.25, 3840));
+    const clock = voice?.clock ?? { rate: 24000, length: '3840' };
+    const take = voice ? { state: voice.state, output } : { output, language: 'japanese', playable: clock };
+    const dialogue = { schemaVersion: 'hephaera-performance-dialogue-use/v1', task, purpose, take,
+      allowed: true, expiresAt, evidence: grantEvidence };
+    const audio = { kind: voice ? 'VOICE' : 'recording', ...take,
+      authorization: save('private/dialogue.json', editDialogue?.(dialogue) ?? dialogue) };
+    const analysis = { schemaVersion: 'bubo-performance-input-authorization/v1', task, purpose: 'model-to-performance',
+      scope: 'speech-analysis', source: output, expiresAt, authorized: true };
+    const authorization = save('private/analysis.json', editAnalysis?.(analysis) ?? analysis);
+    const termData = { schemaVersion: 'bubo-audio2face-terms/v1', task, purpose: 'local-audio2face-inference',
+      authorized: true, installation, modelId: 'fixture', expiresAt, maximumAttempts: 1 };
+    const terms = save('private/terms.json', editTerms?.(termData) ?? termData);
+    const speech = { wav: output, authorization, installation, terms, map, clock, playableStart: '0', playableEnd: clock.length };
+    const request = { schemaVersion: 'hephaera-performance-speech-selection/v1', backend: profile, audio,
+      authorization, installation, terms, map, budgets: { timeoutSeconds: 30, maxLogBytes: 16384 }, localSelection };
+    const speechSelection = save('private/speech.json', editSpeech?.(request) ?? request);
+    const grant = { schemaVersion: 'bubo-audio2face-live-admission/v1', task, purpose, authorized: true, expiresAt, speech, rig };
+    const admission = save('private/admission.json', editGrant?.(grant) ?? grant);
+    const opening = { schemaVersion: 'bubo-audio2face-live-open/v1', optIn: true, ticket, speech, rig, admission,
+      limits: { rate: clock.rate, audioChannels: 1, capacity: 3840, maximumBlock: 960, facialCapacity: 16, minimumFaceInterval: 100,
+        lookAhead: 400, hold: 400, release: 400, maximumFrames: 3840, lifetime: '00:00:20', underrun: 0 } };
+    const open = save('private/open.json', editOpen?.(opening) ?? opening);
+    const select = save('private/selection.json', { schemaVersion: 'hephaera-performance-inferred-live-selection/v1',
+      open, speechSelection });
+    return { select, open, admission, speech, speechSelection, audio, output, clock };
+  }
+  function adapter({ oldPin, nativeSupported = realArch === 'x64' && !fixtureUnavailable, beforeLaunch, afterReply, editResult,
+    editStarted, editOutcome } = {}) {
+    const capability = { apiVersions: [2], build, performance: {
+      schemaVersions: { request: 'bubo-performance-request/v1', audio2FaceLiveOpen: 'bubo-audio2face-live-open/v1',
+        audio2FaceLiveAdmission: 'bubo-audio2face-live-admission/v1' },
+      operations: ['stream'], backends: [], bufferedPlayback: { transport: 'local-named-pipe', endpointPrefix },
+      ...(!oldPin && { audio2FaceLive: { operation: 'stream', profile, transport: 'local-named-pipe', endpointPrefix,
+        input: 'authorized-completed-mono-wav', platformSupported: nativeSupported, supportedTargets: ['win-x64', 'linux-x64'],
+        requiresStreamingWorkerBuild: true, liveSynthesis: false, qualified: false } })
+    } };
+    return createAdapter({ metadata: { verified: () => ({ pinned, capability }) }, lease: (_root, work) => work(),
+      execute: async (workflow, operation, options, prepared, _info, emit, hooks) => {
+        assert.equal(emit, false);
+        const request = read(root, options.get('request'));
+        const context = save(prepared.stateRoot + '/context.json', prepared.context);
+        beforeLaunch?.();
+        hooks.beforeLaunch({ contextFile: context.path, hostContextSha256: context.sha256 });
+        calls.push({ workflow, operation, request, requestRef: prepared.requestRef, context: prepared.context, contextRef: context });
+        assert.equal(request.stream.profile, profile, 'incremental selection must never fall back to a prepared stream');
+        const open = read(root, request.stream.open);
+        const progress = { queued: open.speech.clock.length, handedToPlayback: open.speech.clock.length, presented: open.speech.clock.length };
+        const folder = prepared.context.roots.state + '/audio2face/live/' + '1'.repeat(32);
+        const startedData = { schemaVersion: 'bubo-audio2face-live-attempt/v1', request: prepared.requestRef, open: request.stream.open,
+          ticket: open.ticket, hostContextSha256: context.sha256, runtimeBuildSha256: build.cliSha256, startedAt: '2040-01-01T00:00:00Z' };
+        const started = save(folder + '/started.json', editStarted?.(startedData) ?? startedData);
+        const outcomeData = { schemaVersion: 'bubo-audio2face-live-outcome/v1', started, ticket: open.ticket, terminal: 'closed', progress,
+          workerAttempt: scope.output + '/audio2face/attempts/' + '2'.repeat(32), finishedAt: '2040-01-01T00:00:01Z' };
+        const evidence = save(folder + '/outcome.json', editOutcome?.(outcomeData) ?? outcomeData);
+        const envelope = { schemaVersion: 'bubo-execution-result/v1', apiVersion: 2, workflow, operation, status: 'succeeded',
+          requestId: request.requestId, requestSha256: prepared.requestRef.sha256, hostContextSha256: context.sha256,
+          data: { stage: 'inferred-session-ended', profile, terminal: 'closed', ticket: open.ticket, progress, evidence, qualified: false } };
+        afterReply?.({ started, evidence });
+        return editResult?.(envelope) ?? envelope;
+      }
+    });
+  }
+  const invoke = (select, { chosen = profile, ...options } = {}) =>
+    run(['stream', '--root', root, '--task', task, '--selection', select.path, ...(chosen ? ['--profile', chosen] : [])], adapter(options));
+  return { root, file, save, selection, invoke, calls, rig, worker, toolRoot, mediaPolicy, taskPolicy, localSelection };
+}
+
+test('incremental playback requires an explicit profile and keeps native options private', () => {
+  const input = ['stream', '--root', 'root', '--task', task, '--selection', 'private/live.json'];
+  assert.equal(parse(input).options.profile, undefined);
+  assert.equal(parse([...input, '--profile', profile]).options.profile, profile);
+  for (const args of [['--profile', profile, '--profile', profile], ['--endpoint', 'outside'], ['--host-context', 'other.json'],
+    ['--worker', 'outside'], ['--request', 'other.json']]) {
+    assert.throws(() => parse([...input, ...args]), /unknown, duplicate or protected/i);
+  }
+});
+
+test('old Bubo pin and the actual unsupported host reject before private selection access', async t => {
+  const f = fixture(t);
+  const selected = f.selection();
+  const privateReads = [];
+  monitorPathReads(t, file => {
+    if (path.dirname(file) === f.file('private') || path.dirname(file) === f.file(f.toolRoot)) privateReads.push(file);
+  });
+  await assert.rejects(f.invoke(selected.select, { oldPin: true }), /lacks the local x64 Audio2Face live transport/);
+  if (realArch !== 'x64' || fixtureUnavailable) {
+    assert.equal(process.arch, realArch);
+    await assert.rejects(f.invoke(selected.select), /lacks the local x64 Audio2Face live transport/);
+    await assert.rejects(f.invoke(selected.select, { nativeSupported: true }), /lacks the local x64 Audio2Face live transport/);
+  } else {
+    await assert.rejects(f.invoke(selected.select, { nativeSupported: false }), /lacks the local x64 Audio2Face live transport/);
+  }
+  await assert.rejects(f.invoke(selected.select, { chosen: 'prepared-mono-pcm' }), /select a declared performance stream profile/i);
+  assert.deepEqual(privateReads, []);
+  assert.equal(f.calls.length, 0);
+  assert.equal(fs.existsSync(f.file(scope.host)), false);
+});
+
+test('incremental stream reuses an exact reviewed local VOICE take through protected command dispatch', { skip: fixtureUnavailable }, async t => {
+  asSyntheticX64(t);
+  const f = fixture(t), voice = await reviewedLocalPreset(f.root, f.save);
+  const selected = f.selection({ voice });
+  const originalVoice = voice.status();
+  const originalOutput = fs.readFileSync(f.file(voice.output.path));
+  const result = await f.invoke(selected.select, { nativeSupported: true });
+  assert.equal(result.stage, 'inferred-session-ended');
+  assert.equal(result.profile, profile);
+  assert.equal(result.terminal, 'closed');
+  assert.equal(result.qualified, false);
+  assert.deepEqual(result.progress, { queued: voice.clock.length, handedToPlayback: voice.clock.length, presented: voice.clock.length });
+  assert.equal(f.calls.length, 1);
+  const [call] = f.calls;
+  assert.equal(call.workflow, 'model-to-performance');
+  assert.equal(call.operation, 'stream');
+  assert.deepEqual(call.request.stream, { optIn: true, profile, open: selected.open, endpoint: endpointPrefix + session.replaceAll('-', '') });
+  assert.deepEqual(call.context.policy.media, f.mediaPolicy);
+  assert.equal(call.context.policy.pipeline, 'LOCAL');
+  assert.equal(call.context.policy.engine.effectiveEngine, 'THREEJS');
+  assert.deepEqual(call.context.permissions, { provisioning: false, promotion: false });
+  assert.deepEqual(call.context.roots, { state: scope.output, staging: scope.staging, tools: [f.toolRoot],
+    inputs: [], outputs: [], mediaState: MEDIA_STATE });
+  assert.deepEqual(call.context.tools, [{ path: f.file(f.worker.path), sha256: f.worker.sha256, kind: 'audio2face' }]);
+  const references = new Map(call.context.references.map(ref => [ref.path, ref]));
+  for (const [kind, ref] of [
+    ['input', selected.select], ['input', selected.open], ['input', selected.speechSelection], ['input', f.rig],
+    ['input', selected.speech.map], ['input', selected.speech.installation], ['input', voice.output],
+    ['rights', selected.admission], ['rights', selected.speech.authorization], ['rights', selected.speech.terms],
+    ['rights', selected.audio.authorization], ['review', voice.state], ['review', voice.technical], ['review', voice.content],
+    ['review', voice.brief], ['policy', f.mediaPolicy], ['policy', f.taskPolicy], ['policy', f.localSelection]
+  ]) {
+    assert.deepEqual(references.get(ref.path), { ...ref, kind }, ref.path);
+  }
+  const outcome = read(f.root, result.evidence);
+  const start = read(f.root, outcome.started);
+  assert.deepEqual(outcome.ticket, ticket);
+  assert.deepEqual(start.request, call.requestRef);
+  assert.deepEqual(start.open, selected.open);
+  assert.equal(start.hostContextSha256, call.contextRef.sha256);
+  assert.equal(start.runtimeBuildSha256, build.cliSha256);
+  assert.deepEqual(voice.status(), originalVoice);
+  assert.deepEqual(fs.readFileSync(f.file(voice.output.path)), originalOutput);
+
+  await voice.review('rejected');
+  await assert.rejects(f.invoke(selected.select, { nativeSupported: true }), /current VOICE technical and independent content decisions/i);
+  assert.equal(f.calls.length, 1);
+});
+
+test('exact live authority, installation terms, speech rights and the admitted take are required', { skip: fixtureUnavailable }, async t => {
+  asSyntheticX64(t);
+  const f = fixture(t);
+  const good = f.selection();
+  const cases = [
+    [{ editOpen: open => ({ ...open, optIn: false }) }, /fresh opted-in Audio2Face actor session/],
+    [{ editGrant: grant => ({ ...grant, rig: { ...f.rig, sha256: '0'.repeat(64) } }) }, /current grant binding the exact speech selection and rig/],
+    [{ editGrant: grant => ({ ...grant, expiresAt: '2000-01-01T00:00:00Z' }) }, /current grant binding the exact speech selection and rig/],
+    [{ editGrant: grant => ({ ...grant, purpose: 'local-audio2face-inference' }) }, /current grant binding the exact speech selection and rig/],
+    [{ editAnalysis: grant => ({ ...grant, scope: 'speech-animation' }) }, /current grant for the exact authorized WAV take/],
+    [{ editTerms: grant => ({ ...grant, maximumAttempts: 0 }) }, /finite attempt allowance/],
+    [{ editDialogue: grant => ({ ...grant, purpose: 'model-to-performance-buffered-live' }) }, /grant must be current and name the exact/],
+    [{ editOpen: open => {
+      const speech = { ...open.speech, playableEnd: '3839' };
+      const admission = f.save('private/admission.json', { ...read(f.root, open.admission), speech });
+      return { ...open, speech, admission };
+    } }, /exact authorized mono take/]
+  ];
+  for (const [changes, expected] of cases) await assert.rejects(f.invoke(f.selection(changes).select, { nativeSupported: true }), expected);
+  assert.equal(f.calls.length, 0);
+
+  const restored = f.selection();
+  assert.deepEqual(restored, good);
+  await assert.rejects(f.invoke(restored.select, { chosen: null, nativeSupported: true }), /buffered playback selection fields/);
+  assert.equal(f.calls.length, 0);
+});
+
+test('live grant and terms are checked again before native spawn and before accepting its reply', { skip: fixtureUnavailable }, async t => {
+  for (const phase of ['beforeLaunch', 'afterReply']) {
+    await t.test(phase, async sub => {
+      asSyntheticX64(sub);
+      const f = fixture(sub), selected = f.selection();
+      const ref = phase === 'beforeLaunch' ? selected.speech.terms : selected.admission;
+      const change = () => {
+        assert.equal(createHash('sha256').update(fs.readFileSync(f.file(ref.path))).digest('hex'), ref.sha256);
+        fs.unlinkSync(f.file(ref.path));
+      };
+      await assert.rejects(f.invoke(selected.select, { nativeSupported: true, [phase]: change }), /source authorization changed/i);
+      assert.equal(f.calls.length, phase === 'beforeLaunch' ? 0 : 1);
+    });
+  }
+});
+
+function watchDescriptorReads(t, onOpen, onRead) {
+  const descriptors = new Map();
+  const { openSync, readSync, closeSync } = fs;
+  t.mock.method(fs, 'openSync', (file, ...args) => {
+    const fd = openSync(file, ...args);
+    if (typeof file === 'string') {
+      descriptors.set(fd, file);
+      onOpen(file);
+    }
+    return fd;
+  });
+  t.mock.method(fs, 'readSync', (fd, ...args) => {
+    const bytes = readSync(fd, ...args), file = descriptors.get(fd);
+    if (file && bytes > 0) onRead(file);
+    return bytes;
+  });
+  t.mock.method(fs, 'closeSync', fd => {
+    descriptors.delete(fd);
+    return closeSync(fd);
+  });
+}
+
+test('incremental authority guards the selected waveform throughout recording and reviewed VOICE intake', { skip: fixtureUnavailable }, async t => {
+  for (const [kind, boundary] of [['recording', 'grant'], ['recording', 'WAV descriptor'], ['recording', 'WAV data'],
+    ['VOICE', 'grant'], ['VOICE', 'WAV descriptor'], ['VOICE', 'technical WAV descriptor']]) await t.test(kind + ' at ' + boundary, async sub => {
+    asSyntheticX64(sub);
+    const f = fixture(sub), now = Date.now(), expiry = now + 60_000;
+    const voice = kind === 'VOICE' ? await reviewedLocalPreset(f.root, f.save) : undefined;
+    const deadline = grant => ({ ...grant, expiresAt: new Date(expiry).toISOString() });
+    const selected = f.selection({ voice, [boundary === 'WAV data' ? 'editDialogue' : 'editGrant']: deadline });
+    const wavPath = f.file(selected.output.path), grantPath = f.file(selected.audio.authorization.path);
+    let expired = false, positiveRead = false, descriptorOpens = 0;
+    const reopened = [], bytesAfterExpiry = [];
+    sub.mock.method(Date, 'now', () => expired ? expiry + 1 : now);
+    watchDescriptorReads(sub, file => {
+      if (file !== wavPath) return;
+      if (expired) reopened.push(file);
+      descriptorOpens++;
+      if (boundary === 'WAV descriptor' || boundary === 'technical WAV descriptor' && descriptorOpens === 2) expired = true;
+    }, file => {
+      if (file === wavPath && expired) bytesAfterExpiry.push(file);
+      if (file === grantPath && boundary === 'grant' || file === wavPath && boundary === 'WAV data') {
+        positiveRead = true;
+        expired = true;
+      }
+    });
+    const expected = boundary === 'WAV data' ? /Dialogue-use grant expired/ : /source authorization expired.*admission/i;
+    await assert.rejects(f.invoke(selected.select, { nativeSupported: true }), expected);
+    assert.ok(expired && (boundary.endsWith('descriptor') ? descriptorOpens > 0 : positiveRead));
+    assert.deepEqual(reopened, []);
+    assert.deepEqual(bytesAfterExpiry, []);
+    assert.equal(f.calls.length, 0);
+  });
+});
+
+test('incremental result scope and closure descriptors require current live rights', { skip: fixtureUnavailable }, async t => {
+  for (const boundary of ['scope data', 'outcome hash descriptor', 'outcome document descriptor', 'outcome document data',
+    'started document descriptor']) await t.test(boundary, async sub => {
+    asSyntheticX64(sub);
+    const f = fixture(sub), now = Date.now(), expiry = now + 60_000;
+    const deadline = grant => ({ ...grant, expiresAt: new Date(expiry).toISOString() });
+    const selected = f.selection({ [boundary === 'started document descriptor' ? 'editTerms'
+      : boundary === 'outcome document data' ? 'editDialogue' : 'editGrant']: deadline });
+    const taskFile = f.file(f.taskPolicy.path);
+    let artifacts, expired = false, reached = false, evidenceOpens = 0, startedOpens = 0;
+    const opened = [], read = [];
+    sub.mock.method(Date, 'now', () => expired ? expiry + 1 : now);
+    const protectedFile = file => artifacts && (file === f.file(artifacts.evidence.path) || file === f.file(artifacts.started.path)
+      || path.dirname(file) === f.file('private'));
+    watchDescriptorReads(sub, file => {
+      if (!protectedFile(file)) return;
+      if (expired) opened.push(file);
+      const outcome = file === f.file(artifacts.evidence.path) && ++evidenceOpens;
+      const started = file === f.file(artifacts.started.path) && ++startedOpens;
+      if (boundary === 'outcome hash descriptor' && outcome === 1 || boundary === 'outcome document descriptor' && outcome === 2
+          || boundary === 'started document descriptor' && started === 2) reached = expired = true;
+    }, file => {
+      if (expired && protectedFile(file)) read.push(file);
+      if (artifacts && (boundary === 'scope data' && file === taskFile
+          || boundary === 'outcome document data' && evidenceOpens === 2 && file === f.file(artifacts.evidence.path)))
+        reached = expired = true;
+    });
+    const expected = boundary === 'started document descriptor' ? /source authorization expired.*terms/i
+      : boundary === 'outcome document data' ? /Dialogue-use grant expired/ : /source authorization expired.*admission/i;
+    await assert.rejects(f.invoke(selected.select, { nativeSupported: true, afterReply: refs => { artifacts = refs; } }), expected);
+    assert.ok(reached && expired);
+    assert.equal(f.calls.length, 1);
+    assert.deepEqual(opened, []);
+    assert.deepEqual(read, []);
+  });
+});
+
+test('native stream closures reject substitutions without fallback or successful dispatch results', { skip: fixtureUnavailable }, async t => {
+  asSyntheticX64(t);
+  const f = fixture(t), selected = f.selection();
+  const wrong = 'f'.repeat(64);
+  const cases = [
+    [{ editResult: envelope => ({ ...envelope, requestSha256: wrong }) }, /exact workflow, operation, request and context/],
+    [{ editResult: envelope => ({ ...envelope, hostContextSha256: wrong }) }, /exact workflow, operation, request and context/],
+    [{ editResult: envelope => ({ ...envelope, status: 'failed' }) }, /exact workflow, operation, request and context/],
+    [{ editResult: envelope => ({ ...envelope, data: { ...envelope.data, profile: 'prepared-mono-pcm' } }) }, /different session or private evidence location/],
+    [{ editResult: envelope => ({ ...envelope, data: { ...envelope.data, qualified: true } }) }, /different session or private evidence location/],
+    [{ editResult: envelope => ({ ...envelope, data: { ...envelope.data, ticket: { ...ticket, generation: 5 } } }) }, /different session/],
+    [{ editResult: envelope => ({ ...envelope, data: { ...envelope.data,
+      progress: { ...envelope.data.progress, handedToPlayback: '999999' } } }) }, /invalid sample progress/],
+    [{ editOutcome: outcome => ({ ...outcome, workerAttempt: 'private/foreign-worker' }) }, /exact authorized session and worker attempt/],
+    [{ editStarted: started => ({ ...started, request: { ...started.request, sha256: wrong } }) }, /exact protected request and runtime build/],
+    [{ editStarted: started => ({ ...started, runtimeBuildSha256: wrong }) }, /exact protected request and runtime build/]
+  ];
+  for (const [changes, expected] of cases) await assert.rejects(f.invoke(selected.select, { nativeSupported: true, ...changes }), expected);
+  assert.equal(f.calls.length, cases.length);
+  assert.ok(f.calls.every(call => call.request.stream.profile === profile));
+});
+
+test('inferred result custody covers the authorization reads after native receipt validation', { skip: fixtureUnavailable }, async t => {
+  for (const artifact of ['started', 'evidence']) {
+    await t.test(artifact, async sub => {
+      asSyntheticX64(sub);
+      const f = fixture(sub), selected = f.selection();
+      let locations, validated, mutated = false;
+      monitorPathReads(sub, file => {
+        if (!locations) return;
+        if (file === f.file(locations.started.path)) validated = true;
+        if (validated && !mutated && file === f.file(selected.output.path)) {
+          mutated = true;
+          // Equivalent JSON still has a different identity after the first native receipt check.
+          fs.appendFileSync(f.file(locations[artifact].path), '\n');
+        }
+      });
+      await assert.rejects(f.invoke(selected.select, { nativeSupported: true, afterReply: evidence => { locations = evidence; } }),
+        /protected performance receipt evidence changed during commitment/i);
+      assert.ok(validated && mutated, 'the exact native receipt was replaced during the final authorized audio read');
+      assert.equal(f.calls.length, 1);
+    });
+  }
+});

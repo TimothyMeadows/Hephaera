@@ -71,6 +71,8 @@ jobs:
           HEPHAERA_TEST_BUFFERED_BUBO="$performance_runtime" node tests/test-model-to-performance.cjs
           HEPHAERA_TEST_REGISTRATION_BUBO="$performance_runtime" node tests/test-bubo-performance-context.cjs
           node tests/test-performance-gnm-host.cjs
+          node --test tests/test-performance-inferred-live.cjs
+          node tests/test-performance-rig-copy.cjs
           HEPHAERA_TEST_DIRECTORY_MOVER="$performance_runtime" node tests/test-performance-release.cjs
           node --test tests/test-performance-voice-ownership.cjs
           bash commands/test-bubo-runtime.sh model-to-performance Release
@@ -119,9 +121,31 @@ jobs:
         run: |
           mkdir -p .local/splat-installed-ci
           python3 tests/test-image-to-splat-installed.py --evidence .local/splat-installed-ci
+      - name: Verify the Linux x64 FFmpeg 8.0.1 fixture tool
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = x86_64
+          version=ffmpeg-n8.0.1-66-g27b8d1a017-linux64-lgpl-8.0
+          tools="$(mktemp -d "$RUNNER_TEMP/hephaera-capture.XXXXXX")"
+          archive="$tools/$version.tar.xz"
+          curl --fail --location --silent --show-error --proto '=https' --max-time 180 \
+            "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-02-28-12-59/$version.tar.xz" -o "$archive"
+          printf '%s  %s\n' 8741836a00499dfcf673b85fbd9d4b8c4144aceddc952f59c2937dc85cbc61ba "$archive" | sha256sum --check
+          tar -xJf "$archive" -C "$tools" -- "$version/bin/ffmpeg"
+          ffmpeg="$tools/$version/bin/ffmpeg"
+          printf '%s  %s\n' f4ffe30409cd7ea580f7f0cdcc7b884a1aa617a1b2b2b654ad7d5a898b24927a "$ffmpeg" | sha256sum --check
+          "$ffmpeg" -version | sed -n '1p'
+          printf 'HEPHAERA_PERFORMANCE_TEST_FFMPEG=%s\n' "$ffmpeg" >> "$GITHUB_ENV"
       - name: Pinned facial performance in clone and submodule installs
         shell: bash
-        run: python3 tests/test-performance-installed.py --evidence .local/performance-installed-ci
+        run: |
+          args=(--evidence .local/performance-installed-ci)
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            args+=(--capture-ffmpeg "${HEPHAERA_PERFORMANCE_TEST_FFMPEG:?The verified synthetic capture decoder is required}")
+          fi
+          python3 tests/test-performance-installed.py "${args[@]}"
       - name: Extract verified Blender 4.5 LTS for the Windows performance fixtures
         if: runner.os == 'Windows'
         shell: pwsh
@@ -136,10 +160,17 @@ jobs:
           Expand-Archive -LiteralPath $archive -DestinationPath $tools
           $blender = (Resolve-Path -LiteralPath (Join-Path $tools 'blender-4.5.18-windows-x64/blender.exe')).Path
           "HEPHAERA_PERFORMANCE_TEST_BLENDER=$blender" >> $env:GITHUB_ENV
-      - name: Require Blender calibration and contact checks in both install layouts
+      - name: Require Blender calibration, contact and timing checks in both install layouts
         if: runner.os == 'Windows'
         shell: pwsh
-        run: python tests/test-performance-installed.py --evidence .local/fnative --blender $env:HEPHAERA_PERFORMANCE_TEST_BLENDER --calibrate --contact-qa
+        run: python tests/test-performance-installed.py --evidence .local/fnative --blender $env:HEPHAERA_PERFORMANCE_TEST_BLENDER --calibrate --contact-qa --contact-timing
+      - name: Require Blender rig-copy checks in both install layouts
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $env:HEPHAERA_TEST_RIG_COPY_BUBO_SOURCE = (Resolve-Path -LiteralPath 'runtime/bubo').Path
+          $env:HEPHAERA_TEST_RIG_COPY_BLENDER = $env:HEPHAERA_PERFORMANCE_TEST_BLENDER
+          node --test --test-name-pattern 'real installed Hephaera' tests/test-performance-rig-copy.cjs
       - name: Required facial playback browser fixture on Edge SwiftShader
         if: runner.os == 'Windows'
         shell: bash
