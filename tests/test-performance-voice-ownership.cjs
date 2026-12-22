@@ -1277,7 +1277,7 @@ test('retained review and native speech discovery leave linked VOICE transcript 
   const bytes = fs.statSync(path.join(f.root, source.path)).size;
   const submitted = f.save('recordings/submitted-track.json', Buffer.alloc(bytes, 0x31));
   const opened = monitorProtectedReads(t, f.root, [source, { path: decision }, { path: nativeTrack }]);
-  assert.throws(() => latest(f.root, selected, 'rig'), /single-link file/);
+  assert.throws(() => latest(f.root, selected, 'rig'), /Performance review record changed: 000001\.json/);
   assert.throws(() => isNativeTrack(f.root, submitted), /single-link file/);
   assert.deepEqual(opened, []);
 });
