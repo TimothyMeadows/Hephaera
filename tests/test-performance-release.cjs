@@ -1474,6 +1474,22 @@ test('an interrupted genuine publication pair recovers under current evidence wi
   unopened.mock.restore();
   fs.renameSync(witness + '.retained', witness);
 
+  const witnessDigest = createHash('sha256').update(fs.readFileSync(witness)).digest('hex');
+  const guard = voiceHandoff.assertNoProtectedVoiceReference;
+  const protectedWitness = t.mock.method(voiceHandoff, 'assertNoProtectedVoiceReference', (root, ref) => {
+    if (ref?.sha256 === witnessDigest) throw new Error('Fixture protects only the exact witness digest.');
+    return guard(root, ref);
+  });
+  const guardsBeforeOpen = t.mock.method(fs, 'openSync', (file, ...args) => {
+    assert.ok(![receipt, pending, witness].includes(file), 'A digest-protected recovery witness must not be opened.');
+    return open(file, ...args);
+  });
+  await assert.rejects(f.promote(destination, grant), /protects only the exact witness digest/);
+  guardsBeforeOpen.mock.restore();
+  protectedWitness.mock.restore();
+  assert.equal(fs.statSync(receipt).nlink, 2);
+  assert.ok(!fs.existsSync(completion));
+
   const original = f.adapter.revalidatePublication;
   const revoked = t.mock.method(f.adapter, 'revalidatePublication', (...args) => {
     original(...args);

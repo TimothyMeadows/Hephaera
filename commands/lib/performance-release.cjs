@@ -1031,9 +1031,8 @@ function publishedReceipt(root, selected, intent, owner, { recoverExistingOnly =
     const witnessName = alias + '.witness.json';
     if (!fileStat(projectFile(root, witnessName))) unproven();
     const pending = { path: alias, sha256: expected.sha256 };
-    const witness = evidenceIdentity(root, witnessName, JSON_LIMIT, true);
-    const value = read(root, witness);
-    if (!equal(value, receiptWitness(pending, snapshot))) unproven();
+    const witness = { path: witnessName, sha256: crypto.createHash('sha256')
+      .update(JSON.stringify(receiptWitness(pending, snapshot), null, 2) + '\n').digest('hex') };
     const file = projectFile(root, alias);
     function verifyPair() {
       voiceHandoff.assertNoProtectedVoiceIdentity(root, expected);
@@ -1111,7 +1110,12 @@ function publishedReceipt(root, selected, intent, owner, { recoverExistingOnly =
     } finally { fs.closeSync(fd); }
     const initial = inspectOwned(pendingFile);
     if (!initial?.matches) fail('The pending performance publication receipt changed.');
-    const witness = write(root, pending.path + '.witness.json', receiptWitness(pending, initial.entry));
+    const verifyPending = () => {
+      checkReceiptNames();
+      if (!sameChangeState(fileStat(projectFile(root, pending.path)), initial.entry))
+        fail('The pending performance publication receipt changed before linking.');
+    };
+    const witness = write(root, pending.path + '.witness.json', receiptWitness(pending, initial.entry), () => verifyPending);
     const verifyWitness = rememberEvidence(root, [witness], 'The publication receipt link witness changed.');
     const inventory = checkInventory(root, intent.destination, intent.output, failure, owner, true);
     const prepareEvidence = checkCommit();
