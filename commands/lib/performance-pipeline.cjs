@@ -56,6 +56,29 @@ function projectFile(root, name) {
   return file;
 }
 
+function observeFiles(root, message) {
+  const snapshots = new Map();
+  function readState(name) {
+    const stat = fs.lstatSync(projectFile(root, name), { bigint: true, throwIfNoEntry: false });
+    if (!stat) return undefined;
+    if (!stat.ino) fail('The filesystem could not identify performance evidence: ' + name);
+    return [stat.dev, stat.ino, stat.birthtimeNs, stat.mtimeNs, stat.ctimeNs, stat.size, stat.mode, stat.nlink];
+  }
+  return {
+    observe(reference) {
+      const name = typeof reference === 'string' ? reference : reference?.path;
+      if (!snapshots.has(name)) snapshots.set(name, readState(name));
+    },
+    verify() {
+      for (const [name, before] of snapshots) {
+        const after = readState(name);
+        if (!before || !after ? before !== after : before.some((value, index) => after[index] !== value))
+          fail(message + ' ' + name);
+      }
+    }
+  };
+}
+
 function identity(root, value, limit = JSON_LIMIT, options = {}) {
   const ref = typeof value === 'string' ? { path: value } : fields(value, ['path', 'sha256'], [], 'file identity');
   if (typeof value !== 'string' && (typeof ref.sha256 !== 'string' || !SHA.test(ref.sha256))) fail('A SHA-256 file identity is required.');
@@ -373,4 +396,4 @@ function admitAuthoring(root, add, task, selected, { clock, audioSelection, mode
 
 module.exports = { CACHE, ID, SHA, JSON_LIMIT, TRACK_LIMIT, BINARY_LIMIT, fail, equal, fields, ident, currentExpiry, rootDirectory,
   projectFile, identity, persistedIdentity, read, persistedRead, evidenceIdentity, readEvidence, locations, locationFromManifest, write, collect, collectPolicy, budgets,
-  admitBrief, admitDialogue, authoringSubject, importedSpeechSubject };
+  admitBrief, admitDialogue, authoringSubject, importedSpeechSubject, observeFiles };
