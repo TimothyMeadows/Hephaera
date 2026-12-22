@@ -2625,6 +2625,8 @@ test('native ownership checks a long claim history without rescanning every orig
   const folder = f.file(operationFolder), opendir = fs.opendirSync;
   const firstOrigin = f.file(operationFolder + '/attempt-00000000-0000-4000-8000-000000000001/owner.json');
   const firstClaim = f.file(operationFolder + '/claim-000001.json');
+  const earlierOrigin = f.save(operationFolder + '/attempt-00000000-0000-4000-8000-000000000000/owner.json', {});
+  const staleOrigin = f.file(earlierOrigin.path);
   const laterOrigin = f.save(operationFolder + '/attempt-00000000-0000-4000-8000-000000000099/owner.json', {});
   const unreadableOrigin = f.file(laterOrigin.path);
   const order = t.mock.method(fs, 'opendirSync', (file, ...args) => {
@@ -2658,6 +2660,43 @@ test('native ownership checks a long claim history without rescanning every orig
     assert.equal(denied, true);
   } finally {
     updateTime.mock.restore();
+  }
+
+  let staleNameObserved = false;
+  const changedOrigin = t.mock.method(fs, 'lstatSync', (file, ...args) => {
+    if (args[0]?.bigint && file === staleOrigin && !staleNameObserved) {
+      staleNameObserved = true;
+      return lstat(firstOrigin, ...args);
+    }
+    return lstat(file, ...args);
+  });
+  try {
+    assert.equal(requireSettledInitialization(f.root, scope), scope.host + '/init-result.json');
+    assert.equal(staleNameObserved, true);
+  } finally { changedOrigin.mock.restore(); }
+
+  const suffixError = Object.assign(new Error('Fixture later origin denied.'), { code: 'EACCES' });
+  let suffixDenied = false, prefixDenied = false;
+  const failures = t.mock.method(fs, 'lstatSync', (file, ...args) => {
+    if (args[0]?.bigint && file === firstClaim) {
+      const older = new Date('2019-01-01T00:00:00Z');
+      fs.utimesSync(firstOrigin, older, older);
+    }
+    if (args[0]?.bigint && file === unreadableOrigin) {
+      suffixDenied = true;
+      throw suffixError;
+    }
+    if (args[0]?.bigint && suffixDenied && file === firstOrigin) {
+      prefixDenied = true;
+      throw Object.assign(new Error('Fixture earlier origin read error.'), { code: 'EIO' });
+    }
+    return lstat(file, ...args);
+  });
+  try {
+    assert.throws(() => requireSettledInitialization(f.root, scope), error => error === suffixError);
+    assert.equal(prefixDenied, true);
+  } finally {
+    failures.mock.restore();
     order.mock.restore();
   }
 });

@@ -51,30 +51,35 @@ function attemptOrigins(root, attempts) {
     const entry = fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
     return entry?.isFile() && entry.nlink === 2n ? key(entry) : undefined;
   }
-  function refresh(identity, end) {
-    for (let index = 0; index < end; index++) {
-      const directory = attempts[index];
-      if (observe(directory) === identity) return directory;
-    }
-    return undefined;
-  }
   let next = 0;
   return claim => {
     const identity = key(claim);
-    const previouslyScanned = next;
+    let discoveryError;
     try {
       while (!known.has(identity) && next < attempts.length) {
         const directory = attempts[next], observed = observe(directory);
         next++;
         if (observed !== undefined && !known.has(observed)) known.set(observed, directory);
       }
+      const hint = known.get(identity);
+      if (hint) {
+        known.delete(identity);
+        if (observe(hint) === identity) {
+          known.set(identity, hint);
+          return hint;
+        }
+      }
     } catch (error) {
-      // A valid earlier origin can have a new stamp while a later attempt is unreadable.
-      const earlier = refresh(identity, previouslyScanned);
-      if (earlier === undefined) throw error;
-      return earlier;
+      discoveryError = error;
     }
-    return known.get(identity) ?? refresh(identity, previouslyScanned);
+    // When the hint is stale, use the same ordered search as a fresh admission.
+    try {
+      for (const directory of attempts) {
+        if (observe(directory) === identity) return directory;
+      }
+    } catch (error) { throw discoveryError ?? error; }
+    if (discoveryError) throw discoveryError;
+    return undefined;
   };
 }
 
