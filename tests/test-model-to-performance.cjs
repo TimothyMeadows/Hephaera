@@ -2525,7 +2525,7 @@ test('same-length replacement dialogue still requires matching speech ancestry a
     blender: { path: f.file('tools/missing-blender'), sha256: '4'.repeat(64) } } }), /exact runtime audio binding/);
   f.save(scope.taskRoot + '/performance-inference-host/verified-speech/' + 'a'.repeat(32) + '.json',
     { schemaVersion: 'hephaera-performance-verified-speech/v1', track: nativeTrack });
-  assert.throws(() => check(), /requires its retained verified speech dispatch/);
+  assert.throws(() => check(), /A private native track cannot serve as performance metadata/);
 });
 
 test('a canonical Audio2Face track stays unopened until its grant and original speech dispatch are verified', async t => {

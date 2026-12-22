@@ -404,7 +404,7 @@ function policyBytes(root, reference, assertReadAuthority) {
 }
 
 function collectPolicy(root, task, brief, provider, add, observe,
-  { readDiscovery, withdrawal = false, assertReadAuthority, checkDiscovered } = {}) {
+  { readDiscovery, withdrawal = false, assertReadAuthority, beforeDiscoveredRead, checkDiscovered } = {}) {
   const style = add('STYLE.md', 'policy', JSON_LIMIT, true);
   const styleInfo = styles.validate(projectFile(root, style.path), () => policyBytes(root, style, assertReadAuthority));
   const policyFiles = ['ENGINE.md', 'ARCHITECTURE.md'];
@@ -422,6 +422,8 @@ function collectPolicy(root, task, brief, provider, add, observe,
     } : readDiscovery,
     readEvidence(file) {
       const name = path.relative(root, file).split(path.sep).join('/');
+      assertReadAuthority?.();
+      if (!admitted.has(name)) beforeDiscoveredRead?.(name);
       observe?.(name);
       const reference = admitted.get(name) ?? evidenceIdentity(root, name, JSON_LIMIT, true, { assertReadAuthority });
       checkDiscovered?.(reference);
@@ -512,17 +514,17 @@ function sourceAcceptance(root, add, reference, source, kind) {
   if (value.upstream) add(value.upstream, 'review');
 }
 
-function protectProducerMetadata(root, reference, dialogue) {
+function protectProducerMetadata(root, reference, dialogue, roles) {
   const voice = require('./performance-voice-handoff.cjs');
   voice.assertDialogueMetadata(reference, dialogue);
-  voice.assertNoProtectedVoiceReference(root, reference);
-  rejectPrivateProducerArtifact(root, reference);
+  voice.assertNoManagedVoiceMetadata(root, reference);
+  rejectPrivateProducerArtifact(root, reference, roles);
 }
 
-function rejectPrivateProducerArtifact(root, reference) {
+function rejectPrivateProducerArtifact(root, reference, { gnmRole, speechRole } = {}) {
   if (reference == null) return;
-  require('./performance-inference.cjs').rejectPrivateProducerMetadata(root, reference);
-  require('./performance-gnm-inference.cjs').rejectPrivateProducerMetadata(root, reference);
+  require('./performance-inference.cjs').rejectPrivateProducerMetadata(root, reference, speechRole);
+  require('./performance-gnm-inference.cjs').rejectPrivateProducerMetadata(root, reference, gnmRole);
 }
 
 function dialogueMetadataGuard(root, output) {
@@ -667,11 +669,18 @@ function admitBrief(root, name, selected, operation, observe) {
   const authoring = brief.authoring ? admitAuthoring(root, addMetadata, selected.task, brief.authoring, {
     clock: data.clock, audioSelection: brief.audio, model, body, rig
   }, rights) : undefined;
-  const policy = collectPolicy(root, selected.task, brief, provider, addMetadata, observe);
+  const guardPolicy = ref => protectProducerMetadata(root, ref, dialogueRef);
+  const policyGuards = { beforeDiscoveredRead: guardPolicy, checkDiscovered: guardPolicy };
+  const policy = collectPolicy(root, selected.task, brief, provider, addMetadata, observe, policyGuards);
   const revalidatePolicy = observe ? () => {
     // Engine discovery includes directory membership and paths absent at admission.
     const discoveries = [];
-    const current = collectPolicy(root, selected.task, brief, provider, collect(root, new Map()), observe, {
+    const collectCurrent = collect(root, new Map());
+    const current = collectPolicy(root, selected.task, brief, provider, (ref, ...args) => {
+      guardPolicy(ref);
+      return collectCurrent(ref, ...args);
+    }, observe, {
+      ...policyGuards,
       readDiscovery(read) {
         const original = read();
         discoveries.push({ read, original });

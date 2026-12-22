@@ -309,6 +309,12 @@ function voiceOwnership(root, recording, observe, { assertReadAuthority, scanAud
     if (protectedInputs.hasDigest(digest)) fail('A protected VOICE cloning reference cannot be read by the performance workflow.');
   }
 
+  function assertMetadata(ref) {
+    assertNoProtected(ref);
+    if (ref != null && managed.has(ref)) fail('A managed VOICE output cannot supply supporting metadata.');
+    denyLinkedReference(root, ref);
+  }
+
   function defaultVoiceStaging(name) {
     return /(?:^|\/)\.art-staging\/media\/voice\//.test(name) || /(?:^|\/)\.hephaera\/\.cache\/.+\/staging\/voice\//.test(name);
   }
@@ -338,7 +344,7 @@ function voiceOwnership(root, recording, observe, { assertReadAuthority, scanAud
     const recorded = BigInt(published.time + 1) * 1_000_000n;
     if (!stat.isFile() || stat.mtimeNs >= recorded || stat.ctimeNs >= recorded) managedRecording();
   }
-  return { assertNoProtected, assertNoProtectedDigest, assertUnmanaged, assertPlaybackFile };
+  return { assertNoProtected, assertNoProtectedDigest, assertMetadata, assertUnmanaged, assertPlaybackFile };
 }
 
 function assertNoProtectedVoiceIdentity(root, ref) {
@@ -348,6 +354,10 @@ function assertNoProtectedVoiceIdentity(root, ref) {
 function assertNoProtectedVoiceReference(root, ref) {
   assertNoProtectedVoiceIdentity(root, ref);
   denyLinkedReference(root, ref);
+}
+
+function assertNoManagedVoiceMetadata(root, ref) {
+  if (ref != null) voiceOwnership(root, undefined, undefined, { scanAudio: false }).assertMetadata(ref);
 }
 
 function assertNoProtectedVoiceReferences(root, refs) {
@@ -398,13 +408,20 @@ function guardPresetReferences(assertNoProtected, value, historicalRoot) {
   visit(value);
 }
 
-function guardPresetValidation(root, assertNoProtected, guardMetadata, brief, candidate) {
+function guardPresetValidation(root, assertNoProtected, guardMetadata, guardInventory, brief, candidate) {
   const { historicalRoot } = brief;
-  const check = value => guardPresetReferences(assertNoProtected, value, historicalRoot);
-  function guardedMetadata(ref, maximum = JSON_LIMIT) {
+  const check = value => guardPresetReferences(guardMetadata, value, historicalRoot);
+  function guardedMetadata(ref, maximum = JSON_LIMIT, providerManifest = false) {
     guardMetadata(ref);
     const value = persistedRead(root, ref, maximum, singleLink);
-    check(value);
+    if (providerManifest && value.schemaVersion === 'bubo-media-manifest/v1' && Array.isArray(value.outputs)) {
+      const { outputs, ...metadata } = value;
+      check(metadata);
+      for (const { path, sha256, ...description } of outputs) {
+        guardPresetReferences(guardInventory, { path, sha256 }, historicalRoot);
+        check(description);
+      }
+    } else check(value);
     return value;
   }
   check(brief);
@@ -417,7 +434,7 @@ function guardPresetValidation(root, assertNoProtected, guardMetadata, brief, ca
   for (const manifest of candidate.manifests || [candidate.manifest]) {
     const parameters = guardedMetadata(manifest).generation?.parameters;
     if (!parameters) voiceMetadataError();
-    const native = guardedMetadata(parameters.nativeManifest);
+    const native = guardedMetadata(parameters.nativeManifest, JSON_LIMIT, true);
     const recorded = guardedMetadata(parameters.sourceRequest);
     if (native.acceptanceClaim) {
       assertNoProtected(native.acceptanceClaim);
@@ -567,7 +584,7 @@ function recorded(root, task, purpose, audio, maximumBytes, verifyScope, guardMe
 function preset(root, task, purpose, audio, maximumBytes, verifyScope, guardMetadata) {
   fields(audio, ['kind', 'state', 'output', 'authorization'], [], 'VOICE take selection');
   if (!VOICE_STATE.test(audio.state?.path || '')) fail('Select the exact task-owned VOICE asset state.');
-  const { assertNoProtected: denyDeclared } = voiceOwnership(root);
+  const { assertNoProtected: denyDeclared, assertMetadata: denyManagedMetadata } = voiceOwnership(root);
   const guarded = new Map();
   const assertNoProtected = ref => {
     guardMetadata?.(ref);
@@ -599,23 +616,46 @@ function preset(root, task, purpose, audio, maximumBytes, verifyScope, guardMeta
   const state = media.load(lifecycle);
   const voiceOutputs = state.events.flatMap(({ kind, data }) => kind === 'candidate' ? data.outputs
     : kind === 'promotion-completed' ? data.runtimeOutputs || [] : []);
+  const declaredOutput = ref => voiceOutputs.some(output => equal(ref, output));
   function guardOutputMetadata(ref) {
     assertDialogueMetadata(ref, audio.output);
     const name = typeof ref === 'string' ? ref : ref?.path;
     if (voiceOutputs.some(output => typeof name === 'string' && physicalKey(name) === physicalKey(output.path)
         || typeof ref?.sha256 === 'string' && ref.sha256 === output.sha256))
       fail('A VOICE audio output cannot supply supporting metadata.');
+    denyManagedMetadata(ref);
     assertNoProtected(ref);
+  }
+  function guardOutputInventory(ref) {
+    denyDeclared(ref);
+    denyLinkedReference(root, ref);
   }
   const nextEvent = eventFolder + '/' + String(state.events.length + 1).padStart(6, '0') + '.json';
   if (state.asset.domain !== 'VOICE') fail('The selected state is not a VOICE asset.');
   // Existing validators traverse cloning reference files. Keep those bytes
   // private until a narrow cloned-output admission is available.
   if (state.asset.modality !== 'preset-speech') fail('This receiving profile admits reviewed preset speech. Clone-source references were not opened.');
-  for (const ref of [audio.output, state.asset.brief, state.asset.selection?.contract ?? 'VOICE.md',
-    state.asset.selection?.media ?? 'MEDIA.md']) assertNoProtected(ref);
-  guardPresetReferences(assertNoProtected, state.asset);
-  for (const event of state.events) guardPresetReferences(assertNoProtected, event);
+  guardOutputInventory(audio.output);
+  for (const ref of [state.asset.brief, state.asset.selection?.contract ?? 'VOICE.md',
+    state.asset.selection?.media ?? 'MEDIA.md']) guardOutputMetadata(ref);
+  guardPresetReferences(guardOutputMetadata, state.asset);
+  for (const event of state.events) {
+    if (event.kind === 'candidate') {
+      const { outputs, ...metadata } = event.data;
+      guardPresetReferences(guardOutputInventory, outputs);
+      guardPresetReferences(guardOutputMetadata, metadata);
+    } else if (event.kind === 'promotion-completed') {
+      const { runtimeOutputs, ...metadata } = event.data;
+      guardPresetReferences(guardOutputInventory, runtimeOutputs);
+      guardPresetReferences(guardOutputMetadata, metadata);
+    } else if (event.kind === 'technical' || event.kind === 'review') {
+      const { references, ...metadata } = event.data;
+      guardPresetReferences(guardOutputMetadata, metadata);
+      // This flat lifecycle index retains identities from both report roles.
+      // The typed report checks below still distinguish the output arrays.
+      for (const ref of references ?? []) (declaredOutput(ref) ? guardOutputInventory : guardOutputMetadata)(ref);
+    } else guardPresetReferences(guardOutputMetadata, event);
+  }
   const { references, requireCurrentGrant } = grantFor(root, task, purpose, audio, guardOutputMetadata);
   snapshot.observe(audio.output);
   function assertReadAuthority() {
@@ -639,9 +679,14 @@ function preset(root, task, purpose, audio, maximumBytes, verifyScope, guardMeta
     fail('Current VOICE technical and independent content decisions are required.');
   const technical = selectedMetadata(technicalEvent.evidence);
   const content = selectedMetadata(contentEvent.evidence);
-  guardPresetReferences(assertNoProtected, technical, brief.historicalRoot);
-  guardPresetReferences(assertNoProtected, content, brief.historicalRoot);
-  guardPresetValidation(root, assertNoProtected, guardOutputMetadata, brief, candidate);
+  const { measurements, outputs: technicalOutputs, ...technicalMetadata } = technical;
+  const { outputs: reviewedOutputs, ...contentMetadata } = content;
+  guardPresetReferences(guardOutputInventory, measurements, brief.historicalRoot);
+  guardPresetReferences(guardOutputInventory, technicalOutputs, brief.historicalRoot);
+  guardPresetReferences(guardOutputInventory, reviewedOutputs, brief.historicalRoot);
+  guardPresetReferences(guardOutputMetadata, technicalMetadata, brief.historicalRoot);
+  guardPresetReferences(guardOutputMetadata, contentMetadata, brief.historicalRoot);
+  guardPresetValidation(root, assertNoProtected, guardOutputMetadata, guardOutputInventory, brief, candidate);
   // The current technical validator verifies and compares this exact reference
   // list, including the native timing evidence used to derive the samples.
   if (!Array.isArray(technical.references)) voiceMetadataError();
@@ -653,7 +698,7 @@ function preset(root, task, purpose, audio, maximumBytes, verifyScope, guardMeta
   const readOptions = { ...singleLink, assertReadAuthority };
   const selectedVoiceOutput = audio.output;
   const status = media.statusFromState(state, { ...lifecycle, assertReadAuthority, selectedVoiceOutput,
-    guardReference: ref => (equal(ref, selectedVoiceOutput) ? assertNoProtected : guardOutputMetadata)(ref) });
+    guardReference: (ref, inventory) => (inventory ? guardOutputInventory : guardOutputMetadata)(ref) });
   assertReadAuthority();
   if (status.stale.length) fail('The selected VOICE take has stale evidence: ' + status.stale.join(', ') + '.');
   if (technicalEvent.assetSha256 !== status.assetSha256 || contentEvent.assetSha256 !== status.assetSha256)
@@ -693,5 +738,5 @@ function admit(root, task, purpose, audio, maximumBytes, guardMetadata) {
   return admitSnapshot(root, task, purpose, audio, maximumBytes, undefined, guardMetadata).handoff;
 }
 
-module.exports = { admit, admitSnapshot, assertNoProtectedVoiceIdentity, assertNoProtectedVoiceReference,
+module.exports = { admit, admitSnapshot, assertNoProtectedVoiceIdentity, assertNoProtectedVoiceReference, assertNoManagedVoiceMetadata,
   assertNoProtectedVoiceReferences, assertNoProtectedVoiceDigest, assertDialogueMetadata, observeVoiceCustody, observePlaybackVoiceCustody };

@@ -23,7 +23,7 @@ function authorize(root, selected, authorization, execute, expected, add) {
     if (execute) fail('Provision --execute requires a separate current provider registration authorization.');
     return {};
   }
-  assertNoProtectedVoiceReference(root, authorization);
+  protectProducerMetadata(root, authorization);
   const ref = add(authorization, 'rights');
   const grant = fields(read(root, ref), ['schemaVersion', 'task', 'purpose', 'backend', 'installation', 'terms',
     'notices', 'authorized', 'expiresAt', 'evidence'], [], 'performance setup authorization');
@@ -34,7 +34,7 @@ function authorize(root, selected, authorization, execute, expected, add) {
     fail('Provider registration authorization must bind the exact task, backend, installation, terms and notices.');
   if ([ref.path, expected.installation.path, expected.terms.path].some(name => name.toLowerCase() === grant.evidence?.path?.toLowerCase()))
     fail('Provider registration requires distinct authorization evidence.');
-  assertNoProtectedVoiceReference(root, grant.evidence);
+  protectProducerMetadata(root, grant.evidence);
   add(grant.evidence, 'rights');
   return { authorization: ref, authorizationExpiresAt: grant.expiresAt };
 }
@@ -63,10 +63,17 @@ function admit(root, selected, input, capability, execute) {
   if (execute && !supplied.authorization) fail('Provision --execute requires a separate current provider registration authorization.');
 
   const bounds = budgets(supplied.budgets);
-  const policy = collectPolicy(root, selected.task, { selection: supplied.localSelection, engine: supplied.engine }, supplied.backend, add);
-  add(selected.taskRoot + '/TASK.md', 'policy', JSON_LIMIT, true);
-  assertNoProtectedVoiceReference(root, supplied.installation);
-  assertNoProtectedVoiceReference(root, supplied.terms);
+  function addMetadata(ref, ...args) {
+    protectProducerMetadata(root, ref);
+    return add(ref, ...args);
+  }
+  const protectPolicy = ref => protectProducerMetadata(root, ref);
+  const policy = collectPolicy(root, selected.task, { selection: supplied.localSelection, engine: supplied.engine },
+    supplied.backend, addMetadata, undefined, { beforeDiscoveredRead: protectPolicy, checkDiscovered: protectPolicy });
+  addMetadata(selected.taskRoot + '/TASK.md', 'policy', JSON_LIMIT, true);
+  for (const role of ['installation', 'terms'])
+    protectProducerMetadata(root, supplied[role], undefined, speech ? { speechRole: role }
+      : { gnmRole: { role, task: selected.task, operation } });
   const admitted = speech ? installedSpeech(root, add(supplied.installation), selected, supplied, add, { offline: true })
     : installedGnm(root, selected, supplied, provider, operation, add);
   const { install, terms, tool, toolRoot } = admitted;

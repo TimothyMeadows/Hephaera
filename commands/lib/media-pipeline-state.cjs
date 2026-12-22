@@ -191,18 +191,19 @@ function observe(state, readOptions, guardReference, selectedVoiceOutput) {
   if (selectedVoiceOutput && (asset.domain !== 'VOICE' || asset.modality !== 'preset-speech'
       || candidate?.data.outputs.filter(ref => matchesOutput(ref, selectedVoiceOutput)).length !== 1))
     fail('A selected output must identify one exact preset VOICE candidate take.');
-  const otherVoiceOutputs = selectedVoiceOutput ? [...candidate.data.outputs, ...(promoted?.data.runtimeOutputs || [])]
-    .filter(ref => !matchesOutput(ref, selectedVoiceOutput)) : [];
-  function verify(ref) {
+  const allVoiceOutputs = selectedVoiceOutput ? state.events.flatMap(({kind,data}) => kind === 'candidate' ? data.outputs
+    : kind === 'promotion-completed' ? data.runtimeOutputs || [] : []) : [];
+  const otherVoiceOutputs = allVoiceOutputs.filter(ref => !matchesOutput(ref, selectedVoiceOutput));
+  function verify(ref, inventory = false) {
     // The complete output set still contributes to the reviewed fingerprint.
     // Its other WAV files are outside the single-take receiving grant.
-    if (otherVoiceOutputs.some(output => matchesOutput(ref, output))) return;
     if (guardReference) {
       if (!ref || typeof ref !== 'object' || Array.isArray(ref) || Object.keys(ref).length !== 2
           || typeof ref.path !== 'string' || typeof ref.sha256 !== 'string' || !SHA.test(ref.sha256))
         fail('Retained lifecycle evidence requires an exact path and SHA-256 identity.');
-      guardReference(ref);
+      guardReference(ref, inventory);
     }
+    if (inventory && otherVoiceOutputs.some(output => matchesOutput(ref, output))) return;
     return identity(root,ref,readOptions);
   }
   let context = null;
@@ -213,11 +214,20 @@ function observe(state, readOptions, guardReference, selectedVoiceOutput) {
   for (const ref of [asset.brief,...asset.references,...(asset.parent?[asset.parent]:[])]) {
     try { verify(ref); } catch { stale.push('input-changed'); }
   }
-  if (candidate) for (const ref of [...(candidate.data.manifests || [candidate.data.manifest]),...candidate.data.outputs,...(candidate.data.references || [])]) {
-    try { verify(ref); } catch { stale.push('candidate-or-provenance-changed'); }
+  if (candidate) {
+    for (const ref of [...(candidate.data.manifests || [candidate.data.manifest]),...(candidate.data.references || [])]) {
+      try { verify(ref); } catch { stale.push('candidate-or-provenance-changed'); }
+    }
+    for (const ref of candidate.data.outputs) {
+      try { verify(ref, true); } catch { stale.push('candidate-or-provenance-changed'); }
+    }
   }
   for (const event of state.events.filter(value=>['technical','review'].includes(value.kind))) {
-    try { verify(event.data.evidence); if (event.data.sourceEvidence) verify(event.data.sourceEvidence); for (const ref of event.data.references || []) verify(ref); }
+    try {
+      verify(event.data.evidence);
+      if (event.data.sourceEvidence) verify(event.data.sourceEvidence);
+      for (const ref of event.data.references || []) verify(ref, allVoiceOutputs.some(output => matchesOutput(ref, output)));
+    }
     catch { stale.push('review-or-technical-evidence-changed'); }
   }
   for (const event of state.events.filter(value=>value.data.request)) {
@@ -228,7 +238,7 @@ function observe(state, readOptions, guardReference, selectedVoiceOutput) {
     try{verify(ref);}catch{stale.push('dispatch-policy-changed');}
   }
   if (promoted) for (const ref of promoted.data.runtimeOutputs || []) {
-    try { verify(ref); } catch { stale.push('promoted-output-changed'); }
+    try { verify(ref, true); } catch { stale.push('promoted-output-changed'); }
   }
   if (promoted) {
     try {

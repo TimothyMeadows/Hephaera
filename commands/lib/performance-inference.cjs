@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const runtime = require('./bubo-runtime.cjs');
 const { CACHE, SHA, JSON_LIMIT, TRACK_LIMIT, collect, collectPolicy, budgets, fields, equal, evidenceIdentity, projectFile, currentExpiry,
-  read, fail, admitDialogue, observeAuthorizations } = require('./performance-pipeline.cjs');
+  read, fail, admitDialogue, dialogueMetadataGuard, protectProducerMetadata, observeAuthorizations } = require('./performance-pipeline.cjs');
 const { assertNoProtectedVoiceReferences, assertDialogueMetadata } = require('./performance-voice-handoff.cjs');
 
 const SPEECH_BACKEND = 'audio2face-3d-regression';
@@ -77,7 +77,7 @@ function admitSpeech(root, selected, options) {
   if (typeof options.purpose !== 'string' || !options.purpose.trim() || options.purpose.length > 256 || options.purpose.includes('\0'))
     fail('Speech inference requires the approved bounded dialogue use purpose.');
   const references = new Map(), add = collect(root, references);
-  assertDialogueMetadata(options.selection);
+  protectProducerMetadata(root, options.selection);
   const selection = add(options.selection, 'input', JSON_LIMIT, true);
   const supplied = fields(read(root, selection), ['schemaVersion', 'backend', 'audio', 'authorization', 'installation', 'terms', 'map', 'budgets'],
     ['localSelection', 'engine'], 'speech inference selection');
@@ -85,9 +85,17 @@ function admitSpeech(root, selected, options) {
     fail('Explicitly select the versioned Audio2Face regression speech route.');
   for (const ref of [supplied.authorization, supplied.terms, supplied.installation, supplied.map, supplied.localSelection])
     assertDialogueMetadata(ref, supplied.audio?.output);
+  function addMetadata(ref, ...args) {
+    protectProducerMetadata(root, ref, supplied.audio?.output);
+    return add(ref, ...args);
+  }
+  for (const role of ['authorization', 'terms', 'installation', 'map'])
+    protectProducerMetadata(root, supplied[role], supplied.audio?.output, { speechRole: role });
   const bounds = budgets(supplied.budgets);
-  const policy = collectPolicy(root, selected.task, { selection: supplied.localSelection, engine: supplied.engine }, supplied.backend, add);
-  add(selected.taskRoot + '/TASK.md', 'policy', JSON_LIMIT, true);
+  const protectPolicy = ref => protectProducerMetadata(root, ref, supplied.audio?.output);
+  const policy = collectPolicy(root, selected.task, { selection: supplied.localSelection, engine: supplied.engine },
+    supplied.backend, addMetadata, undefined, { beforeDiscoveredRead: protectPolicy, checkDiscovered: protectPolicy });
+  addMetadata(selected.taskRoot + '/TASK.md', 'policy', JSON_LIMIT, true);
   const rights = observeAuthorizations(root);
   rights.observe(supplied.authorization);
   const authorization = add(supplied.authorization, 'rights');
@@ -104,7 +112,8 @@ function admitSpeech(root, selected, options) {
   const mapping = fields(read(root, map), ['schemaVersion', 'bindings'], [], 'Audio2Face channel mapping');
   if (mapping.schemaVersion !== 'bubo-audio2face-map/v1' || !Array.isArray(mapping.bindings) || !mapping.bindings.length || mapping.bindings.length > 512)
     fail('A bounded explicit Audio2Face channel mapping is required.');
-  const dialogue = admitDialogue(root, selected.task, options.purpose, supplied.audio, WAV_LIMIT, rights.verify);
+  const dialogue = admitDialogue(root, selected.task, options.purpose, supplied.audio, WAV_LIMIT, rights.verify,
+    dialogueMetadataGuard(root, supplied.audio.output));
   const { handoff, revalidateVoice } = dialogue;
   dialogue.registerReferences(add);
   for (const item of references.values()) {
@@ -264,7 +273,7 @@ function readVerifiedSpeechReceipt(root, add, receiptRef, track, rights) {
   return receipt;
 }
 
-function isNativeTrack(root, file, metadata = false) {
+function isNativeTrack(root, file, metadata = false, role) {
   let remainingEntries = 65536;
   function* entries(relative) {
     const folder = projectFile(root, relative);
@@ -311,12 +320,17 @@ function isNativeTrack(root, file, metadata = false) {
       const outcome = read(root, outcomePath);
       if (typeof file.sha256 === 'string' && outcome?.track?.sha256 === file.sha256) return true;
       const ref = outcome?.track;
-      if (typeof ref?.path !== 'string' || !ref.path.startsWith(attempts + '/') || !nativeTrackPath.test(ref.path)) continue;
+      const evidencePath = outcome?.evidence?.path;
+      const canonicalReceipt = typeof evidencePath === 'string' && evidencePath.startsWith(attempts + '/') && nativeReceiptPath.test(evidencePath);
+      if (metadata && canonicalReceipt && matchesPrivate(outcome.evidence)) return true;
+      const canonicalTrack = typeof ref?.path === 'string' && ref.path.startsWith(attempts + '/') && nativeTrackPath.test(ref.path);
       if (outcome?.operation !== 'speech' || outcome.stage !== 'inferred-track' || outcome.requestId !== entry.name
-          || typeof ref.sha256 !== 'string' || !SHA.test(ref.sha256) || outcome.qualified !== false || outcome.pinned?.apiVersion !== 2
+          || !canonicalTrack || !canonicalReceipt || typeof ref?.sha256 !== 'string' || !SHA.test(ref.sha256)
+          || outcome.qualified !== false || outcome.pinned?.apiVersion !== 2
           || !/^[a-f0-9]{40}$/.test(outcome.pinned.revision || '') || !SHA.test(outcome.pinned.resourceCatalogSha256 || '')
-          || outcome.evidence?.path !== path.posix.dirname(ref.path) + '/receipt.json' || !SHA.test(outcome.evidence.sha256 || '')) {
-        unresolvedAttempts.add(ref.path);
+          || evidencePath !== path.posix.dirname(ref.path) + '/receipt.json' || !SHA.test(outcome.evidence.sha256 || '')) {
+        if (canonicalTrack) unresolvedAttempts.add(ref.path);
+        if (canonicalReceipt) unresolvedAttempts.add(path.posix.dirname(evidencePath) + '/speech-track.json');
         continue;
       }
       const candidateDigests = dispatchTracks.get(ref.path) ?? new Set();
@@ -359,7 +373,8 @@ function isNativeTrack(root, file, metadata = false) {
       }
       if (!speech && ambiguous) return true;
       if (!metadata || !speech) continue;
-      if ([proof.evidence, speech.wav, speech.installation, speech.map].some(matchesPrivate)) return true;
+      if ([proof.evidence, speech.wav].some(matchesPrivate)
+          || ['installation', 'map'].some(key => !(key === role && equal(file, speech[key])) && matchesPrivate(speech[key]))) return true;
       const installation = read(root, speech.installation, 1048576);
       if (installation.schemaVersion === 'bubo-audio2face-installation/v1' && Array.isArray(installation.files)
           && installation.files.length <= 256 && installation.files.some(matchesPrivate)) return true;
@@ -368,9 +383,9 @@ function isNativeTrack(root, file, metadata = false) {
   return false;
 }
 
-function rejectPrivateProducerMetadata(root, reference) {
+function rejectPrivateProducerMetadata(root, reference, role) {
   const file = typeof reference === 'string' ? { path: reference } : reference;
-  if (isNativeTrack(root, file, true)) fail('A private native track cannot serve as performance metadata. Native producer artifacts require their declared role.');
+  if (isNativeTrack(root, file, true, role)) fail('A private native track cannot serve as performance metadata. Native producer artifacts require their declared role.');
 }
 
 module.exports = { MEDIA_STATE, SPEECH_BACKEND, locations, overlaps, installedSpeech, verifyInferenceTool, admitSpeech, checkSpeechResult,

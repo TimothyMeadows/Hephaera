@@ -2,7 +2,7 @@
 
 const path = require('node:path');
 const { CACHE, SHA, projectFile, collect, collectPolicy, budgets, fields, equal, evidenceIdentity, currentExpiry, read, readEvidence, fail, admitDialogue,
-  observeFiles } =
+  dialogueMetadataGuard, observeFiles, protectProducerMetadata } =
   require('./performance-pipeline.cjs');
 const { assertDialogueMetadata } = require('./performance-voice-handoff.cjs');
 
@@ -24,13 +24,13 @@ function admit(root, selected, selection, profile) {
       || !/^[a-z][a-z0-9-]{1,15}-$/.test(profile.endpointPrefix))
     fail('The verified runtime lacks the supported local prepared playback transport.');
   const scope = new Map(), add = collect(root, scope);
-  assertDialogueMetadata(selection);
+  protectProducerMetadata(root, selection);
   const selectionRef = add(selection, 'input', undefined, true);
   const supplied = fields(read(root, selectionRef), ['schemaVersion', 'open', 'audio', 'budgets'], ['engine'], 'buffered playback selection');
   if (supplied.schemaVersion !== 'hephaera-performance-buffered-selection/v1') fail('Select the versioned buffered playback profile.');
   const bounds = budgets(supplied.budgets);
   if (bounds.timeoutSeconds > 900) fail('Buffered playback is limited to a fifteen-minute host session.');
-  assertDialogueMetadata(supplied.open, supplied.audio?.output);
+  protectProducerMetadata(root, supplied.open, supplied.audio?.output);
   const sessionFiles = observeFiles(root, 'Buffered playback session-open or admission evidence changed during dialogue admission.');
   sessionFiles.observe(supplied.open);
   const open = add(supplied.open);
@@ -56,10 +56,12 @@ function admit(root, selected, selection, profile) {
   }
   guardMetadata(value.admission);
   guardMetadata(supplied.audio?.output);
+  protectProducerMetadata(root, value.admission, value.wav);
   sessionFiles.observe(value.admission);
   const admission = add(value.admission, 'rights');
   const rejectAdmission = () => fail('Buffered playback needs a current grant for the exact face, WAV and playback interval.');
   function verifyAdmission(opened) {
+    protectProducerMetadata(root, admission, value.wav);
     const grant = fields(read(root, admission), ['schemaVersion', 'task', 'purpose', 'authorized', 'expiresAt', 'wav', 'face', 'playableStart', 'playableEnd'],
       [], 'buffered playback authorization');
     if (grant.schemaVersion !== 'bubo-buffered-live-admission/v1' || grant.task !== selected.task || grant.purpose !== PURPOSE
@@ -73,26 +75,34 @@ function admit(root, selected, selection, profile) {
     sessionFiles.verify();
     if (!currentExpiry(initialExpiry)) rejectAdmission();
   }
-  const dialogue = admitDialogue(root, selected.task, PURPOSE, supplied.audio, VOICE_LIMIT, assertSessionAuthority, guardMetadata);
+  const guardDialogue = dialogueMetadataGuard(root, value.wav);
+  const dialogue = admitDialogue(root, selected.task, PURPOSE, supplied.audio, VOICE_LIMIT, assertSessionAuthority,
+    ref => { guardMetadata(ref); guardDialogue(ref); });
   const { handoff } = dialogue;
   if (!equal(handoff.output, value.wav) || BigInt(value.playableEnd) > BigInt(handoff.playable.length))
     fail('The buffered interval must belong to the selected authorized dialogue take.');
   const { assertReadAuthority } = dialogue;
-  function addMetadata(ref, kind, limit, discovered) {
+  function protectMetadata(ref) {
     guardMetadata(ref);
+    protectProducerMetadata(root, ref, value.wav);
+  }
+  function addMetadata(ref, kind, limit, discovered) {
     assertReadAuthority();
+    protectMetadata(ref);
     const identity = add(ref, kind, limit, discovered, { assertReadAuthority });
-    guardMetadata(identity);
+    protectMetadata(identity);
     assertReadAuthority();
     return identity;
   }
-  const policy = collectPolicy(root, selected.task, supplied, null, addMetadata, guardMetadata,
-    { assertReadAuthority, checkDiscovered: guardMetadata });
+  const policy = collectPolicy(root, selected.task, supplied, null, addMetadata, protectMetadata,
+    { assertReadAuthority, beforeDiscoveredRead: protectMetadata, checkDiscovered: protectMetadata });
   addMetadata(selected.taskRoot + '/TASK.md', 'policy', undefined, true);
+  protectProducerMetadata(root, face, value.wav);
   add(face, 'input', FACE_LIMIT, false, { assertReadAuthority });
-  dialogue.registerReferences(addMetadata);
+  dialogue.registerReferences((ref, ...args) => (equal(ref, handoff.output) ? add : addMetadata)(ref, ...args));
   assertSessionAuthority();
   function revalidateVoice() {
+    protectProducerMetadata(root, open, value.wav);
     const expiresAt = verifyAdmission(read(root, open));
     dialogue.revalidateVoice();
     sessionFiles.verify();

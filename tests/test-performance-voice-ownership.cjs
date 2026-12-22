@@ -8,13 +8,14 @@ const path = require('node:path');
 const { test } = require('node:test');
 const { monitorPathReads, monitorDescriptorReads } = require('./lib/path-read-monitor.cjs');
 const { admit, admitSnapshot, assertNoProtectedVoiceIdentity, assertNoProtectedVoiceReference } = require('../commands/lib/performance-voice-handoff.cjs');
-const { admitBrief, admitDialogue, collect, collectPolicy, identity, importedSpeechSubject, locations, write: writePerformance } =
+const { admitBrief, admitDialogue, collect, collectPolicy, dialogueMetadataGuard, identity, importedSpeechSubject, locations,
+  protectProducerMetadata, write: writePerformance } =
   require('../commands/lib/performance-pipeline.cjs');
 const runtimeFiles = require('../commands/lib/bubo-runtime.cjs');
 const { canonical } = runtimeFiles;
 const { createAdapter } = require('../commands/lib/bubo-performance-adapter.cjs');
 const nativeOwnership = require('../commands/lib/performance-ownership.cjs');
-const { checkSpeechResult, installedSpeech, isNativeTrack, locations: inferenceLocations, MEDIA_STATE,
+const { checkSpeechResult, installedSpeech, isNativeTrack, retainSpeech, locations: inferenceLocations, MEDIA_STATE,
   SPEECH_BACKEND } = require('../commands/lib/performance-inference.cjs');
 const { checkGnmResult, installedGnm } = require('../commands/lib/performance-gnm-inference.cjs');
 const { latest } = require('../commands/lib/performance-release.cjs');
@@ -336,7 +337,28 @@ test('a reviewed VOICE batch hands off one take without reading a sibling WAV or
     if (matches(selectedStat)) selectedReads++;
   });
   const allowed = f.selection('VOICE', output, state);
-  const first = admit(f.root, performance, purpose, allowed);
+  const producer = inferenceLocations('earlier-speech');
+  const attempt = producer.output + '/audio2face/attempts/' + '1'.repeat(32);
+  const track = f.save(attempt + '/speech-track.json', { schemaVersion: 'bubo-face-track/v1', fixture: true });
+  const nativeReceipt = f.save(attempt + '/receipt.json', { track, original: sibling });
+  const speech = { wav: sibling, clock, playableStart: '0', playableEnd: clock.length,
+    installation: f.save('tools/earlier-speech-install.json', { schemaVersion: 'bubo-audio2face-installation/v1', files: [] }),
+    map: f.save('tools/earlier-speech-map.json', {}), authorization: f.save('test-performance/earlier-speech-use.json', {}),
+    terms: f.save('test-performance/earlier-speech-policy.json', {}) };
+  const requestId = 'perf-12345678-1234-4234-a234-123456789abc';
+  const dispatch = producer.host + '/dispatch/' + requestId;
+  const request = f.save(dispatch + '/request.json', { schemaVersion: 'bubo-performance-request/v1', operation: 'speech', requestId, speech });
+  const protectedContext = f.save(dispatch + '/bubo-host/12345678-1234-4234-a234-123456789abc/host-context.json',
+    { schemaVersion: 'bubo-host-context/v1', task: producer.task, projectRoot: f.root, policy: { pipeline: 'LOCAL' },
+      roots: { state: producer.output, mediaState: MEDIA_STATE },
+      references: [...[request, sibling, speech.installation, speech.map].map(ref => ({ ...ref, kind: 'input' })),
+        ...[speech.authorization, speech.terms].map(ref => ({ ...ref, kind: 'rights' }))] });
+  const pinned = { apiVersion: 2, revision: '2'.repeat(40), resourceCatalogSha256: '3'.repeat(64) };
+  const result = f.save(dispatch + '/speech-result.json', { operation: 'speech', stage: 'inferred-track', requestId,
+    evidence: nativeReceipt, track, pinned, qualified: false });
+  retainSpeech((_root, name, value) => f.save(name, value), f.root, { evidence: nativeReceipt, track },
+    { requestId, requestRef: request }, { contextFile: protectedContext.path, hostContextSha256: protectedContext.sha256 }, pinned, result);
+  const first = admit(f.root, performance, purpose, allowed, undefined, dialogueMetadataGuard(f.root, output));
   assert.deepEqual(first.output, output);
   assert.deepEqual(first.references.filter(ref => ref.kind === 'review').map(ref => ref.file),
     [state, candidate.brief, approved.technical, approved.content, approvedContent.sourceEvidence]);
@@ -380,6 +402,7 @@ test('a reviewed VOICE batch hands off one take without reading a sibling WAV or
   assert.deepEqual(admit(f.root, performance, purpose, allowed), first);
   assert.throws(() => admit(f.root, performance, purpose, { ...allowed, output: sibling }), /Dialogue-use grant/);
   assert.throws(() => admit(f.root, performance, purpose, f.selection('VOICE', output, state, alias)), /VOICE audio output cannot supply/);
+  assert.throws(() => protectProducerMetadata(f.root, alias), /managed VOICE output/);
   assert.deepEqual(pathReads, []);
   assert.deepEqual(descriptorReads, []);
 });
