@@ -8,7 +8,7 @@ import {fixtureGlb} from '/assets/performance-engine-fixture.mjs';
 const width = 480, height = 270;
 const fingerprint = 'e'.repeat(64);
 const software = new URLSearchParams(window.location.search).get('backend') === 'swiftshader';
-const audioOutput = software ? 'browser-silent-sink' : 'default-device';
+const audioOutput = 'browser-silent-sink';
 const manifest = {
   schemaVersion: 'bubo-performance-blender-bindings/v1', rigFingerprint: fingerprint,
   clock: {rate: 24000, length: '24000'}, frameRate: {numerator: 60, denominator: 1}, clip: 'PerformanceFace',
@@ -53,10 +53,10 @@ function worldPoseError(node, expected) {
 }
 
 function openAudioContext(sampleRate) {
-  const context = new AudioContext(software ? {sampleRate, sinkId:{type:'none'}} : {sampleRate});
-  if (software && context.sinkId?.type !== 'none') {
+  const context = new AudioContext({sampleRate, sinkId:{type:'none'}});
+  if (context.sinkId?.type !== 'none') {
     void context.close();
-    throw new Error('The software fixture requires a browser silent audio sink');
+    throw new Error('The performance fixture requires a browser silent audio sink');
   }
   return context;
 }
@@ -91,7 +91,8 @@ window.exercisePerformanceAudio = async () => {
     check(clock.read().tick === 6000, 'Audio clock seek did not retain its sample');
     clock.play(operation);
     const resumed = await waitForTick(7000);
-    return {actualWebAudio:true, acousticCapture:false, audioOutput, sampleRate:context.sampleRate, first, paused:paused.tick, seek:6000, resumed};
+    return {actualWebAudio:true, acousticCapture:false, audioOutput, audioSinkType:context.sinkId.type,
+      sampleRate:context.sampleRate, first, paused:paused.tick, seek:6000, resumed};
   } finally {
     clock.dispose();
     output.disconnect();
@@ -349,7 +350,7 @@ window.exerciseBakedActor = async packageSha256 => {
     output.disconnect();
     void context.close();
   }, {once:true});
-  return {fixtureOnly:true, actualWebAudio:true, acousticCapture:false, audioOutput, bodyClip:body.name,
+  return {fixtureOnly:true, actualWebAudio:true, acousticCapture:false, audioOutput, audioSinkType:context.sinkId.type, bodyClip:body.name,
     peakWink, oppositeWink, jawTravel, bodyPoseError, sampleTick:resumed.tick,
     pausedTick, pausedWink:pausedPose, pausedDriftSamples, pausedFrames, pausedVisibleWinkPixels,
     resumed:{phaseStartTick:middleTick, phaseEndTick, outputTick:resumed.outputTick, expectedWink:resumedExpected,
