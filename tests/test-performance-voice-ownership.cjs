@@ -1256,7 +1256,8 @@ test('native initialization commits only the verified dialogue and owned result'
   });
 });
 
-test('initialization recovery rescans actual pending VOICE output after retiring its alias', async t => {
+for (const interrupted of [false, true]) test('initialization rescans actual pending VOICE output during '
+    + (interrupted ? 'recovery' : 'ordinary commitment'), async t => {
   const f = fixture(t);
   const audioBytes = wav(.125);
   const recording = f.save('recordings/recovery.wav', audioBytes);
@@ -1290,27 +1291,48 @@ process.stdout.write(JSON.stringify({ schemaVersion: 'bubo-execution-result/v1',
   hostContextSha256: digest(contextBytes), data: { stage: 'initialized', mode: 'generated', manifest: { path: file, sha256: digest(bytes) } } }));
 `);
   const options = { root: f.root, task: performance, asset, version: 'v1', actor: 'actor', brief: input.path };
+  const copied = path.join(f.root, pendingVoice.staging, 'copied.wav');
   const writer = f.save('receipt-interruption.cjs', `
 const fs = require('node:fs'), path = require('node:path');
 const { createAdapter } = require(${JSON.stringify(require.resolve('../commands/lib/bubo-performance-adapter.cjs'))});
-const link = fs.linkSync;
-fs.linkSync = (from, to) => { link(from, to); if (path.basename(to) === 'init-result.json') process.exit(89); };
+if (${interrupted}) {
+  const link = fs.linkSync;
+  fs.linkSync = (from, to) => { link(from, to); if (path.basename(to) === 'init-result.json') process.exit(89); };
+} else {
+  const unlink = fs.unlinkSync;
+  fs.unlinkSync = file => {
+    unlink(file);
+    if (path.basename(file).startsWith('init-result.json.') && file.endsWith('.pending')) {
+      const copy = ${JSON.stringify(copied)};
+      fs.mkdirSync(path.dirname(copy), { recursive: true });
+      fs.writeFileSync(copy, Buffer.from(${JSON.stringify(audioBytes.toString('base64'))}, 'base64'));
+    }
+  };
+}
 createAdapter({ metadata: { verified: () => (${JSON.stringify(info)}) } }).run('init', ${JSON.stringify(options)})
   .catch(error => { console.error(error); process.exitCode = 1; });
 `);
   const child = spawnSync(process.execPath, [path.join(f.root, writer.path)],
     { cwd: f.root, encoding: 'utf8', timeout: 30_000, windowsHide: true });
-  assert.equal(child.status, 89, child.stderr || child.error?.message);
   const receipt = path.join(f.root, selected.host, 'init-result.json');
+  if (!interrupted) {
+    assert.equal(child.status, 1, child.stderr || child.error?.message || 'The original writer accepted VOICE-owned dialogue.');
+    assert.match(child.stderr, managed);
+    assert.deepEqual(fs.readFileSync(copied), audioBytes);
+    assert.equal(fs.existsSync(receipt), false);
+    assert.ok(!fs.readdirSync(path.dirname(receipt)).some(name => name.startsWith('init-result.json.')));
+    return;
+  }
+  assert.equal(child.status, 89, child.stderr || child.error?.message);
   const pending = fs.readdirSync(path.dirname(receipt)).find(name => /^init-result\.json\..*\.pending$/.test(name));
   assert.ok(pending);
-  const alias = path.join(path.dirname(receipt), pending), copied = pendingVoice.staging + '/copied.wav';
+  const alias = path.join(path.dirname(receipt), pending);
   const unlink = fs.unlinkSync;
   let copiedAtRetirement = false;
   const hook = t.mock.method(fs, 'unlinkSync', file => {
     unlink(file);
     if (file === alias) {
-      f.save(copied, audioBytes);
+      f.save(pendingVoice.staging + '/copied.wav', audioBytes);
       copiedAtRetirement = true;
     }
   });
@@ -1321,7 +1343,7 @@ createAdapter({ metadata: { verified: () => (${JSON.stringify(info)}) } }).run('
   assert.equal(fs.statSync(receipt).nlink, 1);
   assert.equal((await adapter.run('status', { root: f.root, manifest: selected.manifest })).stage, 'initialization-incomplete');
   hook.mock.restore();
-  unlink(path.join(f.root, copied));
+  unlink(copied);
   assert.equal((await adapter.run('init', options)).stage, 'initialized');
 });
 

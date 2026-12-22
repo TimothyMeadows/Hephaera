@@ -723,6 +723,7 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
             return () => {
               admitted.revalidatePolicy?.();
               recheck?.();
+              prepared.revalidateAdmission?.();
               initInputs.verify();
             };
           });
