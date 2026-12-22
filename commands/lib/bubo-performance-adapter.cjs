@@ -606,6 +606,7 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
             permission?.();
           }
           prepared.revalidateRetiredBake?.();
+          prepared.recheckBakeAdmission?.();
           if (operation === 'bake' || prepared.retainedComposition) prepared.stageEvidence?.verify();
         } catch (error) {
           // The transport has not reached spawn. Close the retained launch
@@ -958,7 +959,10 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
           const prepared = prepare(root, selected, operation, admitted, manifest, parentManifest, info, options, stageEvidence, { recovery, retiredBake });
           return recoverStage(root, selected, operation, stage, prepared, admitted, recovery);
         }
-        const retainedHostBake = operation === 'bake' ? stageReceipt(root, selected, 'bake', stageEvidence.observe) : undefined;
+        const bakeAdmission = operation === 'bake'
+          ? pipeline.observeFiles(root, 'The host bake receipt changed before native launch:') : undefined;
+        const retainedHostBake = bakeAdmission ? stageReceipt(root, selected, 'bake', bakeAdmission.observe) : undefined;
+        if (retainedHostBake) stageEvidence.observe(selected.host + '/bake-result.json');
         const retiredBake = operation === 'bake' && !retainedHostBake ? owner.previousBakeCompletion() : undefined;
         const recoveredBake = retiredBake && verifyRetiredBake(selected,
           prepare(root, selected, operation, admitted, manifest, parentManifest, info, options, stageEvidence,
@@ -974,6 +978,7 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
         const nativeOperation = resumed ? 'validate' : operation;
         const prepared = prepare(root, selected, nativeOperation, admitted, resumed?.manifest ?? manifest, parentManifest, info, options,
           stageEvidence, { recoveredBake, retiredBake, retainedHostBake });
+        prepared.recheckBakeAdmission = bakeAdmission?.verify;
         if (initInputs) {
           for (const ref of prepared.scope.values()) initInputs.observe(ref);
           prepared.auditLaunch = ({ context }) => initInputs.observe(context);
