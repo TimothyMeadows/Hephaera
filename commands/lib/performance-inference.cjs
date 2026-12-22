@@ -173,20 +173,8 @@ function retainSpeech(write, root, data, prepared, launched, pinned, result) {
   });
 }
 
-function verifySpeechProducer(root, add, receiptRef, track, rights) {
-  const proofPath = nativeProofPath(receiptRef);
-  const readOptions = { assertReadAuthority: rights.verify };
-  function readOriginal(ref, kind, limit = JSON_LIMIT) {
-    return read(root, add(ref, kind, limit, false, readOptions), limit, readOptions);
-  }
-  rights.observe(proofPath);
-  let proofRef;
-  try { proofRef = add(proofPath, 'review', JSON_LIMIT, true, readOptions); }
-  catch (error) {
-    if (error.code !== 'ENOENT') throw error;
-    fail('Native speech ancestry has no retained verified speech dispatch.');
-  }
-  const proof = fields(read(root, proofRef, JSON_LIMIT, readOptions),
+function verifySpeechDispatch(root, receiptRef, track, value, readOriginal, observe) {
+  const proof = fields(value,
     ['schemaVersion', 'requestId', 'request', 'context', 'pinned', 'result', 'evidence', 'track'], [], 'verified speech dispatch');
   const producer = locations(nativeReceiptPath.exec(receiptRef.path)[1]);
   if (proof.schemaVersion !== 'hephaera-performance-verified-speech/v1' || !requestIdentity.test(proof.requestId || '')
@@ -194,10 +182,10 @@ function verifySpeechProducer(root, add, receiptRef, track, rights) {
       || proof.pinned?.apiVersion !== 2 || !/^[a-f0-9]{40}$/.test(proof.pinned?.revision || '') || !SHA.test(proof.pinned?.resourceCatalogSha256 || ''))
     fail('Native speech ancestry differs from its retained verified speech dispatch.');
   const dispatch = producer.host + '/dispatch/' + proof.requestId;
-  if (proof.request?.path !== dispatch + '/request.json' || !proof.context?.path?.startsWith(dispatch + '/')
+  if (proof.request?.path !== dispatch + '/request.json' || proof.context?.path !== dispatch + '/host-context.json'
       || proof.result?.path !== dispatch + '/speech-result.json')
     fail('Native speech evidence points outside its verified dispatch.');
-  for (const ref of [proof.request, proof.context, proof.result]) rights.observe(ref);
+  for (const ref of [proof.request, proof.context, proof.result]) observe?.(ref);
   const request = readOriginal(proof.request, 'review');
   const context = readOriginal(proof.context, 'review');
   const output = readOriginal(proof.result, 'review');
@@ -219,6 +207,25 @@ function verifySpeechProducer(root, add, receiptRef, track, rights) {
         fail('Native speech ancestry differs from its original protected ' + kind + ' reference.');
     }
   }
+  return { producer, speech: request.speech };
+}
+
+function verifySpeechProducer(root, add, receiptRef, track, rights) {
+  const proofPath = nativeProofPath(receiptRef);
+  const readOptions = { assertReadAuthority: rights.verify };
+  function readOriginal(ref, kind, limit = JSON_LIMIT) {
+    return read(root, add(ref, kind, limit, false, readOptions), limit, readOptions);
+  }
+  rights.observe(proofPath);
+  let proofRef;
+  try { proofRef = add(proofPath, 'review', JSON_LIMIT, true, readOptions); }
+  catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    fail('Native speech ancestry has no retained verified speech dispatch.');
+  }
+  const proof = read(root, proofRef, JSON_LIMIT, readOptions);
+  const { producer, speech } = verifySpeechDispatch(root, receiptRef, track, proof, readOriginal, rights.observe);
+  const { wav, installation, authorization, terms } = speech;
   for (const ref of [authorization, terms, installation]) rights.observe(ref);
   const grant = fields(readOriginal(authorization, 'rights', 65536),
     ['schemaVersion', 'task', 'purpose', 'scope', 'source', 'expiresAt', 'authorized'], [], 'original speech-analysis grant');
@@ -238,7 +245,7 @@ function verifySpeechProducer(root, add, receiptRef, track, rights) {
   if (install.schemaVersion !== 'bubo-audio2face-installation/v1' || install.profile !== 'regression' || install.modelId !== policy.modelId)
     fail('Current Audio2Face producer terms must cover the exact installed model.');
   rights.verify();
-  return request.speech;
+  return speech;
 }
 
 function readVerifiedSpeechReceipt(root, add, receiptRef, track, rights) {
@@ -253,7 +260,7 @@ function readVerifiedSpeechReceipt(root, add, receiptRef, track, rights) {
   return receipt;
 }
 
-function isNativeTrack(root, file) {
+function isNativeTrack(root, file, metadata = false) {
   let remainingEntries = 65536;
   function* entries(relative) {
     const folder = projectFile(root, relative);
@@ -268,8 +275,20 @@ function isNativeTrack(root, file) {
     } finally { dir.closeSync(); }
   }
 
-  if (isNativeSpeechTrackPath(file.path)) return true;
-  const bytes = fs.statSync(projectFile(root, file.path)).size;
+  if (isNativeSpeechTrackPath(file.path) || metadata && /^\.hephaera\/\.cache\/tasks\/[^/]+\/performance-inference\/audio2face\/attempts\/[a-f\d]{32}\//i.test(file.path))
+    return true;
+  const target = projectFile(root, file.path);
+  const identity = fs.lstatSync(target, { bigint: true, throwIfNoEntry: false });
+  const bytes = identity?.size;
+  function matchesPrivate(reference) {
+    if (typeof reference?.path !== 'string') return false;
+    if (typeof file.sha256 === 'string' && file.sha256 === reference.sha256) return true;
+    const original = projectFile(root, reference.path);
+    if (original === target || process.platform === 'win32' && original.toLowerCase() === target.toLowerCase()) return true;
+    const physical = fs.lstatSync(original, { bigint: true, throwIfNoEntry: false });
+    return Boolean(identity && physical && (identity.ino !== 0n && identity.ino === physical.ino && identity.dev === physical.dev
+      || !file.sha256 && identity.size === physical.size));
+  }
   for (const task of entries(CACHE + '/tasks')) {
     if (!task.isDirectory() || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(task.name)) continue;
     const location = locations(task.name);
@@ -285,7 +304,7 @@ function isNativeTrack(root, file) {
       const outcomePath = dispatch + '/' + entry.name + '/speech-result.json';
       if (!fs.existsSync(projectFile(root, outcomePath))) continue;
       const outcome = read(root, outcomePath);
-      if (outcome?.track?.sha256 === file.sha256) return true;
+      if (typeof file.sha256 === 'string' && outcome?.track?.sha256 === file.sha256) return true;
       const ref = outcome?.track;
       if (outcome?.operation !== 'speech' || outcome.stage !== 'inferred-track' || outcome.requestId !== entry.name
           || typeof ref?.path !== 'string' || !ref.path.startsWith(attempts + '/') || !nativeTrackPath.test(ref.path)
@@ -301,32 +320,48 @@ function isNativeTrack(root, file) {
     const ids = new Set();
     for (const entry of entries(attempts)) if (/^[a-f0-9]{32}$/.test(entry.name)) ids.add(entry.name);
     for (const entry of entries(verified)) if (/^[a-f0-9]{32}\.json$/.test(entry.name)) ids.add(entry.name.slice(0, -5));
+    for (const track of dispatchTracks.keys()) ids.add(path.posix.basename(path.posix.dirname(track)));
     for (const id of ids) {
       const trackPath = attempts + '/' + id + '/speech-track.json';
       const candidateDigests = dispatchTracks.get(trackPath) ?? new Set();
       // The host dispatch identifies the reserved bytes without opening the
       // producer's private native receipt during unrelated file-role checks.
       const hostReceipt = verified + '/' + id + '.json';
-      if (fs.existsSync(projectFile(root, hostReceipt))) {
-        const proof = read(root, hostReceipt);
-        if (proof.schemaVersion !== 'hephaera-performance-verified-speech/v1' || proof.track?.path !== trackPath
-            || typeof proof.track.sha256 !== 'string' || !SHA.test(proof.track.sha256))
-          fail('Retained native speech provenance is invalid.');
-        if (proof.track.sha256 === file.sha256) return true;
-        candidateDigests.add(proof.track.sha256);
+      const proof = fs.existsSync(projectFile(root, hostReceipt)) ? read(root, hostReceipt) : undefined;
+      if (typeof file.sha256 === 'string' && proof?.track?.path === trackPath && proof.track.sha256 === file.sha256) return true;
+      const physical = fs.lstatSync(projectFile(root, trackPath), { bigint: true, throwIfNoEntry: false });
+      const receiptPath = path.posix.dirname(trackPath) + '/receipt.json';
+      if (metadata && [trackPath, receiptPath, path.posix.dirname(trackPath) + '/receipt.pending.json']
+        .some(name => matchesPrivate({ path: name }))) return true;
+      const unresolved = !physical && (proof || candidateDigests.size !== 0
+        || fs.existsSync(projectFile(root, receiptPath)));
+      const ambiguous = identity && (physical?.size === bytes || unresolved);
+      if (!ambiguous && !metadata) continue;
+      if (physical && (!physical.isFile() || physical.nlink !== 1n)) fail('Retained native speech track requires a regular single-link file.');
+      let speech;
+      if (candidateDigests.size === 1 && candidateDigests.has(proof?.track?.sha256)
+          && proof?.track?.path === trackPath && proof?.evidence?.path === receiptPath) {
+        try {
+          ({ speech } = verifySpeechDispatch(root, proof.evidence, proof.track, proof, ref => read(root, ref)));
+        } catch {
+          // An absent, altered, or unlinked host record cannot clear equal-size private bytes.
+        }
       }
-      // Exact retained identities rule out unrelated tracks without opening their
-      // bodies. Equal-size bytes with no unambiguous identity remain private.
-      if (candidateDigests.size === 1) continue;
-      const physical = fs.lstatSync(projectFile(root, trackPath), { throwIfNoEntry: false });
-      if (physical?.size === bytes) {
-        if (!physical.isFile() || physical.nlink !== 1) fail('Retained native speech track requires a regular single-link file.');
-        return true;
-      }
+      if (!speech && ambiguous) return true;
+      if (!metadata || !speech) continue;
+      if ([proof.evidence, speech.wav, speech.installation, speech.map].some(matchesPrivate)) return true;
+      const installation = read(root, speech.installation, 1048576);
+      if (installation.schemaVersion === 'bubo-audio2face-installation/v1' && Array.isArray(installation.files)
+          && installation.files.length <= 256 && installation.files.some(matchesPrivate)) return true;
     }
   }
   return false;
 }
 
+function rejectPrivateProducerMetadata(root, reference) {
+  const file = typeof reference === 'string' ? { path: reference } : reference;
+  if (isNativeTrack(root, file, true)) fail('A private native track cannot serve as performance metadata. Native producer artifacts require their declared role.');
+}
+
 module.exports = { MEDIA_STATE, SPEECH_BACKEND, locations, overlaps, installedSpeech, verifyInferenceTool, admitSpeech, checkSpeechResult,
-  retainSpeech, readVerifiedSpeechReceipt, isNativeSpeechReceiptPath, isNativeSpeechTrackPath, isNativeTrack };
+  retainSpeech, readVerifiedSpeechReceipt, isNativeSpeechReceiptPath, isNativeSpeechTrackPath, isNativeTrack, rejectPrivateProducerMetadata };

@@ -889,10 +889,9 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
     let subject = null, authoring;
     if (options.manifest) subject = stateDetail(root, locationFromManifest(options.manifest));
     if (options.brief) {
-      const { assertDialogueMetadata } = require('./performance-voice-handoff.cjs');
-      assertDialogueMetadata(options.brief);
+      pipeline.protectProducerMetadata(root, options.brief);
       const brief = read(root, options.brief);
-      assertDialogueMetadata(brief.rights, brief.audio?.output);
+      pipeline.protectProducerMetadata(root, brief.rights, brief.audio?.output);
       const rights = readEvidence(root, brief.rights);
       const task = ident(rights.task, 'task'), asset = ident(rights.asset, 'asset');
       const admitted = admitBrief(root, options.brief, { task, asset }, operation);
@@ -1075,12 +1074,7 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
       } else ({ admitted, manifest } = nextState(root, selected, info, operation, stageEvidence?.observe));
       function forRigReview(data, prepared) {
         if (operation !== 'prepare-rig' || options.forReview !== true) return data;
-        return { ...data, revalidateSource() {
-          const permission = prepared.revalidateAdmission?.();
-          const discovery = admitted.revalidatePolicy?.();
-          permission?.();
-          discovery?.();
-        } };
+        return { ...data, revalidateSource: stageCommitCheck(prepared, admitted)() };
       }
       return nativeOwnership.run(root, selected, operation, async owner => {
         const recovery = stage && owner.previousStagePublication();

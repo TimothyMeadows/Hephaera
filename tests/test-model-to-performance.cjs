@@ -2426,8 +2426,9 @@ test('a canonical Audio2Face track stays unopened until its grant and original s
     scope: 'speech-animation', source: track, expiresAt: '2099-01-01T00:00:00Z', authorized: true };
   const authorization = f.save('inputs/native-speech-animation.json', grant);
   const mismatched = f.save('inputs/native-mismatched-authorization.json', { ...grant, scope: 'capture-retarget' });
+  const model = f.save('tools/native-test-model/model.json', { fixture: 'model' });
   const installation = f.save('tools/native-fixture-installation.json', {
-    schemaVersion: 'bubo-audio2face-installation/v1', profile: 'regression', modelId: 'fixture' });
+    schemaVersion: 'bubo-audio2face-installation/v1', profile: 'regression', modelId: 'fixture', files: [model] });
   const analysisGrant = f.save('inputs/producer-analysis.json', { schemaVersion: 'bubo-performance-input-authorization/v1',
     task: producer.task, purpose: 'model-to-performance', scope: 'speech-analysis', source: output,
     authorized: true, expiresAt: '2098-01-01T00:00:00Z' });
@@ -2469,12 +2470,17 @@ test('a canonical Audio2Face track stays unopened until its grant and original s
   const copyCaptureGrant = f.save('inputs/copied-native-speech-capture-use.json', { ...grant, source: copy, scope: 'capture-retarget' });
   const trackFile = f.file(track.path), candidates = [trackFile, f.file(copy.path), f.file(copiedRig.path)];
   const signatures = candidates.map(file => fs.statSync(file, { bigint: true }));
+  const producerFiles = [receipt, output, model, speech.map].map(ref => f.file(ref.path));
+  const producerSignatures = producerFiles.map(file => fs.statSync(file, { bigint: true }));
+  let protectProducerInputs = false;
   const opened = [], directReads = [], descriptorReads = [];
-  monitorPathReads(t, file => { if (candidates.includes(file)) opened.push(file); });
+  const isProtectedPath = file => candidates.includes(file) || protectProducerInputs && producerFiles.includes(file);
+  monitorPathReads(t, file => { if (isProtectedPath(file)) opened.push(file); });
   monitorDescriptorReads(t, fd => {
     const state = fs.fstatSync(fd, { bigint: true });
-    if (signatures.some(physical => state.dev === physical.dev && state.ino === physical.ino)) descriptorReads.push(fd);
-  }, file => { if (candidates.includes(file)) directReads.push(file); });
+    if ((protectProducerInputs ? [...signatures, ...producerSignatures] : signatures)
+      .some(physical => state.dev === physical.dev && state.ino === physical.ino)) descriptorReads.push(fd);
+  }, file => { if (isProtectedPath(file)) directReads.push(file); });
   async function expectUnread(diagnostic) {
     opened.length = descriptorReads.length = directReads.length = 0;
     await assert.rejects(f.init(), diagnostic);
@@ -2509,16 +2515,46 @@ test('a canonical Audio2Face track stays unopened until its grant and original s
     const rights = f.save('inputs/native-track-as-model-rights-support.json', { ...modelUse, evidence: source });
     f.save(f.brief.path, { ...f.briefValue, rights });
     await expectUnread(privateMetadata);
+    f.save(f.brief.path, { ...f.briefValue, direction: source });
+    await expectUnread(privateMetadata);
+    const unrelated = f.recipeValue.sources[0].track;
+    const wrongGrant = f.save('inputs/native-track-as-unrelated-grant.json', {
+      ...f.recipeValue, sources: [{ track: unrelated, authorization: source }]
+    });
+    f.save(f.brief.path, { ...f.briefValue, recipe: wrongGrant });
+    await expectUnread(/A private native track cannot serve as a track-use grant/);
+  }
+  f.save(f.brief.path, f.briefValue);
+  assert.equal(admitBrief(f.root, f.brief, { task, asset }, 'init').brief.mode, 'directed');
+  protectProducerInputs = true;
+  try {
+    for (const source of [receipt, model, speech.map]) {
+      f.save(f.brief.path, { ...f.briefValue, direction: source });
+      await expectUnread(privateMetadata);
+    }
+    for (const operation of ['doctor', 'setup']) {
+      f.save(f.brief.path, { ...f.briefValue, rights: receipt });
+      opened.length = descriptorReads.length = directReads.length = 0;
+      await assert.rejects(f.native.run(operation, { root: f.root, brief: f.brief.path }), privateMetadata);
+      assert.deepEqual([opened, descriptorReads, directReads], [[], [], []]);
+    }
+  } finally {
+    protectProducerInputs = false;
   }
   async function rejectUnread(grant, diagnostic, ancestry, selectedTrack) {
     updateBrief(grant, ancestry, selectedTrack);
     await expectUnread(diagnostic);
   }
+  async function rejectProducerUnread(diagnostic, ancestry) {
+    protectProducerInputs = true;
+    try { await rejectUnread(authorization, diagnostic, ancestry); }
+    finally { protectProducerInputs = false; }
+  }
   for (const ref of [analysisGrant, producerTerms]) {
     const file = f.file(ref.path), original = fs.readFileSync(file);
     try {
       fs.appendFileSync(file, ' ');
-      await rejectUnread(authorization, /Performance input changed/);
+      await rejectProducerUnread(/Performance input changed/);
     } finally { fs.writeFileSync(file, original); }
   }
   const authorityCases = [
@@ -2540,7 +2576,7 @@ test('a canonical Audio2Face track stays unopened until its grant and original s
     ] });
     const nextResult = f.save(result.path, { ...JSON.parse(originalBytes.get(result.path)), evidence: nextReceipt });
     retainEvidence(nextReceipt, nextRequest, nextContext, nextResult);
-    await rejectUnread(authorization, diagnostic, [nextReceipt]);
+    await rejectProducerUnread(diagnostic, [nextReceipt]);
   }
   for (const [ref, kind] of [[analysisGrant, undefined], [producerTerms, undefined],
     [analysisGrant, 'input'], [producerTerms, 'input'], [output, 'rights']]) {
@@ -2550,7 +2586,7 @@ test('a canonical Audio2Face track stays unopened until its grant and original s
     const nextContext = f.save(context.path, { ...baseline, references });
     for (const member of [receipt, request, result]) fs.writeFileSync(f.file(member.path), originalBytes.get(member.path));
     retainEvidence(receipt, request, nextContext, result);
-    await rejectUnread(authorization, /differs from its original protected (rights|input) reference/);
+    await rejectProducerUnread(/differs from its original protected (rights|input) reference/);
   }
   for (const [file, bytes] of originalBytes) fs.writeFileSync(f.file(file), bytes);
   retainEvidence(receipt, request, context, result);
@@ -2566,11 +2602,11 @@ test('a canonical Audio2Face track stays unopened until its grant and original s
   for (const ref of [analysisGrant, producerTerms]) {
     const file = f.file(ref.path), bytes = fs.readFileSync(file);
     fs.unlinkSync(file);
-    try { await rejectUnread(authorization, /ENOENT/); }
+    try { await rejectProducerUnread(/ENOENT/); }
     finally { fs.writeFileSync(file, bytes); }
   }
   const now = t.mock.method(Date, 'now', () => Date.parse('2097-01-01T00:00:00Z'));
-  try { await rejectUnread(authorization, /Current Audio2Face producer terms/); }
+  try { await rejectProducerUnread(/Current Audio2Face producer terms/); }
   finally { now.mock.restore(); }
   for (const ref of [analysisGrant, producerTerms]) {
     opened.length = descriptorReads.length = directReads.length = 0;
@@ -2680,8 +2716,15 @@ test('unrelated retained native speech tracks are identified without opening the
   assert.equal(fs.statSync(f.file(track.path)).size, fs.statSync(f.file(candidate.path)).size);
   assert.notEqual(track.sha256, candidate.sha256);
   const nativeReceipt = path.posix.dirname(trackPath) + '/receipt.json';
-  f.save(nativeReceipt, { schemaVersion: 'bubo-performance-speech/v1', track });
-  const protectedPaths = [trackPath, nativeReceipt].map(file => f.file(file));
+  const wav = f.save('inputs/unrelated.wav', fixtureWav());
+  const installation = f.save('tools/unrelated-installation.json', {});
+  const map = f.save('tools/unrelated-map.json', {});
+  const authorization = f.save('inputs/unrelated-analysis.json', {});
+  const terms = f.save('inputs/unrelated-terms.json', {});
+  const speech = { wav, installation, map, authorization, terms, clock, playableStart: '0', playableEnd: clock.length };
+  const evidence = f.save(nativeReceipt, { schemaVersion: 'bubo-performance-speech/v1', track });
+  const protectedPaths = [trackPath, nativeReceipt, wav.path, installation.path, map.path, authorization.path, terms.path]
+    .map(file => f.file(file));
   const signatures = protectedPaths.map(file => fs.statSync(file, { bigint: true }));
   const opened = [], descriptorReads = [], directReads = [];
   monitorPathReads(t, file => { if (protectedPaths.includes(file)) opened.push(file); });
@@ -2692,22 +2735,50 @@ test('unrelated retained native speech tracks are identified without opening the
   assert.equal(speechInference.isNativeTrack(f.root, candidate), true, 'unidentified equal-size bytes must stay private');
 
   const requestId = 'perf-12345678-1234-1234-1234-123456789abc';
-  const outcome = producer.host + '/dispatch/' + requestId + '/speech-result.json';
+  const dispatch = producer.host + '/dispatch/' + requestId;
+  const outcome = dispatch + '/speech-result.json';
   const hostProof = producer.host + '/verified-speech/' + attempt + '.json';
   const copies = f.save('inputs/native-copy.json', { ...f.trackValue, kind: 'speech', channels: [{ ...f.trackValue.channels[0], neutral: 1 }] });
   assert.equal(copies.sha256, track.sha256);
-  const publicIdentity = { operation: 'speech', stage: 'inferred-track', requestId, track, qualified: false,
-    evidence: { path: nativeReceipt, sha256: '3'.repeat(64) }, pinned: { apiVersion: 2, revision, resourceCatalogSha256 } };
-  for (const [name, evidence] of [[outcome, publicIdentity],
+  const pinned = { apiVersion: 2, revision, resourceCatalogSha256 };
+  const publicIdentity = { operation: 'speech', stage: 'inferred-track', requestId, track, qualified: false, evidence, pinned };
+  for (const [name, partial] of [[outcome, publicIdentity],
     [hostProof, { schemaVersion: 'hephaera-performance-verified-speech/v1', track }]]) {
-    f.save(name, evidence);
-    assert.equal(speechInference.isNativeTrack(f.root, candidate), false, 'valid retained identity rules out the unrelated track');
+    f.save(name, partial);
+    assert.equal(speechInference.isNativeTrack(f.root, candidate), true, 'incomplete retained identity cannot rule out the unrelated track');
     assert.equal(speechInference.isNativeTrack(f.root, copies), true, 'the exact retained digest still reserves a copied track');
     fs.unlinkSync(f.file(name));
   }
-  f.save(outcome, publicIdentity);
+  const request = f.save(dispatch + '/request.json', { schemaVersion: 'bubo-performance-request/v1', requestId,
+    operation: 'speech', speech });
+  const context = f.save(dispatch + '/host-context.json', { schemaVersion: 'bubo-host-context/v1', task: producer.task,
+    projectRoot: f.root, roots: { state: producer.output, mediaState: speechInference.MEDIA_STATE }, policy: { pipeline: 'LOCAL' },
+    references: [...[request, wav, installation, map].map(ref => ({ ...ref, kind: 'input' })),
+      ...[authorization, terms].map(ref => ({ ...ref, kind: 'rights' }))] });
+  const result = f.save(outcome, publicIdentity);
+  function retain() {
+    speechInference.retainSpeech((_root, name, value) => f.save(name, value), f.root, { evidence, track },
+      { requestId, requestRef: request }, { contextFile: context.path, hostContextSha256: context.sha256 }, pinned, result);
+  }
+  retain();
+  assert.equal(speechInference.isNativeTrack(f.root, candidate), false, 'the linked dispatch excludes another equal-size track');
+  assert.equal(speechInference.isNativeTrack(f.root, copies), true);
+  for (const [ref, replacement] of [[request, {}], [context, {}], [result, { ...publicIdentity, pinned: {} }]]) {
+    const original = fs.readFileSync(f.file(ref.path));
+    f.save(ref.path, replacement);
+    assert.equal(speechInference.isNativeTrack(f.root, candidate), true, 'mutated linked evidence cannot clear the claim');
+    f.save(ref.path, original);
+  }
   f.save(hostProof, { schemaVersion: 'hephaera-performance-verified-speech/v1', track: { ...track, sha256: 'f'.repeat(64) } });
   assert.equal(speechInference.isNativeTrack(f.root, candidate), true, 'conflicting retained identities leave an equal-size track ambiguous');
+  fs.unlinkSync(f.file(trackPath));
+  fs.unlinkSync(f.file(hostProof));
+  fs.unlinkSync(f.file(outcome));
+  assert.equal(speechInference.isNativeTrack(f.root, copies), true, 'a surviving private receipt reserves the claim without its track');
+  f.save(outcome, publicIdentity);
+  retain();
+  assert.equal(speechInference.isNativeTrack(f.root, candidate), false, 'intact linked evidence resolves an absent track');
+  assert.equal(speechInference.isNativeTrack(f.root, copies), true);
   assert.deepEqual(opened, []);
   assert.deepEqual(descriptorReads, []);
   assert.deepEqual(directReads, []);
@@ -3070,8 +3141,8 @@ isolatedTest('publication', 'publication verifies the staged candidate, source d
   });
 });
 
-isolatedTest('publication', 'a rig decision rechecks current model and rig authoring authority at commitment', async t => {
-  for (const role of ['model', 'rig']) for (const edge of ['before link', 'after link']) {
+isolatedTest('publication', 'a rig decision rechecks live rights and the verified stage at commitment', async t => {
+  for (const role of ['model', 'rig', 'editable source', 'rig map']) for (const edge of ['before link', 'after link']) {
     await t.test(role + ' ' + edge, async sub => {
       const f = fixture(sub);
       const deadline = '2044-01-01T00:00:00Z', permanent = '2099-01-01T00:00:00Z';
@@ -3096,9 +3167,15 @@ isolatedTest('publication', 'a rig decision rechecks current model and rig autho
           summary:'Exact fixture.', findings:[], reviewer, workers:[worker] } });
       const record = () => cli('record', '--kind', 'rig', '--reviewer', reviewer.id, '--evidence', evidence.path);
       const decisionPath = f.file(scope.host + '/decisions/rig/000001.json');
+      const asset = role === 'editable source' ? source : role === 'rig map' ? f.recipeValue.rig : undefined;
+      const originalAsset = asset && fs.readFileSync(f.file(asset.path));
       const { openSync, fsyncSync, linkSync } = fs, now = Date.now;
-      let pending, linked = false, expired = false;
-      const time = sub.mock.method(Date, 'now', () => expired ? Date.parse(deadline) : now());
+      let pending, linked = false, changed = false;
+      function changeEvidence() {
+        changed = true;
+        if (asset) fs.appendFileSync(f.file(asset.path), ' ');
+      }
+      const time = sub.mock.method(Date, 'now', () => changed && !asset ? Date.parse(deadline) : now());
       const open = sub.mock.method(fs, 'openSync', (file, flags, ...rest) => {
         const fd = openSync(file, flags, ...rest);
         if (typeof file === 'string' && file.startsWith(decisionPath + '.') && file.endsWith('.pending')) pending = fd;
@@ -3106,26 +3183,27 @@ isolatedTest('publication', 'a rig decision rechecks current model and rig autho
       });
       const sync = sub.mock.method(fs, 'fsyncSync', fd => {
         fsyncSync(fd);
-        if (fd === pending && edge === 'before link') expired = true;
+        if (fd === pending && edge === 'before link') changeEvidence();
       });
       const link = sub.mock.method(fs, 'linkSync', (from, to) => {
         linkSync(from, to);
         if (to === decisionPath) {
           linked = true;
-          if (edge === 'after link') expired = true;
+          if (edge === 'after link') changeEvidence();
         }
       });
       const before = f.calls.length;
       await assert.rejects(record(), error => {
-        assert.match(error.message, /performance source authorization expired/);
-        assert.ok(error.message.endsWith((role === 'model' ? modelUse : rigUse).path));
+        assert.match(error.message, asset ? /chang/i : /performance source authorization expired/);
+        assert.ok(error.message.includes((asset ?? (role === 'model' ? modelUse : rigUse)).path));
         return true;
       });
-      assert.ok(expired);
+      assert.ok(changed);
       assert.equal(linked, edge === 'after link');
       assert.ok(!fs.existsSync(decisionPath));
       assert.deepEqual(f.calls.slice(before).map(call => call.operation), ['prepare-rig']);
       for (const instrument of [time, open, sync, link]) instrument.mock.restore();
+      if (asset) fs.writeFileSync(f.file(asset.path), originalAsset);
       const accepted = await record();
       assert.equal(accepted.verdict, 'pass');
       assert.equal((await f.later('status')).reviews.rig.recordedVerdict, 'pass');

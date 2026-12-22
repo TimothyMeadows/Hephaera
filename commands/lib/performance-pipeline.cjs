@@ -458,7 +458,7 @@ function registerTrack(root, selected, source, add, rights, ancestry, protectDia
     if (authorization.sha256 === sourceRef.sha256 || speech.isNativeSpeechTrackPath(authorization.path)
         || gnm.isNativeGnmTrackPath(authorization.path) || speech.isNativeTrack(root, authorization))
       fail('A private native track cannot serve as a track-use grant.');
-    gnm.rejectCopiedNativeTrack(root, authorization);
+    protectProducerMetadata(root, authorization);
     rights.observe(authorization);
     const grant = fields(readEvidence(root, authorization),
       ['schemaVersion', 'task', 'purpose', 'scope', 'source', 'expiresAt', 'authorized'], [], 'track-use grant');
@@ -500,6 +500,16 @@ function sourceAcceptance(root, add, reference, source, kind) {
       || typeof value.reviewer !== 'string' || !value.reviewer.trim()) fail('The selected asset needs its current exact upstream model acceptance.');
   modelReview.requirePass(value.modelReview, kind + '/' + source.sha256, undefined, value.reviewer);
   if (value.upstream) add(value.upstream, 'review');
+}
+
+function protectProducerMetadata(root, reference, dialogue) {
+  require('./performance-voice-handoff.cjs').assertDialogueMetadata(reference, dialogue);
+  require('./performance-inference.cjs').rejectPrivateProducerMetadata(root, reference);
+  const gnm = require('./performance-gnm-inference.cjs');
+  if (gnm.rejectPrivateProducerMetadata) gnm.rejectPrivateProducerMetadata(root, reference);
+  else if (gnm.isNativeGnmTrackPath(typeof reference === 'string' ? reference : reference?.path)
+      || typeof reference?.sha256 === 'string' && gnm.rejectCopiedNativeTrack(root, reference))
+    fail('A private native track cannot serve as performance metadata.');
 }
 
 function importedSpeechSubject({ track, original, clock, playableStart, playableEnd, evidence }) {
@@ -554,8 +564,6 @@ function admitBrief(root, name, selected, operation, observe) {
   const references = new Map(), collectReference = collect(root, references);
   const rights = observeAuthorizations(root);
   const { assertDialogueMetadata } = require('./performance-voice-handoff.cjs');
-  const gnm = require('./performance-gnm-inference.cjs');
-  const speech = require('./performance-inference.cjs');
   let dialogueRef;
   function protectDialogue(value) {
     assertDialogueMetadata(value, dialogueRef);
@@ -569,12 +577,7 @@ function admitBrief(root, name, selected, operation, observe) {
     return addAuthorized(value, ...options);
   }
   function addMetadata(value, ...options) {
-    protectDialogue(value);
-    const file = typeof value === 'string' ? value : value?.path;
-    if (typeof file === 'string' && (gnm.isNativeGnmTrackPath(file) || speech.isNativeSpeechTrackPath(file))
-        || typeof value?.sha256 === 'string' && speech.isNativeTrack(root, value))
-      fail('A private native track cannot serve as performance metadata.');
-    if (typeof value?.sha256 === 'string') gnm.rejectCopiedNativeTrack(root, value);
+    protectProducerMetadata(root, value, dialogueRef);
     return addAuthorized(value, ...options);
   }
   const briefRef = addMetadata(name, 'input', JSON_LIMIT, typeof name === 'string');
@@ -632,7 +635,8 @@ function admitBrief(root, name, selected, operation, observe) {
   if (['generated', 'hybrid'].includes(brief.mode) && !brief.audio) fail('Generated and hybrid performance require an exact approved dialogue take.');
   let audio, revalidateVoice;
   if (brief.audio) {
-    const dialogue = admitDialogue(root, selected.task, brief.purpose, brief.audio, undefined, rights.verify);
+    const dialogue = admitDialogue(root, selected.task, brief.purpose, brief.audio, undefined, rights.verify,
+      ref => protectProducerMetadata(root, ref, dialogueRef));
     ({ handoff: audio, revalidateVoice } = dialogue);
     dialogue.registerReferences((ref, ...options) => (equal(ref, audio.output) ? addAuthorized : addMetadata)(ref, ...options));
     if (data.clock?.rate !== audio.playable.rate || data.clock?.length !== audio.playable.length) fail('Recipe clock differs from the admitted playable audio interval.');
@@ -715,4 +719,4 @@ function admitAuthoring(root, add, task, selected, { clock, audioSelection, mode
 module.exports = { CACHE, ID, SHA, JSON_LIMIT, TRACK_LIMIT, BINARY_LIMIT, fail, equal, fields, ident, currentExpiry, rootDirectory,
   projectFile, identity, persistedIdentity, read, persistedRead, evidenceIdentity, readEvidence, locations, locationFromManifest, write,
   reconcileInterruptedWrite, collect, collectPolicy, budgets, admitAtCommit, observeReceiptEvidence,
-  admitBrief, admitDialogue, authoringSubject, importedSpeechSubject, observeFiles, observeAuthorizations };
+  admitBrief, admitDialogue, protectProducerMetadata, authoringSubject, importedSpeechSubject, observeFiles, observeAuthorizations };
