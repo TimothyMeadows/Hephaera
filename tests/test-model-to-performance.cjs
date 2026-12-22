@@ -2723,6 +2723,25 @@ test('bake requires the exact independently reviewed rig and keeps the Blender s
   await assert.rejects(f.later('verify-package'), /substituted a retained package/);
   substituted = false;
   const cli = (operation, ...args) => run([operation, '--root', f.root, '--manifest', initialized.manifest.path, ...args], f.native);
+  function parkRigDecision(recorded) {
+    const canonical = f.file(recorded.decision.path);
+    const binding = path.dirname(canonical) + '-bindings/' + path.basename(canonical, '.json');
+    const held = f.file(scope.taskRoot + '/reviews/retained-' + recorded.reviewer);
+    fs.mkdirSync(held);
+    const body = path.join(held, 'decision.json'), markers = path.join(held, 'bindings');
+    return {
+      canonical,
+      binding,
+      hide() {
+        fs.renameSync(canonical, body);
+        fs.renameSync(binding, markers);
+      },
+      restore() {
+        fs.renameSync(markers, binding);
+        fs.renameSync(body, canonical);
+      }
+    };
+  }
   await t.test('verification and export compare the admitted rig review with the native bake receipt', async () => {
     const alternateReviewer = { ...reviewer, id: 'alternate-invocation', effort: 'high' };
     const alternate = f.save(scope.taskRoot + '/reviews/alternate-rig.json', {
@@ -2777,16 +2796,34 @@ test('bake requires the exact independently reviewed rig and keeps the Blender s
     });
     const recorded = await cli('record', '--kind', 'rig', '--reviewer', rejectingReviewer.id, '--evidence', rejection.path);
     assert.equal(recorded.verdict, 'revise');
-    const canonical = f.file(recorded.decision.path);
-    const held = f.file(scope.taskRoot + '/reviews/bake-launch-rejection-retained.json');
-    fs.renameSync(canonical, held);
+    const parked = parkRigDecision({ ...recorded, reviewer: rejectingReviewer.id });
+    const missing = parked.canonical + '.held';
+    const binding = path.join(parked.binding, recorded.decision.sha256, 'committed');
+    assert.ok(fs.lstatSync(binding).isDirectory());
+    const initialCalls = f.calls.length;
+    fs.renameSync(parked.canonical, missing);
+    try {
+      const invalidHistory = /review history is missing a committed or unwitnessed decision/;
+      await assert.rejects(cli('verify-package'), invalidHistory);
+      await assert.rejects(cli('bake', '--rig-review', review.path), invalidHistory);
+      assert.equal(f.calls.length, initialCalls, 'A missing latest decision cannot launch with the earlier approval.');
+      const repairReviewer = { ...reviewer, id: 'replacement-after-missing-rig', effort: 'high' };
+      const repair = f.save(scope.taskRoot + '/reviews/replacement-after-missing-rig.json', {
+        ...decision, reviewer: repairReviewer.id,
+        modelReview: { ...decision.modelReview, reviewer: repairReviewer }
+      });
+      await assert.rejects(cli('record', '--kind', 'rig', '--reviewer', repairReviewer.id, '--evidence', repair.path), invalidHistory);
+      assert.ok(!fs.existsSync(parked.canonical) && fs.lstatSync(binding).isDirectory());
+    } finally { fs.renameSync(missing, parked.canonical); }
+    // Park the complete synthetic append before exercising a genuinely new rejection during launch.
+    parked.hide();
     const start = f.calls.length, open = fs.openSync;
     let launching = false, inserted = false;
     beforeBakeConsumer = operation => { if (operation === 'verify-package') launching = true; };
     const spy = sub.mock.method(fs, 'openSync', (file, ...args) => {
       const fd = open(file, ...args);
       if (launching && !inserted && file === f.file(baked.blend.path)) {
-        fs.renameSync(held, canonical);
+        parked.restore();
         inserted = true;
       }
       return fd;
@@ -2798,7 +2835,7 @@ test('bake requires the exact independently reviewed rig and keeps the Blender s
     } finally {
       spy.mock.restore();
       beforeBakeConsumer = () => {};
-      if (inserted) fs.renameSync(canonical, held);
+      if (inserted) parked.hide();
     }
   });
   await t.test('launch verifies the already admitted stage receipt before reading a same-path replacement', async sub => {
@@ -2928,7 +2965,7 @@ test('bake requires the exact independently reviewed rig and keeps the Blender s
         });
       }
     } finally {
-      fs.renameSync(f.file(recorded.decision.path), f.file(scope.taskRoot + '/reviews/replacement-latest-record.json'));
+      parkRigDecision({ ...recorded, reviewer: freshReviewer.id }).hide();
     }
   });
   const candidateGlb = identity(f.root, path.posix.dirname(baked.package.path) + '/performance.glb');
