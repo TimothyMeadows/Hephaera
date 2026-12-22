@@ -1010,7 +1010,7 @@ test('retry binds retained physical ownership after an interrupted withdrawal', 
   assert.equal(fs.readFileSync(path.join(recoveryOutput(target), 'interrupted-output.txt'), 'utf8'), 'retain after the failed retry');
 });
 
-test('revoked publication authority still withdraws a verified interrupted move on retry', async t => {
+test('revoked publication authority still withdraws an indexed interrupted move despite unrelated malformed history', async t => {
   const f = releaseFixture(t);
   const accepted = await f.review('reviewer-one');
   const destination = 'assets/models/smith';
@@ -1026,6 +1026,7 @@ test('revoked publication authority still withdraws a verified interrupted move 
   await assert.rejects(f.promote(destination, grant), /storage temporarily unavailable/);
   assert.ok(fs.existsSync(target));
   interrupted.mock.restore();
+  fs.writeFileSync(path.join(f.root, f.scope.host, 'promotion', '0'.repeat(64) + '-intent.json'), 'unrelated malformed intent');
   const expired = JSON.parse(fs.readFileSync(persistedGrant, 'utf8'));
   fs.writeFileSync(persistedGrant, JSON.stringify({ ...expired, expiresAt:'2001-01-01T00:00:00Z' }));
   await assert.rejects(f.promote(destination, grant), /Promotion authorization is stale/);
@@ -1449,41 +1450,58 @@ test('an extra link makes completed receipt verification fail without opening th
   assert.ok(fs.existsSync(path.join(f.root, destination, 'package.json')));
 });
 
-test('rollback restores a displaced concurrent directory when its destination remains free', async t => {
-  for (const targetOccupied of [false, true]) {
-    await t.test(targetOccupied ? 'occupied destination retains recovery' : 'vacant destination restores original inode', async t => {
-      const f = releaseFixture(t);
-      const approved = await f.review('reviewer-one');
-      const destination = 'assets/models/smith';
-      const grant = f.grantFor(destination, (await approved.record()).decision);
-      const target = path.join(f.root, destination);
-      const original = path.join(path.dirname(target), 'displaced-owned');
-      const rename = fs.renameSync;
-      let foreignInode;
-      afterPublicationMove(t, f, () => fs.writeFileSync(path.join(target, 'force-rollback.txt'), 'trigger inventory failure'));
-      if (targetOccupied) {
-        const originalMove = f.adapter.moveDirectory;
-        t.mock.method(f.adapter, 'moveDirectory', (root, selected, request, ...args) => {
-          if (request.action === 'restore') fs.mkdirSync(target);
-          return originalMove(root, selected, request, ...args);
-        });
-      }
-      t.mock.method(fs, 'renameSync', (from, to) => {
-        if (from !== target) { rename(from, to); return; }
-        rename(target, original);
-        fs.mkdirSync(target);
-        foreignInode = fs.statSync(target, {bigint:true}).ino;
-        fs.writeFileSync(path.join(target, 'owned-by-other.txt'), 'retain the original foreign directory');
-        rename(from, to);
-      });
-      await assert.rejects(f.promote(destination, grant), targetOccupied ? /directory is preserved at/ : /Published performance inventory changed/);
-      assert.equal(fs.existsSync(path.join(original, 'performance.glb')), true);
-      const restored = targetOccupied ? recoveryOutput(target) : target;
-      if (targetOccupied) assert.deepEqual(fs.readdirSync(target), []);
-      assert.equal(fs.statSync(restored, {bigint:true}).ino, foreignInode);
-      assert.equal(fs.readFileSync(path.join(restored, 'owned-by-other.txt'), 'utf8'), 'retain the original foreign directory');
-    });
-  }
+test('a foreign replacement after native withdrawal is preserved without restoration into the runtime path', async t => {
+  const f = releaseFixture(t);
+  const approved = await f.review('reviewer-one');
+  const destination = 'assets/models/smith';
+  const grant = f.grantFor(destination, (await approved.record()).decision);
+  const target = path.join(f.root, destination);
+  const move = f.adapter.moveDirectory, actions = [];
+  let withdrawn, original, foreignInode;
+  t.mock.method(f.adapter, 'moveDirectory', async (...args) => {
+    const request = args[2], result = await move(...args);
+    actions.push(request.action);
+    if (request.action === 'publish' && result === 'moved') fs.writeFileSync(path.join(target, 'force-rollback.txt'), 'invalidate the inventory');
+    if (request.action === 'withdraw' && result === 'moved') {
+      withdrawn = path.join(f.root, request.destination);
+      original = path.join(path.dirname(withdrawn), 'displaced-owned');
+      fs.renameSync(withdrawn, original);
+      fs.mkdirSync(withdrawn);
+      foreignInode = fs.statSync(withdrawn, {bigint:true}).ino;
+      fs.writeFileSync(path.join(withdrawn, 'owned-by-other.txt'), 'retain the original foreign directory');
+    }
+    return result;
+  });
+  await assert.rejects(f.promote(destination, grant), /replacement is preserved at/);
+  assert.deepEqual(actions, ['publish', 'withdraw']);
+  assert.equal(fs.existsSync(path.join(original, 'performance.glb')), true);
+  assert.equal(fs.existsSync(target), false);
+  assert.equal(fs.statSync(withdrawn, {bigint:true}).ino, foreignInode);
+  assert.equal(fs.readFileSync(path.join(withdrawn, 'owned-by-other.txt'), 'utf8'), 'retain the original foreign directory');
+});
+
+test('receipt commitment rechecks physical ownership when authority validation swaps the runtime directory', async t => {
+  const f = releaseFixture(t);
+  const approved = await f.review('reviewer-one');
+  const destination = 'assets/models/smith';
+  const grant = f.grantFor(destination, (await approved.record()).decision);
+  const target = path.join(f.root, destination);
+  const displaced = path.join(path.dirname(target), 'displaced-owned');
+  const publication = path.join(f.root, f.scope.host, 'promotion');
+  const revalidate = f.adapter.revalidatePublication;
+  let replacement;
+  t.mock.method(f.adapter, 'revalidatePublication', (...args) => {
+    revalidate(...args);
+    if (!replacement && fs.readdirSync(publication).some(name => name.endsWith('-published.json'))) {
+      fs.renameSync(target, displaced);
+      fs.cpSync(displaced, target, {recursive:true, errorOnExist:true, force:false});
+      replacement = fs.statSync(target, {bigint:true}).ino;
+    }
+  });
+  await assert.rejects(f.promote(destination, grant), /Published performance inventory changed/);
+  assert.ok(replacement);
+  assert.equal(fs.statSync(target, {bigint:true}).ino, replacement);
+  assert.ok(!fs.readdirSync(publication).some(name => /-(published|complete)\.json$/.test(name)));
 });
 
 test('final publication rechecks file membership and change metadata after hashing', async t => {

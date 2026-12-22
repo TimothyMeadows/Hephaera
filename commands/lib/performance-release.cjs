@@ -531,17 +531,12 @@ async function withdrawOwned(root, intent, owner, checkLocation, move) {
       fail('The private withdrawal path is occupied.');
   } catch (error) { withdrawalError = error; }
   const moved = fileStat(movedPath);
-  if (!owns(moved, owner.directory)) {
-    if (withdrawalError || !moved?.isDirectory() || !sameEntry(fileStat(recovery), recoveryOwner)) {
-      if (sameEntry(fileStat(recovery), recoveryOwner) && !fs.readdirSync(recovery).length) fs.rmdirSync(recovery);
-      if (withdrawalError) throw withdrawalError;
-      fail('The directory changed during withdrawal.');
-    }
-    const restored = await move('restore', withdrawn, intent.destination, fileOwner(moved));
-    if (restored === 'destination-exists') fail('The destination was replaced during withdrawal. Its directory is preserved at ' + withdrawn);
-    if (!sameEntry(fileStat(target), moved)) fail('The concurrent directory changed during restoration.');
-  } else {
+  if (owns(moved, owner.directory) && sameEntry(fileStat(recovery), recoveryOwner)) {
     cleanOwned(root, withdrawn, owner.directory, owner.files, intent.output);
+  } else {
+    if (sameEntry(fileStat(recovery), recoveryOwner) && !fs.readdirSync(recovery).length) fs.rmdirSync(recovery);
+    if (withdrawalError) throw withdrawalError;
+    fail('The directory changed during withdrawal. The replacement is preserved at ' + withdrawn);
   }
   if (sameEntry(fileStat(recovery), recoveryOwner) && !fs.readdirSync(recovery).length) fs.rmdirSync(recovery);
 }
@@ -628,26 +623,42 @@ async function withdrawIncomplete(root, selected, intent, owner, native) {
       moveRequest(action, source, destination, physical), policy, owner.ref));
 }
 
+function destinationHistory(selected, destination) {
+  return selected.host + '/promotion-destinations/' + path.posix.basename(destination);
+}
+
+function retainRecoveryIndex(root, selected, intent, owner) {
+  const name = path.posix.basename(owner.ref.path);
+  const folder = destinationHistory(selected, intent.destination);
+  const directory = projectFile(root, folder);
+  if (fileStat(directory) && fs.readdirSync(directory).length >= 1024)
+    fail('Performance destination recovery history exceeds its bound.');
+  write(root, folder + '/' + name, { intent: owner.intent, ownership: owner.ref });
+}
+
 async function reconcilePublication(root, selected, destination, native) {
   const target = fileStat(projectFile(root, destination));
-  const history = selected.host + '/promotion';
-  const directory = projectFile(root, history);
+  const index = destinationHistory(selected, destination);
+  const directory = projectFile(root, index);
   if (!target?.isDirectory() || !fileStat(directory)) return;
   const entries = fs.readdirSync(directory);
-  if (entries.length > 4096) fail('Performance publication history exceeds its recovery bound.');
+  if (entries.length > 1024 || entries.some(name => !ownerEntryName.test(name)))
+    fail('Unexpected or excessive performance destination recovery evidence.');
   const matches = [];
-  for (const name of entries.filter(item => /^[a-f0-9]{64}-intent\.json$/.test(item))) {
-    const ref = taskFile(root, selected, history + '/' + name);
+  const history = selected.host + '/promotion/';
+  for (const name of entries) {
+    const record = fields(read(root, index + '/' + name), ['intent', 'ownership'], [], 'publication destination index');
+    const ref = retainedTaskFile(root, selected, record.intent);
     const intent = read(root, ref);
-    if (intent.ownershipVersion !== 2 || intent.destination !== destination) continue;
-    const {transaction, ...fields} = intent;
-    if (transaction !== name.slice(0, 64) || transaction !== publicationTransaction(fields).transaction
+    const {transaction, ...intentFields} = intent;
+    if (intent.ownershipVersion !== 2 || intent.destination !== destination || ref.path !== history + transaction + '-intent.json'
+        || transaction !== publicationTransaction(intentFields).transaction || record.ownership?.path !== history + transaction + '-ownership/' + name
         || intent.manifest?.path !== selected.manifest || !Array.isArray(intent.output)
         || !equal(intent.output.map(item => item.path).sort(), portableNames.map(item => destination + '/' + item))
         || intent.output.some(item => !SHA.test(item.sha256 || '')))
       fail('Retained publication history is inconsistent with the owned destination.');
-    const retained = retainedPublicationOwner(root, history + '/' + transaction + '-ownership', ref, intent, target);
-    if (retained.owner) matches.push({ intent, owner: retained.owner });
+    const retained = retainedPublicationOwner(root, history + transaction + '-ownership', ref, intent, target);
+    if (retained.owner && equal(retained.owner.ref, record.ownership)) matches.push({ intent, owner: retained.owner });
   }
   if (matches.length > 1) fail('Multiple publication transactions claim the destination.');
   if (matches.length === 1) {
@@ -667,6 +678,7 @@ function publishedReceipt(root, selected, intent, owner, { recoverExistingOnly =
     const ref = persistedIdentity(root, expected, undefined, singleLink);
     checkInventory(root, intent.destination, intent.output, failure, owner, true);
     checkCommit();
+    checkInventory(root, intent.destination, intent.output, failure, owner, true);
     if (!sameChangeState(fileStat(receipt), snapshot)) fail('The publication receipt changed during inventory verification.');
     return ref;
   }
@@ -800,7 +812,7 @@ async function publish(root, selected, options, nativeAdapter, retainRecovery) {
       if (!equal(stateAtCommit, reverified.state)) fail('Host performance state changed while publishing performance.');
       const observed = observedRuntime(root, selected, packet.evidence, reverified.candidate, reverified.native,
         reverified.state, brief);
-      nativeAdapter.revalidatePublication(root, selected, stateAtCommit);
+      nativeAdapter.revalidatePublication(root, selected, stateAtCommit, reverified.packet.manifest);
       promotionGrant(root, selected, grant, destination, { ...reverified, observed }, last);
     }
     const receipt = publishedReceipt(root, selected, intent, owner, { isCompleted: () => isCompleted(owner), checkCommit });
@@ -868,6 +880,7 @@ async function publish(root, selected, options, nativeAdapter, retainRecovery) {
         const evidence = { ownership: owner.ref, ...launch };
         verifyMoveEvidence(root, selected, intent, owner, evidence);
         write(root, moveEvidencePath(owner), evidence);
+        retainRecoveryIndex(root, selected, intent, owner);
         retainRecovery(intent, owner);
       } });
     if (moved === 'destination-exists') fail('The runtime destination appeared during promotion.');
