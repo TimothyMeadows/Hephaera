@@ -4099,10 +4099,10 @@ test('publication rechecks recording ownership after final guarded policy reads'
   publication.recheck();
 });
 
-function cloneDeclarationFixture(f, transcript) {
+function cloneDeclarationFixture(f, transcript, recording) {
   const voice = require('../commands/lib/voice-pipeline.cjs');
   const lifecycle = require('../commands/lib/media-pipeline-state.cjs');
-  const audio = f.save('private/source.wav', fixtureWav());
+  const audio = recording ?? f.save('private/source.wav', fixtureWav());
   const evidence = f.save('private/source-consent.txt', 'Synthetic fixture source consent.');
   const rights = f.save('private/source-rights.json', { schemaVersion: 'bubo-voice-reference-rights/v1', task,
     owner: 'Synthetic fixture', audio, transcript, recordingRightsConfirmed: true });
@@ -5175,10 +5175,11 @@ isolatedTest('bake', 'bake requires the exact independently reviewed rig and kee
     require('../commands/lib/media-pipeline-contract.cjs').generate({ root: f.root, domain: 'VOICE', inline: true });
     const waveform = fixtureWav();
     waveform.writeInt16LE(4096, 44);
-    const original = f.save('private/timing-source.txt', waveform);
+    const original = f.save('private/timing-source.wav', waveform);
+    const transcript = f.save('private/timing-transcript.txt', 'Approved synthetic reference transcript.');
     const copiedMeasurement = f.save(scope.host + '/dispatch/perf-00000000-0000-4000-8000-000000000000/contact-qa-result.json', waveform);
     const copiedAnnotations = f.save(scope.taskRoot + '/probes/copied-timing.json', waveform);
-    const { stateFile } = cloneDeclarationFixture(f, original)();
+    const { stateFile } = cloneDeclarationFixture(f, transcript, original)();
     const declaration = path.dirname(f.file(stateFile));
     const watched = [original, copiedMeasurement, copiedAnnotations].map(ref => f.file(ref.path));
     const reads = [];
