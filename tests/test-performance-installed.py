@@ -96,12 +96,87 @@ def fixture(host):
     return task
 
 
-def imported_mode_fixtures(host, base, cli, task):
+def observe_inference_launches(host, base, run, task):
+    directory = host / ".hephaera/.cache/tasks" / task / "installed-launch-evidence"
+    directory.mkdir()
+    hook = directory / "observe.cjs"
+    trace = directory / "bubo-dispatch.jsonl"
+    executable = base / "runtime/bubo/artifacts/bubo" / ("bubo.exe" if os.name == "nt" else "bubo")
+    hook.write_text('''
+const fs = require('node:fs');
+const path = require('node:path');
+const cp = require('node:child_process');
+const { FIXTURE_BUBO_EXE, FIXTURE_BUBO_TRACE, FIXTURE_BUBO_PHASE } = process.env;
+const normalized = file => process.platform === 'win32' ? path.resolve(file).toLowerCase() : path.resolve(file);
+const spawn = cp.spawn;
+cp.spawn = function (file, args, ...options) {
+  const child = spawn.call(this, file, args, ...options);
+  if (args?.[0] === 'model-to-performance' && normalized(file) === normalized(FIXTURE_BUBO_EXE)) {
+    child.once('spawn', () => fs.appendFileSync(FIXTURE_BUBO_TRACE, JSON.stringify({
+      phase: FIXTURE_BUBO_PHASE, operation: args[1], pid: child.pid,
+    }) + '\\n'));
+  }
+  return child;
+};
+''', encoding="utf-8")
+
+    def environment(phase):
+        return {
+            "NODE_OPTIONS": (os.environ.get("NODE_OPTIONS", "") + f' --require "{hook.as_posix()}"').strip(),
+            "FIXTURE_BUBO_EXE": str(executable), "FIXTURE_BUBO_TRACE": str(trace), "FIXTURE_BUBO_PHASE": phase,
+        }
+
+    def observed(phase):
+        entries = [json.loads(line) for line in trace.read_bytes().splitlines()]
+        assert all(type(entry["pid"]) is int and entry["pid"] > 0 for entry in entries)
+        return [entry["operation"] for entry in entries if entry["phase"] == phase]
+
+    def worker_witnesses():
+        # This pin records a guardian job and reserves a shared provider claim before releasing the worker.
+        provider_root = host / ".hephaera/.cache/local-media/shared-state/model-to-performance"
+        guardian = directory.parent / "performance-inference/gpu-guardian"
+        return {
+            "claims": {entry.relative_to(host).as_posix(): digest(entry)
+                       for provider in ("audio2face", "gnm/gnm-prediction")
+                       for entry in (provider_root / provider).glob("*/claim-*.json")},
+            "guardianJobs": {entry.relative_to(host).as_posix(): digest(entry)
+                             for entry in guardian.glob("*/job.json")},
+        }
+
+    baseline = worker_witnesses()
+    # A real refused pinned CLI child exercises the observer without authorizing a provider or reading an input.
+    for operation in ("speech", "capture"):
+        run(host, "node", "-e", '''
+const cp = require('node:child_process');
+const child = cp.spawn(process.env.FIXTURE_BUBO_EXE,
+  ['model-to-performance', process.argv[1], '--api-version', '2', '--root', process.cwd()], {stdio: 'inherit'});
+child.on('exit', (code, signal) => { process.exitCode = signal ? 1 : code; });
+''', operation, error="Explicit --host-context required", extra_env=environment("refused-controls"))
+    assert observed("refused-controls") == ["speech", "capture"]
+    assert worker_witnesses() == baseline
+
+    def verify(phases):
+        dispatches = {phase: observed(phase) for phase in phases}
+        for phase, operations in dispatches.items():
+            assert operations.count("init") == operations.count("compose") == 1, (phase, operations)
+        launch_dispatches = sum(op in ("speech", "capture") for ops in dispatches.values() for op in ops)
+        final = worker_witnesses()
+        claim_delta = len(final["claims"].keys() - baseline["claims"].keys())
+        assert launch_dispatches == claim_delta == 0 and final == baseline, (dispatches, baseline, final)
+        return claim_delta, {"dispatches": dispatches, "refusedControls": observed("refused-controls"),
+                             "newGuardianJobs": len(final["guardianJobs"].keys() - baseline["guardianJobs"].keys()),
+                             "trace": trace.relative_to(host).as_posix(), "traceSha256": digest(trace)}
+
+    return environment, verify
+
+
+def imported_mode_fixtures(host, base, cli, run, task):
     """Exercise all imported sources through the installed CLI with original synthetic material."""
     brief = json.loads((host / "inputs/brief.json").read_bytes())
     clock = {"rate": 24000, "length": "24000"}
     original_clock = {"rate": 24000, "length": "18000"}
     folder = "inputs/imported/"
+    launch_env, verify_launches = observe_inference_launches(host, base, run, task)
 
     def ref(name):
         return {"path": folder + name, "sha256": digest(host / folder / name)}
@@ -162,11 +237,12 @@ def imported_mode_fixtures(host, base, cli, task):
         voiced = {"audio": {"kind": "recording", **take, "authorization": dialogue},
                   "speechAncestry": [ancestry_ref]} if mode != "captured" else {}
         source = put(version + "-brief.json", {**brief, "mode": mode, "recipe": recipe, **voiced})
+        environment = launch_env(version)
         initialized = cli("init", "--task", task, "--asset", "smith", "--version", version, "--actor", "smith",
-                          "--brief", source["path"], *(("--parent-manifest", parent) if parent else ()))
+                          "--brief", source["path"], *(("--parent-manifest", parent) if parent else ()), extra_env=environment)
         manifest = initialized["manifest"]["path"]
-        result = cli("compose", "--manifest", manifest)
-        assert cli("validate", "--manifest", manifest)["valid"] is True
+        result = cli("compose", "--manifest", manifest, extra_env=environment)
+        assert cli("validate", "--manifest", manifest, extra_env=environment)["valid"] is True
         file = host / result["curves"]["path"]
         assert digest(file) == result["curves"]["sha256"]
         return {"manifest": manifest, "curves": result["curves"]}, {
@@ -184,9 +260,10 @@ def imported_mode_fixtures(host, base, cli, task):
     assert value(cap_curves, "lid-left", 6000) == value(mix, "lid-left", 12000) == .6
     assert value(mix, "smile-left", 12000) == .4 and value(revised, "smile-left", 12000) == 0
     assert all(mix[name] == revised[name] for name in ("jaw", "seal", "lid-left"))
-    assert not (host / ".hephaera/.cache/tasks" / task / "performance-inference").exists()
+    launches, launch_evidence = verify_launches(("generated", "captured", "hybrid", "smile-revision"))
     return {"generated": generated, "captured": captured, "hybrid": hybrid, "smileRevision": revision,
-            "sourceExpressionTick": 6000, "dubExpressionTick": 12000, "inferenceLaunches": 0}
+            "sourceExpressionTick": 6000, "dubExpressionTick": 12000,
+            "inferenceLaunches": launches, "inferenceLaunchEvidence": launch_evidence}
 
 
 def native_fixture(host, base, blender, cli, task, *, contact=False, calibration=False):
@@ -426,8 +503,8 @@ def main():
     env.update(GIT_ALLOW_PROTOCOL="file", GIT_TERMINAL_PROMPT="0", GIT_CONFIG_NOSYSTEM="1",
                GIT_CONFIG_GLOBAL=str(config))
 
-    def run(cwd, *values, error=None):
-        result = subprocess.run([str(value) for value in values], cwd=cwd, env=env, capture_output=True,
+    def run(cwd, *values, error=None, extra_env=None):
+        result = subprocess.run([str(value) for value in values], cwd=cwd, env={**env, **(extra_env or {})}, capture_output=True,
                                 text=True, encoding="utf-8", timeout=120)
         output = result.stdout + result.stderr
         if error:
@@ -472,8 +549,8 @@ def main():
             continue
         launcher = base / "commands/model-to-performance.sh"
 
-        def cli(operation, *args, error=None):
-            output = run(host, bash, launcher, operation, "--root", host, *args, error=error)
+        def cli(operation, *args, error=None, extra_env=None):
+            output = run(host, bash, launcher, operation, "--root", host, *args, error=error, extra_env=extra_env)
             return json.loads(output) if error is None else None
 
         assert "model-to-performance" in run(host, bash, launcher, "--help")
@@ -503,7 +580,7 @@ def main():
         results[form] = {"head": head, "runtime": pin["revision"], "manifest": manifest,
                          "curveSha256": composed["curves"]["sha256"], "peak": peak}
         print(f"PASS: {form}, native directed composition and stale-source rejection", flush=True)
-        results[form]["importedModes"] = imported_mode_fixtures(host, base, cli, task)
+        results[form]["importedModes"] = imported_mode_fixtures(host, base, cli, run, task)
         print(f"PASS: {form}, real CLI generated, captured, hybrid and smile revision from synthetic imported tracks", flush=True)
         if blender:
             results[form]["blender"] = native_fixture(host, base, blender, cli, task, calibration=options.calibrate)
