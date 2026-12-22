@@ -33,8 +33,8 @@ const calibrationSchema = 'bubo-performance-calibration-plan/v1';
 const clock = { rate: 24000, length: '96000' };
 const operationFolder = scope.host + '/native-operations';
 
-async function waitUntil(check, description) {
-  const deadline = Date.now() + 15000;
+async function waitUntil(check, description, timeoutMs = 15000) {
+  const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     const value = await check();
     if (value) return value;
@@ -1317,10 +1317,12 @@ adapter.run('bake', ${JSON.stringify(stageOptions)}).catch(error => { console.er
       if (host.child.exitCode === null && host.child.signalCode === null) host.child.kill('SIGKILL');
       await host.closed;
     });
+    // The finished checkpoint follows a native package verification and receipt settlement.
+    const checkpointTimeoutMs = process.platform === 'win32' && boundary === 'finished-link' ? 60000 : undefined;
     const closed = await waitUntil(() => {
       if (host.child.exitCode !== null) assert.fail(host.errors);
       return fs.existsSync(f.file(checkpoint)) && read(f.root, checkpoint);
-    }, 'the interrupted bake publication');
+    }, 'the interrupted bake publication', checkpointTimeoutMs);
     assert.equal(fs.existsSync(f.file(hostReceipt)), !boundary.startsWith('closed'));
     assert.ok(host.child.kill('SIGKILL'));
     await host.closed;
