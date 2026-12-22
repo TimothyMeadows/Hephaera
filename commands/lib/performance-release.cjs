@@ -107,6 +107,7 @@ function observedRuntime(root, selected, evidence, candidate, native, state, bri
   fields(value.artifacts, artifactNames, [], 'runtime artifacts');
   for (const file of [value.build, ...Object.values(value.artifacts)]) {
     requireNonAudioReference(file, sourceAudio, value.audioFile);
+    protectProducerMetadata(root, file, sourceAudio);
     files.observe(file);
   }
   const artifacts = artifactNames.map(name => retainedTaskFile(root, selected, value.artifacts[name], BINARY_LIMIT));
@@ -759,6 +760,7 @@ function promotionGrant(root, selected, authorization, destination, current, las
       || !currentExpiry(grant.expiresAt) || grant.evidence?.path === ref.path) fail('Promotion authorization is stale or differs from the exact candidate and destination.');
   const checkLinked = rememberEvidence(root, [grant.evidence, grant.audioDistribution?.publishedFile, grant.audioDistribution?.rights]);
   requireNonAudioReference(grant.evidence, sourceAudio, observed.audioFile);
+  protectProducerMetadata(root, grant.evidence, sourceAudio);
   retainedTaskFile(root, selected, grant.evidence);
   if (candidate.packet.audio) {
     const audio = fields(grant.audioDistribution, ['assetId', 'publishedFile', 'rights'], [], 'audio distribution authorization');
@@ -766,6 +768,7 @@ function promotionGrant(root, selected, authorization, destination, current, las
         || !equal(audio.publishedFile, observed.audioFile))
       fail('Dialogue requires a separately authorized published audio asset.');
     requireNonAudioReference(audio.rights, sourceAudio, observed.audioFile);
+    protectProducerMetadata(root, audio.rights, sourceAudio);
     retainedTaskFile(root, selected, audio.rights);
     persistedIdentity(root, audio.publishedFile, BINARY_LIMIT, { ...singleLink, assertReadAuthority: recheck });
   } else if (grant.audioDistribution) fail('Silent performance cannot publish unrelated dialogue.');
@@ -1093,6 +1096,11 @@ function publicationLinkWitness(transaction, owner, expected, pending, snapshot)
     intent: owner.intent, ownership: owner.ref, receipt: expected, pending, physical: fileOwner(snapshot) };
 }
 
+function publicationPreparation(intent, owner, expected, pending, snapshot) {
+  return { ...publicationLinkWitness(intent.transaction, owner, expected, pending, snapshot),
+    schemaVersion: 'hephaera-performance-publication-receipt-preparation/v1' };
+}
+
 function publicationPair(root, intent, owner, expected, snapshot, separator) {
   if (!owner?.ref || !owner.intent || snapshot?.nlink !== 2n) return null;
   const alias = pendingReceiptAlias(root, expected, snapshot, separator);
@@ -1125,16 +1133,50 @@ function publicationPair(root, intent, owner, expected, snapshot, separator) {
   return { verify, matches, settle };
 }
 
-function publicationReceiptWitnesses(root, expected) {
+function publicationReceiptWitnesses(root, expected, phase = 'witness') {
   const receipt = projectFile(root, expected.path);
   const directory = path.dirname(receipt);
   if (!fileStat(directory)) return [];
   const prefix = path.posix.basename(expected.path) + '-';
-  const suffix = new RegExp('^' + uuid + '\\.pending\\.witness\\.json$');
+  const suffix = new RegExp('^' + uuid + '\\.pending\\.' + phase + '\\.json$');
   const names = fs.readdirSync(directory)
     .filter(name => name.startsWith(prefix) && suffix.test(name.slice(prefix.length)));
   if (names.length > 512) fail('The publication receipt witness history exceeds its bound.');
   return names.map(name => path.posix.dirname(expected.path) + '/' + name);
+}
+
+function preparedPublicationReceipt(root, intent, owner, expected, paths) {
+  if (!paths.length) return null;
+  const changed = () => fail('The prepared publication receipt or its owner changed.');
+  if (paths.length !== 1 || !owner?.ref || !owner.intent) changed();
+  const pending = { path: paths[0].slice(0, -'.prepared.json'.length), sha256: expected.sha256 };
+  const receipt = projectFile(root, expected.path), file = projectFile(root, pending.path);
+  const marker = projectFile(root, paths[0]), snapshot = fileStat(file), markerOwner = fileStat(marker);
+  if (!snapshot?.isFile() || snapshot.nlink !== 1n || !markerOwner?.isFile() || markerOwner.nlink !== 1n
+      || snapshot.size !== BigInt(Buffer.byteLength(JSON.stringify(intent, null, 2) + '\n'))) changed();
+  const value = publicationPreparation(intent, owner, expected, pending, snapshot);
+  const ref = { path: paths[0], sha256: crypto.createHash('sha256').update(JSON.stringify(value, null, 2) + '\n').digest('hex') };
+  const unchanged = () => {
+    if (fileStat(receipt) || publicationReceiptWitnesses(root, expected).length
+        || !sameChangeState(fileStat(file), snapshot) || !sameChangeState(fileStat(marker), markerOwner)) changed();
+  };
+  function verify() {
+    unchanged();
+    for (const item of [expected, pending, ref]) voiceHandoff.assertNoProtectedVoiceIdentity(root, item);
+    evidenceIdentity(root, ref, JSON_LIMIT, true, { assertReadAuthority: unchanged });
+    if (!matchesPendingReceipt(file, file, snapshot, expected.sha256)) changed();
+    unchanged();
+  }
+  function retire() {
+    verify();
+    const archived = projectFile(root, ref.path + '.abandoned');
+    if (fileStat(archived)) changed();
+    fs.renameSync(marker, archived);
+    if (!sameEntry(fileStat(archived), markerOwner) || fileStat(marker) || fileStat(receipt)
+        || publicationReceiptWitnesses(root, expected).length || !sameChangeState(fileStat(file), snapshot)) changed();
+    fs.unlinkSync(file);
+  }
+  return { pending, snapshot, ref, markerOwner, verify, retire };
 }
 
 function receiptLinkWitness(root, intent, owner, expected, snapshot, witnesses, { settled = true, issuedSize = snapshot?.size } = {}) {
@@ -1214,11 +1256,18 @@ async function withdrawIncomplete(root, selected, intent, owner, native, origina
   const target = projectFile(root, intent.destination);
   if (!owns(fileStat(target), owner.directory)) return;
   const receipt = expectedPublicationReceipt(selected, intent);
+  let prepared;
   const preserveReceipt = () => {
     const snapshot = fileStat(projectFile(root, receipt.path));
     if (retainedReceipt && !sameChangeState(snapshot, retainedReceipt)) return true;
-    if (!retainedWitness) return false;
     const witnesses = publicationReceiptWitnesses(root, receipt);
+    const preparations = publicationReceiptWitnesses(root, receipt, 'prepared');
+    if (!retainedWitness && !witnesses.length && !preparations.length) return false;
+    if (!snapshot && !retainedWitness && !witnesses.length && preparations.length) {
+      prepared = preparedPublicationReceipt(root, intent, owner, receipt, preparations);
+      prepared.verify();
+      return false;
+    }
     // A cold retry may clean up a proven damaged original. A witness with no
     // matching physical receipt makes ownership uncertain and leaves the output in place.
     const issuedSize = Buffer.byteLength(JSON.stringify(intent, null, 2) + '\n');
@@ -1232,6 +1281,7 @@ async function withdrawIncomplete(root, selected, intent, owner, native, origina
   const policy = native.withdrawalPolicy(root, selected);
   checkLibraryOverlap(target, policy);
   if (preserveReceipt()) return;
+  prepared?.retire();
   await withdrawOwned(root, intent, owner, file => checkLibraryOverlap(file, policy),
     (action, source, destination, physical) => native.moveDirectory(root, selected,
       moveRequest(action, source, destination, physical), policy, attempt));
@@ -1383,13 +1433,17 @@ function publishedReceipt(root, selected, intent, owner, { recoverExistingOnly =
   if (retainedReceipt && !sameChangeState(existing, retainedReceipt))
     fail('The retained publication receipt changed during recovery.');
   if (existing) return existing.nlink === 1n ? verifyReceipt(existing) : reconcileReceipt(existing);
-  if (retainedWitness || (resuming || recoverExistingOnly) && publicationReceiptWitnesses(root, expected).length)
+  const issued = publicationReceiptWitnesses(root, expected);
+  const preparations = publicationReceiptWitnesses(root, expected, 'prepared');
+  if (retainedWitness || issued.length || recoverExistingOnly && preparations.length)
     fail('The retained publication receipt is missing despite its original physical link witness.');
   if (recoverExistingOnly) fail('The runtime destination already exists without a verified publication receipt or retained ownership.');
+  if (!resuming && preparations.length) fail('The publication receipt has an unexpected prepared owner.');
+  const prepared = preparedPublicationReceipt(root, intent, owner, expected, preparations);
   checkInventory(root, intent.destination, intent.output, failure, owner, true);
   checkCommit();
 
-  const pending = { path: name + '-' + crypto.randomUUID() + '.pending', sha256: expected.sha256 };
+  const pending = prepared?.pending ?? { path: name + '-' + crypto.randomUUID() + '.pending', sha256: expected.sha256 };
   const pendingFile = projectFile(root, pending.path);
   if (bytes.length > JSON_LIMIT) fail('Performance metadata exceeds its byte bound.');
   function checkReceiptNames() {
@@ -1431,9 +1485,17 @@ function publishedReceipt(root, selected, intent, owner, { recoverExistingOnly =
     else return inspected;
   }
   function retireWitness() {
-    if (!witness || fileStat(receipt) || fileStat(pendingFile)) return false;
+    if (!witness) return false;
+    const preparedOnly = witness.path.endsWith('.prepared.json');
+    const noReceiptLinks = () => {
+      if (fileStat(receipt)) return false;
+      const remaining = fileStat(pendingFile);
+      return !remaining || preparedOnly && !sameEntry(remaining, receiptOwner)
+        && !publicationReceiptWitnesses(root, expected).length;
+    };
+    if (!noReceiptLinks()) return false;
     const original = projectFile(root, witness.path), retired = projectFile(root, witness.path + '.abandoned');
-    const unchanged = () => sameChangeState(fileStat(original), witnessOwner) && !fileStat(receipt) && !fileStat(pendingFile);
+    const unchanged = () => sameChangeState(fileStat(original), witnessOwner) && noReceiptLinks();
     if (!unchanged()) return false;
     evidenceIdentity(root, witness, JSON_LIMIT, true, { assertReadAuthority: () => {
       if (!unchanged()) fail('The unsuccessful publication receipt witness changed before retirement.');
@@ -1442,7 +1504,7 @@ function publishedReceipt(root, selected, intent, owner, { recoverExistingOnly =
     fs.linkSync(original, retired);
     const archived = fileStat(retired);
     if (!sameEntry(archived, witnessOwner) || archived.nlink !== 2n || !sameChangeState(fileStat(original), archived)
-        || fileStat(receipt) || fileStat(pendingFile)) return false;
+        || !noReceiptLinks()) return false;
     fs.unlinkSync(original);
     const settled = fileStat(retired);
     const archivedExactly = !fileStat(original) && sameEntry(settled, archived) && settled.nlink === 1n;
@@ -1468,28 +1530,37 @@ function publishedReceipt(root, selected, intent, owner, { recoverExistingOnly =
   }
   try {
     checkReceiptNames();
-    const fd = fs.openSync(projectFile(root, pending.path), 'wx', 0o600);
-    try {
-      receiptOwner = fs.fstatSync(fd, { bigint: true });
-      fs.writeFileSync(fd, bytes);
-      fs.fsyncSync(fd);
-    } finally { fs.closeSync(fd); }
-    const initial = inspectOwned(pendingFile);
-    if (!initial?.matches) fail('The pending performance publication receipt changed.');
+    if (prepared) {
+      prepared.verify();
+      receiptOwner = prepared.snapshot;
+      witness = prepared.ref;
+      witnessOwner = prepared.markerOwner;
+    } else {
+      const fd = fs.openSync(pendingFile, 'wx', 0o600);
+      try {
+        receiptOwner = fs.fstatSync(fd, { bigint: true });
+        fs.writeFileSync(fd, bytes);
+        fs.fsyncSync(fd);
+      } finally { fs.closeSync(fd); }
+    }
+    const checked = prepared ? { entry: prepared.snapshot, matches: true } : inspectOwned(pendingFile);
+    if (!checked?.matches) fail('The pending performance publication receipt changed.');
+    const initial = checked.entry;
     const verifyPending = () => {
       checkReceiptNames();
-      if (!sameChangeState(fileStat(projectFile(root, pending.path)), initial.entry))
+      if (!sameChangeState(fileStat(pendingFile), initial))
         fail('The pending performance publication receipt changed before linking.');
     };
-    let plannedWitness;
-    witness = write(root, pending.path + '.witness.json',
-      publicationLinkWitness(intent.transaction, owner, expected, pending, initial.entry), ({ physical }) => {
-        plannedWitness = { dev: physical.device, ino: physical.inode, birthtimeNs: physical.birthtimeNs };
-        return verifyPending;
-      });
-    const committedWitness = fileStat(projectFile(root, witness.path));
-    if (!owns(committedWitness, plannedWitness)) fail('The publication receipt link witness changed.');
-    witnessOwner = committedWitness;
+    if (!prepared) {
+      let plannedWitness;
+      witness = write(root, pending.path + '.prepared.json',
+        publicationPreparation(intent, owner, expected, pending, initial), ({ physical }) => {
+          plannedWitness = { dev: physical.device, ino: physical.inode, birthtimeNs: physical.birthtimeNs };
+          return verifyPending;
+        });
+      witnessOwner = fileStat(projectFile(root, witness.path));
+      if (!owns(witnessOwner, plannedWitness)) fail('The publication receipt link witness changed.');
+    }
     const verifyWitness = rememberEvidence(root, [witness], 'The publication receipt link witness changed.');
     const inventory = checkInventory(root, intent.destination, intent.output, failure, owner, true);
     const prepareEvidence = checkCommit();
@@ -1503,9 +1574,32 @@ function publishedReceipt(root, selected, intent, owner, { recoverExistingOnly =
     voiceHandoff.assertNoProtectedVoiceReferences(root, intent.output);
     inventory();
     verifyWitness();
-    if (!sameChangeState(fileStat(projectFile(root, pending.path)), initial.entry))
-      fail('The pending performance publication receipt changed before linking.');
-    pendingAtLink = initial.entry;
+    verifyPending();
+    // Retire the preparation after recording a distinct issuance witness.
+    // A missing receipt can only adopt an allocation that never reached issuance.
+    const preparedMarker = projectFile(root, witness.path);
+    const preparedOwner = witnessOwner;
+    let plannedIssuance;
+    witness = write(root, pending.path + '.witness.json', publicationLinkWitness(intent.transaction, owner, expected, pending, initial),
+      ({ physical }) => {
+        plannedIssuance = { dev: physical.device, ino: physical.inode, birthtimeNs: physical.birthtimeNs };
+        return () => {
+          verifyPending();
+          verifyWitness();
+          if (fileStat(receipt)) fail('The publication receipt already exists.');
+        };
+      });
+    witnessOwner = fileStat(projectFile(root, witness.path));
+    if (!owns(witnessOwner, plannedIssuance) || !sameChangeState(fileStat(preparedMarker), preparedOwner))
+      fail('The publication receipt link witness changed.');
+    fs.unlinkSync(preparedMarker);
+    evidence?.();
+    ledger?.();
+    checkReceiptNames();
+    inventory();
+    if (fileStat(preparedMarker) || fileStat(receipt) || !sameChangeState(fileStat(pendingFile), initial))
+      fail('The publication receipt changed before issuing its exact pending allocation.');
+    pendingAtLink = initial;
     onReceiptWitness?.(true);
     fs.linkSync(pendingFile, receipt);
     linked = true;

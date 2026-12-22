@@ -1098,7 +1098,7 @@ test('unsuccessful current publication witnesses are retired so an exact retry c
       }
       linkSync(from, to);
       if (to.endsWith('-published.json')) receiptLinked = true;
-      if (boundary === 'before receipt link' ? /-published\.json-.+\.witness\.json$/.test(to) : to.endsWith('-complete.json'))
+      if (boundary === 'before receipt link' ? /-published\.json-.+\.prepared\.json$/.test(to) : to.endsWith('-complete.json'))
         invalidated = true;
     });
     const deny = sub.mock.method(f.adapter, 'revalidatePublication', (...args) => {
@@ -1113,11 +1113,13 @@ test('unsuccessful current publication witnesses are retired so an exact retry c
     link.mock.restore();
     deny.mock.restore();
     const history = fs.readdirSync(folder);
-    assert.ok(!history.some(name => /-(?:published|complete)\.json$|-published\.json-.+\.witness\.json$/.test(name)));
-    const abandoned = history.filter(name => name.endsWith('.pending.witness.json.abandoned'));
+    assert.ok(!history.some(name => /-(?:published|complete)\.json$|-published\.json-.+\.(?:prepared|witness)\.json$/.test(name)));
+    const preparation = boundary === 'before receipt link';
+    const abandoned = history.filter(name => name.endsWith(preparation ? '.pending.prepared.json.abandoned' : '.pending.witness.json.abandoned'));
     assert.equal(abandoned.length, 1);
     const retired = path.join(folder, abandoned[0]), bytes = fs.readFileSync(retired);
-    assert.equal(JSON.parse(bytes).schemaVersion, 'hephaera-performance-publication-receipt-link/v1');
+    assert.equal(JSON.parse(bytes).schemaVersion, preparation ? 'hephaera-performance-publication-receipt-preparation/v1'
+      : 'hephaera-performance-publication-receipt-link/v1');
     assert.equal(fs.statSync(retired).nlink, 1);
     assert.equal((await f.promote(destination, grant)).promoted, true);
     assert.deepEqual(fs.readFileSync(retired), bytes);
@@ -1253,6 +1255,76 @@ test('every supplied runtime observation is checked for clone protection before 
     await assert.rejects(f.call('review', {'runtime-evidence':ref.path}, f.adapter), /Protected VOICE observation/);
   }
   assert.equal(protectedReads, 0);
+});
+
+test('nested runtime and publication metadata protect private producer and managed VOICE artifacts', async t => {
+  function protectedTrack(f) {
+    return f.save(f.scope.taskRoot + '/performance-inference/gnm/attempts/' + '1'.repeat(32) + '/worker-track.json',
+      { fixture: 'private GNM worker track' });
+  }
+  const rejected = /Private GNM producer data cannot supply performance metadata/;
+  await t.test('silent runtime build and artifact roles', async sub => {
+    const f = releaseFixture(sub), track = protectedTrack(f);
+    const worker = path.join(f.root, track.path);
+    assert.equal(fs.statSync(worker).nlink, 1);
+    monitorPathReads(sub, file => assert.notEqual(file, worker, 'private GNM output remains unopened'));
+    const cases = [{ ...f.observations, build: track }, ...Object.keys(f.observations.artifacts).map(role => ({
+      ...f.observations, artifacts: { ...f.observations.artifacts, [role]: track }
+    }))];
+    for (const [index, value] of cases.entries()) {
+      const evidence = f.save(f.scope.host + '/private-gnm-observation-' + index + '.json', value);
+      await assert.rejects(f.call('review', { 'runtime-evidence': evidence.path }, f.adapter), rejected);
+    }
+    assert.equal((await f.review('valid-silent-observations')).exact.observedChecksPassed, true);
+  });
+  await t.test('a copied managed VOICE take cannot supply silent profiling metadata', async sub => {
+    const f = releaseFixture(sub);
+    const asset = { task: 'voice-test', domain: 'VOICE', modality: 'preset-speech', asset: 'unselected', version: 'v1' };
+    const stagingRoot = '.art-staging/voice-test';
+    const output = f.save(stagingRoot + '/unselected.wav', 'Synthetic ordinary VOICE output bytes.');
+    const state = f.save(mediaState.statePath(asset), { ...asset, schemaVersion: 'hephaera-media-asset/v1',
+      nativeRequestId: mediaState.nativeId(asset), policySha256: 'e'.repeat(64), stagingRoot });
+    f.save(path.posix.dirname(state.path) + '/events/000001.json', {
+      schemaVersion: 'hephaera-media-event/v1', sequence: 1, assetSha256: state.sha256, previousSha256: null,
+      kind: 'candidate', data: { outputs: [output] }, recordedAt: '2026-01-01T00:00:00Z'
+    });
+    const aliasPath = f.scope.host + '/copied-voice-profile.json', copied = path.join(f.root, aliasPath);
+    fs.copyFileSync(path.join(f.root, output.path), copied, fs.constants.COPYFILE_EXCL);
+    const alias = identity(f.root, aliasPath);
+    assert.equal(alias.sha256, output.sha256);
+    assert.equal(fs.statSync(copied).nlink, 1);
+    const evidence = f.save(f.scope.host + '/copied-voice-observation.json', {
+      ...f.observations, artifacts: { ...f.observations.artifacts, profile: alias }
+    });
+    monitorPathReads(sub, file => assert.notEqual(file, copied, 'the copied managed VOICE take remains unopened'));
+    await assert.rejects(f.call('review', { 'runtime-evidence': evidence.path }, f.adapter), /managed VOICE output cannot supply supporting metadata/i);
+    assert.equal((await f.review('valid-ordinary-profile')).exact.observedChecksPassed, true);
+  });
+  await t.test('voiced promotion evidence and audio distribution rights', async sub => {
+    const f = releaseFixture(sub, { voiced: true, publishedAudio: true, recording: true, privateRecording: true });
+    const approved = await f.review('fixture-runtime-reviewer'), target = 'assets/models/smith';
+    const grant = f.grantFor(target, (await approved.record()).decision);
+    const value = JSON.parse(fs.readFileSync(path.join(f.root, grant.path)));
+    const track = protectedTrack(f), worker = path.join(f.root, track.path);
+    const audio = path.join(f.root, f.observations.audioFile.path);
+    let audioReads = 0;
+    monitorPathReads(sub, file => {
+      assert.notEqual(file, worker, 'private GNM output remains unopened');
+      if (file === audio) audioReads++;
+    });
+    for (const [role, document] of [
+      ['evidence', { ...value, evidence: track }],
+      ['rights', { ...value, audioDistribution: { ...value.audioDistribution, rights: track } }]
+    ]) {
+      const invalid = f.save(f.scope.host + '/private-gnm-' + role + '.json', document);
+      await assert.rejects(f.promote(target, invalid), rejected);
+      assert.equal(fs.existsSync(path.join(f.root, target)), false);
+    }
+    audioReads = 0;
+    assert.equal((await f.promote(target, grant)).promoted, true);
+    assert.ok(audioReads > 0);
+    assert.deepEqual(fs.readdirSync(path.join(f.root, target)).sort(), ['bindings.json', 'package.json', 'performance.glb']);
+  });
 });
 
 test('different case spellings cannot reuse one physical runtime observation for two roles', async t => {
@@ -2338,6 +2410,7 @@ async function killPublicationWriter(f, destination, grant, stage) {
     fs.unlinkSync = file => {
       unlinkSync(file);
       if (stage === 'settled-receipt' && /-published[.]json-[a-f0-9-]{36}[.]pending$/.test(path.basename(file))) stop();
+      if (stage === 'prepared-receipt' && /-published[.]json-[a-f0-9-]{36}[.]pending[.](prepared|witness)[.]json[.][a-f0-9-]{36}[.]pending$/.test(path.basename(file))) stop();
     };
     run('promote', args, {
       run: async () => verified,
@@ -2352,6 +2425,65 @@ async function killPublicationWriter(f, destination, grant, stage) {
   if (process.platform === 'win32') assert.notEqual(child.status, 0);
   else assert.equal(child.signal, 'SIGKILL');
 }
+
+test('cold publication recovers the exact receipt allocation prepared before its writer died', async t => {
+  for (const situation of ['authorized', 'revoked', 'foreign pending file']) await t.test(situation, async sub => {
+    const f = releaseFixture(sub), destination = 'assets/models/smith', target = path.join(f.root, destination);
+    const approved = await f.review('reviewer-one');
+    const grant = f.grantFor(destination, (await approved.record()).decision);
+    await killPublicationWriter(f, destination, grant, 'prepared-receipt');
+    const folder = path.join(f.root, f.scope.host, 'promotion');
+    const files = fs.readdirSync(folder);
+    const pending = path.join(folder, files.find(name => /-published\.json-.+\.pending$/.test(name)));
+    const marker = path.join(folder, files.find(name => /-published\.json-.+\.pending\.(prepared|witness)\.json$/.test(name)));
+    const owner = fs.statSync(pending, { bigint: true }), directory = fs.statSync(target, { bigint: true });
+    assert.equal(owner.nlink, 1n);
+    assert.equal(fs.statSync(marker).nlink, 1);
+    assert.ok(!files.some(name => /-(?:published|complete)\.json$/.test(name)));
+    const move = sub.mock.method(f.adapter, 'moveDirectory');
+    if (situation === 'revoked') {
+      const file = path.join(f.root, grant.path);
+      const authorization = JSON.parse(fs.readFileSync(file));
+      fs.writeFileSync(file, JSON.stringify({ ...authorization, authorized: false }));
+      await assert.rejects(f.promote(destination, grant), /Promotion authorization is stale/);
+      assert.equal(move.mock.callCount(), 1);
+      assert.equal(move.mock.calls[0].arguments[2].action, 'withdraw');
+      assert.ok(!fs.existsSync(target));
+      assert.ok(!fs.existsSync(pending));
+      assert.ok(!fs.existsSync(marker));
+      assert.ok(fs.statSync(marker + '.abandoned').isFile());
+      assert.ok(!fs.readdirSync(folder).some(name => /-(?:published|complete)\.json$/.test(name)));
+      return;
+    }
+    if (situation === 'foreign pending file') {
+      const bytes = fs.readFileSync(pending);
+      const held = pending + '.held';
+      fs.renameSync(pending, held);
+      fs.writeFileSync(pending, bytes, { flag: 'wx' });
+      const foreign = fs.statSync(pending, { bigint: true });
+      const unopened = monitorPathReads(sub, file => {
+        assert.notEqual(file, pending, 'A replacement pending receipt must remain unopened.');
+        assert.notEqual(file, held, 'An unregistered receipt name must remain unopened.');
+      });
+      await assert.rejects(f.promote(destination, grant), /Performance input changed|prepared publication receipt or its owner changed/i);
+      unopened();
+      assert.equal(move.mock.callCount(), 0);
+      assert.equal(fs.statSync(target, { bigint: true }).ino, directory.ino);
+      assert.equal(fs.statSync(pending, { bigint: true }).ino, foreign.ino);
+      fs.unlinkSync(pending);
+      fs.renameSync(held, pending);
+    }
+    const result = await f.promote(destination, grant);
+    assert.equal(result.promoted, true);
+    assert.equal(move.mock.callCount(), 0);
+    const received = fs.statSync(path.join(f.root, result.receipt.path), { bigint: true });
+    assert.deepEqual([received.dev, received.ino, received.birthtimeNs, received.nlink], [owner.dev, owner.ino, owner.birthtimeNs, 1n]);
+    assert.equal(fs.statSync(target, { bigint: true }).ino, directory.ino);
+    assert.ok(!fs.existsSync(pending));
+    assert.ok(!fs.existsSync(marker));
+    assert.ok(fs.readdirSync(folder).some(name => name.endsWith('-complete.json')));
+  });
+});
 
 test('the next host reconciles a witnessed completion pair after its writer is killed', async t => {
   const f = releaseFixture(t), destination = 'assets/models/smith';
