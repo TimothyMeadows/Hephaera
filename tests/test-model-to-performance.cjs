@@ -1088,7 +1088,7 @@ test('bake requires the exact independently reviewed rig and keeps the Blender s
     const grant = f.save(evidenceRoot + 'promotion-grant.json', {
       schemaVersion: 'hephaera-performance-promotion-authorization/v1', task, manifest: initialized.manifest,
       package: baked.package, decision: approved.decision, destination, authorized: true,
-      expiresAt: new Date(Date.now() + 60_000).toISOString(), evidence: productionObservation
+      expiresAt: '2099-01-01T00:00:00Z', evidence: productionObservation
     });
     const accepted = read(f.root, scope.host + '/init-result.json');
     const reservation = read(f.root, accepted.reservation);
@@ -1120,8 +1120,54 @@ test('bake requires the exact independently reviewed rig and keeps the Blender s
       ...read(f.root, review), reviewer: retainedReviewer,
       modelReview: { ...read(f.root, review).modelReview, reviewer: { ...reviewer, id: retainedReviewer, effort: 'high' } }
     });
-    await cli('record', '--kind', 'rig', '--reviewer', retainedReviewer, '--evidence', retained.path);
+    const retainedDecision = await cli('record', '--kind', 'rig', '--reviewer', retainedReviewer, '--evidence', retained.path);
     await sub.test('retained rig decision', phase => checkChange(phase, f.file(retained.path), revoke, /input changed.*retained-rig\.json/));
+    await sub.test('another valid passing rig decision', async phase => {
+      const reviewerId = 'another-passing-rig-reviewer', evidence = read(f.root, retained);
+      const replacement = f.save(scope.taskRoot + '/reviews/another-rig.json', { ...evidence, reviewer: reviewerId,
+        modelReview: { ...evidence.modelReview, reviewer: { ...evidence.modelReview.reviewer, id: reviewerId } } });
+      const laterDecision = f.file(scope.host + '/decisions/rig/000002.json');
+      const link = fs.linkSync, start = f.calls.length;
+      let linked = false;
+      phase.mock.method(fs, 'linkSync', (from, to) => {
+        link(from, to);
+        if (!to.endsWith('-published.json')) return;
+        fs.writeFileSync(laterDecision, JSON.stringify({ previous: retainedDecision.decision, evidence: replacement,
+          subject: retainedDecision.subject, reviewer: reviewerId, verdict: 'pass' }), { flag: 'wx' });
+        linked = true;
+      });
+      await assert.rejects(cli('promote', '--destination', destination, '--authorization', grant.path), /exact performance rig approval changed/);
+      assert.ok(linked);
+      assert.equal(fs.existsSync(f.file(destination)), false);
+      const files = fs.readdirSync(f.file(scope.host + '/promotion'));
+      assert.ok(!files.some(name => /-(published|complete)\.json$/.test(name)));
+      assert.deepEqual(f.calls.slice(start).filter(item => item.operation === 'move-directory').map(item => item.request.directoryMove.action),
+        ['publish', 'withdraw']);
+    });
+    await sub.test('an already-committed older receipt can still be read after upgrading', async phase => {
+      const destination = 'assets/models/legacy-rig';
+      const legacyGrant = f.save(evidenceRoot + 'legacy-grant.json', { ...read(f.root, grant), destination });
+      const nativeRun = f.native.run;
+      const older = phase.mock.method(f.native, 'run', async (operation, options) => {
+        const result = await nativeRun(operation, options);
+        if (operation !== 'verify-package') return result;
+        const { rigApproval, ...previousFormat } = result;
+        return previousFormat;
+      });
+      const link = fs.linkSync;
+      const interrupt = phase.mock.method(fs, 'linkSync', (from, to) => {
+        if (to.endsWith('-complete.json')) throw new Error('Fixture stops before recording completion.');
+        return link(from, to);
+      });
+      await assert.rejects(cli('promote', '--destination', destination, '--authorization', legacyGrant.path), /before recording completion/);
+      older.mock.restore();
+      interrupt.mock.restore();
+      const ownerInode = fs.statSync(f.file(destination), { bigint: true }).ino, start = f.calls.length;
+      const verified = await cli('promote', '--destination', destination, '--authorization', legacyGrant.path);
+      assert.ok(f.calls.slice(start).every(item => item.operation !== 'move-directory'));
+      assert.equal(fs.statSync(f.file(destination), { bigint: true }).ino, ownerInode);
+      assert.equal(fs.existsSync(f.file(verified.receipt.path.replace(/-published\.json$/, '-complete.json'))), false);
+    });
   });
   f.save(artifacts.closeUp.path, 'changed capture');
   const historical = (await f.later('status')).reviews['final-model'];

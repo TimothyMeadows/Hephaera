@@ -888,7 +888,9 @@ async function publish(root, selected, options, nativeAdapter, retainRecovery) {
     if (!intentRef) fail('The runtime destination already exists.');
     const { owner: retained, requiresPhysicalOwner } = retainedPublicationOwner(root, ownershipFolder, intentRef, intent, targetStat);
     if (!retained && requiresPhysicalOwner) fail('The runtime destination differs from its retained physical publication ownership.');
-    if (completion || !retained || (!retained.initialization && previouslyReceipted)) {
+    const historicalReceipt = previouslyReceipted
+      && (!retained?.initialization || (current.native.rigApproval && !retained.rigApproval));
+    if (completion || !retained || historicalReceipt) {
       if (completion && !equal(completion.ownership, retained?.ref))
         fail('The completed runtime destination differs from its retained directory ownership.');
       const receipt = publishedReceipt(root, selected, intent, retained, { recoverExistingOnly: true });
