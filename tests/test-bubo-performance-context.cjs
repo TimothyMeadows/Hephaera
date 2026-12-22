@@ -8,9 +8,9 @@ const os = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
 const { generate } = require('../commands/lib/engine-contract.cjs');
-const { admitBrief, collect, identity, projectFile, read } = require('../commands/lib/performance-pipeline.cjs');
+const { admitBrief, collect, identity, observeAuthorizations, projectFile, read } = require('../commands/lib/performance-pipeline.cjs');
 const { createAdapter, requireCapability } = require('../commands/lib/bubo-performance-adapter.cjs');
-const { MEDIA_STATE, verifySpeechProof } = require('../commands/lib/performance-inference.cjs');
+const { MEDIA_STATE, readVerifiedSpeechReceipt } = require('../commands/lib/performance-inference.cjs');
 const { assertCommandRoot, parse, run } = require('../commands/lib/model-to-performance-command.cjs');
 const providerRegistration = require('../commands/lib/performance-registration.cjs');
 const bufferedPlayback = require('../commands/lib/performance-stream.cjs');
@@ -562,8 +562,9 @@ test('pre-init speech registers exact takes and tools under shared state without
   assert.deepEqual(calls[0].request.speech.authorization, authorization);
   assert.equal(calls[0].request.manifest, undefined);
   assert.equal(calls[0].context.tools[0].sha256, worker.sha256);
-  const original = read(root, result.evidence);
-  assert.doesNotThrow(() => verifySpeechProof(root, collect(root, new Map()), result.evidence, original));
+  const verifyReceipt = ref => readVerifiedSpeechReceipt(root, collect(root, new Map()), ref, result.track, observeAuthorizations(root));
+  const original = verifyReceipt(result.evidence);
+  assert.deepEqual(original.track, result.track);
 
   await t.test('fresh speech dispatch cannot retain a different backend or claim qualification', async sub => {
     for (const [name, substitution, diagnostic] of [
@@ -687,7 +688,7 @@ test('pre-init speech registers exact takes and tools under shared state without
   });
 
   const replacement = save(result.evidence.path, { ...original, forged: true });
-  assert.throws(() => verifySpeechProof(root, collect(root, new Map()), replacement, read(root, replacement)), /retained verified speech dispatch/);
+  assert.throws(() => verifyReceipt(replacement), /retained verified speech dispatch/);
 
   await t.test('speech admission refuses selected audio as metadata before a WAV or copy open', async sub => {
     const copy = save('inputs/wave-copy.json', wav);

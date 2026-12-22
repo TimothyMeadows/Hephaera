@@ -541,7 +541,11 @@ function speechAncestry(root, add, sources, receipts, audio, rights, addNative =
         'modelReview'], [], 'imported speech ancestry');
       add(receipt.evidence, 'review');
       modelReview.requirePass(receipt.modelReview, importedSpeechSubject(receipt), undefined, receipt.reviewer);
-    } else if (!native) fail('Unknown speech ancestry evidence format.');
+    } else if (!native) {
+      if (receipt.schemaVersion === 'bubo-performance-speech/v1')
+        fail('Native speech ancestry requires its exact Audio2Face track and retained verified speech dispatch.');
+      fail('Unknown speech ancestry evidence format.');
+    }
     linked.add(track.ref.path);
   }
 }
