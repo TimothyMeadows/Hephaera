@@ -1221,6 +1221,7 @@ function generatedBrief(f, { audio, evidence, playable = clock, copiedTrack }) {
 
 test('audio cannot serve as direction, model rights, a recipe or source-track authority', t => {
   const f = fixture(t), output = f.save('recordings/brief-dialogue.wav', wav(.125));
+  f.save('STYLE.md', fs.readFileSync(path.join(__dirname, '..', 'STYLE.md')));
   const copy = f.save('recordings/brief-dialogue-copy.json', wav(.125));
   assert.equal(output.sha256, copy.sha256);
   const evidence = f.save('test-performance/speech-timing-evidence.json', { fixture: true });
