@@ -516,9 +516,14 @@ function admitBrief(root, name, selected, operation, observe) {
   const authoring = brief.authoring ? admitAuthoring(root, add, selected.task, brief.authoring, {
     clock: data.clock, audioSelection: brief.audio, model, body, rig
   }, rights) : undefined;
+  const policy = collectPolicy(root, selected.task, brief, provider, add, observe);
+  const revalidatePolicy = operation === 'init' && observe ? () => {
+    // Engine discovery includes directory membership and paths absent at admission.
+    const current = collectPolicy(root, selected.task, brief, provider, collect(root, new Map()), observe);
+    if (!equal(current, policy)) fail('Performance source policy changed during initialization.');
+  } : undefined;
   return { briefRef, brief, recipe, provider, budgets: budgets(brief.budgets), references,
-    policy: collectPolicy(root, selected.task, brief, provider, add, observe), authoring, revalidateVoice,
-    revalidateRights: rights.verify };
+    policy, authoring, revalidateVoice, revalidateRights: rights.verify, revalidatePolicy };
 }
 
 function authoringSubject({ model, body, bodyClip, source, rig }) {

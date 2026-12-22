@@ -417,6 +417,7 @@ test('silent native initialization enforces model-use expiry and revocation at b
   const expiry = '2044-01-01T00:00:00Z';
   const patterns = ['launch', 'result'].flatMap(boundary =>
     ['expiry', 'revocation', 'removal'].map(change => [boundary, change]));
+  patterns.push(['result', 'authored track']);
   for (const [boundary, change] of patterns) await t.test(boundary + ' ' + change, async phase => {
     const f = fixture(phase);
     const rights = f.save('models/deadline-model-use.json', { ...read(f.root, f.briefValue.rights), expiresAt: expiry });
@@ -428,7 +429,8 @@ test('silent native initialization enforces model-use expiry and revocation at b
       modified = true;
       if (change === 'expiry') phase.mock.method(Date, 'now', () => Date.parse(expiry) + 1);
       else if (change === 'revocation') f.save(rights.path, { ...read(f.root, rights), allowed: false });
-      else fs.unlinkSync(f.file(rights.path));
+      else if (change === 'removal') fs.unlinkSync(f.file(rights.path));
+      else fs.appendFileSync(f.file(f.recipeValue.sources[0].track.path), ' ');
     }
     if (boundary === 'launch') phase.mock.method(fs, 'linkSync', (from, to) => {
       link(from, to);
@@ -446,9 +448,10 @@ test('silent native initialization enforces model-use expiry and revocation at b
         if (fd === pending) changeAuthority();
       });
     }
-    await assert.rejects(f.init(), change === 'expiry'
-      ? /performance source authorization expired.*deadline-model-use\.json/
-      : /Performance source authorization changed.*deadline-model-use\.json/);
+    const expected = change === 'authored track' ? /initialization input changed.*directed\.json/
+      : change === 'expiry' ? /performance source authorization expired.*deadline-model-use\.json/
+        : /Performance source authorization changed.*deadline-model-use\.json/;
+    await assert.rejects(f.init(), expected);
     assert.ok(modified);
     assert.equal(f.calls.length, boundary === 'launch' ? 0 : 1);
     assert.equal(fs.existsSync(f.file(scope.manifest)), boundary === 'result');
@@ -592,25 +595,32 @@ createAdapter({ metadata, execute }).run('init', ${JSON.stringify(options)}).cat
 
         const rightsFile = f.file(recoveryRight.path), rightsBytes = fs.readFileSync(rightsFile);
         const authoredTrack = f.file(f.recipeValue.sources[0].track.path), authoredBytes = fs.readFileSync(authoredTrack);
-        for (const change of ['expiry', 'revocation', 'authored track']) {
+        const unityMarker = 'ProjectSettings/ProjectVersion.txt';
+        for (const [change, expected] of [
+          ['expiry', /source authorization expired/i],
+          ['revocation', /source authorization changed/i],
+          ['authored track', /initialization input changed.*directed\.json/],
+          ['conflicting engine', /Existing engine evidence \(UNITY\) conflicts with THREEJS/]
+        ]) {
           let scans = 0, date;
           const finalScan = sub.mock.method(voiceHandoff, 'assertNoProtectedVoiceIdentity', (root, ref) => {
             const result = guard(root, ref);
             if (ref.path === scope.host + '/init-result.json' && ++scans === 3) {
               if (change === 'expiry') date = sub.mock.method(Date, 'now', () => Date.parse(expiry) + 1);
               else if (change === 'revocation') fs.writeFileSync(rightsFile, JSON.stringify({ ...JSON.parse(rightsBytes), allowed: false }));
-              else fs.appendFileSync(authoredTrack, ' ');
+              else if (change === 'authored track') fs.appendFileSync(authoredTrack, ' ');
+              else f.save(unityMarker, 'm_EditorVersion: 6000.0.0f1\n');
             }
             return result;
           });
-          await assert.rejects(retry(), change === 'authored track' ? /initialization input changed.*directed\.json/
-            : /source authorization (?:expired|changed)/i);
+          await assert.rejects(retry(), expected);
           assert.equal(scans, 3);
           assert.equal(fs.statSync(receipt).nlink, 2);
           finalScan.mock.restore();
           date?.mock.restore();
           fs.writeFileSync(rightsFile, rightsBytes);
           fs.writeFileSync(authoredTrack, authoredBytes);
+          if (change === 'conflicting engine') fs.unlinkSync(f.file(unityMarker));
         }
 
         const recovery = f.save('interrupt-recovery.cjs', `

@@ -277,10 +277,11 @@ function performanceContext(root, selected, admitted, info, scope, tool) {
 }
 
 function verifyAdmission(admitted, dialogue = admitted.revalidateVoice) {
-  if (!dialogue && !admitted.revalidateRights) return undefined;
+  if (!dialogue && !admitted.revalidateRights && !admitted.revalidatePolicy) return undefined;
   return () => {
     const verifyDialogue = dialogue?.();
     const verify = () => {
+      admitted.revalidatePolicy?.();
       verifyDialogue?.();
       admitted.revalidateRights?.();
     };
@@ -715,7 +716,10 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
           write(root, selected.host + '/init-result.json', result, publication => {
             const recheck = prepared.revalidateAdmission?.();
             owner.retainInitPublication(publication, result);
-            return recheck;
+            return () => {
+              recheck?.();
+              initInputs.verify();
+            };
           });
           return resumed ? { manifest: data.manifest, mode: data.mode, stage: data.stage } : data;
         }
