@@ -272,47 +272,86 @@ test('capture checks current consent and terms before protected launch hashing',
   });
 });
 
+function monitorCaptureResultReads(t, protectedFiles, original, accepting) {
+  const observed = { originalBytes: 0, openedWhileCurrent: new Set(), reopenedAfterExpiry: [], readsAfterExpiry: [] };
+  const descriptors = new Map();
+  function successfulRead(file, bytes, method) {
+    if (!accepting() || !protectedFiles.has(file) || bytes <= 0) return;
+    if (observed.originalBytes > 0) observed.readsAfterExpiry.push({ file, method });
+    else if (file === original) observed.originalBytes += bytes;
+  }
+  monitorPathReads(t, file => {
+    if (!accepting() || !protectedFiles.has(file)) return;
+    if (observed.originalBytes > 0) observed.reopenedAfterExpiry.push(file);
+    else observed.openedWhileCurrent.add(file);
+  });
+  const { openSync, closeSync, readSync, readFileSync } = fs;
+  t.mock.method(fs, 'openSync', (file, ...args) => {
+    const fd = openSync(file, ...args);
+    if (protectedFiles.has(file)) descriptors.set(fd, file);
+    return fd;
+  });
+  t.mock.method(fs, 'readSync', (fd, ...args) => {
+    const bytes = readSync(fd, ...args);
+    successfulRead(descriptors.get(fd), bytes, 'readSync');
+    return bytes;
+  });
+  t.mock.method(fs, 'readFileSync', (file, ...args) => {
+    const contents = readFileSync(file, ...args);
+    const descriptor = typeof file === 'number';
+    successfulRead(descriptor ? descriptors.get(file) : file, Buffer.byteLength(contents),
+      descriptor ? 'readFileSync(fd)' : 'readFileSync(path)');
+    return contents;
+  });
+  t.mock.method(fs, 'closeSync', fd => {
+    closeSync(fd);
+    descriptors.delete(fd);
+  });
+  return observed;
+}
+
+test('capture result monitoring detects optimized reads on descriptors opened before result acceptance', t => {
+  const f = fixture(t, 'capture');
+  const original = f.file(f.original.path), timeline = f.file(f.prep.timeline.path);
+  let accepting = false;
+  const observed = monitorCaptureResultReads(t, new Set([original, timeline]), original, () => accepting);
+  const retained = fs.openSync(timeline, 'r'), video = fs.openSync(original, 'r');
+  try {
+    accepting = true;
+    assert.equal(fs.readSync(video, Buffer.alloc(1), 0, 1, 0), 1);
+    assert.equal(observed.originalBytes, 1, 'expiration follows a positive original video read');
+    assert.equal(fs.readSync(retained, Buffer.alloc(1), 0, 1, 0), 1);
+    const contents = fs.readFileSync(retained, 'utf8');
+    assert.equal(JSON.parse(contents).fixture, 'prepared timeline');
+    assert.deepEqual(observed.reopenedAfterExpiry, [], 'the positive descriptor controls reuse an earlier open');
+    assert.ok(observed.readsAfterExpiry.some(read => read.file === timeline && read.method === 'readSync'));
+    assert.ok(observed.readsAfterExpiry.some(read => read.file === timeline && read.method === 'readFileSync(fd)'));
+    assert.equal(fs.readFileSync(timeline, 'utf8'), contents);
+    assert.ok(observed.reopenedAfterExpiry.includes(timeline));
+    assert.ok(observed.readsAfterExpiry.some(read => read.file === timeline && read.method === 'readFileSync(path)'));
+  } finally {
+    fs.closeSync(video);
+    fs.closeSync(retained);
+  }
+});
+
 test('capture stops opening protected inputs when consent or terms expire during native result admission',
   { skip: process.platform !== 'win32' }, async t => {
     for (const role of ['authorization', 'terms']) await t.test(role, async phase => {
       const expiresAt = '2044-01-01T00:00:00Z', expiry = Date.parse(expiresAt);
-      let accepting = false, expired = false, originalBytes = 0;
+      let accepting = false;
       const f = fixture(phase, 'capture', { beforeResult() { accepting = true; } });
       const expiring = f.save('inputs/result-' + role + '.json', { ...(role === 'authorization' ? f.grant : f.termsValue), expiresAt });
-      phase.mock.method(Date, 'now', () => expired ? expiry + 1 : expiry - 1);
       const original = f.file(f.original.path);
       const protectedFiles = new Set([f.source, f.capturePreparation, f.original, f.prep.rgb, f.prep.timeline, f.prep.evidence]
         .map(ref => f.file(ref.path)));
-      const openedWhileCurrent = new Set(), reopenedAfterExpiry = [], readsAfterExpiry = [], descriptors = new Map();
-      monitorPathReads(phase, file => {
-        if (!accepting || !protectedFiles.has(file)) return;
-        if (expired) reopenedAfterExpiry.push(file);
-        else openedWhileCurrent.add(file);
-      });
-      const { openSync, closeSync, readSync } = fs;
-      phase.mock.method(fs, 'openSync', (file, ...args) => {
-        const fd = openSync(file, ...args);
-        if (accepting && protectedFiles.has(file)) descriptors.set(fd, file);
-        return fd;
-      });
-      phase.mock.method(fs, 'readSync', (fd, ...args) => {
-        const bytes = readSync(fd, ...args);
-        const file = descriptors.get(fd);
-        if (bytes > 0 && file === original) {
-          originalBytes += bytes;
-          expired = true;
-        } else if (bytes > 0 && expired && file) readsAfterExpiry.push(file);
-        return bytes;
-      });
-      phase.mock.method(fs, 'closeSync', fd => {
-        descriptors.delete(fd);
-        return closeSync(fd);
-      });
+      const observed = monitorCaptureResultReads(phase, protectedFiles, original, () => accepting);
+      phase.mock.method(Date, 'now', () => observed.originalBytes > 0 ? expiry + 1 : expiry - 1);
       await assert.rejects(f.run({ [role]: expiring }), new RegExp('source authorization expired.*result-' + role));
-      assert.ok(accepting && expired && originalBytes > 0, 'the exact fixture video yielded real bytes during result verification');
-      assert.ok(openedWhileCurrent.has(original) && openedWhileCurrent.has(f.file(f.capturePreparation.path)));
-      assert.deepEqual(reopenedAfterExpiry, [], 'no protected capture input may open or read by path after expiry');
-      assert.deepEqual(readsAfterExpiry, [], 'no other protected descriptor may yield input bytes after the fixture video expires');
+      assert.ok(accepting && observed.originalBytes > 0, 'the exact fixture video yielded real bytes during result verification');
+      assert.ok(observed.openedWhileCurrent.has(original) && observed.openedWhileCurrent.has(f.file(f.capturePreparation.path)));
+      assert.deepEqual(observed.reopenedAfterExpiry, [], 'no protected capture input may open or read by path after expiry');
+      assert.deepEqual(observed.readsAfterExpiry, [], 'no protected descriptor or direct path may yield input bytes after expiry');
       const { dispatch } = f.calls[0];
       for (const receipt of ['capture-result.json', 'gnm-provenance.json'])
         assert.equal(fs.existsSync(f.file(dispatch + '/' + receipt)), false);
