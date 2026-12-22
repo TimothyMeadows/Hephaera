@@ -1563,11 +1563,43 @@ test('publication authorization must remain current through the last linked inve
     if (receipt && file === path.join(target, 'performance.glb') && ++outputHashes === 2) expired = true;
     return digest;
   });
-  await assert.rejects(f.promote(destination, grant), /Promotion authorization expired before receipt commitment/);
+  await assert.rejects(f.promote(destination, grant), /Promotion authorization is stale/);
   assert.ok(expired);
   assert.equal(fs.existsSync(target), false);
   assert.equal(fs.existsSync(receipt), false);
   assert.equal(fs.existsSync(receipt.replace(/-published\.json$/, '-complete.json')), false);
+});
+
+test('the final published inventory hash cannot bypass linked promotion evidence checks', async t => {
+  for (const field of ['promotion evidence', 'distribution rights', 'published audio']) {
+    await t.test(field, async t => {
+      const f = releaseFixture(t, { voiced: true, publishedAudio: true });
+      const accepted = await f.review('reviewer-one'), destination = 'assets/models/smith';
+      const grant = f.grantFor(destination, (await accepted.record()).decision);
+      const value = JSON.parse(fs.readFileSync(path.join(f.root, grant.path), 'utf8'));
+      const paths = { 'promotion evidence': value.evidence.path, 'distribution rights': value.audioDistribution.rights.path,
+        'published audio': value.audioDistribution.publishedFile.path };
+      const target = path.join(f.root, destination), hash = runtimeFiles.hash, link = fs.linkSync;
+      let receipt, writes = 0, outputHashes = 0;
+      t.mock.method(fs, 'linkSync', (from, to) => {
+        link(from, to);
+        if (to.endsWith('-published.json')) receipt = to;
+      });
+      t.mock.method(runtimeFiles, 'hash', (file, ...options) => {
+        const digest = hash(file, ...options);
+        if (receipt && file === path.join(target, 'performance.glb') && ++outputHashes === 2) {
+          fs.appendFileSync(path.join(f.root, paths[field]), '\n');
+          writes++;
+        }
+        return digest;
+      });
+      await assert.rejects(f.promote(destination, grant), /Performance input changed/);
+      assert.equal(writes, 1);
+      assert.equal(fs.existsSync(target), false);
+      assert.equal(fs.existsSync(receipt), false);
+      assert.equal(fs.existsSync(receipt.replace(/-published\.json$/, '-complete.json')), false);
+    });
+  }
 });
 
 test('an altered original dispatch record cannot authorize commitment or withdrawal', async t => {
@@ -1728,6 +1760,24 @@ test('an exact protected publication receipt remains unopened and cannot trigger
   assert.equal(move.mock.callCount(), 0);
   assert.equal(fs.statSync(directory, { bigint: true }).ino, inode);
   assert.ok(fs.existsSync(receipt));
+});
+
+test('runtime inventory verification never opens a published file selected as a VOICE cloning reference', async t => {
+  const { f, grant, destination, directory, receiptRef, inode } = await interruptCompletion(t);
+  const runtimeFile = destination + '/performance.glb';
+  fs.writeFileSync(path.join(f.root, runtimeFile), 'Owned synthetic clone transcript occupying an existing runtime file.');
+  const protectedFile = declareReleaseTranscript(f, runtimeFile), open = fs.openSync;
+  let opened = 0;
+  t.mock.method(fs, 'openSync', (file, ...args) => {
+    if (path.resolve(file) === protectedFile) opened++;
+    return open(file, ...args);
+  });
+  const move = t.mock.method(f.adapter, 'moveDirectory', () => { throw new Error('An existing exact receipt preserves the output.'); });
+  await assert.rejects(f.promote(destination, grant), /protected VOICE cloning reference/);
+  assert.equal(opened, 0);
+  assert.equal(move.mock.callCount(), 0);
+  assert.equal(fs.statSync(directory, { bigint: true }).ino, inode);
+  assert.ok(fs.existsSync(path.join(f.root, receiptRef.path)));
 });
 
 test('a matching completion recorded during receipt verification prevents destructive rollback', async t => {

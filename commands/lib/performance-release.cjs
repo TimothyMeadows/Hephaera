@@ -419,6 +419,7 @@ function checkInventory(root, folder, output, message, ownership, requireSingleL
   const files = output.map(file => [file.path, fileStat(projectFile(root, file.path))]);
   if (files.some(([file, stat]) => !stat?.isFile() || requireSingleLink && stat.nlink !== 1n
       || ownership && !owns(stat, ownership.files[path.posix.basename(file)]))) fail(message);
+  voiceHandoff.assertNoProtectedVoiceReferences(root, output);
   for (const file of output) identity(root, file, BINARY_LIMIT, { singleLink: requireSingleLink });
   if (!equal(fs.readdirSync(projectFile(root, folder)).sort(), names)
       || files.some(([file, stat]) => !sameChangeState(fileStat(projectFile(root, file)), stat))
@@ -433,9 +434,10 @@ function cleanOwned(root, folder, directoryOwner, fileOwners, output) {
     const relative = folder + '/' + name;
     const file = path.join(directory, name);
     const current = fileStat(file);
-    if (!owns(current, owner) || String(current.size) !== owner.size) continue;
+    if (!owns(current, owner) || String(current.size) !== owner.size || current.nlink !== 1n) continue;
     const admitted = projectFile(root, relative);
-    if (runtime.hash(admitted) === sha256 && owns(fileStat(directory), directoryOwner)
+    voiceHandoff.assertNoProtectedVoiceReference(root, { path: relative, sha256 });
+    if (runtime.hash(admitted, singleLink) === sha256 && owns(fileStat(directory), directoryOwner)
       && sameChangeState(fileStat(admitted), current)) fs.unlinkSync(admitted);
   }
   if (owns(fileStat(directory), directoryOwner) && !fs.readdirSync(directory).length) fs.rmdirSync(directory);
@@ -902,6 +904,7 @@ async function publish(root, selected, options, nativeAdapter, retainRecovery) {
         || !equal(state.policy, reverified.state.policy)) fail('Candidate or policy changed while publishing performance.');
     nativeAdapter.revalidatePublication(root, selected, reverified.state, reverified.packet.manifest,
       current.initialization, current.native.rigApproval);
+    let observedAtCommit;
     function checkCommit() {
       const latestDecision = latest(root, selected, 'final-model');
       if (!equal(last.ref, latestDecision?.ref)) fail('Model review changed while publishing performance.');
@@ -910,18 +913,16 @@ async function publish(root, selected, options, nativeAdapter, retainRecovery) {
       const stateAtCommit = read(root, selected.host + '/state.json');
       const brief = retainedBrief(root, stateAtCommit);
       if (!equal(stateAtCommit, reverified.state)) fail('Host performance state changed while publishing performance.');
-      const observed = observedRuntime(root, selected, packet.evidence, reverified.candidate, reverified.native,
+      observedAtCommit = observedRuntime(root, selected, packet.evidence, reverified.candidate, reverified.native,
         reverified.state, brief);
       nativeAdapter.revalidatePublication(root, selected, stateAtCommit, reverified.packet.manifest,
         current.initialization, current.native.rigApproval);
-      promotionGrant(root, selected, grant, destination, { ...reverified, observed }, last);
     }
     function checkLedger() {
       retainedTaskFile(root, selected, intentRef);
       retainedTaskFile(root, selected, owner.ref);
       admittedMoveEvidence(root, selected, intent, owner, moveEvidence);
-      const authorization = read(root, retainedTaskFile(root, selected, grant));
-      if (!currentExpiry(authorization.expiresAt)) fail('Promotion authorization expired before receipt commitment.');
+      promotionGrant(root, selected, grant, destination, { ...reverified, observed: observedAtCommit }, last);
     }
     const receipt = publishedReceipt(root, selected, intent, owner, { isCompleted: () => isCompleted(owner), checkCommit, checkLedger });
     // A durable publication receipt makes the owned output recoverable even if writing its completion marker fails.
