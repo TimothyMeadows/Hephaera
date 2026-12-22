@@ -804,8 +804,13 @@ function expectedPublicationReceipt(selected, intent) {
     sha256: crypto.createHash('sha256').update(JSON.stringify(intent, null, 2) + '\n').digest('hex') };
 }
 
-function publicationCompletion(root, file, intentRef) {
-  if (!fileStat(projectFile(root, file))) return null;
+function publicationCompletion(root, file, intentRef, allowInterrupted = false) {
+  const snapshot = fileStat(projectFile(root, file));
+  if (!snapshot) return null;
+  if (allowInterrupted && snapshot.nlink === 2n) {
+    const alias = pendingReceiptAlias(root, { path: file }, snapshot, '.');
+    if (alias && fileStat(projectFile(root, alias + '.witness.json'))) return null;
+  }
   const completion = fields(read(root, file, undefined, singleLink),
     ['schemaVersion', 'intent', 'ownership', 'receipt'], [], 'performance publication completion');
   if (completion.schemaVersion !== 'hephaera-performance-publication-completion/v1' || !equal(completion.intent, intentRef))
@@ -844,9 +849,9 @@ function matchesPendingReceipt(file, alias, snapshot, digest) {
   } finally { fs.closeSync(fd); }
 }
 
-function pendingReceiptAlias(root, expected, snapshot) {
+function pendingReceiptAlias(root, expected, snapshot, separator = '-') {
   const receipt = projectFile(root, expected.path);
-  const prefix = path.basename(receipt) + '-';
+  const prefix = path.basename(receipt) + separator;
   const folder = path.dirname(receipt);
   const alias = fs.readdirSync(folder).find(name => name.startsWith(prefix)
     && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\.pending$/.test(name.slice(prefix.length))
@@ -854,19 +859,60 @@ function pendingReceiptAlias(root, expected, snapshot) {
   return alias ? path.posix.dirname(expected.path) + '/' + alias : null;
 }
 
-function hasPublicationReceipt(root, expected, intent) {
+function publicationLinkWitness(transaction, owner, expected, pending, snapshot) {
+  return { schemaVersion: 'hephaera-performance-publication-receipt-link/v1', transaction,
+    intent: owner.intent, ownership: owner.ref, receipt: expected, pending, physical: fileOwner(snapshot) };
+}
+
+function publicationPair(root, intent, owner, expected, snapshot, separator) {
+  if (!owner?.ref || !owner.intent || snapshot?.nlink !== 2n) return null;
+  const alias = pendingReceiptAlias(root, expected, snapshot, separator);
+  if (!alias) return null;
+  const witnessName = alias + '.witness.json';
+  if (!fileStat(projectFile(root, witnessName))) return null;
+  const pending = { path: alias, sha256: expected.sha256 };
+  const value = publicationLinkWitness(intent.transaction, owner, expected, pending, snapshot);
+  const witness = { path: witnessName, sha256: crypto.createHash('sha256').update(JSON.stringify(value, null, 2) + '\n').digest('hex') };
+  const marker = projectFile(root, expected.path), file = projectFile(root, alias);
+  const changed = () => fail('The retained publication link pair changed.');
+  function verify() {
+    voiceHandoff.assertNoProtectedVoiceIdentity(root, expected);
+    voiceHandoff.assertNoProtectedVoiceIdentity(root, pending);
+    evidenceIdentity(root, witness);
+    if (!sameChangeState(fileStat(marker), snapshot) || !sameChangeState(fileStat(file), snapshot)) changed();
+  }
+  function matches() {
+    const exact = matchesPendingReceipt(marker, file, snapshot, expected.sha256);
+    if (!sameChangeState(fileStat(marker), snapshot) || !sameChangeState(fileStat(file), snapshot)) changed();
+    return exact;
+  }
+  function settle() {
+    verify();
+    fs.unlinkSync(file);
+    const committed = fileStat(marker);
+    if (!sameEntry(committed, snapshot) || committed.nlink !== 1n || fileStat(file)) changed();
+    return committed;
+  }
+  return { verify, matches, settle };
+}
+
+function hasPublicationReceipt(root, expected, intent, owner) {
   const receipt = projectFile(root, expected.path);
   const snapshot = fileStat(receipt);
   if (!snapshot?.isFile()) return false;
   if (snapshot.nlink === 2n) {
-    // Preserve an unresolved possible receipt without opening a multi-link file.
-    // Only the active transaction's full recovery path can accept the pair.
+    // A matching witness can prove an owned partial write has different bytes.
+    // Preserve size-compatible, unproven pairs without opening either name.
     const alias = pendingReceiptAlias(root, expected, snapshot);
     if (!alias) return false;
     voiceHandoff.assertNoProtectedVoiceIdentity(root, expected);
     voiceHandoff.assertNoProtectedVoiceIdentity(root, { path: alias, sha256: expected.sha256 });
     const size = Buffer.byteLength(JSON.stringify(intent, null, 2) + '\n');
-    return snapshot.size === BigInt(size);
+    if (snapshot.size !== BigInt(size)) return false;
+    const pair = publicationPair(root, intent, owner, expected, snapshot);
+    if (!pair) return true;
+    pair.verify();
+    return pair.matches();
   }
   if (snapshot.nlink !== 1n) return false;
   voiceHandoff.assertNoProtectedVoiceReference(root, expected);
@@ -899,7 +945,7 @@ async function withdrawIncomplete(root, selected, intent, owner, native, origina
   const receipt = expectedPublicationReceipt(selected, intent);
   const complete = publicationCompletion(root, receipt.path.replace(/-published\.json$/, '-complete.json'), owner.intent);
   if (complete && equal(complete.ownership, owner.ref) && equal(complete.receipt, receipt)) return;
-  if (hasPublicationReceipt(root, receipt, intent)) return;
+  if (hasPublicationReceipt(root, receipt, intent, owner)) return;
   const { ref: attempt } = admittedMoveEvidence(root, selected, intent, owner, originalMove);
   const policy = native.withdrawalPolicy(root, selected);
   checkLibraryOverlap(target, policy);
@@ -1022,41 +1068,20 @@ function publishedReceipt(root, selected, intent, owner, { recoverExistingOnly =
     if (!sameChangeState(fileStat(receipt), snapshot)) fail('The publication receipt changed during inventory verification.');
     return ref;
   }
-  function receiptWitness(pending, snapshot) {
-    return { schemaVersion: 'hephaera-performance-publication-receipt-link/v1', transaction: intent.transaction,
-      intent: owner.intent, ownership: owner.ref, receipt: expected, pending, physical: fileOwner(snapshot) };
-  }
   function reconcileReceipt(snapshot) {
     const unproven = () => fail('The publication receipt must have a single link or an exact retained link witness.');
-    if (recoverExistingOnly || !owner?.ref || !owner.intent || snapshot.nlink !== 2n) unproven();
-    const alias = pendingReceiptAlias(root, expected, snapshot);
-    if (!alias) unproven();
-    const witnessName = alias + '.witness.json';
-    if (!fileStat(projectFile(root, witnessName))) unproven();
-    const pending = { path: alias, sha256: expected.sha256 };
-    const witness = { path: witnessName, sha256: crypto.createHash('sha256')
-      .update(JSON.stringify(receiptWitness(pending, snapshot), null, 2) + '\n').digest('hex') };
-    const file = projectFile(root, alias);
-    function verifyPair() {
-      voiceHandoff.assertNoProtectedVoiceIdentity(root, expected);
-      voiceHandoff.assertNoProtectedVoiceIdentity(root, pending);
-      evidenceIdentity(root, witness);
-      if (!sameChangeState(fileStat(receipt), snapshot) || !sameChangeState(fileStat(file), snapshot)) unproven();
-    }
+    const pair = recoverExistingOnly ? null : publicationPair(root, intent, owner, expected, snapshot);
+    if (!pair) unproven();
     const checkPairCustody = () => {
       voiceHandoff.assertNoProtectedVoiceReferences(root, intent.output);
-      verifyPair();
+      pair.verify();
     };
-    verifyPair();
+    pair.verify();
     verifyReceiptEvidence(checkPairCustody);
-    verifyPair();
-    if (!matchesPendingReceipt(receipt, file, snapshot, expected.sha256)) unproven();
+    pair.verify();
+    if (!pair.matches()) unproven();
     verifyReceiptEvidence(checkPairCustody);
-    verifyPair();
-    fs.unlinkSync(file);
-    const settled = fileStat(receipt);
-    if (!sameEntry(settled, snapshot) || fileStat(file)) unproven();
-    return verifyReceipt(settled);
+    return verifyReceipt(pair.settle());
   }
   const existing = fileStat(receipt);
   if (existing) return existing.nlink === 1n ? verifyReceipt(existing) : reconcileReceipt(existing);
@@ -1121,7 +1146,8 @@ function publishedReceipt(root, selected, intent, owner, { recoverExistingOnly =
       if (!sameChangeState(fileStat(projectFile(root, pending.path)), initial.entry))
         fail('The pending performance publication receipt changed before linking.');
     };
-    const witness = write(root, pending.path + '.witness.json', receiptWitness(pending, initial.entry), () => verifyPending);
+    const witness = write(root, pending.path + '.witness.json',
+      publicationLinkWitness(intent.transaction, owner, expected, pending, initial.entry), () => verifyPending);
     const verifyWitness = rememberEvidence(root, [witness], 'The publication receipt link witness changed.');
     const inventory = checkInventory(root, intent.destination, intent.output, failure, owner, true);
     const prepareEvidence = checkCommit();
@@ -1163,6 +1189,45 @@ function publishedReceipt(root, selected, intent, owner, { recoverExistingOnly =
   } finally {
     retireOwned(pendingFile);
   }
+}
+
+function completePublication(root, name, intent, owner, receipt, revalidate) {
+  const value = { schemaVersion: 'hephaera-performance-publication-completion/v1',
+    intent: owner.intent, ownership: owner.ref, receipt };
+  const expected = { path: name, sha256: crypto.createHash('sha256').update(JSON.stringify(value, null, 2) + '\n').digest('hex') };
+  const marker = projectFile(root, name), existing = fileStat(marker);
+  if (existing) {
+    const pair = publicationPair(root, intent, owner, expected, existing, '.');
+    if (!pair) fail('The completion marker must have a single link or an exact retained link witness.');
+    pair.verify();
+    if (!pair.matches()) fail('The retained publication completion marker changed.');
+    revalidate();
+    const committed = pair.settle();
+    evidenceIdentity(root, expected);
+    revalidate();
+    if (!sameChangeState(fileStat(marker), committed)) fail('The retained publication completion marker changed.');
+    return;
+  }
+  write(root, name, value, staged => {
+    const pending = { path: staged.pending, sha256: staged.sha256 };
+    const file = projectFile(root, pending.path), snapshot = fileStat(file);
+    if (pending.sha256 !== expected.sha256 || !snapshot?.isFile() || snapshot.nlink !== 1n
+        || String(snapshot.dev) !== staged.physical.device || String(snapshot.ino) !== staged.physical.inode
+        || String(snapshot.birthtimeNs) !== staged.physical.birthtimeNs)
+      fail('The pending completion marker changed before recording its ownership.');
+    function verifyPending() {
+      voiceHandoff.assertNoProtectedVoiceIdentity(root, pending);
+      if (!sameChangeState(fileStat(file), snapshot))
+        fail('The pending completion marker changed before linking.');
+    }
+    const witness = write(root, pending.path + '.witness.json',
+      publicationLinkWitness(intent.transaction, owner, expected, pending, snapshot), () => verifyPending);
+    const verifyWitness = rememberEvidence(root, [witness], 'The completion marker link witness changed.');
+    return () => {
+      revalidate();
+      verifyWitness();
+    };
+  });
 }
 
 async function promote(root, selected, options, nativeAdapter) {
@@ -1235,7 +1300,8 @@ async function publish(root, selected, options, nativeAdapter, retainRecovery) {
   const previouslyReceipted = fileStat(projectFile(root, expectedReceipt.path));
   let intentRef = fileStat(projectFile(root, intentPath)) ? taskFile(root, selected, intentPath) : null;
   if (intentRef && !equal(read(root, intentRef, undefined, singleLink), intent)) fail('Retained performance publication intent changed.');
-  const completion = publicationCompletion(root, completionPath, intentRef);
+  const completion = publicationCompletion(root, completionPath, intentRef,
+    Boolean(targetStat && intent.ownershipVersion === 2));
 
   function isCompleted(owner) {
     try {
@@ -1318,9 +1384,11 @@ async function publish(root, selected, options, nativeAdapter, retainRecovery) {
     const receipt = publishedReceipt(root, selected, intent, owner, {
       isCompleted: () => isCompleted(owner), ...publicationChecks(reverified, owner, moveEvidence)
     });
-    // A durable publication receipt makes the owned output recoverable even if writing its completion marker fails.
-    write(root, completionPath, { schemaVersion: 'hephaera-performance-publication-completion/v1',
-      intent: intentRef, ownership: owner.ref, receipt });
+    completePublication(root, completionPath, intent, owner, receipt, () => {
+      publishedReceipt(root, selected, intent, owner, {
+        recoverExistingOnly: true, ...publicationChecks(reverified, owner, moveEvidence)
+      });
+    });
     return { promoted: true, destination, output, receipt };
   }
 

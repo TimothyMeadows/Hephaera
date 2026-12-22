@@ -1354,6 +1354,73 @@ test('a completion write failure preserves its verified receipt and finishes wit
   assert.ok(fs.readdirSync(publication).some(name => name.endsWith('-complete.json')));
 });
 
+test('the next host reconciles a witnessed completion pair after its writer is killed', async t => {
+  const f = releaseFixture(t), destination = 'assets/models/smith';
+  const approved = await f.review('reviewer-one');
+  const grant = f.grantFor(destination, (await approved.record()).decision);
+  const args = { root:f.root, manifest:f.scope.manifest, destination, authorization:grant.path };
+  const verified = await f.adapter.run('verify-package');
+  const child = spawnSync(process.execPath, ['-e', `
+    const fs = require('node:fs'), assert = require('node:assert/strict'), path = require('node:path');
+    const { randomUUID } = require('node:crypto');
+    const { run } = require(${JSON.stringify(require.resolve('../commands/lib/performance-release.cjs'))});
+    const { write, identity } = require(${JSON.stringify(require.resolve('../commands/lib/performance-pipeline.cjs'))});
+    const { args, verified, rights, policy } = JSON.parse(process.argv[1]);
+    const f = { save: (name, value) => write(args.root, name, value) };
+    const link = fs.linkSync;
+    fs.linkSync = (from, to) => {
+      link(from, to);
+      if (to.endsWith('-complete.json')) {
+        fs.writeSync(1, 'completion link created');
+        process.kill(process.pid, 'SIGKILL');
+      }
+    };
+    run('promote', args, {
+      run: async () => verified,
+      revalidatePublication: root => { identity(root, rights); },
+      withdrawalPolicy: () => policy,
+      ${f.adapter.moveDirectory.toString()}
+    }).catch(error => { console.error(error); process.exitCode = 1; });
+  `, JSON.stringify({ args, verified, rights:f.rights, policy:f.adapter.withdrawalPolicy() })],
+  { encoding:'utf8', timeout:30000 });
+  assert.ifError(child.error);
+  assert.equal(child.stdout, 'completion link created', child.stderr);
+  if (process.platform === 'win32') assert.notEqual(child.status, 0);
+  else assert.equal(child.signal, 'SIGKILL');
+
+  const folder = path.join(f.root, f.scope.host, 'promotion'), directory = path.join(f.root, destination);
+  const entries = fs.readdirSync(folder), marker = entries.find(name => name.endsWith('-complete.json'));
+  const canonical = path.join(folder, marker);
+  const alias = path.join(folder, entries.find(name => name.startsWith(marker + '.') && name.endsWith('.pending')));
+  const witness = alias + '.witness.json';
+  const physical = fs.statSync(canonical, {bigint:true});
+  const inode = fs.statSync(directory, {bigint:true}).ino;
+  assert.equal(physical.nlink, 2n);
+  assert.equal(fs.statSync(alias, {bigint:true}).ino, physical.ino);
+  assert.ok(fs.statSync(witness).isFile());
+  const move = t.mock.method(f.adapter, 'moveDirectory', () => { throw new Error('Reconciliation must not move output.'); });
+
+  fs.renameSync(witness, witness + '.saved');
+  const open = fs.openSync;
+  const unopened = t.mock.method(fs, 'openSync', (file, ...rest) => {
+    assert.ok(file !== canonical && file !== alias, 'An unwitnessed completion pair must remain unopened.');
+    return open(file, ...rest);
+  });
+  await assert.rejects(f.promote(destination, grant), /single.link/);
+  unopened.mock.restore();
+  assert.equal(fs.statSync(canonical, {bigint:true}).nlink, 2n);
+  fs.renameSync(witness + '.saved', witness);
+
+  const recovered = await f.promote(destination, grant);
+  assert.equal(recovered.promoted, true);
+  assert.equal(fs.statSync(directory, {bigint:true}).ino, inode);
+  assert.equal(fs.statSync(canonical, {bigint:true}).ino, physical.ino);
+  assert.equal(fs.statSync(canonical, {bigint:true}).nlink, 1n);
+  assert.ok(!fs.existsSync(alias));
+  assert.deepEqual(await f.promote(destination, grant), recovered);
+  assert.equal(move.mock.callCount(), 0);
+});
+
 test('completed publication requires recorded dispatch evidence and can still read historical ownership', async t => {
   const f = releaseFixture(t);
   const approved = await f.review('reviewer-one');
@@ -1553,6 +1620,40 @@ test('a corrupted pending-linked receipt cannot keep an owned incomplete destina
   assert.equal(fs.readFileSync(receipt, 'utf8'), 'unrelated bytes through the known alias');
 });
 
+test('an owned witnessed two-link receipt with same-size changed bytes cannot retain uncompleted output', async t => {
+  const f = releaseFixture(t), destination = 'assets/models/smith';
+  const approved = await f.review('reviewer-one');
+  const grant = f.grantFor(destination, (await approved.record()).decision);
+  const link = fs.linkSync;
+  let receipt, pending;
+  const interruption = t.mock.method(fs, 'linkSync', (from, to) => {
+    link(from, to);
+    if (to.endsWith('-published.json')) {
+      pending = from;
+      receipt = to;
+      throw new Error('Fixture interrupts after creating the publication pair.');
+    }
+  });
+  await assert.rejects(f.promote(destination, grant), /interrupts after creating the publication pair/);
+  interruption.mock.restore();
+  const directory = path.join(f.root, destination), before = fs.statSync(receipt, {bigint:true});
+  const bytes = fs.readFileSync(receipt);
+  bytes[0] = 0x5b;
+  fs.writeFileSync(pending, bytes);
+  assert.equal(fs.statSync(receipt, {bigint:true}).size, before.size);
+  assert.ok(fs.statSync(pending + '.witness.json').isFile());
+  const move = f.adapter.moveDirectory, actions = [];
+  t.mock.method(f.adapter, 'moveDirectory', async (...args) => {
+    actions.push(args[2].action);
+    return move(...args);
+  });
+  await assert.rejects(f.promote(destination, grant), /exact retained link witness/);
+  assert.deepEqual(actions, ['withdraw']);
+  assert.ok(!fs.existsSync(directory));
+  assert.equal(fs.statSync(receipt, {bigint:true}).nlink, 2n);
+  assert.equal(fs.statSync(pending, {bigint:true}).ino, before.ino);
+});
+
 test('an interrupted v2 publication cannot use its receipt to adopt a foreign byte-identical directory', async t => {
   const { f, grant, destination, directory, inode, receiptRef, publication } = await interruptCompletion(t);
   const original = path.join(path.dirname(directory), 'original-interrupted');
@@ -1660,7 +1761,7 @@ async function legacyPublication(t) {
   f.save(prefix + '-intent.json', historical);
   fs.unlinkSync(path.join(f.root, receiptRef.path));
   fs.unlinkSync(modernIntentPath);
-  for (const name of files.filter(name => name.startsWith(transaction + '-published.json-') && name.endsWith('.pending.witness.json')))
+  for (const name of files.filter(name => name.startsWith(transaction + '-') && name.endsWith('.pending.witness.json')))
     fs.unlinkSync(path.join(publication, name));
   for (const name of fs.readdirSync(modernOwnerPath)) fs.unlinkSync(path.join(modernOwnerPath, name));
   fs.rmdirSync(modernOwnerPath);
