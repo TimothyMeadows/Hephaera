@@ -1195,7 +1195,7 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
             fail('Publication requires the exact registered dialogue read authority.');
           const dialogueRead = output && { output, assertReadAuthority: reference.assertReadAuthority };
           return { ...data, rigApproval: { ...prepared.rigApproval, bakeReceipt: prepared.bakeReceipt }, dialogueRead,
-            revalidateSource: stageCommitCheck(prepared, admitted)() };
+            revalidateSource: stageCommitCheck(prepared, admitted)(), rebindMovedRuntimeFile: stageEvidence.rebindMovedFile };
         }
         return forRigReview(data, prepared);
       }, initBinding?.initializationSha256);

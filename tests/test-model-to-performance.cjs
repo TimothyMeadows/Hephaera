@@ -3852,6 +3852,17 @@ isolatedTest('publication', 'the real host routes keep voiced runtime evidence g
         finally { active = previous; }
       });
 
+      let beforeMove;
+      if (boundary === 'current grant') {
+        const moveDirectory = f.native.moveDirectory;
+        phase.mock.method(f.native, 'moveDirectory', (...args) => {
+          const move = args[2];
+          assert.equal(move.action, 'publish');
+          const file = f.file(move.source + '/package.json');
+          beforeMove = { file, stamp: fs.statSync(file, { bigint: true }) };
+          return moveDirectory(...args);
+        });
+      }
       const wav = f.file(output.path), physical = fs.statSync(wav, { bigint:true });
       const attempted = [], reads = new Map();
       const afterExpiry = file => { if (invalid && file === wav) attempted.push('path'); };
@@ -3882,6 +3893,12 @@ isolatedTest('publication', 'the real host routes keep voiced runtime evidence g
       if (boundary === 'current grant') {
         const result = await command;
         assert.equal(result.promoted, true);
+        assert.ok(beforeMove && !fs.existsSync(beforeMove.file));
+        const published = fs.statSync(f.file(destination + '/package.json'), { bigint: true });
+        for (const field of ['dev', 'ino', 'birthtimeNs', 'mtimeNs', 'ctimeNs', 'size', 'mode', 'nlink'])
+          assert.equal(published[field], beforeMove.stamp[field], 'owned runtime package keeps its ' + field + ' through publication');
+        assert.deepEqual(result.output.find(file => file.path === destination + '/package.json'),
+          { path: destination + '/package.json', sha256: baked.package.sha256 });
         assert.ok(records(publication).some(name => name.endsWith('-complete.json')));
         for (const inspected of ['retained package verification', 'runtime observation', 'publication revalidation'])
           assert.ok(reads.get(inspected) >= Number(physical.size), 'positive current WAV through ' + inspected);

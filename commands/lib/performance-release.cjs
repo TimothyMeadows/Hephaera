@@ -1984,6 +1984,11 @@ async function publish(root, selected, options, nativeAdapter, receiptsAtStart, 
     if (moved === 'destination-exists') fail('The runtime destination appeared during promotion.');
     if (!attempt) fail('The exact publication dispatch was not retained before the directory move.');
     admittedMoveEvidence(root, selected, intent, owner, attempt);
+    const checkMoved = checkInventory(root, destination, output, 'Published performance inventory changed.', owner, true);
+    // Engine discovery may have observed the private copy's package.json. Its
+    // existing snapshot follows only the verified no-replace publication move.
+    for (const [index, file] of stagedOutput.entries()) current.native.rebindMovedRuntimeFile?.(file.path, output[index].path);
+    checkMoved();
     return finish(owner, renewed.state, attempt);
   } finally {
     cleanOwned(root, stagePath, stageOwner, files, output);

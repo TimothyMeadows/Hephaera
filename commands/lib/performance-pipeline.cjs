@@ -65,6 +65,8 @@ function observeFiles(root, message) {
     if (!stat.ino) fail('The filesystem could not identify performance evidence: ' + name);
     return [stat.dev, stat.ino, stat.birthtimeNs, stat.mtimeNs, stat.ctimeNs, stat.size, stat.mode, stat.nlink];
   }
+  const sameState = (before, after) => !before || !after ? before === after
+    : before.every((value, index) => after[index] === value);
   return {
     observe(reference) {
       const name = typeof reference === 'string' ? reference : reference?.path;
@@ -72,10 +74,16 @@ function observeFiles(root, message) {
     },
     verify() {
       for (const [name, before] of snapshots) {
-        const after = readState(name);
-        if (!before || !after ? before !== after : before.some((value, index) => after[index] !== value))
-          fail(message + ' ' + name);
+        if (!sameState(before, readState(name))) fail(message + ' ' + name);
       }
+    },
+    rebindMovedFile(source, destination) {
+      if (!snapshots.has(source)) return;
+      const before = snapshots.get(source);
+      if (!before || readState(source) || snapshots.has(destination) || !sameState(before, readState(destination)))
+        fail(message + ' ' + source);
+      snapshots.set(source, undefined);
+      snapshots.set(destination, before);
     }
   };
 }
