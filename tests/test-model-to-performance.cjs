@@ -466,6 +466,14 @@ test('later admission rejects a rehashed manifest that switched to the public re
   const manifest = f.save(scope.manifest, { ...read(f.root, result.manifest), recipe: f.briefValue.recipe });
   const resultPath = scope.host + '/init-result.json';
   f.save(resultPath, { ...read(f.root, resultPath), manifest });
+  await assert.rejects(f.later('compose'), /settled performance stage result does not match its retained publication:.*init-result\.json/);
+  assert.equal((await f.later('status')).stage, 'stale');
+  assert.equal(f.calls.length, 1);
+
+  // Exercise the recipe binding independently with a historical installation that predates the owner ledger.
+  const ledger = f.file(scope.host + '/native-operations');
+  fs.renameSync(ledger, f.file('fixture-modern-init-ledger'));
+  assert.equal(fs.existsSync(ledger), false);
   await assert.rejects(f.later('compose'), /native performance manifest does not bind the exact admitted recipe/);
   assert.equal((await f.later('status')).stage, 'stale');
   assert.equal(f.calls.length, 1);
@@ -477,12 +485,19 @@ test('final publication admission pins the verified manifest and protected initi
   const state = read(f.root, selected.host + '/state.json');
   const { initialization: result, recheck } = f.native.revalidatePublication(f.root, selected, state, initialized.manifest);
   assert.doesNotThrow(recheck);
+  const wrongManifest = { ...initialized.manifest, sha256:'b'.repeat(64) };
+  const wrongResult = { ...result, sha256:'c'.repeat(64) };
+  assert.notEqual(wrongManifest.sha256, initialized.manifest.sha256);
+  assert.notEqual(wrongResult.sha256, result.sha256);
+  assert.throws(() => f.native.revalidatePublication(f.root, selected, state, wrongManifest),
+    /exact verified performance manifest changed/);
+  assert.throws(() => f.native.revalidatePublication(f.root, selected, state, initialized.manifest, wrongResult),
+    /input changed.*init-result/);
   const retained = read(f.root, result);
   const manifest = f.save(initialized.manifest.path, { ...read(f.root, initialized.manifest), mode: 'generated' });
   f.save(result.path, { ...retained, manifest });
-  assert.throws(() => f.native.revalidatePublication(f.root, selected, state, initialized.manifest), /exact verified performance manifest changed/);
-  f.save(result.path, { ...retained, requestId: 'replaced-init-result' });
-  assert.throws(() => f.native.revalidatePublication(f.root, selected, state, initialized.manifest, result), /input changed.*init-result/);
+  assert.throws(() => f.native.revalidatePublication(f.root, selected, state, initialized.manifest, result),
+    /settled performance stage result does not match its retained publication:.*init-result\.json/);
 });
 
 test('silent native initialization enforces model-use expiry and revocation at both boundaries', async t => {
