@@ -35,51 +35,79 @@ function projectPath(root, value, allowRoot = false) {
   if (!within(root, full) || (!allowRoot && samePath(root, full))) fail('Path escapes or selects the whole project root.');
   components(full); return full;
 }
-function regularFile(file, action) {
+function regularFile(file, action, options = {}) {
   const before = fs.lstatSync(file);
   if (!before.isFile() || before.isSymbolicLink()) fail('Expected a regular file, not a link or special file.');
-  const signature = stat => [stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs].join(':');
+  const signature = stat => [stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs, options.singleLink ? stat.nlink : 0].join(':');
+  if (options.singleLink && before.nlink !== 1) fail('Expected a single-link file before reading.');
   // POSIX nonblocking/no-follow flags close the special-file open window.
   // Windows still uses descriptor/path identity checks; callers retain the
   // project-component guard and cooperative filesystem ownership contract.
   const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0);
+  function requireExpected(stat) {
+    if (['dev', 'ino', 'birthtimeNs', 'mtimeNs', 'ctimeNs', 'size', 'mode', 'nlink'].some(key => stat[key] !== options.expectedFile[key]))
+      fail('Retained file identity changed before reading.');
+  }
+  options.assertReadAuthority?.();
+  if (options.expectedFile) requireExpected(fs.lstatSync(file, { bigint: true }));
   const fd = fs.openSync(file, flags);
   try {
     const opened = fs.fstatSync(fd);
     if (!opened.isFile() || signature(before) !== signature(opened)) fail('File changed before it could be read.');
+    if (options.singleLink && opened.nlink !== 1) fail('Expected a single-link file before reading.');
+    if (options.maximumBytes !== undefined && opened.size > options.maximumBytes) fail('Input exceeds its byte bound.');
+    options.assertReadAuthority?.();
+    if (options.expectedFile) {
+      requireExpected(fs.fstatSync(fd, { bigint: true }));
+      if (options.assertReadAuthority) requireExpected(fs.lstatSync(file, { bigint: true }));
+    }
     const value = action(fd, opened.size);
+    options.assertReadAuthority?.();
     const current = fs.lstatSync(file), after = fs.fstatSync(fd);
     if (!current.isFile() || current.isSymbolicLink() || signature(opened) !== signature(after)
         || signature(after) !== signature(current)) fail('File changed while it was being read.');
     return value;
   } finally { fs.closeSync(fd); }
 }
-function hash(file) {
+function hash(file, options) {
   return regularFile(file, (fd, size) => {
     const digest = crypto.createHash('sha256'), buffer = Buffer.allocUnsafe(65536);
     let total = 0, count;
-    while ((count = fs.readSync(fd, buffer, 0, Math.min(buffer.length, size + 1 - total), null))) {
+    for (;;) {
+      options?.assertReadAuthority?.();
+      count = fs.readSync(fd, buffer, 0, Math.min(buffer.length, size + 1 - total), null);
+      if (!count) break;
       total += count;
       if (total > size) fail('File grew while it was being hashed.');
       digest.update(buffer.subarray(0, count));
     }
     if (total !== size) fail('File shrank while it was being hashed.');
     return digest.digest('hex');
-  });
+  }, options);
 }
-function json(file, maximumBytes = 8 * 1024 * 1024) {
+function jsonBytes(file, maximumBytes, options) {
   if (!Number.isSafeInteger(maximumBytes) || maximumBytes < 1 || maximumBytes > 8 * 1024 * 1024) fail('Invalid JSON byte limit.');
   return regularFile(file, (fd, size) => {
     if (size > maximumBytes) fail('Missing or oversized JSON: ' + file);
     const bytes = Buffer.alloc(size + 1);
     let total = 0, count;
-    while ((count = fs.readSync(fd, bytes, total, bytes.length - total, null))) {
+    for (;;) {
+      options?.assertReadAuthority?.();
+      count = fs.readSync(fd, bytes, total, bytes.length - total, null);
+      if (!count) break;
       total += count;
       if (total > size) fail('JSON grew while it was being read.');
     }
     if (total !== size) fail('JSON shrank while it was being read.');
-    return JSON.parse(bytes.subarray(0, total).toString('utf8'));
-  });
+    return bytes.subarray(0, total);
+  }, options);
+}
+function json(file, maximumBytes = 8 * 1024 * 1024, options) {
+  return JSON.parse(jsonBytes(file, maximumBytes, options).toString('utf8'));
+}
+function jsonWithIdentity(file, maximumBytes, options) {
+  const bytes = jsonBytes(file, maximumBytes, options);
+  return {value:JSON.parse(bytes.toString('utf8')),sha256:crypto.createHash('sha256').update(bytes).digest('hex')};
 }
 function canonical(value) {
   if (Array.isArray(value)) return value.map(canonical);
@@ -155,5 +183,5 @@ function main(args) {
   if (args.length === 2 && args[0] === 'resource') { console.log(resource(args[1])); return; }
   fail('Use bubo-runtime.cjs verify | resource RESOURCE_RELATIVE_PATH.');
 }
-module.exports = { BASE, dependency, verified, resource, projectPath, components, syntax, hash, json, run, git, native, canonical, within, samePath };
+module.exports = { BASE, dependency, verified, resource, projectPath, components, syntax, regularFile, hash, json, jsonWithIdentity, run, git, native, canonical, within, samePath };
 if (require.main === module) { try { main(process.argv.slice(2)); } catch (error) { console.error(error.message); process.exitCode = 1; } }

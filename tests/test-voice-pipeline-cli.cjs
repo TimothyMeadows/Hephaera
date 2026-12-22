@@ -122,6 +122,11 @@ async function main(){
     historicalStage='validate';check(cli('validate',['--state',historicalState]).ok,'Actual historical cloning CLI validates exact native ancestry and current-root wrappers');
     const stored=lifecycle.load({root,stateFile:historicalState}),originalRefs=Object.values(historical.brief.request.items[0].voice.reference);
     check(originalRefs.every(identity=>stored.asset.references.some(current=>current.path===historical.brief.historicalRoot+'/'+identity.path&&current.sha256===identity.sha256)),'Historical init stores mapped freshness identities while retaining original-root native fields');
+    const historicalConsent=ref(historical.brief.historicalRoot+'/legacy-only/consent.json'),historicalSource=ref(historical.brief.historicalRoot+'/legacy-only/consent-source.json');
+    check(runtime.canonical(stored.asset.cloningConsentSources).length===1
+      &&JSON.stringify(runtime.canonical(stored.asset.cloningConsentSources[0]))===JSON.stringify(runtime.canonical({itemId:'owned',consent:historicalConsent,sourceEvidence:historicalSource}))
+      &&stored.asset.references.some(value=>value.path===historicalSource.path&&value.sha256===historicalSource.sha256),
+    'Historical init retains the exact original-root consent and speaker source identities without rewriting the brief');
     const candidate=stored.events.find(event=>event.kind==='candidate');check(originalRefs.every(identity=>candidate.data.references.some(current=>current.path===historical.brief.historicalRoot+'/'+identity.path&&current.sha256===identity.sha256)),'Historical import records mapped requested-reference freshness without reading absent current-root paths');
     historicalStage='content';cli('review',['--state',historicalState,'--review',writeReview('inputs/historical-content.json',contentReview(historicalState,historical))]);
     engines.generate(root,'THREEJS',{inline:true});historicalStage='runtime';const targetReview=runtimeReview(historical.brief,historicalState,historical,'historical-cloning-current');

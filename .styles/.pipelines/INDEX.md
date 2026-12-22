@@ -30,6 +30,7 @@ Shared generated-media provenance lives under `_shared/`. LOCAL host policy rema
 
 - [`MODEL_TO_ANIMATION`](../.workflows/model-to-animation/WORKFLOW.md) - turn a reviewed model into a skinned, articulated, rigid or preserve-only mechanical assembly motion package: prepare its rig/hierarchy, author compatible clips or retarget where supported, bake/export, review full motions and verify selected-engine playback and effects before separate runtime quality acceptance.
 - [`MODEL_TO_ACTION`](../.workflows/model-to-action/WORKFLOW.md) - compose reviewed clips into ordered dance patterns, combinations or charge/cast actions, with explicit trims, rates, blends, timed model-attached effects and fixed-target presentation.
+- [`MODEL_TO_PERFORMANCE`](../.workflows/model-to-performance/WORKFLOW.md) - bind an approved character, exact timing and scoped facial tracks to an editable performance version.
 
 `MODEL_TO_ANIMATION` follows model production through `PROOF_TO_MODEL`, `BLENDER`, a copied asset library or an explicitly compatible `CODE` handoff. A current reviewed `SCHEMATIC_TO_MODEL` package uses its explicit preserve-only `mechanical-assembly` handoff, retaining separate rigid instances and owned flexible rigs. It composes with the selected primary art pipeline and preserves `STYLE.md` and `ENGINE.md`; it is not a primary choice for `generate-style.sh` or `resolve-art-pipeline.sh`.
 

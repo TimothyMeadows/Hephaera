@@ -21,11 +21,17 @@ node ./tests/test-state-transition.cjs
 bash ./tests/test-cache-workflows.sh
 bash ./tests/test-runtime-cache-layout.sh
 node ./tests/test-bubo-installation.cjs
+node ./tests/test-model-to-performance.cjs
+node ./tests/test-bubo-performance-context.cjs
+node ./tests/test-performance-gnm-host.cjs
+node ./tests/test-performance-release.cjs
+node --test ./tests/test-performance-voice-ownership.cjs
 node ./tests/test-bubo-host-context.cjs
 node ./tests/test-action-vfx-host-admission.cjs
 node ./tests/test-schematic-selection.cjs
 node ./tests/test-schematic-host.cjs
 node ./tests/test-mechanical-host-context.cjs
+node ./tests/test-bubo-motion-inventory.cjs
 node ./tests/test-bubo-media-context.cjs
 node ./tests/test-bubo-splat-context.cjs
 node ./tests/test-image-to-splat-state.cjs

@@ -138,6 +138,7 @@ Commands:
 
 Skills:
 
+- `build-model-performances`
 - `build-model-actions`
 - `build-model-animations`
 - `select-art-pipeline`
@@ -165,6 +166,7 @@ Skills:
 
 Commands:
 
+- `commands/model-to-performance.sh`
 - `commands/vfx-assets.sh`
 - `commands/model-to-action.sh`
 - `commands/model-to-animation.sh`
@@ -514,6 +516,7 @@ Commands:
 
 Skills:
 
+- `build-model-performances`
 - `plan-generative-media-pipeline`
 - `produce-generative-audio`
 - `build-audio-assets`
@@ -524,6 +527,7 @@ Skills:
 
 Commands:
 
+- `commands/model-to-performance.sh`
 - `commands/generate-media-contract.sh`
 - `commands/validate-media-contract.sh`
 - `commands/inspect-local-media-host.sh`
@@ -538,6 +542,7 @@ Commands:
 
 Skills:
 
+- `build-model-performances`
 - `build-model-actions`
 - `build-model-animations`
 - `select-art-pipeline`
@@ -588,6 +593,7 @@ Skills:
 
 Commands:
 
+- `commands/model-to-performance.sh`
 - `commands/model-to-action.sh`
 - `commands/model-to-animation.sh`
 - `commands/resolve-art-pipeline.sh`
@@ -1060,6 +1066,7 @@ Commands:
 
 Skills:
 
+- `build-model-performances`
 - `build-model-actions`
 - `build-model-animations`
 - `select-art-pipeline`
@@ -1076,6 +1083,7 @@ Skills:
 
 Commands:
 
+- `commands/model-to-performance.sh`
 - `commands/model-to-action.sh`
 - `commands/model-to-animation.sh`
 - `commands/resolve-art-pipeline.sh`
@@ -1166,6 +1174,7 @@ Commands:
 
 Skills:
 
+- `build-model-performances`
 - `build-model-actions`
 - `build-model-animations`
 - `verify-and-explain`
@@ -1193,6 +1202,7 @@ Skills:
 
 Commands:
 
+- `commands/model-to-performance.sh`
 - `commands/model-to-action.sh`
 - `commands/model-to-animation.sh`
 - `commands/validate-code-character-profile.sh`

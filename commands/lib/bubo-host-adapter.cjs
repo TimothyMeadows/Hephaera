@@ -282,15 +282,18 @@ async function executeOwned(workflow, operation, options, prepared, info, emit =
     child.once('error', onError);
     child.once('close', onClose);
   });
-  let text = '', overflow = false;
+  let text = '', overflow = false, cancellationRequested = false;
   // SIGINT reaches Bubo's managed cancellation handler on Linux, allowing it
   // to retire the native setsid group. Windows closes the owned native job.
-  const cancel = () => child.kill(process.platform === 'win32' ? 'SIGTERM' : 'SIGINT');
+  const cancel = () => {
+    cancellationRequested = true;
+    child.kill(process.platform === 'win32' ? 'SIGTERM' : 'SIGINT');
+  };
   const onData = chunk => { text += chunk; if (Buffer.byteLength(text) > 8 * 1024 * 1024) { overflow = true; cancel(); } };
   child.stdout.setEncoding('utf8'); child.stdout.on('data', onData);
   process.once('SIGINT', cancel); process.once('SIGTERM', cancel);
   const deadlineController = new AbortController();
-  let status, closed, deadline;
+  let status, closed, deadline, bakeEnvelope;
   try {
     try {
       // The timer accepts only a finite delay, inert result data and our owned
@@ -308,7 +311,21 @@ async function executeOwned(workflow, operation, options, prepared, info, emit =
     }
     status = closed.status;
     const launchState = pidKnown() ? 'started' : spawnError && !sawSpawn ? 'spawn-failed' : 'unknown';
-    notify('closed', { pid: child.pid ?? null, status, signal: closed.signal, error: spawnError ? String(spawnError.message) : null, spawned: pidKnown() || sawSpawn, launchState });
+    if (prepared.stageBuild && workflow === 'model-to-performance' && operation === 'bake'
+        && status === 0 && closed.signal === null && !cancellationRequested && !spawnError && pidKnown()) {
+      try {
+        const envelope = JSON.parse(text);
+        // Retain only a reply bound to this launch. A close with an invalid
+        // result still proves process retirement.
+        if (envelope?.schemaVersion === 'bubo-execution-result/v1' && envelope.apiVersion === 2
+            && envelope.workflow === workflow && envelope.operation === operation && envelope.status === 'succeeded'
+            && envelope.requestId === prepared.requestId && envelope.requestSha256 === prepared.requestRef.sha256
+            && envelope.hostContextSha256 === ownership.hostContextSha256)
+          bakeEnvelope = envelope;
+      } catch { /* Preserve a native close even when its reply cannot be parsed. */ }
+    }
+    notify('closed', { pid: child.pid ?? null, status, signal: closed.signal, error: spawnError ? String(spawnError.message) : null,
+      spawned: pidKnown() || sawSpawn, launchState, ...(bakeEnvelope && { bakeEnvelope }) });
     if (spawnError) throw spawnError;
     if (!pidKnown()) fail('Native child PID was not observed; preserve unknown ownership and retained launch intent.');
   }
@@ -322,7 +339,7 @@ async function executeOwned(workflow, operation, options, prepared, info, emit =
     }
   }
   if (overflow) fail('Bubo result exceeded the bounded host buffer.');
-  let result; try { result = JSON.parse(text); } catch { fail('Bubo did not return one valid machine-readable result.'); }
+  let result; try { result = bakeEnvelope ?? JSON.parse(text); } catch { fail('Bubo did not return one valid machine-readable result.'); }
   fs.writeFileSync(path.join(folder, 'result.json'), JSON.stringify(result, null, 2) + '\n', { flag: 'wx' });
   fs.writeFileSync(path.join(folder, 'timing.json'), JSON.stringify({ schemaVersion: 1, workflow, operation, hostPid: process.pid,
     ...(prepared.timings || {}), runtimeProcessMilliseconds: performance.now() - executionStarted,

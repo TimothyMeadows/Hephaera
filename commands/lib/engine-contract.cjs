@@ -5,7 +5,8 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const BASE = path.resolve(__dirname, '../..');
-const read = p => fs.readFileSync(p, 'utf8').replace(/\r\n/g, '\n');
+const sourceText = bytes => bytes.toString('utf8').replace(/\r\n/g, '\n');
+const read = p => sourceText(fs.readFileSync(p));
 const hash = p => fs.existsSync(p) ? crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex') : null;
 const registry = () => JSON.parse(read(path.join(BASE, '.engine/registry.json')));
 const fail = message => { throw new Error(message); };
@@ -77,13 +78,14 @@ function inside(root, value, label = 'Path') {
   }
   return { absolute, relative: relative.split(path.sep).join('/') };
 }
-function contract(root, value = 'ENGINE.md') {
+function contract(root, value = 'ENGINE.md', readEvidence = fs.readFileSync) {
   const file = inside(root, value, 'Engine contract');
   if (!fs.existsSync(file.absolute)) {
     if (file.relative !== 'ENGINE.md') fail('The requested engine contract is missing.');
     return { projectEngine: registry().defaultEngine, selectionSource: 'default', contract: file.relative, contractSha256: null };
   }
-  const text = read(file.absolute);
+  const bytes = readEvidence(file.absolute);
+  const text = sourceText(bytes);
   const matches = [...text.matchAll(/^Selected Hephaera engine:\s*\n((?:- [^\n]+\n?)+)/gm)];
   if (matches.length !== 1) fail('ENGINE.md must declare exactly one Selected Hephaera engine block. Regenerate or migrate it explicitly.');
   const values = matches[0][1].trim().split('\n').map(v => v.replace(/^- /, '').trim());
@@ -101,27 +103,34 @@ function contract(root, value = 'ENGINE.md') {
     const inline = text.match(/### Inline Engine Definition\n\n([\s\S]*?)\n\n<!-- hephaera-engine:end -->/);
     if (!inline || inline[1].trim() !== read(path.join(BASE, '.engine', registry().engines[projectEngine].definition)).trim()) fail('ENGINE.md needs its matching read directive or current complete generated inline definition. Regenerate stale inline content.');
   }
-  return { projectEngine, selectionSource: 'contract', contract: file.relative, contractSha256: hash(file.absolute) };
+  return { projectEngine, selectionSource: 'contract', contract: file.relative,
+    contractSha256: crypto.createHash('sha256').update(bytes).digest('hex') };
 }
-function existingEngines(root) {
+function existingEngines(root, readEvidence = fs.readFileSync, readDiscovery = read => read()) {
   const found = new Set();
   const add = (id, condition) => { if (condition) found.add(id); };
-  add('UNITY', fs.existsSync(path.join(root, 'ProjectSettings/ProjectVersion.txt')));
-  add('GODOT', fs.existsSync(path.join(root, 'project.godot')));
-  add('UNREAL', fs.readdirSync(root).some(p => p.endsWith('.uproject')));
+  const exists = file => readDiscovery(() => fs.existsSync(file));
+  add('UNITY', exists(path.join(root, 'ProjectSettings/ProjectVersion.txt')));
+  add('GODOT', exists(path.join(root, 'project.godot')));
+  add('UNREAL', readDiscovery(() => fs.readdirSync(root).some(p => p.endsWith('.uproject'))));
   const pkg = path.join(root, 'package.json');
-  if (fs.existsSync(pkg)) {
+  if (exists(pkg)) {
     if (fs.lstatSync(pkg).isSymbolicLink()) fail('Engine package evidence must not be a symbolic link.');
-    let data; try { data = JSON.parse(read(pkg)); } catch { fail('Malformed project package.json; resolve it before engine selection.'); }
+    let data;
+    try { data = JSON.parse(sourceText(readEvidence(pkg))); }
+    catch (error) {
+      if (readEvidence !== fs.readFileSync && !(error instanceof SyntaxError)) throw error;
+      fail('Malformed project package.json; resolve it before engine selection.');
+    }
     const deps = { ...data.dependencies, ...data.devDependencies };
     add('THREEJS', Object.hasOwn(deps, 'three'));
     add('BABYLONJS', Object.keys(deps).some(k => k === 'babylonjs' || k === '@babylonjs/core'));
     add('PHASERJS', Object.hasOwn(deps, 'phaser'));
   }
   const architecture = path.join(root, 'ARCHITECTURE.md');
-  if (fs.existsSync(architecture)) {
+  if (exists(architecture)) {
     if (fs.lstatSync(architecture).isSymbolicLink()) fail('Legacy engine evidence must not be a symbolic link.');
-    const text = read(architecture);
+    const text = sourceText(readEvidence(architecture));
     for (const m of text.matchAll(/^Read `[^`]*\.architecture\/(THREEJS|BABYLONJS|PHASERJS)\.md` instructions\s*$/gm)) found.add(m[1]);
     for (const m of text.matchAll(/<!-- BEGIN TEMPLATE: (THREEJS|BABYLONJS|PHASERJS) -->/g)) found.add(m[1]);
   }
@@ -140,7 +149,7 @@ function prototypeEngines(root) {
   }
   visit(root, 0); return [...found].sort();
 }
-function productionEngines(root) {
+function productionEngines(root, readEvidence, readDiscovery = read => read()) {
   const found = new Set(); let visited = 0;
   // Only this baseline's pinned execution dependency is tooling evidence. A
   // host's own runtime/bubo (or another runtime project) still selects an engine.
@@ -154,10 +163,11 @@ function productionEngines(root) {
   function visit(dir, depth) {
     if (isDependency(dir)) return;
     if (depth > 12 || ++visited > 20000) fail('Existing engine discovery exceeded its bound; narrow the project root or migrate engine evidence explicitly.');
-    for (const id of existingEngines(dir)) found.add(id);
-    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-      if (entry.isDirectory() && !entry.isSymbolicLink() && !excluded.has(entry.name)) visit(path.join(dir, entry.name), depth + 1);
-    }
+    for (const id of existingEngines(dir, readEvidence, readDiscovery)) found.add(id);
+    const children = readDiscovery(() => fs.readdirSync(dir, { withFileTypes: true })
+      .filter(entry => entry.isDirectory() && !entry.isSymbolicLink() && !excluded.has(entry.name))
+      .map(entry => entry.name).sort());
+    for (const child of children) visit(path.join(dir, child), depth + 1);
   }
   visit(root, 0); return [...found].sort();
 }
@@ -171,11 +181,11 @@ function validateOutput(root, value, selection, hasReceipt) {
   }
   return output;
 }
-function resolve(root, options = {}) {
+function resolveSelection(root, options, discover) {
   root = fs.realpathSync(nativePath(root));
   if (options.contract && path.resolve(root, nativePath(options.contract)) !== path.join(root, 'ENGINE.md') && !options.validationOnly) fail('ENGINE.md is authoritative. Alternate contracts are supported only for read-only validation, not skill activation or production.');
-  const selected = contract(root, options.contract);
-  const existing = productionEngines(root);
+  const selected = contract(root, options.contract, options.readEvidence);
+  const existing = discover ? productionEngines(root, options.readEvidence, options.readDiscovery) : [];
   if (existing.some(e => e !== selected.projectEngine)) fail(`Existing engine evidence (${existing.join(', ')}) conflicts with ${selected.projectEngine}. Migrate ENGINE.md and legacy architecture directives explicitly; no fallback or implicit installation was performed.`);
   const definition = path.join(BASE, '.engine', registry().engines[selected.projectEngine].definition);
   const result = { schemaVersion: 1, ...selected, effectiveEngine: selected.projectEngine, ...packagingSelection(selected.projectEngine), ...particleSelection(selected.projectEngine), ...postprocessingSelection(selected.projectEngine), definitionSha256: hash(definition), registrySha256: hash(path.join(BASE, '.engine/registry.json')), existingEngines: existing, outputScope: null, task: null };
@@ -219,6 +229,13 @@ function resolve(root, options = {}) {
   }
   if (options.output) validateOutput(root, options.output, result, false);
   return result;
+}
+function resolve(root, options = {}) {
+  return resolveSelection(root, options, true);
+}
+// Withdrawal only needs the configured engine receipt for the native transport.
+function resolveForWithdrawal(root, { readEvidence } = {}) {
+  return resolveSelection(root, { readEvidence }, false);
 }
 function classify(name) {
   const file = path.join(BASE, 'skills', name, 'SKILL.md');
@@ -466,5 +483,6 @@ function main() {
   } else fail(`Unknown operation ${operation}`);
   console.log(JSON.stringify(result, null, 2));
 }
-module.exports = { engineId, packagingSelection, particleSelection, postprocessingSelection, resolve, skill, classify, requireEngine, codeProduction, generate, validateCatalog, roleCapabilities, inside, BASE };
+module.exports = { engineId, packagingSelection, particleSelection, postprocessingSelection, resolve, resolveForWithdrawal,
+  skill, classify, requireEngine, codeProduction, generate, validateCatalog, roleCapabilities, inside, BASE };
 if (require.main === module) { try { main(); } catch (error) { console.error(JSON.stringify({ error: error.message, compatible: false })); process.exitCode = 1; } }

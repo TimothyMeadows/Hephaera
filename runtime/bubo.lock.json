@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "repository": "https://github.com/TimothyMeadows/Bubo.git",
   "path": "runtime/bubo",
-  "revision": "d1b7c3a48d90f335b45fb132c367a8334f2904b6",
+  "revision": "91952560b886bdc4a12b5445901523da06879af3",
   "apiVersion": 2,
-  "resourceCatalogSha256": "71f39edffc5a662e24d399d8f5486307382232a9a7aa225b02fd62f615ba8581",
+  "resourceCatalogSha256": "d4a93c80b4e93a9923d89f392b57880861e7d50c644bd0de6aa6baaa1491d901",
   "buildReceipt": "artifacts/bubo/build-info.json",
   "trackingIssue": "https://github.com/TimothyMeadows/Hephaera/issues/256",
   "acceptedPrerequisite": {
@@ -144,6 +144,42 @@
         "qa": "https://github.com/TimothyMeadows/Bubo/pull/54#issuecomment-6988884289",
         "requiredCi": "https://github.com/TimothyMeadows/Bubo/actions/runs/44377397481",
         "scope": "Bounded Windows RGBA native pilot; exact producer-bound verification; rendering/runtime acceptance separate"
+      }
+    },
+    "facialPerformance": {
+      "pullRequest": "https://github.com/TimothyMeadows/Bubo/pull/62",
+      "reviewedHead": "5ab0b9982d2f24bae7412ebf8970a6a2b59eb88f",
+      "mergedRevision": "c970d22a79cc07a1dc1642d2064b41a9df310be6",
+      "requiredCi": 50908446509,
+      "extensions": {
+        "pullRequest": "https://github.com/TimothyMeadows/Bubo/pull/63",
+        "reviewedHead": "43d3b3917ecf5eb3b1be3749fcf4694aac07c852",
+        "mergedRevision": "8c14827ee9266c050c89d6a50e33e4d92de9d88a",
+        "requiredCi": 50922185729
+      },
+      "offlineAuthoringAndPublication": {
+        "pullRequest": "https://github.com/TimothyMeadows/Bubo/pull/64",
+        "reviewedHead": "2ae91a00b33aeefc931f2cb76d40e3b8b67a2eac",
+        "mergedRevision": "6f57154fc3638838e7c469ca442045879865f4d4",
+        "requiredCi": 50928721449
+      },
+      "cinematic": {
+        "pullRequest": "https://github.com/TimothyMeadows/Bubo/pull/65",
+        "reviewedHead": "27f0e0246b68b6974aed6dabf86648678622e48a",
+        "mergedRevision": "e693b44a83d84070e1dc248f4d235397d4cfe309",
+        "requiredCi": 50935281649
+      },
+      "publicationRollback": {
+        "pullRequest": "https://github.com/TimothyMeadows/Bubo/pull/66",
+        "reviewedHead": "9089d8b287a43f223c8f9e0a1e3433fc93919f86",
+        "mergedRevision": "7008caf48bd210baba26f2327748603dd5fccf75",
+        "requiredCi": 50939546673
+      },
+      "motionInventory": {
+        "pullRequest": "https://github.com/TimothyMeadows/Bubo/pull/67",
+        "reviewedHead": "0a89c48610be55c7693fe4ca787515756464c8a2",
+        "mergedRevision": "91952560b886bdc4a12b5445901523da06879af3",
+        "requiredCi": 50949389212
       }
     }
   }

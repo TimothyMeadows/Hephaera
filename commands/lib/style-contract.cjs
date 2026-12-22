@@ -28,10 +28,10 @@ function list(lines, heading, end) {
   }
   return values;
 }
-function validate(styleArgument) {
+function validate(styleArgument, readEvidence = fs.readFileSync) {
   const styleFile = path.resolve(native(styleArgument));
   if (!fs.statSync(styleFile).isFile() || fs.statSync(styleFile).size > 8 * 1024 * 1024) fail('STYLE.md must be a bounded regular policy file.');
-  const bytes = fs.readFileSync(styleFile);
+  const bytes = readEvidence(styleFile);
   if (bytes.length > 8 * 1024 * 1024) fail('STYLE.md exceeds the bounded host policy size.');
   const text = bytes.toString('utf8').replace(/\r\n/g, '\n'), lines = text.split('\n'), errors = [];
   const requirePolicy = (valid, message) => { if (!valid) errors.push(message); };

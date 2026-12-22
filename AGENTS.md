@@ -237,6 +237,10 @@ Only the action workflow's fixed audited/hash-bound Blender bundle may compose i
 
 Engine playback captures fixed target points at action start, owns one presentation clock and cleans up attachments, particles and visual projectiles on cancellation, restart or disposal. Frame variation and synchronous callbacks cannot repeat retired events or double-apply motion. Gameplay retains targeting, collision, damage, movement, costs, cooldowns and projectile outcomes; effects and animation callbacks grant no gameplay authority. No Adobe integration, provider fallback, automatic installation or production promotion is implied.
 
+## Facial performance and dialogue
+
+Use `build-model-performances` and `./commands/model-to-performance.sh` when a reviewed actor should speak, reproduce a consented performance, or act out a silent reaction. Resolve the selected engine before runtime work. Follow [MODEL_TO_PERFORMANCE](./.styles/.workflows/model-to-performance/WORKFLOW.md) for rig coverage, exact input permissions, editable cues, independent model review and runtime verification. A VOICE-only request stays with VOICE. Compose body actions before applying face curves, and keep the original dialogue take and body assets as immutable inputs.
+
 ## Reusable VFX assets
 
 Use `create-game-vfx`, `./commands/vfx-assets.sh` and `./docs/VFX_ASSETS.md` for versioned effect briefs, immutable provisional/detail packages and independent phase review. This is an engine-agnostic production workflow, not another primary STYLE pipeline. Preserve STYLE and ENGINE authority, bind exact rights/provenance and resource identities, and require current whole-phase evidence before advancing detail. Native `prepare` and `verify` retain original inputs and version reservations; `stage --preparation` closes the same candidate. THREEJS layered presentation uses one bounded Quarks scene owner and the explicit resource/lease profile in `docs/THREEJS_VFX.md`. Actual decoded-source correspondence and complete target captures remain prerequisites for review; data staging is not renderer readiness.

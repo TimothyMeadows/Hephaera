@@ -61,15 +61,17 @@ function read(root,identity,maximum=1048576){
   if(path.relative(root,file).split(path.sep).join('/')!==identity.path||!fs.statSync(file).isFile()||fs.statSync(file).size>maximum||runtime.hash(file)!==identity.sha256)fail('Referenced media evidence is noncanonical, changed or oversized.');
   return {file,value:JSON.parse(fs.readFileSync(file,'utf8'))};
 }
-function nested(root,value,depth=0,historicalRoot){
+function nested(root,value,depth=0,historicalRoot,guardReference){
   if(depth>24)fail('media assertion nesting bound exceeded.');
-  if(Array.isArray(value)){if(value.length>256)fail('media assertion array bound exceeded.');for(const item of value)nested(root,item,depth+1,historicalRoot);return;}
+  if(Array.isArray(value)){if(value.length>256)fail('media assertion array bound exceeded.');for(const item of value)nested(root,item,depth+1,historicalRoot,guardReference);return;}
   if(!value||typeof value!=='object')return;
-  if(typeof value.path==='string'&&Object.hasOwn(value,'sha256'))readIdentity(root,originalIdentity(root,value,historicalRoot));
-  for(const item of Object.values(value))nested(root,item,depth+1,historicalRoot);
+  if(typeof value.path==='string'&&Object.hasOwn(value,'sha256')){
+    guardReference?.(value,historicalRoot);readIdentity(root,originalIdentity(root,value,historicalRoot));
+  }
+  for(const item of Object.values(value))nested(root,item,depth+1,historicalRoot,guardReference);
 }
-function readIdentity(root,identity){typed(identity);const file=runtime.projectPath(root,identity.path);if(path.relative(root,file).split(path.sep).join('/')!==identity.path||!fs.statSync(file).isFile()||runtime.hash(file)!==identity.sha256)fail('Nested media assertion source changed.');return file;}
-function requireRights(backend,brief,{root,task,requireGeneration=false}={}){
+function readIdentity(root,identity,readOptions){typed(identity);const file=runtime.projectPath(root,identity.path);if(path.relative(root,file).split(path.sep).join('/')!==identity.path||!fs.statSync(file).isFile()||runtime.hash(file,readOptions)!==identity.sha256)fail('Nested media assertion source changed.');return file;}
+function requireRights(backend,brief,{root,task,requireGeneration=false,guardReference}={}){
   typed(brief.request.rights,'rights');
   if(!root)return;
   const value=read(root,brief.request.rights).value;
@@ -82,11 +84,15 @@ function requireRights(backend,brief,{root,task,requireGeneration=false}={}){
     const receipt=read(root,brief.request.installation,33554432).value;
     if(receipt.schemaVersion!=='bubo-media-installation/v1'||receipt.backend!==backend||!Array.isArray(receipt.licenses)||receipt.licenses.length<1||receipt.licenses.length>16)fail('Applicable LOCAL installation/license assertions are required.');
     for(const ref of receipt.licenses){
+      guardReference?.(ref,brief.historicalRoot);
       const license=read(root,originalIdentity(root,ref,brief.historicalRoot)).value;
       if(license.schemaVersion!=='bubo-media-license-evidence/v1'||license.accepted!==true||!Array.isArray(license.backends)||!license.backends.includes(backend)||!Array.isArray(license.licenseIds)||!license.licenseIds.length)fail('Applicable explicit license evidence is missing.');
       if(license.licenseIds.some(id=>typeof id!=='string'||!id.trim()))fail('Explicit nonempty license identifiers are required.');
-      if(license.sourceEvidence!==undefined)readIdentity(root,originalIdentity(root,license.sourceEvidence,brief.historicalRoot));
-      nested(root,license,0,brief.historicalRoot);
+      if(license.sourceEvidence!==undefined){
+        guardReference?.(license.sourceEvidence,brief.historicalRoot);
+        readIdentity(root,originalIdentity(root,license.sourceEvidence,brief.historicalRoot));
+      }
+      nested(root,license,0,brief.historicalRoot,guardReference);
     }
   }
 }
@@ -95,6 +101,10 @@ function technical(spec,context){
   const {root,state,brief,status}=context,candidate=candidateData(context.candidate),record=state?.asset||state;
   const checked=spec.validateBrief(brief,{root,task:record?.task});
   if(!candidate||!Array.isArray(candidate.outputs)||!status?.assetSha256)fail('Current candidate and composite fingerprint are required.');
+  const { selectedVoiceOutput }=context;
+  const selectedOutput=ref=>ref.path===selectedVoiceOutput.path&&ref.sha256===selectedVoiceOutput.sha256;
+  if(selectedVoiceOutput&&(spec.domain!=='VOICE'||checked.kind!=='preset-speech'||candidate.outputs.filter(selectedOutput).length!==1))
+    fail('A selected output must identify one exact preset VOICE candidate take.');
   if(candidate.provider!==checked.provider)fail('Candidate provider differs from its explicit audio brief.');
   const report={schemaVersion:'hephaera-media-technical/v1',assetSha256:status.assetSha256,outputs:candidate.outputs,status:'passed',checks:[],measurements:[],references:[],generationIdentities:[],unavailable:{lufs:{unavailable:true,reason:'No loudness analyzer was selected; native metrics are peak/RMS/clipping/silence.'},loopQuality:{unavailable:true,reason:'Only an actual complete listening/seam review establishes a usable loop.'},cleanupCounters:{unavailable:true,reason:spec.cleanupUnavailable||'This domain supplied no independent allocator/driver memory counters.'}}};
   const check=(id,passed,reason)=>{report.checks.push({id,status:passed?'passed':'failed',reason});if(!passed)report.status='failed';};
@@ -163,9 +173,15 @@ function technical(spec,context){
   if(mapped.size!==candidate.outputs.length||candidate.outputs.length!==checked.request.items.length)fail('Provenance does not cover exactly the complete requested candidate set.');
   let total=0;const coveredItems=new Set();
   for(const output of candidate.outputs){
-    readIdentity(root,output);const match=mapped.get(output.path);if(!match||match.measured.sha256!==output.sha256)fail('Candidate/native measurements differ.');
-    const actual=match.measured,bytes=fs.statSync(runtime.projectPath(root,output.path)).size;
-    if(actual.bytes!==bytes||actual.sampleRate!==spec.sampleRate||actual.channels!==spec.channels||!Number.isSafeInteger(actual.frames)||actual.frames<=0||!Number.isFinite(actual.peak)||actual.peak<0||!Number.isFinite(actual.rms)||actual.rms<0||!Number.isFinite(actual.clippedFraction)||actual.clippedFraction<0||actual.clippedFraction>1||!Number.isFinite(actual.silentFraction)||actual.silentFraction<0||actual.silentFraction>1)fail('Actual native measured audio format/counters are invalid.');
+    const match=mapped.get(output.path);if(!match||match.measured.sha256!==output.sha256)fail('Candidate/native measurements differ.');
+    const actual=match.measured;
+    // The retained native manifest supplies the other items' reviewed sizes. A
+    // receiving grant for one take permits rehashing just that exact output.
+    const selectedOptions=selectedVoiceOutput&&context.selectedVoiceMaximumBytes!==undefined
+      ? {...context.readOptions,maximumBytes:context.selectedVoiceMaximumBytes} : context.readOptions;
+    const bytes=!selectedVoiceOutput||selectedOutput(output)
+      ? fs.statSync(readIdentity(root,output,selectedOptions)).size : actual.bytes;
+    if(!Number.isSafeInteger(bytes)||bytes<=0||actual.bytes!==bytes||actual.sampleRate!==spec.sampleRate||actual.channels!==spec.channels||!Number.isSafeInteger(actual.frames)||actual.frames<=0||!Number.isFinite(actual.peak)||actual.peak<0||!Number.isFinite(actual.rms)||actual.rms<0||!Number.isFinite(actual.clippedFraction)||actual.clippedFraction<0||actual.clippedFraction>1||!Number.isFinite(actual.silentFraction)||actual.silentFraction<0||actual.silentFraction>1)fail('Actual native measured audio format/counters are invalid.');
     const requested=checked.request.items.find(item=>item.id===actual.id);
     if(!requested||coveredItems.has(actual.id))fail('Native output coverage requires each requested item exactly once; duplicate or missing item identity.');
     coveredItems.add(actual.id);same(spec.normalizeItem(actual.requested),requested,'Measured native request');

@@ -43,6 +43,8 @@ Use `model-to-animation.sh OPERATION` with common arguments.
 
 Recipes, schemas, audited scripts and engine adapters live under `.hephaera/runtime/bubo/resources/model-to-animation/`. Read the Hephaera `MODEL_TO_ANIMATION` policy contract. No Adobe provider, implicit installation, skeleton substitution or automatic asset acceptance is permitted.
 
+A Bubo pin that includes `model-to-animation/recipe-v2.schema.json` accepts mixed skeletal and morph channels through the same `--recipe` argument. Its `hephaera-motion-package/v2` keeps explicit mesh, primitive and shape target bindings. Use an engine receiver that explicitly supports this package version and collect current playback evidence before final acceptance. The bundled motion presentation and legacy action composer accept the transform-only `hephaera-motion-package/v1` handoff. Compose the body action first when a facial performance will be layered downstream.
+
 For a schematic assembly, select `profile: "mechanical-assembly"` and `rig.mode: "preserve"` in the motion recipe, then pass the current `mechanicalHandoff` reported by schematic status as `--handoff`. Use that descriptor's exact canonical rest GLB as `--model`. The handoff binds the sealed package, design/numerical policy, component inventory, actual rest hierarchy and skins, provenance, current source states and technical/independent review. Native receiving verifies these identities and makes immutable copies; it preserves rigid parts and each independently owned flexible rig. Diagnostic readiness clips remain separate from selected production animation. This profile creates no replacement rig or parts and requires fresh motion and runtime review. Read the pinned schematic `EXPORT.md` and motion schemas for the complete receiving contract.
 
 ## Model to action
@@ -57,6 +59,20 @@ Use `model-to-action.sh OPERATION` with common arguments.
 | `promote` | `--destination assets/models/NAME`; requires current action and independent reviews, plus runtime acceptance through `final-model`. |
 
 Action resources live under `.hephaera/runtime/bubo/resources/model-to-action/`. Initial composition requires in-place clips; missing clips/anchors or unsupported root extraction stop execution. Presentation cues never own authoritative targeting, movement or damage.
+
+## Model to performance
+
+Use `model-to-performance.sh --help` for operation-specific arguments. `doctor` reports the pinned runtime capability and `setup` plans prerequisites. Start a new version with `init --task TASK --asset ASSET --version VERSION --actor ACTOR --brief FILE`. All subsequent stages take the task-local `--manifest FILE`. The wrapper builds the protected execution context and binds the operation, request, selected engine and exact references to the runtime result. See the [facial performance guide](../docs/MODEL_TO_PERFORMANCE.md) for the directed fixture and provider requirements.
+
+Use `setup --task TASK --selection FILE` for offline inventory verification. `provision --task TASK --selection FILE --execute` records the exact verified local installation with separate setup authorization. [Provider registration](../docs/MODEL_TO_PERFORMANCE.md#register-an-existing-offline-provider)
+
+When the pinned runtime advertises the corresponding backend, use `poses --task TASK --selection FILE` or `capture --task TASK --selection FILE` before `init`. These operations receive a registered local GNM installation and explicit source authorization. `capture` requires the exact consented original, chosen performer and independently prepared RGB and timestamp evidence. [Local GNM sources](../docs/MODEL_TO_PERFORMANCE.md#local-gnm-sources)
+
+Use `stream --task TASK --selection FILE` for an explicitly opted-in local session with an approved, completed PCM take and prepared face curves. The game connects over the verified local pipe while the command runs and supplies the device playback cursor. [Buffered local NPC playback](../docs/MODEL_TO_PERFORMANCE.md#buffered-local-npc-playback)
+
+Use `contact-qa --manifest MANIFEST --probes FILE` with a compatible Bubo pin after baking. The command checks the exact exported GLB in a fresh Blender process and returns a private report. A completed measurement may report `passed: false` and a nonzero `failureCount`. [Calibrated contact measurements](../docs/MODEL_TO_PERFORMANCE.md#calibrated-contact-measurements)
+
+Use `calibrate --manifest MANIFEST --calibration PLAN` after `prepare-rig` to verify a private diagnostic of neutral, isolated peaks and declared pairs. Select the exact rig receipt and inspection returned by Bubo in the plan. [Rig control calibration](../docs/MODEL_TO_PERFORMANCE.md#rig-control-calibration)
 
 ## Floor plan to model
 

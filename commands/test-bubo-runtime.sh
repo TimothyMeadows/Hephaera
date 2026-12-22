@@ -6,8 +6,9 @@ case "${1:-}" in
   proof-to-model) project='runtime/proof-to-model/Tests/RuntimeTests' ;;
   model-to-animation) project='runtime/model-to-animation/Tests/RuntimeTests' ;;
   model-to-action) project='runtime/model-to-action/Tests/RuntimeTests' ;;
+  model-to-performance) project='runtime/model-to-performance/Tests/Bubo.Performance.Tests' ;;
   media) project='media/Tests/Media.Tests' ;;
-  *) echo 'Use test-bubo-runtime.sh host|proof-to-model|model-to-animation|model-to-action|media [Release|Debug]. Explicitly build Bubo first.' >&2; exit 1 ;;
+  *) echo 'Use test-bubo-runtime.sh host|proof-to-model|model-to-animation|model-to-action|model-to-performance|media [Release|Debug]. Explicitly build Bubo first.' >&2; exit 1 ;;
 esac
 configuration="${2:-Release}"
 [[ "$configuration" == Release || "$configuration" == Debug ]] || { echo 'Invalid build configuration.' >&2; exit 1; }
@@ -20,6 +21,13 @@ test_app="${test_dll%.dll}"
 if [[ "${OS:-}" == Windows_NT ]]; then test_app+='.exe'; fi
 [[ -f "$test_app" ]] || { echo 'The built Bubo test apphost is unavailable. Rebuild explicitly; tests relaunch their own apphost.' >&2; exit 1; }
 cd "$dependency"
+if [[ "$project" == runtime/model-to-performance/* && "$(uname -s)" == Linux ]]; then
+  # .NET creates Unix-domain sockets under TMPDIR. The checkout path can exceed sockaddr_un's limit.
+  performance_temp="$(mktemp -d /tmp/hephaera-bubo.XXXXXXXX)"
+  trap 'rm -rf -- "$performance_temp"' EXIT
+  TEMP="$performance_temp" TMP="$performance_temp" TMPDIR="$performance_temp" "$test_app"
+  exit
+fi
 mkdir -p .bubo/test-temp
 export TEMP="$dependency/.bubo/test-temp" TMP="$dependency/.bubo/test-temp" TMPDIR="$dependency/.bubo/test-temp"
 exec "$test_app"
