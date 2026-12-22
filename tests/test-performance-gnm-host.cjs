@@ -651,11 +651,13 @@ process.stdout.write(JSON.stringify({ schemaVersion: 'bubo-execution-result/v1',
     const authority = f.save(`inputs/receiving-${role}.json`, grant);
     const originalGrant = fs.readFileSync(f.file(authority.path));
     const { data } = retainOlderDispatch(f, operation, { [role]: authority });
-    const { observations } = read(f.root, data.evidence);
+    const { observations, workerTrack } = read(f.root, data.evidence);
+    assert.ok(fs.statSync(f.file(workerTrack.path)).isFile());
+    assert.notEqual(workerTrack.sha256, data.track.sha256, 'raw worker output represents a distinct retained artifact');
     const refs = { track: data.track, receipt: data.evidence, observations };
     const targetFile = f.file(refs[target].path);
     const privateCapture = operation === 'capture' ? [f.original, f.prep.rgb, f.prep.timeline, f.prep.evidence] : [];
-    const historical = [f.source, f.capturePreparation, ...privateCapture].filter(Boolean);
+    const historical = [f.source, f.capturePreparation, ...privateCapture, workerTrack].filter(Boolean);
     const protectedFiles = new Set([...Object.values(refs), ...historical].map(item => f.file(item.path)));
     const current = artBrief(f, operation, data.track)();
     f.save('model-to-performance', childScript);
