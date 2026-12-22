@@ -1151,8 +1151,14 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
           const permission = prepared.revalidateAdmission?.();
           prepared.recheckRetainedBake?.(permission);
         }
-        if (operation === 'verify-package' && options.forPublication === true)
-          return { ...data, rigApproval: { ...prepared.rigApproval, bakeReceipt: prepared.bakeReceipt } };
+        if (operation === 'verify-package' && options.forPublication === true) {
+          const output = admitted.brief.audio?.output;
+          const reference = output && [...prepared.scope.values()].find(ref => ref.path === output.path);
+          if (output && (reference?.sha256 !== output.sha256 || typeof reference.assertReadAuthority !== 'function'))
+            fail('Publication requires the exact registered dialogue read authority.');
+          const dialogueRead = output && { output, assertReadAuthority: reference.assertReadAuthority };
+          return { ...data, rigApproval: { ...prepared.rigApproval, bakeReceipt: prepared.bakeReceipt }, dialogueRead };
+        }
         return data;
       }, initBinding?.initializationSha256);
     });

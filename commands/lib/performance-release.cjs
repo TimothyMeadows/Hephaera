@@ -43,6 +43,13 @@ function stagingFile(root, selected, value, limit) {
   return persistedIdentity(root, value, limit, singleLink);
 }
 
+function requireNonAudioReference(value, ...audio) {
+  const name = typeof value === 'string' ? value : value?.path;
+  if (audio.some(file => typeof name === 'string' && typeof file?.path === 'string' && runtime.samePath(name, file.path)
+      || typeof file?.sha256 === 'string' && value?.sha256 === file.sha256))
+    fail('Dialogue bytes cannot serve as review or promotion metadata.');
+}
+
 function portable(root, selected, approved) {
   if (typeof approved.package?.path !== 'string' || !approved.package.path.startsWith(selected.staging + '/')
       || path.posix.basename(approved.package.path) !== 'package.json')
@@ -70,6 +77,8 @@ function portable(root, selected, approved) {
 }
 
 function observedRuntime(root, selected, evidence, candidate, native, state, brief) {
+  const sourceAudio = brief.audio?.output;
+  requireNonAudioReference(evidence, sourceAudio);
   const ref = taskFile(root, selected, evidence);
   const value = fields(read(root, ref, undefined, singleLink), ['schemaVersion', 'qualification', 'manifest', 'package', 'clip', 'clock',
     'engine', 'build', 'device', 'checks', 'timing', 'artifacts'], ['audio', 'audioFile'], 'runtime evidence');
@@ -90,6 +99,7 @@ function observedRuntime(root, selected, evidence, candidate, native, state, bri
       || !Number.isFinite(timing.displayFramesPerSecond) || timing.displayFramesPerSecond <= 0 || timing.displayFramesPerSecond > 1000)
     fail('Runtime timing requires measured drift, refresh rate and observation count.');
   fields(value.artifacts, artifactNames, [], 'runtime artifacts');
+  for (const file of [value.build, ...Object.values(value.artifacts)]) requireNonAudioReference(file, sourceAudio, value.audioFile);
   const artifacts = artifactNames.map(name => retainedTaskFile(root, selected, value.artifacts[name], BINARY_LIMIT));
   const build = retainedTaskFile(root, selected, value.build);
   const evidenceFiles = [ref, build, ...artifacts].map(file => fileStat(projectFile(root, file.path)));
@@ -97,15 +107,23 @@ function observedRuntime(root, selected, evidence, candidate, native, state, bri
       || new Set(evidenceFiles.map(stat => String(stat.dev) + ':' + stat.ino)).size !== evidenceFiles.length)
     fail('Runtime evidence requires distinct build, playback and profiling artifacts.');
   const maxDrift = value.clock.rate / timing.displayFramesPerSecond;
-  let audioFile;
+  let audioFile, verifyAudio;
   if (candidate.packet.audio) {
-    if (!SHA.test(value.audioFile?.sha256 || '') || value.audioFile.sha256 !== brief.audio?.output?.sha256)
+    if (!SHA.test(value.audioFile?.sha256 || '') || value.audioFile.sha256 !== sourceAudio?.sha256)
       fail('Runtime evidence used different audio bytes from the reviewed take.');
-    voiceHandoff.assertNoProtectedVoiceReference(root, value.audioFile);
-    audioFile = persistedIdentity(root, value.audioFile, BINARY_LIMIT, singleLink);
+    const dialogue = native.dialogueRead;
+    if (!equal(dialogue?.output, sourceAudio) || typeof dialogue?.assertReadAuthority !== 'function')
+      fail('Runtime evidence requires current read authority for the exact reviewed dialogue.');
+    dialogue.assertReadAuthority();
+    const verifyCustody = voiceHandoff.observeVoiceCustody(root, [value.audioFile]);
+    verifyAudio = () => {
+      dialogue.assertReadAuthority();
+      verifyCustody();
+    };
+    audioFile = persistedIdentity(root, value.audioFile, BINARY_LIMIT, { ...singleLink, assertReadAuthority: verifyAudio });
   } else if (value.audioFile) fail('Silent performance evidence cannot claim another audio file.');
   return { ref, value, passed: checkNames.every(name => value.checks[name] || name === 'audioSync' && !candidate.packet.audio)
-    && timing.maxDriftSamples <= maxDrift, audioFile };
+    && timing.maxDriftSamples <= maxDrift, audioFile, verifyAudio };
 }
 
 function observationFingerprint(packageSha256, observation) {
@@ -619,6 +637,8 @@ function verifyRetainedDecision(retained, subject, value) {
 
 function promotionGrant(root, selected, authorization, destination, current, last) {
   const { native, candidate, observed } = current;
+  const sourceAudio = native.dialogueRead?.output;
+  requireNonAudioReference(authorization, sourceAudio, observed.audioFile);
   const checkGrant = rememberEvidence(root, [typeof authorization === 'string' ? { path: authorization } : authorization]);
   const ref = taskFile(root, selected, authorization);
   const grant = fields(read(root, ref, undefined, singleLink), ['schemaVersion', 'task', 'manifest', 'package', 'decision', 'destination',
@@ -628,20 +648,22 @@ function promotionGrant(root, selected, authorization, destination, current, las
       || !equal(grant.package, candidate.ref) || !equal(grant.decision, last.ref)
       || !currentExpiry(grant.expiresAt) || grant.evidence?.path === ref.path) fail('Promotion authorization is stale or differs from the exact candidate and destination.');
   const checkLinked = rememberEvidence(root, [grant.evidence, grant.audioDistribution?.publishedFile, grant.audioDistribution?.rights]);
+  requireNonAudioReference(grant.evidence, sourceAudio, observed.audioFile);
   retainedTaskFile(root, selected, grant.evidence);
   if (candidate.packet.audio) {
     const audio = fields(grant.audioDistribution, ['assetId', 'publishedFile', 'rights'], [], 'audio distribution authorization');
     if (audio.assetId !== candidate.packet.audio.assetId || !audio.publishedFile?.path?.startsWith('assets/')
         || !equal(audio.publishedFile, observed.audioFile))
       fail('Dialogue requires a separately authorized published audio asset.');
-    voiceHandoff.assertNoProtectedVoiceReference(root, audio.publishedFile);
-    persistedIdentity(root, audio.publishedFile, BINARY_LIMIT, singleLink);
+    requireNonAudioReference(audio.rights, sourceAudio, observed.audioFile);
     retainedTaskFile(root, selected, audio.rights);
+    persistedIdentity(root, audio.publishedFile, BINARY_LIMIT, { ...singleLink, assertReadAuthority: recheck });
   } else if (grant.audioDistribution) fail('Silent performance cannot publish unrelated dialogue.');
   function recheck() {
     checkGrant();
     checkLinked();
     if (!currentExpiry(grant.expiresAt)) fail('Promotion authorization is stale after verifying the publication inputs.');
+    observed.verifyAudio?.();
   }
   recheck();
   return { ref, recheck };
