@@ -207,22 +207,15 @@ function isNativeTrack(root, file) {
     const attempts = location.output + '/audio2face/attempts';
     const verified = location.host + '/verified-speech';
     const dispatch = location.host + '/dispatch';
-    // The host can commit an outcome before its provenance proof. Its retained
-    // track identity preserves ownership after native cleanup. Only the proof
-    // checked by verifySpeechProof can authorize reuse.
+    // A committed outcome can outlive the native attempt and still claim the
+    // track bytes. A damaged outcome cannot clear that claim. Only the full
+    // provenance checked by verifySpeechProof can authorize reuse.
     for (const entry of entries(dispatch)) {
       if (!entry.isDirectory() || !requestIdentity.test(entry.name)) continue;
       const outcomePath = dispatch + '/' + entry.name + '/speech-result.json';
       if (!fs.existsSync(projectFile(root, outcomePath))) continue;
       const outcome = read(root, outcomePath);
-      if (outcome?.track?.sha256 !== file.sha256 || outcome.requestId !== entry.name || outcome.operation !== 'speech'
-          || outcome.stage !== 'inferred-track' || outcome.qualified !== false || outcome.pinned?.apiVersion !== 2
-          || !/^[a-f0-9]{40}$/.test(outcome.pinned?.revision || '') || !SHA.test(outcome.pinned?.resourceCatalogSha256 || ''))
-        continue;
-      const receipt = typeof outcome.evidence?.path === 'string' && nativeReceiptPath.exec(outcome.evidence.path);
-      if (receipt?.[1] === task.name && outcome.track.path === attempts + '/' + receipt[2] + '/speech-track.json'
-          && Object.keys(outcome.track).length === 2 && Object.keys(outcome.evidence).length === 2
-          && SHA.test(outcome.evidence.sha256 || '')) return true;
+      if (outcome?.track?.sha256 === file.sha256) return true;
     }
     // Detect copies even when a native worker published the original track
     // before any dispatch evidence could be committed.

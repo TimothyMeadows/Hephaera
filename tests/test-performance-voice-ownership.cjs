@@ -1807,12 +1807,24 @@ for (const [failure, expected] of speechCommitFailures) test('speech receipt rej
   fs.unlinkSync(path.join(f.root, nativeEvidence.path));
   fs.rmdirSync(path.dirname(path.join(f.root, nativeTrack.path)));
   const evidence = f.save('test-performance/review-evidence.txt', 'Synthetic reviewed speech timing.');
-  const { asset, brief, ancestry } = generatedBrief(f, { audio, copiedTrack, evidence, playable: { rate: 24000, length: '3840' } });
-  const written = f.save('test-performance/brief.json', { ...brief, speechAncestry: [ancestry] });
-  const admit = () => admitBrief(f.root, written, { task: performance, asset, version: 'v1' }, 'init');
-  assert.throws(admit, /Audio2Face attempt track requires its retained verified speech dispatch/);
+  const playable = { rate: 24000, length: '3840' };
+  function admission(track) {
+    const { asset, brief, ancestry } = generatedBrief(f, { audio, copiedTrack: track, evidence, playable });
+    const written = f.save('test-performance/brief.json', { ...brief, speechAncestry: [ancestry] });
+    return () => admitBrief(f.root, written, { task: performance, asset, version: 'v1' }, 'init');
+  }
+  const admitCopy = admission(copiedTrack);
+  const needsProof = /Audio2Face attempt track requires its retained verified speech dispatch/;
+  assert.throws(admitCopy, needsProof);
   f.save(outcomePath, { ...outcome, requestId: 'perf-00000000-0000-0000-0000-000000000000' });
-  assert.equal(admit().brief.mode, 'generated');
+  assert.throws(admitCopy, needsProof);
+
+  const unrelated = f.save('test-performance/reviewed-authored-track.json', {
+    schemaVersion: 'bubo-face-track/v1', kind: 'speech', clock: playable,
+    channels: [{ id: 'jaw.open', neutral: 0, keys: [{ tick: '0', value: 0 }, { tick: playable.length, value: 0.25 }] }]
+  });
+  assert.notEqual(unrelated.sha256, copiedTrack.sha256);
+  assert.equal(admission(unrelated)().brief.mode, 'generated');
 });
 
 function gnmTools(f) {
