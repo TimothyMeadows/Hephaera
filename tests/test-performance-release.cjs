@@ -3484,67 +3484,119 @@ test('decision recovery reads and removes only an original uncommitted pending p
     assert.equal(fs.statSync(canonical, { bigint: true }).ino, entry.ino);
     assert.equal(fs.statSync(canonical).nlink, 1);
     assert.equal(fs.existsSync(pending), false);
+    assert.equal(createHash('sha256').update(fs.readFileSync(canonical)).digest('hex'), decision.sha256);
   });
 });
 
-test('decision recovery stops reading when the witnessed alias changes on an open descriptor', async t => {
-  for (const boundary of ['open', 'first byte']) await t.test(boundary, async sub => {
+test('decision recovery stops reading when its witnessed alias or marker changes', async t => {
+  const boundaries = ['alias at open', 'alias after first byte', 'marker after first byte', 'marker before retirement'];
+  for (const boundary of boundaries) await t.test(boundary, async sub => {
     const f = fixture(sub);
     const reviewer = 'decision-owner';
     const options = { kind: 'rig', reviewer, evidence: f.evidence('revise', reviewer).path };
     const { decision } = await f.call('record', options);
-    const { canonical, pending, entry } = witnessedDecisionPair(f, decision);
+    const { canonical, pending, entry, witness } = witnessedDecisionPair(f, decision);
     const bytes = fs.readFileSync(canonical);
     const held = path.join(f.root, 'original-pending-decision');
-    let descriptor, replaced = false, previousBytes = 0, laterReads = 0, pendingUnlinks = 0;
-    function replaceAlias() {
-      fs.renameSync(pending, held);
-      fs.writeFileSync(pending, bytes, { flag: 'wx' });
+    const heldMarker = path.join(f.root, 'original-pending-witness');
+    const committed = path.join(path.dirname(witness), 'committed');
+    const changeMarker = boundary.startsWith('marker'), readFirstByte = boundary.endsWith('first byte');
+    const monitored = new Set([canonical, pending, held]), descriptors = new Map();
+    const laterOpens = [], laterDescriptorReads = [], laterDirectReads = [], removed = [];
+    let replaced = false, previousBytes = 0;
+    function replaceWitness() {
       replaced = true;
+      if (changeMarker) {
+        fs.renameSync(witness, heldMarker);
+        fs.mkdirSync(committed);
+      } else {
+        fs.renameSync(pending, held);
+        fs.writeFileSync(pending, bytes, { flag: 'wx' });
+      }
     }
-    const { openSync, closeSync, readSync, unlinkSync } = fs;
-    sub.mock.method(fs, 'openSync', (file, ...args) => {
-      const fd = openSync(file, ...args);
-      if (file === canonical) {
-        descriptor = fd;
-        if (!replaced && boundary === 'open') replaceAlias();
+    const { openSync, closeSync, unlinkSync } = fs;
+    sub.mock.method(fs, 'openSync', (file, flags, ...args) => {
+      const writeOnly = typeof flags === 'number' ? flags & fs.constants.O_WRONLY
+        : typeof flags === 'string' && /^[aw]/.test(flags) && !flags.includes('+');
+      const tracked = monitored.has(file) && !writeOnly;
+      if (tracked && replaced) laterOpens.push(file);
+      const fd = openSync(file, flags, ...args);
+      if (tracked) {
+        descriptors.set(fd, file);
+        if (!replaced && file === canonical && boundary === 'alias at open') replaceWitness();
       }
       return fd;
     });
     sub.mock.method(fs, 'closeSync', fd => {
-      if (fd === descriptor) descriptor = undefined;
+      descriptors.delete(fd);
       return closeSync(fd);
     });
+    monitorDescriptorReads(sub, fd => {
+      if (replaced && descriptors.has(fd)) laterDescriptorReads.push(descriptors.get(fd));
+    }, file => { if (replaced && monitored.has(file)) laterDirectReads.push(file); });
+    const readSync = fs.readSync;
     sub.mock.method(fs, 'readSync', (fd, ...args) => {
-      if (fd !== descriptor) return readSync(fd, ...args);
-      if (replaced) {
-        laterReads++;
-        return readSync(fd, ...args);
+      const currentCanonical = !replaced && descriptors.get(fd) === canonical;
+      if (currentCanonical && readFirstByte) args[2] = 1;
+      const count = readSync(fd, ...args);
+      if (currentCanonical) {
+        previousBytes += count;
+        if (readFirstByte && count > 0) replaceWitness();
       }
-      args[2] = 1;
-      previousBytes = readSync(fd, ...args);
-      if (previousBytes > 0) replaceAlias();
-      return previousBytes;
+      return count;
     });
     sub.mock.method(fs, 'unlinkSync', (file, ...args) => {
-      if (file === pending) pendingUnlinks++;
+      if (monitored.has(file)) removed.push(file);
       return unlinkSync(file, ...args);
     });
-    const changed = boundary === 'open' ? /File changed before it could be read|Performance review record changed: 000001.json/
+    let retirementCheck;
+    if (boundary === 'marker before retirement') {
+      const verifyVoice = voiceHandoff.assertNoProtectedVoiceIdentity;
+      const pendingRelative = path.relative(f.root, pending).split(path.sep).join('/');
+      const checks = ['before reading', 'after reading', 'validated decision', 'checked recovery batch', 'before retirement'];
+      sub.mock.method(voiceHandoff, 'assertNoProtectedVoiceIdentity', (root, reference) => {
+        const result = verifyVoice(root, reference);
+        if (!replaced && root === f.root && reference?.path === pendingRelative && reference.sha256 === decision.sha256) {
+          retirementCheck = checks.shift();
+          if (retirementCheck === 'before retirement') replaceWitness();
+        }
+        return result;
+      });
+    }
+    const changed = changeMarker ? /Retained performance decision bindings changed/
+      : boundary === 'alias at open' ? /File changed before it could be read|Performance review record changed: 000001.json/
       : /Performance review record changed: 000001.json/;
     await assert.rejects(f.call('record', options), changed);
     assert.ok(replaced);
-    assert.equal(previousBytes, boundary === 'open' ? 0 : 1);
-    assert.equal(laterReads, 0);
-    assert.equal(pendingUnlinks, 0);
-    assert.notEqual(fs.statSync(pending, { bigint: true }).ino, entry.ino);
-    assert.equal(fs.statSync(held, { bigint: true }).ino, entry.ino);
+    assert.equal(previousBytes, boundary === 'alias at open' ? 0 : readFirstByte ? 1 : bytes.length);
+    if (boundary === 'marker before retirement') assert.equal(retirementCheck, 'before retirement');
+    assert.deepEqual(laterOpens, []);
+    assert.deepEqual(laterDescriptorReads, []);
+    assert.deepEqual(laterDirectReads, []);
+    assert.deepEqual(removed, []);
+    const retained = fs.statSync(canonical, { bigint: true });
+    assert.equal(retained.nlink, 2n);
+    for (const field of ['dev', 'ino', 'birthtimeNs', 'size', 'mtimeNs']) assert.equal(retained[field], entry[field]);
+    assert.equal(fs.statSync(pending).nlink, changeMarker ? 2 : 1);
+    if (changeMarker) {
+      const physical = fs.statSync(pending, { bigint: true });
+      for (const field of ['dev', 'ino', 'birthtimeNs', 'size', 'mtimeNs']) assert.equal(physical[field], entry[field]);
+    } else {
+      assert.notEqual(fs.statSync(pending, { bigint: true }).ino, entry.ino);
+      assert.equal(fs.statSync(held, { bigint: true }).ino, entry.ino);
+    }
     sub.mock.restoreAll();
-    fs.unlinkSync(pending);
-    fs.renameSync(held, pending);
+    if (changeMarker) {
+      fs.rmdirSync(committed);
+      fs.renameSync(heldMarker, witness);
+    } else {
+      fs.unlinkSync(pending);
+      fs.renameSync(held, pending);
+    }
     assert.deepEqual((await f.call('record', options)).decision, decision);
     assert.equal(fs.statSync(canonical, { bigint: true }).ino, entry.ino);
     assert.equal(fs.existsSync(pending), false);
+    assert.equal(createHash('sha256').update(fs.readFileSync(canonical)).digest('hex'), decision.sha256);
   });
 });
 
