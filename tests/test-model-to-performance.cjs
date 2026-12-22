@@ -2301,6 +2301,13 @@ test('bake requires the exact independently reviewed rig and keeps the Blender s
       await assert.rejects(cli('promote', '--destination', destination, '--authorization', legacyGrant.path), /before recording completion/);
       older.mock.restore();
       interrupt.mock.restore();
+      const indexFolder = scope.host + '/promotion-destinations/legacy-rig';
+      const [indexName] = fs.readdirSync(f.file(indexFolder));
+      const indexPath = indexFolder + '/' + indexName;
+      const { intent, ownership } = read(f.root, indexPath);
+      const { dispatchBound, ...legacyOwner } = read(f.root, ownership);
+      assert.equal(dispatchBound, true);
+      f.save(indexPath, { intent, ownership: f.save(ownership.path, legacyOwner) });
       const ownerInode = fs.statSync(f.file(destination), { bigint: true }).ino, start = f.calls.length;
       const verified = await cli('promote', '--destination', destination, '--authorization', legacyGrant.path);
       assert.ok(f.calls.slice(start).every(item => item.operation !== 'move-directory'));

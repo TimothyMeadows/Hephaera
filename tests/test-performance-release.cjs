@@ -360,12 +360,16 @@ test('a completed promotion retry rejects changes during the final destination h
 });
 
 test('a completed promotion retry retains the exact initialization and rig approval', async t => {
-  for (const changed of ['initialization', 'rig approval']) {
+  for (const changed of ['initialization', 'rig approval', 'new rig approval']) {
     await t.test(changed, async t => {
       const f = releaseFixture(t);
-      let rig = f.save(f.scope.host + '/fixture-rig.json', {fixture: 'original'});
+      let rig = changed === 'new rig approval' ? undefined
+        : f.save(f.scope.host + '/fixture-rig.json', {fixture: 'original'});
       const run = f.adapter.run;
-      t.mock.method(f.adapter, 'run', async operation => ({ ...await run(operation), rigApproval: { review: rig } }));
+      t.mock.method(f.adapter, 'run', async operation => {
+        const result = await run(operation);
+        return rig ? { ...result, rigApproval: { review: rig } } : result;
+      });
       const accepted = await f.review('ownership-reviewer');
       const destination = 'assets/models/smith';
       const grant = f.grantFor(destination, (await accepted.record()).decision);
@@ -381,7 +385,8 @@ test('a completed promotion retry retains the exact initialization and rig appro
       } else {
         rig = f.save(f.scope.host + '/another-fixture-rig.json', {fixture: 'changed'});
       }
-      await assert.rejects(f.promote(destination, grant), new RegExp('different performance ' + changed));
+      const expected = changed === 'initialization' ? /different performance initialization/ : /different performance rig approval/;
+      await assert.rejects(f.promote(destination, grant), expected);
       assert.deepEqual([receipt, completion, glb].map(file => fs.readFileSync(file)), exact);
     });
   }

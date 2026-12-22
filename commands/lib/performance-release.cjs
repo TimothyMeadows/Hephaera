@@ -1327,9 +1327,10 @@ async function publish(root, selected, options, nativeAdapter, retainRecovery) {
     if (completion || !retained || historicalReceipt) {
       if (completion && !equal(completion.ownership, retained?.ref))
         fail('The completed runtime destination differs from its retained directory ownership.');
-      if (retained?.initialization && !equal(retained.initialization, current.initialization))
+      if ((retained?.dispatchBound || retained?.initialization) && !equal(retained.initialization, current.initialization))
         fail('The retained publication belongs to a different performance initialization.');
-      if (retained?.rigApproval && !equal(retained.rigApproval, current.native.rigApproval))
+      if ((retained?.dispatchBound || retained?.rigApproval)
+          && !equal(retained.rigApproval ?? null, current.native.rigApproval ?? null))
         fail('The retained publication belongs to a different performance rig approval.');
       const moveEvidence = retained?.dispatchBound ? originalPublicationMove(root, selected, intent, retained) : undefined;
       const receipt = publishedReceipt(root, selected, intent, retained, {
