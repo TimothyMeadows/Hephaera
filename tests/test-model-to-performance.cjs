@@ -1337,12 +1337,12 @@ adapter.run('bake', ${JSON.stringify(stageOptions)}).catch(error => { console.er
     const first = await interruptedBake('first-stage-event', { ...options, 'rig-review': review.path }, 'stage-result-publication-link');
     const journal = f.file(first.recordPath), witness = journal.replace(/\.json$/, '-publication.json');
     const owner = path.join(path.dirname(journal), 'owner.json'), close = path.join(path.dirname(journal), 'closed.json');
-    const launch = path.join(path.dirname(journal), 'launch.json');
+    const launch = path.join(path.dirname(journal), 'launch.json'), child = path.join(path.dirname(journal), 'child.json');
     const closeWitness = close.replace(/\.json$/, '-publication.json');
     const original = fs.statSync(journal, { bigint: true });
     const nativeBefore = fs.statSync(f.file(nativeReceipt), { bigint: true });
     const ownerBefore = fs.statSync(owner, { bigint: true }), closeBefore = fs.statSync(close, { bigint: true });
-    const launchBefore = fs.statSync(launch, { bigint: true });
+    const launchBefore = fs.statSync(launch, { bigint: true }), childBefore = fs.statSync(child, { bigint: true });
     const witnessBefore = fs.statSync(witness, { bigint: true }), closeWitnessBefore = fs.statSync(closeWitness, { bigint: true });
     const stillOwned = (absolute, before, links = before.nlink) => {
       const actual = fs.statSync(absolute, { bigint: true });
@@ -1353,14 +1353,44 @@ adapter.run('bake', ${JSON.stringify(stageOptions)}).catch(error => { console.er
     assert.equal(fs.existsSync(f.file(hostReceipt)), false);
     assert.equal(witnessBefore.nlink, 1n);
 
+    const journalNames = new Set([journal, first.pending].map(file => path.resolve(file)));
+    const opened = [], directReads = [], descriptorReads = [], descriptors = new Map();
+    const openSync = fs.openSync, closeSync = fs.closeSync;
+    t.mock.method(fs, 'openSync', (file, ...args) => {
+      const target = typeof file === 'string' ? path.resolve(file) : undefined;
+      if (journalNames.has(target)) opened.push(target);
+      const fd = openSync(file, ...args);
+      if (journalNames.has(target)) descriptors.set(fd, target);
+      return fd;
+    });
+    t.mock.method(fs, 'closeSync', fd => {
+      descriptors.delete(fd);
+      return closeSync(fd);
+    });
+    monitorDescriptorReads(t, fd => {
+      if (descriptors.has(fd)) descriptorReads.push(descriptors.get(fd));
+    }, file => {
+      if (journalNames.has(file)) directReads.push(file);
+    });
+    for (const file of journalNames) {
+      fs.readFileSync(file);
+      const fd = fs.openSync(file, 'r');
+      try { assert.equal(fs.readSync(fd, Buffer.alloc(1)), 1); }
+      finally { fs.closeSync(fd); }
+    }
+    for (const accesses of [opened, directReads, descriptorReads])
+      assert.deepEqual(new Set(accesses), journalNames, 'Detect body access by either journal name before testing the guards.');
+
+    let nativeLaunches = 0;
+    const blockedAdapter = createAdapter({ metadata: { verified: () => metadata }, execute: (...args) => {
+      nativeLaunches++;
+      return executePerformanceNative(...args);
+    } });
     async function blocked(reason, label) {
-      const accessed = [];
-      const watch = monitorPathReads(t, file => {
-        if (file === journal || file === first.pending) accessed.push(file);
-      });
-      try { await assert.rejects(adapter.run('bake', options), reason); }
-      finally { watch(); }
-      assert.deepEqual(accessed, [], label);
+      opened.length = directReads.length = descriptorReads.length = 0;
+      await assert.rejects(blockedAdapter.run('bake', options), reason);
+      assert.deepEqual({ opened, directReads, descriptorReads }, { opened: [], directReads: [], descriptorReads: [] }, label);
+      assert.equal(nativeLaunches, 0, label);
       stillOwned(journal, original);
       stillOwned(first.pending, original);
       stillOwned(f.file(nativeReceipt), nativeBefore);
@@ -1394,6 +1424,16 @@ adapter.run('bake', ${JSON.stringify(stageOptions)}).catch(error => { console.er
       stillOwned(file, before);
     }
 
+    const originalClose = fs.readFileSync(close), originalCloseWitness = fs.readFileSync(closeWitness);
+    const closeValue = JSON.parse(originalClose), closeWitnessValue = JSON.parse(originalCloseWitness);
+    const originalChild = fs.readFileSync(child), childValue = JSON.parse(originalChild);
+    function writeWitnessedClose(value) {
+      const bytes = Buffer.from(JSON.stringify(value, null, 2) + '\n');
+      const publication = { ...closeWitnessValue.publication, sha256: crypto.createHash('sha256').update(bytes).digest('hex') };
+      fs.writeFileSync(close, bytes);
+      fs.writeFileSync(closeWitness, JSON.stringify({ publication, value }, null, 2) + '\n');
+    }
+
     const savedLaunch = launch + '.retained';
     fs.renameSync(launch, savedLaunch);
     try {
@@ -1402,19 +1442,59 @@ adapter.run('bake', ${JSON.stringify(stageOptions)}).catch(error => { console.er
       assert.notEqual(substituted.stageBuild, '0'.repeat(64));
       fs.writeFileSync(launch, JSON.stringify({ ...substituted, stageBuild: '0'.repeat(64) }), { flag: 'wx' });
       await blocked(/stage journal has no exact retired native close/, 'A changed retired launch cannot open the linked journal or pending body.');
-      const otherRequest = substituted.request.path.replace(/\/perf-[^/]+\/request\.json$/, '/perf-' + crypto.randomUUID() + '/request.json');
-      assert.notEqual(otherRequest, substituted.request.path);
-      fs.writeFileSync(launch, JSON.stringify({ ...substituted, request: { ...substituted.request, path: otherRequest } }));
-      await blocked(/stage journal has no exact retired native close/, 'A foreign request path with the original digest cannot open the linked journal.');
+      assert.deepEqual(closeValue.context, substituted.context);
+      assert.deepEqual(childValue.context, substituted.context);
+      const alternateDispatch = scope.host + '/dispatch/perf-' + crypto.randomUUID();
+      const otherRequest = f.save(alternateDispatch + '/request.json', fs.readFileSync(f.file(substituted.request.path)));
+      const otherContext = f.save(alternateDispatch + '/bubo-host/' + crypto.randomUUID() + '/host-context.json',
+        fs.readFileSync(f.file(substituted.context.path)));
+      assert.equal(otherRequest.sha256, substituted.request.sha256);
+      assert.equal(otherContext.sha256, substituted.context.sha256);
+      for (const [label, request, context] of [
+        ['request', otherRequest, substituted.context], ['context', substituted.request, otherContext], ['request and context', otherRequest, otherContext]
+      ]) {
+        fs.writeFileSync(launch, JSON.stringify({ ...substituted, request, context }));
+        // Leave the journal, its witness and the native result digests untouched. Keep
+        // launch, close and child context identical to reach the dispatch path check.
+        if (context !== substituted.context) {
+          fs.writeFileSync(child, JSON.stringify({ ...childValue, context }, null, 2) + '\n');
+          writeWitnessedClose({ ...closeValue, context });
+        }
+        await blocked(/stage journal has no exact retired native close/, `Byte-identical controls from a different dispatch cannot replace the ${label}.`);
+      }
       stillOwned(savedLaunch, launchBefore);
+      stillOwned(child, childBefore);
       stillOwned(close, closeBefore);
       stillOwned(witness, witnessBefore);
       stillOwned(closeWitness, closeWitnessBefore);
     } finally {
+      fs.writeFileSync(child, originalChild);
+      fs.writeFileSync(close, originalClose);
+      fs.writeFileSync(closeWitness, originalCloseWitness);
       if (fs.existsSync(launch)) fs.unlinkSync(launch);
       fs.renameSync(savedLaunch, launch);
     }
     stillOwned(launch, launchBefore);
+
+    try {
+      for (const [label, closeFacts] of [
+        ['out-of-range status', { status: 0x100000000, signal: null }],
+        ['unknown signal', { status: null, signal: 'SIGBOGUS' }],
+        ['simultaneous successful exit and signal', { status: 0, signal: 'SIGTERM' }]
+      ]) {
+        writeWitnessedClose({ ...closeValue, ...closeFacts });
+        await blocked(/retired performance stage has no exact launch and close evidence/, `A physically witnessed close with ${label} cannot settle the journal.`);
+        stillOwned(close, closeBefore);
+        stillOwned(closeWitness, closeWitnessBefore);
+        stillOwned(witness, witnessBefore);
+      }
+      writeWitnessedClose(closeValue);
+      assert.deepEqual(fs.readFileSync(close), originalClose);
+      assert.deepEqual(fs.readFileSync(closeWitness), originalCloseWitness);
+    } finally {
+      fs.writeFileSync(close, originalClose);
+      fs.writeFileSync(closeWitness, originalCloseWitness);
+    }
 
     require('../commands/lib/media-pipeline-contract.cjs').generate({ root: f.root, domain: 'VOICE', inline: true });
     const copy = f.save('private/bake-journal-transcript.txt', fs.readFileSync(journal));
