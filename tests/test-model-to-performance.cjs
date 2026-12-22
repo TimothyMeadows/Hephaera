@@ -377,13 +377,35 @@ adapter.run('compose', ${JSON.stringify(composeOptions)}).catch(error => { conso
   assert.equal(completed.stage, 'composed');
   assert.equal(completed.nativeOperation.state, 'completed');
   assert.notEqual(completed.nativeOperation.attempt, active.attempt);
-  assert.equal(read(f.root, completed.nativeOperation.attempt + '/owner.json').previous.observation, 'native-process-exited');
+  const owner = JSON.parse(fs.readFileSync(f.file(completed.nativeOperation.attempt + '/owner.json'), 'utf8'));
+  assert.equal(owner.previous.observation, 'native-process-exited');
   const close = read(f.root, completed.nativeOperation.attempt + '/closed.json');
   assert.equal(close.state, 'started');
   assert.equal(close.status, 0);
   assert.equal(close.pid, read(f.root, completed.nativeOperation.attempt + '/child.json').pid);
   assert.equal(read(f.root, active.attempt + '/child.json').pid, child);
   assert.equal(fs.readdirSync(f.file(operationFolder)).filter(name => name.startsWith('claim-')).length, 3);
+});
+
+test('native ownership rejects a claim with a private alias before opening the file', async t => {
+  const f = fixture(t);
+  const { describe } = require('../commands/lib/performance-ownership.cjs');
+  const source = f.save('private/voice-reference.json', { private: true });
+  const claim = f.file(operationFolder + '/claim-000001.json');
+  const impostor = f.file(operationFolder + '/attempt-00000000-0000-0000-0000-000000000001');
+  fs.mkdirSync(impostor, { recursive: true });
+  fs.linkSync(f.file(source.path), claim);
+  fs.writeFileSync(path.join(impostor, 'owner.json'), '{}');
+  const open = fs.openSync;
+  let attempts = 0;
+  const spy = t.mock.method(fs, 'openSync', function (file, ...args) {
+    if (file === claim) attempts++;
+    return open.call(this, file, ...args);
+  });
+  try {
+    assert.equal(describe(f.root, scope).state, 'unverified');
+    assert.equal(attempts, 0);
+  } finally { spy.mock.restore(); }
 });
 
 test('interrupted launch without a known child stays indeterminate and keeps its history', async t => {

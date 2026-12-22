@@ -31,21 +31,44 @@ function equalEntry(left, right) {
     && left.mtimeNs === right.mtimeNs && left.ctimeNs === right.ctimeNs;
 }
 
-function ownerAt(root, folder, sequence) {
+function ownerAt(root, folder, sequence, attempts) {
   const index = recordPath(folder, sequence);
   const indexFile = projectFile(root, index);
   const before = fs.lstatSync(indexFile, { bigint: true });
-  if (!before.isFile() || before.nlink !== 2n || before.size > 16384n) invalid();
-  const ref = identity(root, index, 16384), value = read(root, ref, 16384);
+  if (!before.isFile() || before.nlink !== 2n || before.size < 1n || before.size > 16384n) invalid();
+  // A claim uses two permanent links. Identify both task-owned names before
+  // opening it so an alias to a private source cannot become an owner record.
+  let origin, directory;
+  for (const attempt of attempts) {
+    const candidate = projectFile(root, attempt + '/owner.json');
+    const entry = fs.lstatSync(candidate, { bigint: true, throwIfNoEntry: false });
+    if (entry && equalEntry(before, entry)) { origin = candidate; directory = attempt; break; }
+  }
+  if (!origin) invalid();
+  const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0);
+  const fd = fs.openSync(indexFile, flags);
+  const bytes = Buffer.alloc(Number(before.size));
+  try {
+    if (!equalEntry(before, fs.fstatSync(fd, { bigint: true }))
+        || !equalEntry(before, fs.lstatSync(origin, { bigint: true }))) invalid();
+    let offset = 0;
+    while (offset < bytes.length) {
+      const count = fs.readSync(fd, bytes, offset, bytes.length - offset, null);
+      if (!count) invalid();
+      offset += count;
+    }
+    if (!equalEntry(before, fs.fstatSync(fd, { bigint: true }))
+        || !equalEntry(before, fs.lstatSync(indexFile, { bigint: true }))
+        || !equalEntry(before, fs.lstatSync(origin, { bigint: true }))) invalid();
+  } finally { fs.closeSync(fd); }
+  const ref = { path: index, sha256: crypto.createHash('sha256').update(bytes).digest('hex') };
+  let value;
+  try { value = JSON.parse(bytes.toString('utf8')); } catch { invalid(); }
   fields(value, ['schemaVersion', 'sequence', 'id', 'host', 'pid', 'createdAt', 'operation', 'manifest', 'previous'], [], 'performance owner');
-  if (value.schemaVersion !== SCHEMA || value.sequence !== sequence || !TOKEN.test(value.id || '')
+  if (value.schemaVersion !== SCHEMA || value.sequence !== sequence || directory !== folder + '/attempt-' + value.id
       || typeof value.host !== 'string' || !value.host.length || !validPid(value.pid)
       || !Number.isFinite(Date.parse(value.createdAt)) || !/^[a-z-]+$/.test(value.operation || '')
       || typeof value.manifest !== 'string') invalid();
-  const directory = folder + '/attempt-' + value.id;
-  const origin = fs.lstatSync(projectFile(root, directory + '/owner.json'), { bigint: true });
-  const after = fs.lstatSync(indexFile, { bigint: true });
-  if (!equalEntry(before, after) || !equalEntry(origin, after)) invalid();
   return { ref, value, directory };
 }
 
@@ -54,7 +77,7 @@ function latest(root, selected) {
     fail('The legacy performance running directory has no verifiable process owner. Preserve it until the prior operation is accounted for.');
   const folder = selected.host + '/native-operations', absolute = projectFile(root, folder);
   if (!fs.existsSync(absolute)) return { folder, prior: null };
-  const numbers = [];
+  const numbers = [], attempts = [];
   let count = 0;
   const contents = fs.opendirSync(absolute);
   try {
@@ -63,16 +86,17 @@ function latest(root, selected) {
       const match = INDEX.exec(entry.name);
       if (match && entry.isFile()) numbers.push(Number(match[1]));
       else if (!entry.isDirectory() || !entry.name.startsWith('attempt-') || !TOKEN.test(entry.name.slice(8))) invalid();
+      else attempts.push(folder + '/' + entry.name);
     }
   } finally { contents.closeSync(); }
   numbers.sort((a, b) => a - b);
   if (numbers.some((number, offset) => number !== offset + 1)) invalid();
   if (!numbers.length) return { folder, prior: null };
   const sequence = numbers.at(-1);
-  const prior = ownerAt(root, folder, sequence);
+  const prior = ownerAt(root, folder, sequence, attempts);
   const previous = prior.value.previous;
   if (prior.value.manifest !== selected.manifest || (sequence === 1 ? previous !== null
-    : previous?.sha256 !== ownerAt(root, folder, sequence - 1).ref.sha256
+    : previous?.sha256 !== ownerAt(root, folder, sequence - 1, attempts).ref.sha256
       || !['completed', 'failed', 'interrupted-before-launch', 'observed-close', 'native-process-exited'].includes(previous.observation))) invalid();
   return { folder, prior };
 }
@@ -139,7 +163,8 @@ function acquire(root, selected, operation) {
   const fd = fs.openSync(absolute, 'wx', 0o600);
   try { fs.writeFileSync(fd, JSON.stringify(record) + '\n'); fs.fsyncSync(fd); }
   finally { fs.closeSync(fd); }
-  if (prior && (!equal(ownerAt(root, folder, sequence - 1).ref, prior.ref) || !equal(outcome(root, prior), observed))) invalid();
+  if (prior && (!equal(ownerAt(root, folder, sequence - 1, [prior.directory]).ref, prior.ref)
+      || !equal(outcome(root, prior), observed))) invalid();
   // The two permanent links publish exactly one owner for each ordinal.
   // Contenders can leave an uncommitted attempt but cannot replace a claim.
   try { fs.linkSync(absolute, projectFile(root, recordPath(folder, sequence))); }
@@ -147,11 +172,11 @@ function acquire(root, selected, operation) {
     if (error.code !== 'EEXIST') throw error;
     fail('Another performance operation acquired this version. Inspect status before retrying.');
   }
-  const owner = ownerAt(root, folder, sequence);
+  const owner = ownerAt(root, folder, sequence, [directory]);
   if (!equal(owner.value, record)) invalid();
   let launch, safeToFinish = true;
   const recordEvent = (name, detail) => {
-    if (!equal(ownerAt(root, folder, sequence).ref, owner.ref)) invalid();
+    if (!equal(ownerAt(root, folder, sequence, [directory]).ref, owner.ref)) invalid();
     write(root, directory + '/' + name + '.json', { schemaVersion: EVENT, event: name, ownerSha256: owner.ref.sha256, ...detail });
   };
   return {
