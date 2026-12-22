@@ -32,12 +32,15 @@ function readReservation(root, selected, name) {
   return value;
 }
 
-function boundRecipe(root, selected, originalRecipe, expected, manifest) {
+function boundRecipe(root, selected, originalRecipe, expected, manifest, observe) {
   const name = selected.host + '/init-reservation.json';
+  observe?.(name);
   let exact = originalRecipe;
   if (expected !== undefined || entry(root, name)) {
     if (expected?.path !== name) fail('Initialized performance has no matching protected recipe reservation.');
     const reservation = readReservation(root, selected, expected);
+    observe?.(reservation.hostState);
+    observe?.(reservation.nativeRecipe);
     evidenceIdentity(root, reservation.hostState);
     if (reservation.nativeRecipe.sha256 !== originalRecipe.sha256) fail('The reserved native recipe differs from the approved input.');
     exact = evidenceIdentity(root, reservation.nativeRecipe, RECIPE_LIMIT);

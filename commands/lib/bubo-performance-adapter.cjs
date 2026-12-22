@@ -53,8 +53,9 @@ function diagnosticIdentity(info) {
     resourceCatalogSha256: info.pinned.resourceCatalogSha256 };
 }
 
-function admittedInitialization(root, selected, recipe, expectedManifest, expectedResult) {
+function admittedInitialization(root, selected, recipe, expectedManifest, expectedResult, observe) {
   const resultPath = selected.host + '/init-result.json';
+  observe?.(resultPath);
   if (expectedResult !== undefined && expectedResult?.path !== resultPath)
     fail('The exact performance initialization result did not bind this version.');
   const result = evidenceIdentity(root, expectedResult ?? resultPath, JSON_LIMIT, expectedResult === undefined);
@@ -62,8 +63,9 @@ function admittedInitialization(root, selected, recipe, expectedManifest, expect
   if (pin.manifest?.path !== selected.manifest) fail('Native performance manifest ownership changed.');
   if (expectedManifest !== undefined && !equal(pin.manifest, expectedManifest))
     fail('The exact verified performance manifest changed before receipt commitment.');
+  observe?.(pin.manifest);
   const manifest = evidenceIdentity(root, pin.manifest, JSON_LIMIT);
-  const nativeRecipe = initialization.boundRecipe(root, selected, recipe, pin.reservation, manifest);
+  const nativeRecipe = initialization.boundRecipe(root, selected, recipe, pin.reservation, manifest, observe);
   return { result, manifest, nativeRecipe };
 }
 
@@ -560,22 +562,35 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
     return status;
   }
   function revalidatePublication(root, selected, state, expectedManifest, expectedResult, expectedRigApproval) {
-    const admitted = admitBrief(root, state.brief, selected, 'verify-package');
+    const evidence = pipeline.observeFiles(root, 'Source or rig evidence changed during final publication checks.');
+    const admitted = admitBrief(root, state.brief, selected, 'verify-package', evidence.observe);
     if (!equal(admitted.policy, state.policy)) fail('The exact performance source policy changed before receipt commitment.');
     if (expectedManifest?.path !== selected.manifest)
       fail('Publication requires the exact verified performance manifest.');
-    const init = admittedInitialization(root, selected, admitted.recipe, expectedManifest, expectedResult).result;
+    const init = admittedInitialization(root, selected, admitted.recipe, expectedManifest, expectedResult, evidence.observe).result;
     if (expectedRigApproval) {
+      for (const name of ['bake-result.json', 'rig-result.json', 'decisions/rig']) evidence.observe(selected.host + '/' + name);
+      if (expectedRigApproval.decision) evidence.observe(expectedRigApproval.decision);
       const baked = stageReceipt(root, selected, 'bake');
       if (!baked || !equal(baked.receipt, expectedRigApproval.bakeReceipt))
         fail('The bake receipt differs from the exact verified package.');
+      evidence.observe(expectedRigApproval.bakeReceipt);
       evidenceIdentity(root, expectedRigApproval.bakeReceipt);
       const rig = stageReceipt(root, selected, 'rig');
-      const approval = admitRigApproval(root, selected, { rig, baked }, (value, _kind, limit) => evidenceIdentity(root, value, limit));
+      const approval = admitRigApproval(root, selected, { rig, baked }, (value, _kind, limit) => {
+        evidence.observe(value);
+        return evidenceIdentity(root, value, limit);
+      });
       if (!equal({ ...approval, bakeReceipt: baked.receipt }, expectedRigApproval))
         fail('The exact performance rig approval changed before receipt commitment.');
     }
-    return init;
+    function recheck() {
+      admitted.revalidateVoice?.();
+      evidence.verify();
+      admitted.revalidateRights();
+    }
+    evidence.verify();
+    return { initialization: init, recheck };
   }
   function publicationPolicy(root, selected) {
     return pipeline.collectPolicy(root, selected.task, {}, null, pipeline.collect(root, new Map()));

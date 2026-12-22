@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { test } = require('node:test');
 const { admit, admitSnapshot, assertNoProtectedVoiceIdentity, assertNoProtectedVoiceReference } = require('../commands/lib/performance-voice-handoff.cjs');
-const { admitBrief, collect, importedSpeechSubject, locations } = require('../commands/lib/performance-pipeline.cjs');
+const { admitBrief, collect, identity, importedSpeechSubject, locations } = require('../commands/lib/performance-pipeline.cjs');
 const { canonical } = require('../commands/lib/bubo-runtime.cjs');
 const { createAdapter } = require('../commands/lib/bubo-performance-adapter.cjs');
 const nativeOwnership = require('../commands/lib/performance-ownership.cjs');
@@ -843,6 +843,38 @@ async function ownedDialogueFixture(t) {
   const options = { root: f.root, task: performance, asset, version, actor: 'actor', brief: input.path };
   return { f, candidate, info, selected, options };
 }
+
+test('publication keeps the current VOICE decision through subsequent authority reads', async t => {
+  const { f, candidate, info, selected, options } = await ownedDialogueFixture(t);
+  const adapter = createAdapter({ metadata: { verified: () => info }, lease: (_root, work) => work(),
+    async execute(workflow, operation, _options, prepared, _info, _provisioning, hooks) {
+      const context = f.save(prepared.stateRoot + '/context.json', prepared.context);
+      hooks.beforeLaunch({ contextFile: context.path, hostContextSha256: context.sha256 });
+      const request = JSON.parse(fs.readFileSync(path.join(f.root, prepared.requestRef.path), 'utf8'));
+      const manifest = f.save(selected.manifest, { schemaVersion: 'bubo-performance-manifest/v1', recipe: request.recipe });
+      return { schemaVersion: 'bubo-execution-result/v1', apiVersion: 2, status: 'succeeded', workflow, operation,
+        requestId: prepared.requestId, requestSha256: prepared.requestRef.sha256, hostContextSha256: context.sha256,
+        data: { stage: 'initialized', mode: 'generated', manifest } };
+    } });
+  const { manifest } = await adapter.run('init', options);
+  const state = JSON.parse(fs.readFileSync(path.join(f.root, selected.host, 'state.json'), 'utf8'));
+  const { recheck } = adapter.revalidatePublication(f.root, selected, state, manifest);
+  assert.doesNotThrow(recheck);
+  const distribution = f.save('test-performance/distribution.txt', 'Synthetic late distribution evidence');
+  const open = fs.openSync;
+  let changed = false;
+  t.mock.method(fs, 'openSync', (file, ...args) => {
+    const fd = open(file, ...args);
+    if (!changed && file === path.join(f.root, distribution.path)) {
+      changed = true;
+      f.review(candidate, 'content', 'rejected');
+    }
+    return fd;
+  });
+  identity(f.root, distribution);
+  assert.ok(changed);
+  assert.throws(recheck, /Current VOICE technical and independent content decisions/);
+});
 
 test('VOICE rejection during durable launch bookkeeping prevents a spawn and retires the operation claim', async t => {
   const { f, candidate, info, selected, options } = await ownedDialogueFixture(t);

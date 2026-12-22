@@ -227,10 +227,11 @@ function collectPolicy(root, task, brief, provider, add) {
   return policy;
 }
 
-function registerTrack(root, selected, source, add) {
+function registerTrack(root, selected, source, add, watch) {
   fields(source, ['track'], ['timeMap', 'authorization'], 'track source');
   let expectedKind = 'authored';
   if (source.authorization) {
+    watch.observe?.(source.authorization);
     const grant = fields(readEvidence(root, source.authorization),
       ['schemaVersion', 'task', 'purpose', 'scope', 'source', 'expiresAt', 'authorized'], [], 'track-use grant');
     expectedKind = { 'capture-retarget': 'capture', 'speech-animation': 'speech' }[grant.scope];
@@ -238,6 +239,7 @@ function registerTrack(root, selected, source, add) {
         || grant.purpose !== 'model-to-performance' || !equal(grant.source, source.track)
         || !['capture', 'speech'].includes(expectedKind) || grant.authorized !== true || !currentExpiry(grant.expiresAt))
       fail('The track-use grant must be current and bind the exact task, use and track.');
+    watch.recordExpiry(source.authorization, grant.expiresAt);
     add(source.authorization, expectedKind === 'capture' ? 'consent' : 'rights');
   }
   const ref = add(source.track, 'input', TRACK_LIMIT);
@@ -291,8 +293,19 @@ function speechAncestry(root, add, sources, receipts, audio) {
   }
 }
 
-function admitBrief(root, name, selected, operation) {
-  const references = new Map(), add = collect(root, references);
+function admitBrief(root, name, selected, operation, observe) {
+  const references = new Map(), collectReference = collect(root, references), deadlines = [];
+  function add(value, ...options) {
+    observe?.(value);
+    return collectReference(value, ...options);
+  }
+  function recordExpiry(ref, expiry) {
+    if (expiry !== undefined) deadlines.push([ref.path, expiry]);
+  }
+  function revalidateRights() {
+    for (const [file, expiry] of deadlines)
+      if (!currentExpiry(expiry)) fail('The performance source authorization expired: ' + file);
+  }
   const briefRef = add(name, 'input', JSON_LIMIT, typeof name === 'string');
   const brief = fields(read(root, briefRef),
     ['schemaVersion', 'mode', 'recipe', 'model', 'rights', 'purpose', 'budgets', 'acceptance'],
@@ -313,6 +326,7 @@ function admitBrief(root, name, selected, operation) {
     fail('Model-use grant must authorize the exact task, asset, purpose, model and body.');
   if (grant.expiresAt !== undefined && !currentExpiry(grant.expiresAt))
     fail('Model-use grant has expired or names an invalid expiry.');
+  recordExpiry(rightsRef, grant.expiresAt);
   if (grant.evidence?.path === rightsRef.path) fail('A model-use grant cannot cite itself.');
   add(grant.evidence, 'rights');
   fields(brief.acceptance, ['model'], ['body'], 'upstream acceptance selection');
@@ -326,7 +340,7 @@ function admitBrief(root, name, selected, operation) {
   if (data.schemaVersion !== 'bubo-performance-recipe/v1' || data.mode !== brief.mode) fail('Native recipe mode must bind the brief.');
   const rig = add(data.rig);
   if (!Array.isArray(data.sources) || data.sources.length > 16) fail('Performance recipe requires a bounded source-track list.');
-  const sources = data.sources.map(source => registerTrack(root, selected, source, add));
+  const sources = data.sources.map(source => registerTrack(root, selected, source, add, { observe, recordExpiry }));
   const kinds = sources.map(source => source.kind);
   const required = { directed: ['authored'], generated: ['speech'], captured: ['capture'], hybrid: ['speech', 'capture'] }[brief.mode];
   if (required.some(kind => !kinds.includes(kind)) || kinds.some(kind => kind !== 'authored' && !required.includes(kind)))
@@ -344,9 +358,9 @@ function admitBrief(root, name, selected, operation) {
   if (brief.capture) fail('Use the protected capture command before initialization. The performance brief receives the authorized derived track.');
   const authoring = brief.authoring ? admitAuthoring(root, add, selected.task, brief.authoring, {
     clock: data.clock, audioSelection: brief.audio, model, body, rig
-  }) : undefined;
+  }, recordExpiry) : undefined;
   return { briefRef, brief, recipe, provider, budgets: budgets(brief.budgets), references,
-    policy: collectPolicy(root, selected.task, brief, provider, add), authoring, revalidateVoice };
+    policy: collectPolicy(root, selected.task, brief, provider, add), authoring, revalidateVoice, revalidateRights };
 }
 
 function authoringSubject({ model, body, bodyClip, source, rig }) {
@@ -354,7 +368,7 @@ function authoringSubject({ model, body, bodyClip, source, rig }) {
   return 'authoring-source/' + digest;
 }
 
-function admitAuthoring(root, add, task, selected, { clock, audioSelection, model, body, rig }) {
+function admitAuthoring(root, add, task, selected, { clock, audioSelection, model, body, rig }, recordExpiry) {
   fields(selected, ['source', 'blender', 'authorization'], ['bodyClip', 'audio', 'correspondence'], 'Blender authoring selection');
   const authorization = add(selected.authorization, 'rights');
   const grant = fields(read(root, authorization),
@@ -363,6 +377,7 @@ function admitAuthoring(root, add, task, selected, { clock, audioSelection, mode
       || grant.purpose !== 'model-to-performance' || grant.scope !== 'rig-authoring' || grant.authorized !== true
       || !equal(grant.source, selected.source) || !currentExpiry(grant.expiresAt))
     fail('Rig authoring requires a current grant for the exact task and editable source.');
+  recordExpiry(authorization, grant.expiresAt);
   const source = add(selected.source, 'input', BINARY_LIMIT);
   if (path.extname(source.path).toLowerCase() !== '.blend') fail('Rig authoring requires an approved editable Blender source.');
   const blender = fields(selected.blender, ['path', 'sha256'], [], 'Blender executable');

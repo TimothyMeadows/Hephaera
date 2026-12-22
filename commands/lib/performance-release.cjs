@@ -9,7 +9,7 @@ const maintenance = require('./installation-maintenance.cjs');
 const modelReview = require('./model-review.cjs');
 const voiceHandoff = require('./performance-voice-handoff.cjs');
 const { BINARY_LIMIT, JSON_LIMIT, SHA, currentExpiry, equal, evidenceIdentity, fail, fields, identity, locationFromManifest, persistedIdentity,
-  projectFile, read, rootDirectory, write } = require('./performance-pipeline.cjs');
+  projectFile, read, rootDirectory, write, observeFiles } = require('./performance-pipeline.cjs');
 
 const portableNames = ['bindings.json', 'package.json', 'performance.glb'];
 const reviewKinds = ['rig', 'final-model'];
@@ -472,14 +472,9 @@ function copyVerifiedSource(root, source, destination, stageOwner, markOwned) {
 }
 
 function rememberEvidence(root, refs, message = 'Runtime review evidence changed during final publication checks.') {
-  const states = refs.filter(Boolean).map(ref => {
-    const file = projectFile(root, ref.path);
-    return { file, snapshot: fileStat(file) };
-  });
-  return () => {
-    if (states.some(({ file, snapshot }) => !sameChangeState(fileStat(file), snapshot)))
-      fail(message);
-  };
+  const snapshots = observeFiles(root, message);
+  for (const ref of refs.filter(Boolean)) snapshots.observe(ref);
+  return snapshots.verify;
 }
 
 function cleanOwned(root, folder, directoryOwner, fileOwners, output) {
@@ -1007,7 +1002,8 @@ async function publish(root, selected, options, nativeAdapter, retainRecovery) {
     function checkCommit() {
       const observe = reverified.observed.value;
       const recheck = rememberEvidence(root, [last.ref, last.value.evidence, reviewed, packet.verification, packet.evidence,
-        observe.build, ...Object.values(observe.artifacts), observe.audioFile]);
+        observe.build, ...Object.values(observe.artifacts), observe.audioFile,
+        selected.host + '/decisions/final-model', selected.host + '/state.json']);
       const latestDecision = latest(root, selected, 'final-model');
       if (!equal(last.ref, latestDecision?.ref)) fail('Model review changed while publishing performance.');
       runtimeReviewPacket(root, selected, reviewed.path);
@@ -1017,9 +1013,12 @@ async function publish(root, selected, options, nativeAdapter, retainRecovery) {
       if (!equal(stateAtCommit, reverified.state)) fail('Host performance state changed while publishing performance.');
       observedAtCommit = observedRuntime(root, selected, packet.evidence, reverified.candidate, reverified.native,
         reverified.state, brief);
-      nativeAdapter.revalidatePublication(root, selected, stateAtCommit, reverified.packet.manifest,
+      const source = nativeAdapter.revalidatePublication(root, selected, stateAtCommit, reverified.packet.manifest,
         current.initialization, current.native.rigApproval);
-      return recheck;
+      return () => {
+        source?.recheck();
+        recheck();
+      };
     }
     function checkLedger() {
       const checkRecords = rememberEvidence(root, [intentRef, owner.ref,

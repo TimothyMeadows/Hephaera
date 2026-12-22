@@ -11,6 +11,7 @@ const path = require('node:path');
 const { test } = require('node:test');
 const { setTimeout: delay } = require('node:timers/promises');
 const { createAdapter } = require('../commands/lib/bubo-performance-adapter.cjs');
+const runtimeFiles = require('../commands/lib/bubo-runtime.cjs');
 const contactQa = require('../commands/lib/performance-contact-qa.cjs');
 const { generate } = require('../commands/lib/engine-contract.cjs');
 const { parse, run } = require('../commands/lib/model-to-performance-command.cjs');
@@ -402,7 +403,8 @@ test('final publication admission pins the verified manifest and protected initi
   const f = fixture(t), initialized = await f.init();
   const selected = { ...scope, task, asset, version };
   const state = read(f.root, selected.host + '/state.json');
-  const result = f.native.revalidatePublication(f.root, selected, state, initialized.manifest);
+  const { initialization: result, recheck } = f.native.revalidatePublication(f.root, selected, state, initialized.manifest);
+  assert.doesNotThrow(recheck);
   const retained = read(f.root, result);
   const manifest = f.save(initialized.manifest.path, { ...read(f.root, initialized.manifest), mode: 'generated' });
   f.save(result.path, { ...retained, manifest });
@@ -1156,10 +1158,11 @@ test('bake requires the exact independently reviewed rig and keeps the Blender s
     });
     const approved = await cli('record', '--kind', 'final-model', '--reviewer', publicationReviewer, '--evidence', productionReview.path);
     const destination = 'assets/models/smith';
+    const distribution = f.save(evidenceRoot + 'distribution-rights.txt', 'Synthetic fixture release authority.');
     const grant = f.save(evidenceRoot + 'promotion-grant.json', {
       schemaVersion: 'hephaera-performance-promotion-authorization/v1', task, manifest: initialized.manifest,
       package: baked.package, decision: approved.decision, destination, authorized: true,
-      expiresAt: '2099-01-01T00:00:00Z', evidence: productionObservation
+      expiresAt: '2099-01-01T00:00:00Z', evidence: distribution
     });
     const accepted = read(f.root, scope.host + '/init-result.json');
     const reservation = read(f.root, accepted.reservation);
@@ -1187,6 +1190,34 @@ test('bake requires the exact independently reviewed rig and keeps the Blender s
       original => original + '\nchanged while linking', /input changed.*recipe\.json/));
     const revoke = original => JSON.stringify({ ...JSON.parse(original), decision: 'rejected' });
     await sub.test('explicit rig approval', phase => checkChange(phase, f.file(review.path), revoke, /input changed.*reviews\/rig\.json/));
+    for (const selected of [f.briefValue.rights, accepted.reservation, review]) {
+      await sub.test('changes during the final grant read ' + path.basename(selected.path), async phase => {
+        const file = f.file(selected.path), original = fs.readFileSync(file);
+        const link = fs.linkSync, hash = runtimeFiles.hash, start = f.calls.length;
+        let linked = false, changed = false;
+        phase.mock.method(fs, 'linkSync', (from, to) => {
+          link(from, to);
+          if (to.endsWith('-published.json')) linked = true;
+        });
+        phase.mock.method(runtimeFiles, 'hash', (name, ...args) => {
+          const digest = hash(name, ...args);
+          if (linked && !changed && name === f.file(distribution.path)) {
+            fs.appendFileSync(file, '\n');
+            changed = true;
+          }
+          return digest;
+        });
+        try {
+          await assert.rejects(cli('promote', '--destination', destination, '--authorization', grant.path),
+            /Source or rig evidence changed during final publication checks/);
+          assert.ok(changed);
+          assert.ok(!fs.existsSync(f.file(destination)));
+          assert.ok(!fs.readdirSync(f.file(scope.host + '/promotion')).some(name => /-(published|complete)\.json$/.test(name)));
+          assert.deepEqual(f.calls.slice(start).filter(item => item.operation === 'move-directory').map(item => item.request.directoryMove.action),
+            ['publish', 'withdraw']);
+        } finally { fs.writeFileSync(file, original); }
+      });
+    }
     const retainedReviewer = 'retained-rig-reviewer', retained = f.save(scope.taskRoot + '/reviews/retained-rig.json', {
       ...read(f.root, review), reviewer: retainedReviewer,
       modelReview: { ...read(f.root, review).modelReview, reviewer: { ...reviewer, id: retainedReviewer, effort: 'high' } }
