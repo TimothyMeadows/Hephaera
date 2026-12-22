@@ -364,6 +364,7 @@ function verifyRetainedDecision(retained, subject, value) {
 
 function promotionGrant(root, selected, authorization, destination, current, last) {
   const { native, candidate, observed } = current;
+  const checkGrant = rememberEvidence(root, [typeof authorization === 'string' ? { path: authorization } : authorization]);
   const ref = taskFile(root, selected, authorization);
   const grant = fields(read(root, ref, undefined, singleLink), ['schemaVersion', 'task', 'manifest', 'package', 'decision', 'destination',
     'authorized', 'expiresAt', 'evidence'], ['audioDistribution'], 'promotion authorization');
@@ -371,6 +372,7 @@ function promotionGrant(root, selected, authorization, destination, current, las
       || grant.destination !== destination || grant.authorized !== true || !equal(grant.manifest, native.manifest)
       || !equal(grant.package, candidate.ref) || !equal(grant.decision, last.ref)
       || !currentExpiry(grant.expiresAt) || grant.evidence?.path === ref.path) fail('Promotion authorization is stale or differs from the exact candidate and destination.');
+  const checkLinked = rememberEvidence(root, [grant.evidence, grant.audioDistribution?.publishedFile, grant.audioDistribution?.rights]);
   retainedTaskFile(root, selected, grant.evidence);
   if (candidate.packet.audio) {
     const audio = fields(grant.audioDistribution, ['assetId', 'publishedFile', 'rights'], [], 'audio distribution authorization');
@@ -381,8 +383,13 @@ function promotionGrant(root, selected, authorization, destination, current, las
     persistedIdentity(root, audio.publishedFile, BINARY_LIMIT, singleLink);
     retainedTaskFile(root, selected, audio.rights);
   } else if (grant.audioDistribution) fail('Silent performance cannot publish unrelated dialogue.');
-  if (!currentExpiry(grant.expiresAt)) fail('Promotion authorization is stale after verifying the publication inputs.');
-  return ref;
+  function recheck() {
+    checkGrant();
+    checkLinked();
+    if (!currentExpiry(grant.expiresAt)) fail('Promotion authorization is stale after verifying the publication inputs.');
+  }
+  recheck();
+  return { ref, recheck };
 }
 
 function fileStat(file) {
@@ -464,14 +471,14 @@ function copyVerifiedSource(root, source, destination, stageOwner, markOwned) {
   }, { singleLink: true, maximumBytes: BINARY_LIMIT });
 }
 
-function rememberEvidence(root, refs) {
+function rememberEvidence(root, refs, message = 'Runtime review evidence changed during final publication checks.') {
   const states = refs.filter(Boolean).map(ref => {
     const file = projectFile(root, ref.path);
     return { file, snapshot: fileStat(file) };
   });
   return () => {
     if (states.some(({ file, snapshot }) => !sameChangeState(fileStat(file), snapshot)))
-      fail('Runtime review evidence changed during final publication checks.');
+      fail(message);
   };
 }
 
@@ -505,6 +512,8 @@ function moveEvidencePath(owner) {
 function verifyMoveEvidence(root, selected, intent, owner, launch) {
   fields(launch, ['ownership', 'request', 'context'], [], 'publication dispatch evidence');
   if (!equal(launch.ownership, owner.ref)) fail('The native publication evidence names another physical owner.');
+  const recheck = rememberEvidence(root, [launch.request, launch.context],
+    'The original publication dispatch changed during publication checks.');
   const request = retainedTaskFile(root, selected, launch.request);
   const prefix = selected.host + '/promotion-native/';
   const relative = request.path.startsWith(prefix) ? request.path.slice(prefix.length) : '';
@@ -522,6 +531,8 @@ function verifyMoveEvidence(root, selected, intent, owner, launch) {
       || ![[request, 'input'], [owner.ref, 'input'], [intent.authorization, 'rights']].every(([ref, kind]) =>
         context.references.some(item => equal(item, { ...ref, kind }))))
     fail('Native publication evidence differs from the exact owned move.');
+  recheck();
+  return recheck;
 }
 
 function publicationOwner(root, ref) {
@@ -691,9 +702,15 @@ function admittedMoveEvidence(root, selected, intent, owner, retained) {
   const file = moveEvidencePath(owner);
   if (owner.dispatchBound && !retained) fail('The original publication dispatch binding is missing.');
   if (retained && retained.path !== file) fail('The original publication dispatch evidence names another ownership allocation.');
-  const attempt = retained ? retainedTaskFile(root, selected, retained) : taskFile(root, selected, file);
-  verifyMoveEvidence(root, selected, intent, owner, read(root, attempt));
-  return attempt;
+  const checkAttempt = rememberEvidence(root, [{ path: file }], 'The original publication dispatch binding changed.');
+  const ref = retained ? retainedTaskFile(root, selected, retained) : taskFile(root, selected, file);
+  const checkDispatch = verifyMoveEvidence(root, selected, intent, owner, read(root, ref));
+  function recheck() {
+    checkAttempt();
+    checkDispatch();
+  }
+  recheck();
+  return { ref, recheck };
 }
 
 async function withdrawIncomplete(root, selected, intent, owner, native, originalMove) {
@@ -703,7 +720,7 @@ async function withdrawIncomplete(root, selected, intent, owner, native, origina
   const complete = publicationCompletion(root, receipt.path.replace(/-published\.json$/, '-complete.json'), owner.intent);
   if (complete && equal(complete.ownership, owner.ref) && equal(complete.receipt, receipt)) return;
   if (hasPublicationReceipt(root, receipt)) return;
-  const attempt = admittedMoveEvidence(root, selected, intent, owner, originalMove);
+  const { ref: attempt } = admittedMoveEvidence(root, selected, intent, owner, originalMove);
   const policy = native.publicationPolicy(root, selected);
   checkLibraryOverlap(target, policy);
   await withdrawOwned(root, intent, owner, file => checkLibraryOverlap(file, policy),
@@ -716,12 +733,11 @@ function destinationHistory(selected, destination) {
 }
 
 function retainRecoveryIndex(root, selected, intent, owner, moveEvidence) {
-  const name = path.posix.basename(owner.ref.path);
   const folder = destinationHistory(selected, intent.destination);
   const directory = projectFile(root, folder);
   if (fileStat(directory) && fs.readdirSync(directory).length >= 1024)
     fail('Performance destination recovery history exceeds its bound.');
-  write(root, folder + '/' + name, { intent: owner.intent, ownership: owner.ref, moveEvidence });
+  write(root, recoveryIndexPath(selected, intent, owner), { intent: owner.intent, ownership: owner.ref, moveEvidence });
 }
 
 function readRecoveryIndex(root, file) {
@@ -729,7 +745,7 @@ function readRecoveryIndex(root, file) {
 }
 
 function originalPublicationMove(root, selected, intent, owner) {
-  const file = destinationHistory(selected, intent.destination) + '/' + path.posix.basename(owner.ref.path);
+  const file = recoveryIndexPath(selected, intent, owner);
   if (!fileStat(projectFile(root, file))) {
     if (owner.dispatchBound) fail('The original publication dispatch binding is missing.');
     return undefined;
@@ -739,6 +755,10 @@ function originalPublicationMove(root, selected, intent, owner) {
     fail('The retained publication index differs from its exact physical owner.');
   if (owner.dispatchBound && !entry.moveEvidence) fail('The original publication dispatch binding is missing.');
   return entry.moveEvidence;
+}
+
+function recoveryIndexPath(selected, intent, owner) {
+  return destinationHistory(selected, intent.destination) + '/' + path.posix.basename(owner.ref.path);
 }
 
 async function reconcilePublication(root, selected, destination, native) {
@@ -809,9 +829,10 @@ function publishedReceipt(root, selected, intent, owner, { recoverExistingOnly =
     checkInventory(root, intent.destination, intent.output, failure, owner, true);
     const inventory = checkInventory(root, intent.destination, intent.output, failure, owner, true);
     const evidence = checkCommit();
-    checkLedger();
+    const ledger = checkLedger();
     evidence?.();
     inventory();
+    ledger?.();
     if (!sameChangeState(fileStat(receipt), snapshot)) fail('The publication receipt changed during inventory verification.');
     return ref;
   }
@@ -835,9 +856,10 @@ function publishedReceipt(root, selected, intent, owner, { recoverExistingOnly =
       fail('The pending performance publication receipt changed.');
     const inventory = checkInventory(root, intent.destination, intent.output, failure, owner, true);
     const evidence = checkCommit();
-    checkLedger();
+    const ledger = checkLedger();
     evidence?.();
     inventory();
+    ledger?.();
     fs.linkSync(pendingFile, receipt);
     linked = true;
     if (!sameEntry(fileStat(receipt), receiptOwner)) fail('The publication receipt was replaced while committing.');
@@ -901,7 +923,7 @@ async function publish(root, selected, options, nativeAdapter, retainRecovery) {
   if (accepted.value.decision !== 'approved' || accepted.value.modelReview.verdict !== 'pass')
     fail('Promotion requires an approved decision from a passing independent model review.');
   requireRevisedContent(root, selected, subject, decisions(root, selected, 'final-model'));
-  const grant = promotionGrant(root, selected, options.authorization, destination, current, last);
+  const { ref: grant } = promotionGrant(root, selected, options.authorization, destination, current, last);
   const target = projectFile(root, destination);
   checkLibraryOverlap(target, current.state.policy);
   const output = current.candidate.items.map(file => ({ path: destination + '/' + path.posix.basename(file.path), sha256: file.sha256 }));
@@ -978,10 +1000,20 @@ async function publish(root, selected, options, nativeAdapter, retainRecovery) {
       return recheck;
     }
     function checkLedger() {
+      const checkRecords = rememberEvidence(root, [intentRef, owner.ref,
+        owner.dispatchBound && { path: recoveryIndexPath(selected, intent, owner) }],
+        'The original publication ledger changed during final publication checks.');
       retainedTaskFile(root, selected, intentRef);
       retainedTaskFile(root, selected, owner.ref);
-      admittedMoveEvidence(root, selected, intent, owner, moveEvidence);
-      promotionGrant(root, selected, grant, destination, { ...reverified, observed: observedAtCommit }, last);
+      if (owner.dispatchBound && !equal(originalPublicationMove(root, selected, intent, owner), moveEvidence))
+        fail('The original publication dispatch binding changed.');
+      const dispatch = admittedMoveEvidence(root, selected, intent, owner, moveEvidence);
+      const authority = promotionGrant(root, selected, grant, destination, { ...reverified, observed: observedAtCommit }, last);
+      return () => {
+        checkRecords();
+        dispatch.recheck();
+        authority.recheck();
+      };
     }
     const receipt = publishedReceipt(root, selected, intent, owner, { isCompleted: () => isCompleted(owner), checkCommit, checkLedger });
     // A durable publication receipt makes the owned output recoverable even if writing its completion marker fails.
@@ -1003,7 +1035,7 @@ async function publish(root, selected, options, nativeAdapter, retainRecovery) {
       if (completion && !equal(completion.receipt, receipt)) fail('The completed publication receipt changed.');
       return { promoted: true, destination, output, receipt };
     }
-    const attempt = admittedMoveEvidence(root, selected, intent, retained, originalPublicationMove(root, selected, intent, retained));
+    const { ref: attempt } = admittedMoveEvidence(root, selected, intent, retained, originalPublicationMove(root, selected, intent, retained));
     retainRecovery(intent, retained, attempt);
     return finish(retained, current.state, attempt);
   }
@@ -1044,8 +1076,8 @@ async function publish(root, selected, options, nativeAdapter, retainRecovery) {
     if (fs.readdirSync(projectFile(root, ownershipFolder)).filter(name => ownerEntryName.test(name)).length >= 512)
       fail('The performance publication ownership history exceeded its bound.');
     owner.ref = write(root, ownershipFolder + '/' + crypto.randomUUID() + '.json', owner);
-    checkInventory(root, stagePath, stagedOutput, 'Staged performance inventory changed before publication.', owner, true);
     setRuntimeDirectoryMode(root, stagePath, stageOwner);
+    const checkStaged = checkInventory(root, stagePath, stagedOutput, 'Staged performance inventory changed before publication.', owner, true);
     if (typeof nativeAdapter.moveDirectory !== 'function') fail('An atomic no-replace directory mover is required for performance publication.');
     let attempt;
     const moved = await nativeAdapter.moveDirectory(root, selected, moveRequest('publish', stagePath, destination, stageOwner),
@@ -1055,6 +1087,8 @@ async function publish(root, selected, options, nativeAdapter, retainRecovery) {
         attempt = write(root, moveEvidencePath(owner), evidence);
         retainRecoveryIndex(root, selected, intent, owner, attempt);
         retainRecovery(intent, owner, attempt);
+        voiceHandoff.assertNoProtectedVoiceReferences(root, stagedOutput);
+        checkStaged();
       } });
     if (moved === 'destination-exists') fail('The runtime destination appeared during promotion.');
     if (!attempt) fail('The exact publication dispatch was not retained before the directory move.');

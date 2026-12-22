@@ -1644,6 +1644,75 @@ test('final runtime publication checks bind current engine evidence and the alre
   }
 });
 
+test('durable dispatch bookkeeping cannot release a changed staged inventory', async t => {
+  const f = releaseFixture(t);
+  const approved = await f.review('reviewer-one'), destination = 'assets/models/smith';
+  const grant = f.grantFor(destination, (await approved.record()).decision);
+  const models = path.join(f.root, 'assets', 'models');
+  const link = fs.linkSync, rename = fs.renameSync;
+  let replacedFile, publicMoves = 0;
+  t.mock.method(fs, 'linkSync', (from, to) => {
+    link(from, to);
+    if (to.includes(path.sep + 'promotion-destinations' + path.sep)) {
+      const stage = fs.readdirSync(models).find(name => name.startsWith('.performance-'));
+      replacedFile = path.join(models, stage, 'performance.glb');
+      fs.unlinkSync(replacedFile);
+      fs.writeFileSync(replacedFile, 'different member in the owned staging directory');
+    }
+  });
+  t.mock.method(fs, 'renameSync', (from, to) => {
+    if (to === path.join(f.root, destination)) publicMoves++;
+    return rename(from, to);
+  });
+  await assert.rejects(f.promote(destination, grant), /Staged performance inventory changed/);
+  assert.ok(replacedFile);
+  assert.equal(publicMoves, 0);
+  assert.ok(!fs.existsSync(path.join(f.root, destination)));
+  assert.equal(fs.readFileSync(replacedFile, 'utf8'), 'different member in the owned staging directory');
+});
+
+test('the final distribution check cannot supersede the exact native publication ledger or grant', async t => {
+  for (const boundary of ['before receipt link', 'after receipt link']) {
+    for (const change of ['intent removed', 'dispatch context edited', 'recovery index edited', 'authorization evidence edited']) {
+      await t.test(boundary + ' ' + change, async t => {
+        const f = releaseFixture(t, {voiced:true, publishedAudio:true});
+        const approved = await f.review('reviewer-one'), destination = 'assets/models/smith';
+        const grant = f.grantFor(destination, (await approved.record()).decision);
+        const authority = JSON.parse(fs.readFileSync(path.join(f.root, grant.path), 'utf8'));
+        const target = path.join(f.root, destination);
+        const history = path.join(f.root, f.scope.host, 'promotion');
+        const hash = runtimeFiles.hash, link = fs.linkSync;
+        let linked = false, edited = false;
+        t.mock.method(fs, 'linkSync', (from, to) => {
+          link(from, to);
+          if (to.endsWith('-published.json')) linked = true;
+        });
+        t.mock.method(runtimeFiles, 'hash', (file, ...options) => {
+          const digest = hash(file, ...options);
+          if (!edited && linked === (boundary === 'after receipt link') && fs.existsSync(target)
+              && file === path.join(f.root, authority.audioDistribution.rights.path)) {
+            edited = true;
+            if (change === 'intent removed')
+              fs.unlinkSync(path.join(history, fs.readdirSync(history).find(name => name.endsWith('-intent.json'))));
+            else if (change === 'recovery index edited') {
+              const index = path.join(f.root, f.scope.host, 'promotion-destinations', 'smith');
+              fs.appendFileSync(path.join(index, fs.readdirSync(index)[0]), '\n');
+            } else if (change === 'dispatch context edited') {
+              const dispatch = path.join(f.root, f.scope.host, 'promotion-native');
+              fs.appendFileSync(path.join(dispatch, fs.readdirSync(dispatch)[0], 'context.json'), '\n');
+            } else fs.appendFileSync(path.join(f.root, authority.evidence.path), '\n');
+          }
+          return digest;
+        });
+        await assert.rejects(f.promote(destination, grant), /original publication|Runtime review evidence changed/);
+        assert.ok(edited);
+        assert.equal(linked, boundary === 'after receipt link');
+        assert.ok(!fs.readdirSync(history).some(name => /-(published|complete)\.json$/.test(name)));
+      });
+    }
+  }
+});
+
 test('an altered original dispatch record cannot authorize commitment or withdrawal', async t => {
   const f = releaseFixture(t);
   const accepted = await f.review('reviewer-one'), destination = 'assets/models/smith';
