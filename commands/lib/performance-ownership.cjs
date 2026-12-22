@@ -24,6 +24,12 @@ function validPid(pid) {
   return Number.isSafeInteger(pid) && pid > 0 && pid <= 2147483647;
 }
 
+function validExitStatus(status) {
+  if (!Number.isInteger(status)) return false;
+  // Windows exit codes are DWORDs and may also be reported as signed 32-bit values.
+  return process.platform === 'win32' ? status >= -0x80000000 && status <= 0xffffffff : status >= 0 && status <= 255;
+}
+
 function processState(pid) {
   try { process.kill(pid, 0); return 'live'; }
   catch (error) { return error.code === 'ESRCH' ? 'exited' : 'unverified'; }
@@ -197,11 +203,13 @@ function* retirementHistory(root, history, operation, successor) {
 function stageClose(root, owner, retired) {
   const launch = event(root, owner, 'launch'), closed = event(root, owner, 'closed');
   if (retired.observation === 'observed-close') {
-    const exited = Number.isInteger(closed?.status) && closed.signal === null;
-    const signaled = closed?.status === null && typeof closed.signal === 'string' && /^SIG[A-Z0-9]+$/.test(closed.signal);
+    const exited = validExitStatus(closed?.status) && closed.signal === null;
+    const signaled = closed?.status === null && typeof closed.signal === 'string' && Object.hasOwn(os.constants.signals, closed.signal);
     const started = closed?.state === 'started' && closed.spawned === true && validPid(closed.pid) && (exited || signaled);
+    // Node may preserve a libuv launch error rather than a process exit code.
     const spawnFailed = closed?.state === 'spawn-failed' && closed.spawned === false && closed.pid === null
-      && closed.status === null && closed.signal === null;
+      && closed.signal === null && (closed.status === null
+        || Number.isInteger(closed.status) && closed.status < 0 && closed.status >= -0x80000000);
     if (!launch || !(started || spawnFailed) || !equal(closed.context, launch.context))
       fail('The retired performance stage has no exact launch and close evidence.');
   }

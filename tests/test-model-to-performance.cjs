@@ -1412,6 +1412,11 @@ adapter.run('bake', ${JSON.stringify(stageOptions)}).catch(error => { console.er
   delete unprovenClose.signal;
   fs.writeFileSync(firstClose, JSON.stringify(unprovenClose));
   await assert.rejects(adapter.run('bake', { ...options, 'rig-review': review.path }), /no exact launch and close evidence/);
+  for (const impossible of [{ status:0x100000000, signal:null }, { status:null, signal:'SIGBOGUS' }]) {
+    fs.writeFileSync(firstClose, JSON.stringify({ ...unprovenClose, ...impossible }));
+    await assert.rejects(adapter.run('bake', { ...options, 'rig-review': review.path }), /no exact launch and close evidence/);
+    onlyAuthor();
+  }
   const displacedClose = f.file('original-closed-event.json');
   fs.writeFileSync(firstClose, originalClose);
   fs.renameSync(firstClose, displacedClose);
