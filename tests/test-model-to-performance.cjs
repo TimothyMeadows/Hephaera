@@ -2567,6 +2567,113 @@ test('native ownership rejects a claim with a private alias before opening the f
   } finally { spy(); }
 });
 
+test('native ownership checks a long claim history without rescanning every origin', t => {
+  const f = fixture(t);
+  const { requireSettledInitialization } = require('../commands/lib/performance-ownership.cjs');
+  const count = 40;
+  let previous = null;
+  for (let sequence = 1; sequence <= count; sequence++) {
+    const id = '00000000-0000-4000-8000-' + String(sequence).padStart(12, '0');
+    const claim = f.save(`${operationFolder}/attempt-${id}/owner.json`, {
+      schemaVersion: 'hephaera-performance-operation-owner/v2', sequence, id,
+      host: 'fixture-host', pid: 1, createdAt: '2026-01-01T00:00:00Z', operation: 'compose',
+      manifest: scope.manifest, previous
+    });
+    fs.linkSync(f.file(claim.path), f.file(`${operationFolder}/claim-${String(sequence).padStart(6, '0')}.json`));
+    previous = { sha256: claim.sha256, observation: 'completed' };
+  }
+  const lstat = fs.lstatSync;
+  let inspections = 0;
+  const monitor = t.mock.method(fs, 'lstatSync', (file, ...args) => {
+    if (typeof file === 'string' && path.basename(file) === 'owner.json') inspections++;
+    return lstat(file, ...args);
+  });
+  try {
+    assert.equal(requireSettledInitialization(f.root, scope), scope.host + '/init-result.json');
+    assert.ok(inspections <= 12 * count, `Inspected origin files ${inspections} times for ${count} claims.`);
+  } finally { monitor.mock.restore(); }
+
+  const folder = f.file(operationFolder), opendir = fs.opendirSync;
+  const firstOrigin = f.file(operationFolder + '/attempt-00000000-0000-4000-8000-000000000001/owner.json');
+  const firstClaim = f.file(operationFolder + '/claim-000001.json');
+  const earlierOrigin = f.save(operationFolder + '/attempt-00000000-0000-4000-8000-000000000000/owner.json', {});
+  const staleOrigin = f.file(earlierOrigin.path);
+  const laterOrigin = f.save(operationFolder + '/attempt-00000000-0000-4000-8000-000000000099/owner.json', {});
+  const unreadableOrigin = f.file(laterOrigin.path);
+  const order = t.mock.method(fs, 'opendirSync', (file, ...args) => {
+    const dir = opendir(file, ...args);
+    if (file !== folder) return dir;
+    const entries = [];
+    try {
+      for (let entry; (entry = dir.readSync()) !== null;) entries.push(entry);
+    } finally { dir.closeSync(); }
+    const sorted = entries.sort((left, right) => left.name.localeCompare(right.name)).values();
+    return { readSync: () => sorted.next().value ?? null, closeSync() {} };
+  });
+  let observedOrigin = false, changedTime = false, denied = false;
+  const updateTime = t.mock.method(fs, 'lstatSync', (file, ...args) => {
+    if (args[0]?.bigint && file === firstOrigin) observedOrigin = true;
+    if (args[0]?.bigint && file === unreadableOrigin) {
+      denied = true;
+      throw Object.assign(new Error('Fixture origin read denied.'), { code: 'EACCES' });
+    }
+    if (args[0]?.bigint && file === firstClaim && !changedTime) {
+      assert.equal(observedOrigin, true);
+      const older = new Date('2020-01-01T00:00:00Z');
+      fs.utimesSync(firstOrigin, older, older);
+      changedTime = true;
+    }
+    return lstat(file, ...args);
+  });
+  try {
+    assert.equal(requireSettledInitialization(f.root, scope), scope.host + '/init-result.json');
+    assert.equal(changedTime, true);
+    assert.equal(denied, true);
+  } finally {
+    updateTime.mock.restore();
+  }
+
+  let staleNameObserved = false;
+  const changedOrigin = t.mock.method(fs, 'lstatSync', (file, ...args) => {
+    if (args[0]?.bigint && file === staleOrigin && !staleNameObserved) {
+      staleNameObserved = true;
+      return lstat(firstOrigin, ...args);
+    }
+    return lstat(file, ...args);
+  });
+  try {
+    assert.equal(requireSettledInitialization(f.root, scope), scope.host + '/init-result.json');
+    assert.equal(staleNameObserved, true);
+  } finally { changedOrigin.mock.restore(); }
+
+  const suffixError = Object.assign(new Error('Fixture later origin denied.'), { code: 'EACCES' });
+  const prefixError = Object.assign(new Error('Fixture earlier origin read error.'), { code: 'EIO' });
+  let suffixDenied = false, prefixDenied = false;
+  const failures = t.mock.method(fs, 'lstatSync', (file, ...args) => {
+    if (args[0]?.bigint && file === firstClaim) {
+      const older = new Date('2019-01-01T00:00:00Z');
+      fs.utimesSync(firstOrigin, older, older);
+    }
+    if (args[0]?.bigint && file === unreadableOrigin) {
+      suffixDenied = true;
+      throw suffixError;
+    }
+    if (args[0]?.bigint && suffixDenied && file === firstOrigin) {
+      prefixDenied = true;
+      throw prefixError;
+    }
+    return lstat(file, ...args);
+  });
+  try {
+    assert.throws(() => requireSettledInitialization(f.root, scope), error => error === prefixError);
+    assert.equal(suffixDenied, true);
+    assert.equal(prefixDenied, true);
+  } finally {
+    failures.mock.restore();
+    order.mock.restore();
+  }
+});
+
 test('interrupted launch without a known child stays indeterminate and keeps its history', async t => {
   const f = fixture(t);
   await f.init();
