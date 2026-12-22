@@ -2596,6 +2596,33 @@ test('native ownership rejects a claim with a private alias before opening the f
   } finally { spy(); }
 });
 
+test('native ownership checks a long claim history without rescanning every origin', t => {
+  const f = fixture(t);
+  const { requireSettledInitialization } = require('../commands/lib/performance-ownership.cjs');
+  const count = 40;
+  let previous = null;
+  for (let sequence = 1; sequence <= count; sequence++) {
+    const id = '00000000-0000-4000-8000-' + String(sequence).padStart(12, '0');
+    const claim = f.save(`${operationFolder}/attempt-${id}/owner.json`, {
+      schemaVersion: 'hephaera-performance-operation-owner/v2', sequence, id,
+      host: 'fixture-host', pid: 1, createdAt: '2026-01-01T00:00:00Z', operation: 'compose',
+      manifest: scope.manifest, previous
+    });
+    fs.linkSync(f.file(claim.path), f.file(`${operationFolder}/claim-${String(sequence).padStart(6, '0')}.json`));
+    previous = { sha256: claim.sha256, observation: 'completed' };
+  }
+  const lstat = fs.lstatSync;
+  let inspections = 0;
+  const monitor = t.mock.method(fs, 'lstatSync', (file, ...args) => {
+    if (typeof file === 'string' && path.basename(file) === 'owner.json') inspections++;
+    return lstat(file, ...args);
+  });
+  try {
+    assert.equal(requireSettledInitialization(f.root, scope), scope.host + '/init-result.json');
+    assert.ok(inspections <= 12 * count, `Inspected origin files ${inspections} times for ${count} claims.`);
+  } finally { monitor.mock.restore(); }
+});
+
 test('interrupted launch without a known child stays indeterminate and keeps its history', async t => {
   const f = fixture(t);
   await f.init();
