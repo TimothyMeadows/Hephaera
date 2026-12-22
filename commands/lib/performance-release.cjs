@@ -278,42 +278,135 @@ function requireRevisedContent(root, selected, subject, history) {
   }
 }
 
+const releaseLockName = /^[0-9]{8}(?:\.done)?\.json$/;
+const releaseLockPendingName = new RegExp('^([0-9]{8}(?:\\.done)?\\.json)\\.' + uuid + '\\.pending$');
+const releaseLockSlot = index => String(index).padStart(8, '0');
+
+function readReleaseLockRecord(root, folder, name, pending, expected) {
+  const record = folder + '/' + name;
+  const file = projectFile(root, record);
+  const entry = fileStat(file);
+  const changed = () => fail('Performance release lock record changed: ' + name);
+  if (!entry?.isFile()) changed();
+  if (entry.nlink === 1n) {
+    const ref = evidenceIdentity(root, record, undefined, true);
+    const value = read(root, ref);
+    if (!sameChangeState(fileStat(file), entry)) changed();
+    return { ref, value };
+  }
+  if (entry.nlink !== 2n) changed();
+  const aliases = (pending.get(name) ?? []).map(candidate => folder + '/' + candidate)
+    .filter(candidate => sameChangeState(fileStat(path.join(root, candidate)), entry));
+  if (aliases.length !== 1) changed();
+  const alias = aliases[0], aliasFile = projectFile(root, alias);
+  const current = () => sameChangeState(fileStat(file), entry) && sameChangeState(fileStat(aliasFile), entry);
+  const guard = digest => {
+    voiceHandoff.assertNoProtectedVoiceIdentity(root, digest ? { path: record, sha256: digest } : record);
+    voiceHandoff.assertNoProtectedVoiceIdentity(root, digest ? { path: alias, sha256: digest } : alias);
+  };
+  const serialized = value => Buffer.from(JSON.stringify(value, null, 2) + '\n');
+  const digest = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
+  guard(expected ? digest(serialized(expected)) : undefined);
+  if (!current() || entry.size < 1n || entry.size > BigInt(JSON_LIMIT)) changed();
+  const bytes = runtime.regularFile(file, (fd, size) => {
+    const currentDescriptor = () => sameChangeState(fs.fstatSync(fd, { bigint: true }), entry) && current();
+    if (!currentDescriptor()) changed();
+    const bytes = Buffer.alloc(size);
+    for (let offset = 0; offset < size;) {
+      const count = fs.readSync(fd, bytes, offset, size - offset, null);
+      if (!count) changed();
+      offset += count;
+    }
+    if (!currentDescriptor()) changed();
+    return bytes;
+  }, { maximumBytes: JSON_LIMIT });
+  const sha256 = digest(bytes);
+  guard(sha256);
+  const value = JSON.parse(bytes.toString('utf8'));
+  if (!bytes.equals(serialized(expected ?? value)) || !current()) changed();
+  return { ref: { path: record, sha256 }, value, retire() {
+    guard(sha256);
+    if (current()) fs.unlinkSync(aliasFile);
+    const committed = fileStat(file);
+    if (!sameEntry(committed, entry) || committed.nlink !== 1n || committed.size !== entry.size
+        || committed.mtimeNs !== entry.mtimeNs || committed.mode !== entry.mode) changed();
+  } };
+}
+
+function releaseLockOwner(value, folder, index) {
+  const owner = fields(value, ['schemaVersion', 'host', 'pid', 'token', 'previous'], [], 'performance release owner');
+  if (owner.schemaVersion !== 'hephaera-performance-release-lock/v1' || typeof owner.host !== 'string' || !owner.host
+      || !Number.isSafeInteger(owner.pid) || owner.pid < 1 || owner.pid > 2147483647 || typeof owner.token !== 'string' || !owner.token)
+    fail('The previous performance release owner cannot be verified locally.');
+  if (index === 1) {
+    if (owner.previous !== null) fail('The first performance release lock has a predecessor.');
+  } else {
+    const previous = fields(owner.previous, ['path', 'sha256'], [], 'performance release lock predecessor');
+    if (previous.path !== folder + '/' + releaseLockSlot(index - 1) + '.json' || !SHA.test(previous.sha256))
+      fail('Performance release lock predecessor changed.');
+  }
+  return owner;
+}
+
 async function claimReleaseLock(root, folder, work) {
   const directory = projectFile(root, folder);
   const entries = fs.existsSync(directory) ? fs.readdirSync(directory).sort() : [];
   const claimNames = entries.filter(name => /^[0-9]{8}\.json$/.test(name));
-  if (claimNames.length >= 16384 || entries.some(name => !/^[0-9]{8}(\.done)?\.json$/.test(name)))
+  if (claimNames.length >= 16384 || entries.length > 49152)
     fail('Unexpected or excessive performance release lock history.');
-  const claimName = index => String(index).padStart(8, '0');
-  if (claimNames.some((name, index) => name !== claimName(index + 1) + '.json'))
+  if (claimNames.some((name, index) => name !== releaseLockSlot(index + 1) + '.json'))
     fail('Performance release lock history has a gap.');
+  const claimed = new Set(claimNames);
+  const pending = new Map();
+  for (const name of entries) {
+    if (releaseLockName.test(name)) {
+      if (name.endsWith('.done.json') && !claimed.has(name.replace(/\.done\.json$/, '.json')))
+        fail('A performance release lock completion has no claim.');
+      continue;
+    }
+    const key = releaseLockPendingName.exec(name)?.[1];
+    if (!key) fail('Unexpected or excessive performance release lock history.');
+    // A temporary file without a known canonical link cannot assert or release ownership.
+    if (!pending.has(key)) pending.set(key, []);
+    pending.get(key).push(name);
+  }
   let prior = null;
   if (claimNames.length) {
-    const head = folder + '/' + claimName(claimNames.length);
-    prior = evidenceIdentity(root, head + '.json', undefined, true);
-    const owner = read(root, prior);
+    const head = releaseLockSlot(claimNames.length);
+    const claim = readReleaseLockRecord(root, folder, head + '.json', pending);
+    prior = claim.ref;
+    const owner = releaseLockOwner(claim.value, folder, claimNames.length);
     const done = head + '.done.json';
-    if (fs.existsSync(projectFile(root, done))) {
-      if (!equal(read(root, done), { owner: prior })) fail('Performance release lock completion changed.');
-    } else {
-      if (owner.schemaVersion !== 'hephaera-performance-release-lock/v1' || owner.host !== os.hostname()
-          || !Number.isSafeInteger(owner.pid) || owner.pid < 1 || owner.pid > 2147483647)
-        fail('The previous performance release owner cannot be verified locally.');
-      try {
-        process.kill(owner.pid, 0);
-        fail('Another performance release operation is active.');
-      } catch (error) {
-        if (error.code !== 'ESRCH') throw error;
+    const expected = { owner: prior };
+    const completion = fileStat(projectFile(root, folder + '/' + done))
+      ? readReleaseLockRecord(root, folder, done, pending, expected) : null;
+    if (completion && !equal(completion.value, expected)) fail('Performance release lock completion changed.');
+    if (!completion || claim.retire || completion.retire) {
+      if (owner.host !== os.hostname()) {
+        if (!completion) fail('The previous performance release owner cannot be verified locally.');
+      } else {
+        let exited = false;
+        try { process.kill(owner.pid, 0); }
+        catch (error) {
+          if (error.code !== 'ESRCH') throw error;
+          exited = true;
+        }
+        if (!completion && !exited) fail('Another performance release operation is active.');
+        if (exited) {
+          claim.retire?.();
+          completion?.retire?.();
+        }
       }
     }
   }
-  const head = folder + '/' + claimName(claimNames.length + 1);
+  const head = folder + '/' + releaseLockSlot(claimNames.length + 1);
+  // Use the guarded writer for both records so their pending links carry the same content and ownership checks.
   const owner = write(root, head + '.json', {
     schemaVersion: 'hephaera-performance-release-lock/v1', host: os.hostname(),
     pid: process.pid, token: crypto.randomUUID(), previous: prior
-  });
+  }, () => {});
   try { return await work(); }
-  finally { write(root, head + '.done.json', { owner }); }
+  finally { write(root, head + '.done.json', { owner }, () => {}); }
 }
 
 function withReleaseLock(root, selected, work) {

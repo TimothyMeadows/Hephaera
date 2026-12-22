@@ -2543,3 +2543,88 @@ test('receipt acceptance rechecks an unchanged receipt registered as VOICE durin
   const retained = fs.statSync(receipt, { bigint: true });
   for (const field of ['ino', 'size', 'mtimeNs', 'ctimeNs', 'nlink']) assert.equal(retained[field], snapshot[field]);
 });
+
+test('release retries recover a killed lock writer and keep unrelated pending files', async t => {
+  const { setTimeout: sleep } = require('node:timers/promises');
+  for (const marker of ['claim', 'completion']) {
+    for (const checkpoint of ['before link', 'after link']) {
+      await t.test(`${marker}, ${checkpoint}`, async t => {
+        const f = fixture(t);
+        const folder = path.join(f.root, f.scope.host, 'release-lock');
+        const lock = path.join(folder, marker === 'claim' ? '00000001.json' : '00000001.done.json');
+        const signal = path.join(f.root, 'lock-checkpoint.json');
+        const request = { root: f.root, manifest: f.scope.manifest, inspection: f.native.inspect(), lock, signal, checkpoint,
+          release: require.resolve('../commands/lib/performance-release.cjs') };
+        const child = spawn(process.execPath, ['-e', `
+          const fs = require('node:fs');
+          const { root, manifest, inspection, lock, signal, checkpoint, release } = JSON.parse(process.argv[1]);
+          const link = fs.linkSync;
+          fs.linkSync = (from, to) => {
+            if (to !== lock) return link(from, to);
+            if (checkpoint === 'after link') link(from, to);
+            fs.writeFileSync(signal + '.tmp', JSON.stringify({ from, to }));
+            fs.renameSync(signal + '.tmp', signal);
+            Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
+          };
+          require(release).run('review', { root, manifest }, { run: async () => inspection })
+            .catch(error => { console.error(error); process.exitCode = 1; });
+        `, JSON.stringify(request)], { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true });
+        let diagnostic = '';
+        child.stderr.on('data', chunk => { diagnostic += chunk.toString(); });
+        const closed = once(child, 'close');
+        let stopped;
+        try {
+          for (let tries = 0; tries < 500 && child.exitCode === null && !fs.existsSync(signal); tries++) await sleep(10);
+          assert.ok(fs.existsSync(signal), 'Node did not reach the write checkpoint. ' + diagnostic);
+          stopped = JSON.parse(fs.readFileSync(signal, 'utf8'));
+          assert.equal(stopped.to, lock);
+          assert.equal(fs.statSync(stopped.from).nlink, checkpoint === 'before link' ? 1 : 2);
+        } finally {
+          child.kill('SIGKILL');
+          await closed;
+        }
+        const other = lock + '.' + randomUUID() + '.pending';
+        fs.writeFileSync(other, 'unrelated temporary content', { flag: 'wx' });
+        const open = fs.openSync;
+        t.mock.method(fs, 'openSync', (file, ...args) => {
+          assert.ok(file !== other && file !== stopped.from, 'recovery opens only the verified canonical record');
+          return open(file, ...args);
+        });
+        assert.equal((await f.call('review')).subject, f.revision);
+        const unrelated = open(other, 'r');
+        try { assert.equal(fs.readFileSync(unrelated, 'utf8'), 'unrelated temporary content'); }
+        finally { fs.closeSync(unrelated); }
+        assert.equal(fs.existsSync(stopped.from), checkpoint === 'before link');
+        const slot = marker === 'claim' && checkpoint === 'before link' ? '00000001' : '00000002';
+        assert.ok(fs.existsSync(path.join(folder, slot + '.done.json')));
+        if (checkpoint === 'after link') assert.equal(fs.statSync(lock).nlink, 1);
+      });
+    }
+  }
+});
+
+test('release recovery leaves protected and unexplained lock aliases unopened', async t => {
+  for (const kind of ['protected pair', 'unrelated second link', 'third link']) {
+    await t.test(kind, async t => {
+      const f = fixture(t);
+      const name = f.scope.host + '/release-lock/00000001.json';
+      const file = path.join(f.root, f.save(name, { schemaVersion: 'hephaera-performance-release-lock/v1',
+        host: os.hostname(), pid: process.pid, token: randomUUID(), previous: null }).path);
+      const alias = file + '.' + randomUUID() + '.pending';
+      const unrelated = path.join(f.root, 'unrelated-link');
+      if (kind === 'protected pair') declareReleaseTranscript(f, name);
+      if (kind === 'unrelated second link') fs.writeFileSync(alias, 'unrelated pending data', {flag:'wx'});
+      else fs.linkSync(file, alias);
+      if (kind !== 'protected pair') fs.linkSync(file, unrelated);
+      const open = fs.openSync;
+      t.mock.method(fs, 'openSync', (candidate, ...args) => {
+        assert.ok(candidate !== file && candidate !== alias && candidate !== unrelated, 'unexplained or protected links must stay unopened');
+        return open(candidate, ...args);
+      });
+      await assert.rejects(f.call('review'), kind === 'protected pair' ? /protected VOICE cloning reference/ : /release lock record changed/);
+      assert.equal(fs.statSync(file).nlink, kind === 'third link' ? 3 : 2);
+      assert.ok(fs.existsSync(alias));
+      assert.ok(!fs.existsSync(file.replace(/00000001\.json$/, '00000002.json')));
+    });
+  }
+});
