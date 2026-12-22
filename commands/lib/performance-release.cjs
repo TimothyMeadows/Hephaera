@@ -210,6 +210,7 @@ async function runtimeSubject(root, selected, nativeAdapter, evidence) {
   const packet = { schemaVersion: 'hephaera-performance-runtime-review/v1', manifest, package: candidate.ref,
     verification, evidence: observed.ref, qualification: observed.value.qualification, observedChecksPassed: observed.passed };
   function recheck() {
+    native.revalidateSource?.();
     observed.recheck();
     files.verify();
     candidate.recheck();
@@ -1047,6 +1048,34 @@ function publicationPair(root, intent, owner, expected, snapshot, separator) {
   return { verify, matches, settle };
 }
 
+function settledReceiptWitness(root, intent, owner, expected, snapshot) {
+  const receipt = projectFile(root, expected.path);
+  const directory = path.posix.dirname(expected.path);
+  const prefix = path.posix.basename(expected.path) + '-';
+  const suffix = new RegExp('^' + uuid + '\\.pending\\.witness\\.json$');
+  const names = fs.readdirSync(path.dirname(receipt))
+    .filter(name => name.startsWith(prefix) && suffix.test(name.slice(prefix.length)));
+  if (names.length > 512) fail('The publication receipt witness history exceeds its bound.');
+  const unchanged = () => {
+    if (!sameChangeState(fileStat(receipt), snapshot)) fail('The retained publication receipt changed.');
+  };
+  for (const name of names) {
+    const witnessPath = directory + '/' + name;
+    const pending = { path: witnessPath.slice(0, -'.witness.json'.length), sha256: expected.sha256 };
+    if (fileStat(projectFile(root, pending.path))) continue;
+    const recheck = rememberEvidence(root, [witnessPath, pending.path], 'The retained publication link witness changed.');
+    const witness = publicationLinkWitness(intent.transaction, owner, expected, pending, snapshot);
+    const sha256 = crypto.createHash('sha256').update(JSON.stringify(witness, null, 2) + '\n').digest('hex');
+    const ref = evidenceIdentity(root, witnessPath, JSON_LIMIT, true, { assertReadAuthority: unchanged });
+    recheck();
+    if (ref.sha256 !== sha256 || fileStat(projectFile(root, pending.path))) continue;
+    return () => {
+      unchanged();
+      recheck();
+    };
+  }
+}
+
 function hasPublicationReceipt(root, expected, intent, owner) {
   const receipt = projectFile(root, expected.path);
   const snapshot = fileStat(receipt);
@@ -1066,9 +1095,14 @@ function hasPublicationReceipt(root, expected, intent, owner) {
     return pair.matches();
   }
   if (snapshot.nlink !== 1n) return false;
+  const recheck = owner?.dispatchBound ? settledReceiptWitness(root, intent, owner, expected, snapshot) : undefined;
+  // An unproven but size-compatible public receipt may be a replacement.
+  // Preserve it and its destination without treating it as accepted.
+  if (owner?.dispatchBound && !recheck)
+    return snapshot.size === BigInt(Buffer.byteLength(JSON.stringify(intent, null, 2) + '\n'));
   voiceHandoff.assertNoProtectedVoiceReference(root, expected);
   try {
-    return identity(root, expected.path, undefined, singleLink).sha256 === expected.sha256;
+    return identity(root, expected.path, undefined, { ...singleLink, assertReadAuthority: recheck }).sha256 === expected.sha256;
   } catch (error) {
     if (error.code === 'ENOENT') return false;
     throw error;
@@ -1200,6 +1234,7 @@ function publishedReceipt(root, selected, intent, owner, { recoverExistingOnly =
   const expected = expectedPublicationReceipt(selected, intent);
   const name = expected.path;
   const receipt = projectFile(root, name);
+  const bytes = Buffer.from(JSON.stringify(intent, null, 2) + '\n');
   function verifyReceiptEvidence(checkCustody = () => voiceHandoff.assertNoProtectedVoiceReferences(root, [expected, ...intent.output])) {
     checkInventory(root, intent.destination, intent.output, failure, owner, true);
     const inventory = checkInventory(root, intent.destination, intent.output, failure, owner, true);
@@ -1214,8 +1249,12 @@ function publishedReceipt(root, selected, intent, owner, { recoverExistingOnly =
   }
   function verifyReceipt(snapshot) {
     if (snapshot.nlink !== 1n) fail('The publication receipt must have a single link.');
-    const ref = evidenceIdentity(root, expected);
+    if (snapshot.size !== BigInt(bytes.length)) fail('Performance input changed: ' + expected.path);
+    const recheck = owner?.dispatchBound ? settledReceiptWitness(root, intent, owner, expected, snapshot) : undefined;
+    if (owner?.dispatchBound && !recheck) fail('The retained publication receipt requires its original physical link witness.');
+    const ref = evidenceIdentity(root, expected, JSON_LIMIT, false, { assertReadAuthority: recheck });
     verifyReceiptEvidence();
+    recheck?.();
     if (!sameChangeState(fileStat(receipt), snapshot)) fail('The publication receipt changed during inventory verification.');
     return ref;
   }
@@ -1242,7 +1281,6 @@ function publishedReceipt(root, selected, intent, owner, { recoverExistingOnly =
 
   const pending = { path: name + '-' + crypto.randomUUID() + '.pending', sha256: expected.sha256 };
   const pendingFile = projectFile(root, pending.path);
-  const bytes = Buffer.from(JSON.stringify(intent, null, 2) + '\n');
   if (bytes.length > JSON_LIMIT) fail('Performance metadata exceeds its byte bound.');
   function checkReceiptNames() {
     voiceHandoff.assertNoProtectedVoiceIdentity(root, expected);

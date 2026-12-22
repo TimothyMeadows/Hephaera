@@ -1162,7 +1162,8 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
           if (output && (reference?.sha256 !== output.sha256 || typeof reference.assertReadAuthority !== 'function'))
             fail('Publication requires the exact registered dialogue read authority.');
           const dialogueRead = output && { output, assertReadAuthority: reference.assertReadAuthority };
-          return { ...data, rigApproval: { ...prepared.rigApproval, bakeReceipt: prepared.bakeReceipt }, dialogueRead };
+          return { ...data, rigApproval: { ...prepared.rigApproval, bakeReceipt: prepared.bakeReceipt }, dialogueRead,
+            revalidateSource: admitted.revalidateRights };
         }
         return data;
       }, initBinding?.initializationSha256);

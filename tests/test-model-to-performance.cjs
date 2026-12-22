@@ -2927,6 +2927,82 @@ isolatedTest('publication', 'publication verifies the staged candidate, source d
   });
 });
 
+isolatedTest('publication', 'silent review commitments retain the exact model and rig authority', async t => {
+  for (const role of ['model', 'rig']) {
+    for (const operation of ['review', 'record']) {
+      for (const boundary of ['before link', 'after link']) await t.test(role + ' ' + operation + ' ' + boundary, async phase => {
+        const f = fixture(phase);
+        const deadline = '2044-01-01T00:00:00Z', permanent = '2099-01-01T00:00:00Z';
+        const expiry = selected => selected === role ? deadline : permanent;
+        const source = f.save('models/silent-review.blend', 'Original silent fixture authoring source');
+        const tool = f.save('tools/silent-review-blender', 'Fixture executable identity');
+        const modelUse = f.save('models/silent-model-use.json', { ...read(f.root, f.briefValue.rights), expiresAt:expiry('model') });
+        const rigUse = f.save('models/silent-rig-use.json', { schemaVersion:'bubo-performance-input-authorization/v1',
+          task, purpose:'model-to-performance', scope:'rig-authoring', source, expiresAt:expiry('rig'), authorized:true });
+        f.save(f.brief.path, { ...f.briefValue, rights:modelUse,
+          authoring:{ source, authorization:rigUse, blender:{ path:f.file(tool.path), sha256:tool.sha256 },
+            correspondence:fixtureCorrespondence(f, source) } });
+        const { manifest } = await f.init();
+        const cli = (op, ...args) => run([op, '--root', f.root, '--manifest', manifest.path, ...args], f.native);
+        const rig = await cli('prepare-rig');
+        const reviewer = { id:'silent-reviewer', model:'fixture', effort:'high', mode:'higher-effort' };
+        const worker = { id:'silent-worker', model:'fixture', effort:'medium' };
+        function acceptance(kind, fingerprint, subject, reviewedRuntimePath) {
+          return f.save(scope.taskRoot + '/silent-' + kind + '-review.json', { kind, fingerprint, reviewer:reviewer.id,
+            human:false, decision:'approved', reason:'Synthetic silent fixture review.', reviewedRuntimePath,
+            modelReview:{ schemaVersion:'hephaera-model-review/v1', subject, verdict:'pass', summary:'Exact fixture.',
+              findings:[], reviewer, workers:[worker] } });
+        }
+        const baked = await cli('bake', '--rig-review', acceptance('rig', rig.inspection.sha256, rig.review.subject).path);
+        const { effectiveEngine:id, contractSha256, definitionSha256, registrySha256 } = read(f.root, scope.host + '/state.json').policy.engine;
+        const evidence = f.save(scope.taskRoot + '/silent-runtime.json', { schemaVersion:'hephaera-performance-runtime/v1',
+          qualification:'production', manifest, package:baked.package, clip:'PerformanceFace', clock,
+          engine:{ id, contractSha256, definitionSha256, registrySha256 }, device:'Synthetic fixture',
+          build:f.save(scope.taskRoot + '/silent-build.json', {}),
+          artifacts:Object.fromEntries(['closeUp','gameplay','playbackLog','profile'].map(name =>
+            [name, f.save(scope.taskRoot + '/silent-' + name + '.json', { name })])),
+          checks:{ actualEngine:true, normalSpeed:true, closeUp:true, gameplayCamera:true, bodyOwnership:true,
+            pause:true, seek:true, interrupt:true, cleanup:true, twoActors:true, audioSync:false },
+          timing:{ maxDriftSamples:0, displayFramesPerSecond:60, observedFrames:240 } });
+        const review = () => cli('review', '--runtime-evidence', evidence.path);
+        const current = operation === 'record' && await review();
+        const decision = current && acceptance('final-model', current.fingerprint, current.subject, current.reviewedRuntimePath);
+        const folder = f.file(scope.host + (operation === 'review' ? '/runtime-review' : '/decisions/final-model'));
+        const { openSync, fsyncSync, linkSync } = fs;
+        const calls = f.calls.length;
+        let pending, expired = false, linked = false;
+        const realNow = Date.now;
+        phase.mock.method(Date, 'now', () => expired ? Date.parse(deadline) + 1 : realNow());
+        function expire() {
+          assert.equal(f.calls.slice(calls).filter(call => call.operation === 'verify-package').length, 1);
+          expired = true;
+        }
+        phase.mock.method(fs, 'openSync', (file, ...args) => {
+          const fd = openSync(file, ...args);
+          if (typeof file === 'string' && path.dirname(file) === folder && args[0] === 'wx+' && file.endsWith('.pending')) pending = fd;
+          return fd;
+        });
+        phase.mock.method(fs, 'fsyncSync', fd => {
+          fsyncSync(fd);
+          if (boundary === 'before link' && fd === pending && !expired) expire();
+        });
+        phase.mock.method(fs, 'linkSync', (from, to) => {
+          linkSync(from, to);
+          if (path.dirname(to) === folder && /^(?:[a-f0-9]{64}|000001)\.json$/.test(path.basename(to))) {
+            linked = true;
+            if (boundary === 'after link') expire();
+          }
+        });
+        const command = current ? cli('record', '--kind', 'final-model', '--reviewer', reviewer.id, '--evidence', decision.path) : review();
+        await assert.rejects(command, new RegExp('source authorization expired.*' + (role === 'model' ? 'silent-model-use' : 'silent-rig-use')));
+        assert.ok(expired);
+        assert.equal(linked, boundary === 'after link');
+        assert.ok(!fs.readdirSync(folder).some(name => /^(?:[a-f0-9]{64}|000001)\.json$/.test(name)));
+      });
+    }
+  }
+});
+
 function approvedRecordingFixture(f, { outputPath = 'inputs/approved-recording.wav', expiry, authoring } = {}) {
   const output = f.save(outputPath, fixtureWav());
   const take = { output, language: 'english', playable: clock };
