@@ -798,7 +798,7 @@ test('status and bake reject a substituted retained rig inspection before openin
   const configured = blenderBrief(f, tool);
   const { selected, brief, pinned } = configured;
   const admitted = admitBrief(f.root, brief, selected, 'init');
-  const manifest = f.save(selected.manifest, { fixture: true });
+  const manifest = f.save(selected.manifest, { recipe: admitted.recipe });
   f.save(selected.host + '/state.json', { schemaVersion: 'hephaera-performance-host/v1', task: performance, asset: selected.asset,
     version: selected.version, mode: 'directed', pinned, policy: admitted.policy, brief });
   f.save(selected.host + '/init-result.json', { manifest });
@@ -843,7 +843,7 @@ test('Blender setup and native dispatch protect cloning inputs before tool hash 
     const configured = blenderBrief(f, tool);
     const { selected, brief, pinned } = configured;
     const admitted = admitBrief(f.root, brief, selected, 'init');
-    const manifest = f.save(selected.manifest, { fixture: true });
+    const manifest = f.save(selected.manifest, { recipe: admitted.recipe });
     f.save(selected.host + '/state.json', { schemaVersion: 'hephaera-performance-host/v1', task: performance, asset: selected.asset,
       version: selected.version, mode: 'directed', pinned, policy: admitted.policy, brief });
     f.save(selected.host + '/init-result.json', { manifest });
