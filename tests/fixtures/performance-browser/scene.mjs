@@ -7,6 +7,8 @@ import {fixtureGlb} from '/assets/performance-engine-fixture.mjs';
 
 const width = 480, height = 270;
 const fingerprint = 'e'.repeat(64);
+const software = new URLSearchParams(window.location.search).get('backend') === 'swiftshader';
+const audioOutput = software ? 'browser-silent-sink' : 'default-device';
 const manifest = {
   schemaVersion: 'bubo-performance-blender-bindings/v1', rigFingerprint: fingerprint,
   clock: {rate: 24000, length: '24000'}, frameRate: {numerator: 60, denominator: 1}, clip: 'PerformanceFace',
@@ -30,8 +32,17 @@ function check(condition, message) {
   if (!condition) throw new Error(message);
 }
 
+function openAudioContext(sampleRate) {
+  const context = new AudioContext(software ? {sampleRate, sinkId:{type:'none'}} : {sampleRate});
+  if (software && context.sinkId?.type !== 'none') {
+    void context.close();
+    throw new Error('The software fixture requires a browser silent audio sink');
+  }
+  return context;
+}
+
 window.exercisePerformanceAudio = async () => {
-  const context = new AudioContext({sampleRate: 24000});
+  const context = openAudioContext(24000);
   const output = context.createGain();
   output.gain.value = 0;
   output.connect(context.destination);
@@ -60,7 +71,7 @@ window.exercisePerformanceAudio = async () => {
     check(clock.read().tick === 6000, 'Audio clock seek did not retain its sample');
     clock.play(operation);
     const resumed = await waitForTick(7000);
-    return {actualWebAudio:true, acousticCapture:false, sampleRate:context.sampleRate, first, paused:paused.tick, seek:6000, resumed};
+    return {actualWebAudio:true, acousticCapture:false, audioOutput, sampleRate:context.sampleRate, first, paused:paused.tick, seek:6000, resumed};
   } finally {
     clock.dispose();
     output.disconnect();
@@ -102,7 +113,7 @@ window.exerciseBakedActor = async packageSha256 => {
     renderer.render(scene, camera);
   }
   const {rate, length} = bindings.clock;
-  const context = new AudioContext({sampleRate:rate});
+  const context = openAudioContext(rate);
   const output = context.createGain();
   output.gain.value = 0;
   output.connect(context.destination);
@@ -164,7 +175,7 @@ window.exerciseBakedActor = async packageSha256 => {
     output.disconnect();
     void context.close();
   }, {once:true});
-  return {fixtureOnly:true, actualWebAudio:true, acousticCapture:false, bodyClip:body.name,
+  return {fixtureOnly:true, actualWebAudio:true, acousticCapture:false, audioOutput, bodyClip:body.name,
     peakWink, oppositeWink, jawTravel, sampleTick:presentedTick, pausedDriftSamples:Math.abs(pausedAudio.tick - presentedTick)};
 };
 
@@ -173,7 +184,6 @@ async function main() {
   check(gl, 'WebGL2 unavailable');
   const debug = gl.getExtension('WEBGL_debug_renderer_info');
   const rendererIdentity = debug && gl.getParameter(debug.UNMASKED_RENDERER_WEBGL);
-  const software = new URLSearchParams(window.location.search).get('backend') === 'swiftshader';
   check(rendererIdentity && (software ? /swiftshader/i.test(rendererIdentity)
     : !/software|swiftshader|llvmpipe|basic.render/i.test(rendererIdentity)),
   software ? 'Expected SwiftShader WebGL2' : 'Expected hardware WebGL2');
