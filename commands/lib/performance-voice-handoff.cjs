@@ -415,7 +415,7 @@ function verifyWavClock(root, output, clock, maximumBytes) {
       return bytes;
     };
     const header = readAt(0, 12), end = header.readUInt32LE(4) + 8;
-    if (header.toString('ascii', 0, 4) !== 'RIFF' || header.toString('ascii', 8, 12) !== 'WAVE'
+    if (header.toString('latin1', 0, 4) !== 'RIFF' || header.toString('latin1', 8, 12) !== 'WAVE'
         || end !== byteLength) fail('Approved recording requires a complete RIFF/WAVE file.');
     let dataBytes, dataStart, format;
     let offset = 12;
@@ -424,7 +424,7 @@ function verifyWavClock(root, output, clock, maximumBytes) {
       const chunk = readAt(offset, 8), size = chunk.readUInt32LE(4), start = offset + 8;
       offset = start + size + (size % 2);
       if (offset > end) fail('WAV data extends outside its container.');
-      const id = chunk.toString('ascii', 0, 4);
+      const id = chunk.toString('latin1', 0, 4);
       if (id === 'fmt ') {
         if (format || size < 16) fail('WAV needs one complete format chunk.');
         format = readAt(start, 16);

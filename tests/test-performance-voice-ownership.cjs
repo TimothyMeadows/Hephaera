@@ -333,6 +333,23 @@ test('pending external VOICE staging protects unrecorded output without opening 
   assert.deepEqual(opened, []);
 });
 
+test('recorded dialogue requires exact WAV and chunk identifiers', t => {
+  const f = fixture(t);
+  const valid = f.save('recordings/valid-identifiers.wav', wav(.125));
+  assert.deepEqual(admit(f.root, performance, purpose, f.selection('recording', valid)).output, valid);
+  for (const [id, offset, expected] of [
+    ['riff', 0, /complete RIFF\/WAVE file/],
+    ['wave', 8, /complete RIFF\/WAVE file/],
+    ['fmt', 12, /missing a format or data chunk/],
+    ['data', 36, /missing a format or data chunk/]
+  ]) {
+    const malformed = wav(.125);
+    malformed[offset] |= 0x80;
+    const recording = f.save('recordings/invalid-' + id + '.wav', malformed);
+    assert.throws(() => admit(f.root, performance, purpose, f.selection('recording', recording)), expected, id);
+  }
+});
+
 test('native cloning consent evidence, reference audio and their exact copies stay unopened', async t => {
   const f = fixture(t);
   const consentSource = f.save('sealed/consent-recording.wav', wav(.25));
