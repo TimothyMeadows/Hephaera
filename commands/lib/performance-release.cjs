@@ -1026,7 +1026,7 @@ async function publish(root, selected, options, nativeAdapter, retainRecovery) {
         || !equal(current.initialization, reverified.initialization)
         || !equal(current.native.rigApproval, reverified.native.rigApproval)
         || !equal(state.policy, reverified.state.policy)) fail('Candidate or policy changed while publishing performance.');
-    nativeAdapter.revalidatePublication(root, selected, reverified.state, reverified.packet.manifest,
+    const original = nativeAdapter.revalidatePublication(root, selected, reverified.state, reverified.packet.manifest,
       current.initialization, current.native.rigApproval);
     let observedAtCommit;
     function checkCommit() {
@@ -1044,7 +1044,7 @@ async function publish(root, selected, options, nativeAdapter, retainRecovery) {
       observedAtCommit = observedRuntime(root, selected, packet.evidence, reverified.candidate, reverified.native,
         reverified.state, brief);
       const source = nativeAdapter.revalidatePublication(root, selected, stateAtCommit, reverified.packet.manifest,
-        current.initialization, current.native.rigApproval);
+        current.initialization, current.native.rigApproval, original?.revalidateDialogue);
       return () => {
         source?.recheck();
         reverified.candidate.recheck();

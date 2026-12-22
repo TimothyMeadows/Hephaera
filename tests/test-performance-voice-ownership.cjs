@@ -6,9 +6,10 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { test } = require('node:test');
 const { admit, admitSnapshot, assertNoProtectedVoiceIdentity, assertNoProtectedVoiceReference } = require('../commands/lib/performance-voice-handoff.cjs');
-const { admitBrief, collect, identity, importedSpeechSubject, locations, write: writePerformance } =
+const { admitBrief, collect, collectPolicy, identity, importedSpeechSubject, locations, write: writePerformance } =
   require('../commands/lib/performance-pipeline.cjs');
-const { canonical } = require('../commands/lib/bubo-runtime.cjs');
+const runtimeFiles = require('../commands/lib/bubo-runtime.cjs');
+const { canonical } = runtimeFiles;
 const { createAdapter } = require('../commands/lib/bubo-performance-adapter.cjs');
 const nativeOwnership = require('../commands/lib/performance-ownership.cjs');
 const { checkSpeechResult, installedSpeech, isNativeTrack, locations: inferenceLocations, MEDIA_STATE,
@@ -828,7 +829,7 @@ test('status and recovery leave both names of a protected native operation claim
 
 async function ownedDialogueFixture(t, f = fixture(t)) {
   const candidate = await f.makeCandidate('preset-speech', 'owned-launch-dialogue', .25, { native: true, reviewable: true });
-  await f.acceptPreset(candidate);
+  const acceptance = await f.acceptPreset(candidate);
   const evidence = f.save('test-performance/speech-review.txt', 'Synthetic exact take and speech track review.');
   const { asset, brief, ancestry } = generatedBrief(f, { audio: f.selection('VOICE', candidate.output, candidate.state),
     playable: { rate: 24000, length: '3840' }, evidence });
@@ -841,11 +842,11 @@ async function ownedDialogueFixture(t, f = fixture(t)) {
     schemaVersions: { request: 'bubo-performance-request/v1' }, operations: ['init'], backends: []
   } } };
   const options = { root: f.root, task: performance, asset, version, actor: 'actor', brief: input.path };
-  return { f, candidate, info, selected, options };
+  return { f, candidate, acceptance, info, selected, options };
 }
 
-test('publication keeps the current VOICE decision through subsequent authority reads', async t => {
-  const { f, candidate, info, selected, options } = await ownedDialogueFixture(t);
+test('publication keeps the original reviewed VOICE head across authority reads and renewed acceptance', async t => {
+  const { f, candidate, acceptance, info, selected, options } = await ownedDialogueFixture(t);
   const adapter = createAdapter({ metadata: { verified: () => info }, lease: (_root, work) => work(),
     async execute(workflow, operation, _options, prepared, _info, _provisioning, hooks) {
       const context = f.save(prepared.stateRoot + '/context.json', prepared.context);
@@ -858,7 +859,7 @@ test('publication keeps the current VOICE decision through subsequent authority 
     } });
   const { manifest } = await adapter.run('init', options);
   const state = JSON.parse(fs.readFileSync(path.join(f.root, selected.host, 'state.json'), 'utf8'));
-  const { recheck } = adapter.revalidatePublication(f.root, selected, state, manifest);
+  const { recheck, revalidateDialogue } = adapter.revalidatePublication(f.root, selected, state, manifest);
   assert.doesNotThrow(recheck);
   const distribution = f.save('test-performance/distribution.txt', 'Synthetic late distribution evidence');
   const open = fs.openSync;
@@ -868,12 +869,61 @@ test('publication keeps the current VOICE decision through subsequent authority 
     if (!changed && file === path.join(f.root, distribution.path)) {
       changed = true;
       f.review(candidate, 'content', 'rejected');
+      f.lifecycle.recordReview({ root: f.root, stateFile: candidate.stateFile, review: acceptance.content.path });
     }
     return fd;
   });
   identity(f.root, distribution);
   assert.ok(changed);
-  assert.throws(recheck, /Current VOICE technical and independent content decisions/);
+  assert.equal(f.lifecycle.status({ root: f.root, stateFile: candidate.stateFile }).contentReview, 'accepted');
+  assert.doesNotThrow(adapter.revalidatePublication(f.root, selected, state, manifest).recheck);
+  assert.throws(recheck, /selected dialogue admission changed/);
+  const after = adapter.revalidatePublication(f.root, selected, state, manifest, undefined, undefined, revalidateDialogue);
+  assert.throws(after.recheck, /selected dialogue admission changed/);
+});
+
+test('engine policy preflight refuses protected VOICE paths and their aliases before content opens', async t => {
+  for (const policy of ['ENGINE.md', 'ARCHITECTURE.md']) {
+    for (const alias of [false, true]) await t.test(policy + (alias ? ' hard link' : ' direct'), async sub => {
+      const f = fixture(sub);
+      f.save('STYLE.md', fs.readFileSync(path.join(__dirname, '..', 'STYLE.md')));
+      const source = f.save(alias ? 'private/policy-transcript.txt' : policy, 'Protected synthetic cloning transcript');
+      await f.makeCandidate('consented-cloning', 'protected-policy', .375, { transcript: source });
+      if (alias) {
+        const name = path.join(f.root, policy);
+        if (fs.existsSync(name)) fs.unlinkSync(name);
+        fs.linkSync(path.join(f.root, source.path), name);
+      }
+      const opened = monitorProtectedReads(sub, f.root, [source, { path: policy }]);
+      assert.throws(() => collectPolicy(f.root, performance, {}, null, collect(f.root, new Map())),
+        alias ? /single.link/ : protectedVoice);
+      assert.deepEqual(opened, []);
+    });
+  }
+});
+
+test('policy parsing reads verified bytes after its initial identity check', async t => {
+  for (const policy of ['STYLE.md', 'ENGINE.md', 'ARCHITECTURE.md']) await t.test(policy, async sub => {
+    const f = fixture(sub);
+    for (const name of ['STYLE.md', 'ARCHITECTURE.md']) f.save(name, fs.readFileSync(path.join(__dirname, '..', name)));
+    require('../commands/lib/engine-contract.cjs').generate(f.root, 'THREEJS', { inline: true });
+    const source = f.save('private/policy-alias.txt', 'Protected synthetic cloning document');
+    await f.makeCandidate('consented-cloning', 'late-policy-alias', .375, { transcript: source });
+    const original = runtimeFiles.hash;
+    let opened;
+    sub.mock.method(runtimeFiles, 'hash', (file, ...options) => {
+      const digest = original(file, ...options);
+      if (!opened && file === path.join(f.root, policy)) {
+        fs.unlinkSync(file);
+        fs.linkSync(path.join(f.root, source.path), file);
+        opened = monitorProtectedReads(sub, f.root, [source, { path: policy }]);
+      }
+      return digest;
+    });
+    assert.throws(() => collectPolicy(f.root, performance, {}, null, collect(f.root, new Map())),
+      /single.link|Missing, linked or oversized/);
+    assert.deepEqual(opened, []);
+  });
 });
 
 test('VOICE rejection during durable launch bookkeeping prevents a spawn and retires the operation claim', async t => {
@@ -976,8 +1026,8 @@ test('native initialization commits only the verified dialogue and owned result'
           if (!rejected && fd === pending) rejectTake();
         });
         if (duringPrivacy) {
-          const revalidate = prepared.revalidateVoice;
-          prepared.revalidateVoice = () => {
+          const revalidate = prepared.revalidateAdmission;
+          prepared.revalidateAdmission = () => {
             const verify = revalidate();
             if (pendingFile) dialogueObserved = true;
             return verify;
@@ -993,8 +1043,8 @@ test('native initialization commits only the verified dialogue and owned result'
             }
           });
         } else if (changesPending) {
-          const revalidate = prepared.revalidateVoice;
-          prepared.revalidateVoice = () => {
+          const revalidate = prepared.revalidateAdmission;
+          prepared.revalidateAdmission = () => {
             if (pendingFile && !changedPending) {
               changedPending = true;
               if (protectedSource) {
@@ -1318,8 +1368,8 @@ for (const editPending of [false, true]) test(editPending
       }
     });
     else {
-      const revalidate = prepared.revalidateVoice;
-      prepared.revalidateVoice = () => {
+      const revalidate = prepared.revalidateAdmission;
+      prepared.revalidateAdmission = () => {
         if (pendingFile && !edited) {
           edited = true;
           fs.writeFileSync(pendingFile, '{"received":"substituted"}');
@@ -1839,9 +1889,9 @@ test('buffered playback revalidates dialogue before launch and after admitting i
           if (timing.endsWith('grant admission') || expiresDuringDialogue || mutation) {
             const grantPath = path.join(f.root, admission.path), outcome = path.join(f.root, attempt, 'outcome.json');
             const dialoguePath = path.join(f.root, wavRef.path), originalOpen = fs.openSync;
-            const revalidate = prepared.revalidateVoice;
+            const revalidate = prepared.revalidateAdmission;
             let insideAdmission = false, finalGrantRead = false, wavDescriptor;
-            prepared.revalidateVoice = () => {
+            prepared.revalidateAdmission = () => {
               insideAdmission = true;
               try { return revalidate(); }
               finally { insideAdmission = false; }

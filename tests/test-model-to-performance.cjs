@@ -413,6 +413,45 @@ test('final publication admission pins the verified manifest and protected initi
   assert.throws(() => f.native.revalidatePublication(f.root, selected, state, initialized.manifest, result), /input changed.*init-result/);
 });
 
+test('silent native initialization enforces model-use expiry at launch and receipt commitment', async t => {
+  const expiry = '2044-01-01T00:00:00Z';
+  for (const boundary of ['launch', 'result']) await t.test(boundary, async phase => {
+    const f = fixture(phase);
+    const rights = f.save('models/deadline-model-use.json', { ...read(f.root, f.briefValue.rights), expiresAt: expiry });
+    f.save(f.brief.path, { ...f.briefValue, rights });
+    const link = fs.linkSync, open = fs.openSync, sync = fs.fsyncSync;
+    let clockAdvanced = false, pending;
+    function advanceClock() {
+      if (clockAdvanced) return;
+      clockAdvanced = true;
+      phase.mock.method(Date, 'now', () => Date.parse(expiry) + 1);
+    }
+    if (boundary === 'launch') phase.mock.method(fs, 'linkSync', (from, to) => {
+      link(from, to);
+      if (path.basename(to) === 'launch.json') advanceClock();
+    });
+    else {
+      phase.mock.method(fs, 'openSync', (file, flags, ...args) => {
+        const fd = open(file, flags, ...args);
+        if (typeof file === 'string' && flags === 'wx+'
+            && path.basename(file).startsWith('init-result.json.') && file.endsWith('.pending')) pending = fd;
+        return fd;
+      });
+      phase.mock.method(fs, 'fsyncSync', fd => {
+        sync(fd);
+        if (fd === pending) advanceClock();
+      });
+    }
+    await assert.rejects(f.init(), /performance source authorization expired.*deadline-model-use\.json/);
+    assert.ok(clockAdvanced);
+    assert.equal(f.calls.length, boundary === 'launch' ? 0 : 1);
+    assert.equal(fs.existsSync(f.file(scope.manifest)), boundary === 'result');
+    assert.ok(!fs.existsSync(f.file(scope.host + '/init-result.json')));
+    const { nativeOperation } = await f.later('status');
+    assert.equal(nativeOperation.state, 'failed');
+  });
+});
+
 test('an intact legacy version still admits its exact original recipe', async t => {
   const f = fixture(t);
   const admitted = admitBrief(f.root, f.brief, { ...scope, task, asset, version }, 'init');

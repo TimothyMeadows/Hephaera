@@ -270,6 +270,19 @@ function performanceContext(root, selected, admitted, info, scope, tool) {
     budgets: admitted.budgets, permissions: { provisioning: false, promotion: false } };
 }
 
+function verifyAdmission(admitted, dialogue = admitted.revalidateVoice) {
+  if (!dialogue && !admitted.revalidateRights) return undefined;
+  return () => {
+    const verifyDialogue = dialogue?.();
+    const verify = () => {
+      verifyDialogue?.();
+      admitted.revalidateRights?.();
+    };
+    verify();
+    return verify;
+  };
+}
+
 function prepare(root, selected, operation, admitted, manifest, parentManifest, info, command) {
   const { scope, add } = protectedScope(root, selected, admitted, manifest, parentManifest);
   const requestId = 'perf-' + crypto.randomUUID();
@@ -286,7 +299,7 @@ function prepare(root, selected, operation, admitted, manifest, parentManifest, 
   const options = new Map([['root', root], ['request', requestRef.path]]);
   const context = performanceContext(root, selected, admitted, info, scope, tool);
   return { root, task: selected.task, stateRoot: dispatch, context, options, scope, requestRef, requestId, tool, rigApproval,
-    bakeReceipt: request.bakeReceipt, contact, retainedBake, diagnostic, revalidateVoice: admitted.revalidateVoice };
+    bakeReceipt: request.bakeReceipt, contact, retainedBake, diagnostic, revalidateAdmission: verifyAdmission(admitted) };
 }
 
 function checkedResult(prepared, selected, operation, result, launched) {
@@ -366,7 +379,7 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
           context: { path: ownership.contextFile, sha256: ownership.hostContextSha256 } });
         owner?.beforeLaunch(ownership, prepared.requestRef, prepared.stateRoot);
         try {
-          prepared.revalidateVoice?.();
+          prepared.revalidateAdmission?.();
         } catch (error) {
           // The transport has not reached spawn. Close the retained launch
           // intent through the same no-child path as a synchronous spawn failure.
@@ -378,9 +391,9 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
       ...(owner && { spawned: owner.spawned, closed: owner.closed })
     });
     owner?.returned();
-    prepared.revalidateVoice?.();
+    prepared.revalidateAdmission?.();
     const data = checkedResult(prepared, selected, operation, result, launched);
-    prepared.revalidateVoice?.();
+    prepared.revalidateAdmission?.();
     return { data, launched };
   }
 
@@ -413,13 +426,13 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
         budgets: admitted.bounds, permissions: { provisioning: false, promotion: false } };
       const nativeOptions = new Map([['root', root], ['request', requestRef.path]]);
       const prepared = { root, task: selected.task, stateRoot, context, options: nativeOptions, scope, requestRef, requestId, tool,
-        inference: admitted, backend, revalidateVoice: admitted.revalidateVoice };
+        inference: admitted, backend, revalidateAdmission: admitted.revalidateVoice };
       const { data, launched } = await dispatch(root, selected, operation, prepared, info);
       const fresh = admit();
       if (!equal(fresh[key], admitted[key]) || !equal(fresh.policy, admitted.policy) || !equal(fresh.tool, tool)
           || !equal([...fresh.scope.values()], [...admitted.scope.values()])) fail('The inference selection changed during execution.');
       const pinned = diagnosticIdentity(info);
-      const writeResult = (resultRoot, name, value) => write(resultRoot, name, value, prepared.revalidateVoice);
+      const writeResult = (resultRoot, name, value) => write(resultRoot, name, value, prepared.revalidateAdmission);
       const outcome = writeResult(root, stateRoot + '/' + operation + '-result.json', { ...data, pinned, requestId });
       if (speech) localInference.retainSpeech(writeResult, root, data, prepared, launched, pinned, outcome);
       else write(root, stateRoot + '/gnm-provenance.json', { schemaVersion: 'hephaera-performance-verified-gnm/v1', requestId, pinned,
@@ -449,7 +462,7 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
         budgets: admitted.bounds, permissions: { provisioning: false, promotion: false } };
       const nativeOptions = new Map([['root', root], ['request', requestRef.path]]);
       const prepared = { root, task: selected.task, stateRoot, context, options: nativeOptions, scope,
-        requestRef, requestId, stream: admitted, revalidateVoice: admitted.revalidateVoice };
+        requestRef, requestId, stream: admitted, revalidateAdmission: admitted.revalidateVoice };
       const { data } = await dispatch(root, selected, operation, prepared, info);
       return data;
     });
@@ -561,7 +574,7 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
       fail('Native directory move returned a different request or ownership identity.');
     return status;
   }
-  function revalidatePublication(root, selected, state, expectedManifest, expectedResult, expectedRigApproval) {
+  function revalidatePublication(root, selected, state, expectedManifest, expectedResult, expectedRigApproval, priorDialogue) {
     const evidence = pipeline.observeFiles(root, 'Source or rig evidence changed during final publication checks.');
     const taskPolicy = selected.taskRoot + '/TASK.md';
     evidence.observe(taskPolicy);
@@ -587,14 +600,15 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
       if (!equal({ ...approval, bakeReceipt: baked.receipt }, expectedRigApproval))
         fail('The exact performance rig approval changed before receipt commitment.');
     }
+    const revalidateDialogue = priorDialogue ?? admitted.revalidateVoice;
+    const revalidateAdmission = verifyAdmission(admitted, revalidateDialogue);
     function recheck() {
-      const recheckDialogue = admitted.revalidateVoice?.();
+      const permission = revalidateAdmission?.();
       evidence.verify();
-      admitted.revalidateRights();
-      recheckDialogue?.();
+      permission?.();
     }
     evidence.verify();
-    return { initialization: init, recheck };
+    return { initialization: init, recheck, revalidateDialogue };
   }
   function publicationPolicy(root, selected) {
     return pipeline.collectPolicy(root, selected.task, {}, null, pipeline.collect(root, new Map()));
@@ -664,17 +678,17 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
               || !equal(data.manifest, resumed.manifest))) fail('Native validation did not accept the exact initialized manifest.');
           initialization.boundRecipe(root, selected, admitted.recipe, reservation.reference, data.manifest);
           write(root, selected.host + '/init-result.json', { manifest: data.manifest, requestId: prepared.requestId, reservation: reservation.reference,
-            ...(resumed && { recoveredFrom: resumed.launch }) }, prepared.revalidateVoice);
+            ...(resumed && { recoveredFrom: resumed.launch }) }, prepared.revalidateAdmission);
           return resumed ? { manifest: data.manifest, mode: data.mode, stage: data.stage } : data;
         }
         if (operation === 'compose') {
-          retainStage(root, selected, 'composition', { curves: data.curves, composition: data.composition }, prepared.revalidateVoice);
+          retainStage(root, selected, 'composition', { curves: data.curves, composition: data.composition }, prepared.revalidateAdmission);
         } else if (operation === 'prepare-rig') {
-          retainStage(root, selected, 'rig', { inspection: data.inspection, receipt: data.rigReceipt }, prepared.revalidateVoice);
+          retainStage(root, selected, 'rig', { inspection: data.inspection, receipt: data.rigReceipt }, prepared.revalidateAdmission);
         } else if (operation === 'bake') {
           retainStage(root, selected, 'bake', {
             rigReview: prepared.rigApproval.review, blend: data.blend, package: data.package, verification: data.verification, receipt: data.bakeReceipt
-          }, prepared.revalidateVoice);
+          }, prepared.revalidateAdmission);
         } else if (prepared.diagnostic) {
           const receipt = calibration.retain(root, prepared, launched, diagnosticIdentity(info), data);
           return { ...data, receipt };
@@ -682,7 +696,7 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
           const receipt = contactQa.retain(root, prepared, launched, diagnosticIdentity(info), data);
           return { ...data, receipt };
         } else {
-          prepared.revalidateVoice?.();
+          prepared.revalidateAdmission?.();
         }
         if (operation === 'verify-package' && options.forPublication === true)
           return { ...data, rigApproval: { ...prepared.rigApproval, bakeReceipt: prepared.bakeReceipt } };

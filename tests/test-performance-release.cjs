@@ -895,6 +895,35 @@ test('the exclusive reservation preserves a foreign empty directory appearing im
   assert.equal(actual.mode, foreign.mode);
 });
 
+test('publication carries the first dialogue verifier through both receipt boundaries', async t => {
+  const f = releaseFixture(t);
+  const approved = await f.review('reviewer-one'), destination = 'assets/models/smith';
+  const grant = f.grantFor(destination, (await approved.record()).decision);
+  const original = f.adapter.revalidatePublication, link = fs.linkSync;
+  let acceptedHead = 1, linked = false, first;
+  t.mock.method(f.adapter, 'revalidatePublication', (root, scope, state, manifest, result, rig, retained) => {
+    original(root, scope, state, manifest, result, rig);
+    const atAdmission = acceptedHead;
+    const revalidateDialogue = retained ?? (() => {
+      assert.equal(acceptedHead, atAdmission, 'The exact reviewed dialogue lifecycle changed.');
+    });
+    first ??= revalidateDialogue;
+    assert.equal(revalidateDialogue, first);
+    return { revalidateDialogue, recheck: revalidateDialogue };
+  });
+  t.mock.method(fs, 'linkSync', (from, to) => {
+    link(from, to);
+    if (to.endsWith('-published.json')) {
+      linked = true;
+      acceptedHead += 2;
+    }
+  });
+  await assert.rejects(f.promote(destination, grant), /The exact reviewed dialogue lifecycle changed/);
+  assert.ok(linked);
+  assert.ok(!fs.existsSync(path.join(f.root, destination)));
+  assert.ok(!fs.readdirSync(path.join(f.root, f.scope.host, 'promotion')).some(name => /-(published|complete)\.json$/.test(name)));
+});
+
 const testDirectoryMover = process.env.HEPHAERA_TEST_DIRECTORY_MOVER;
 test('real native directory move binds the Node source identity and preserves collision occupants', {skip:!testDirectoryMover}, async t => {
   const f = fixture(t);

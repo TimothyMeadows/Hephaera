@@ -123,7 +123,7 @@ function retain(root, prepared, launched, pinned, data) {
   return write(root, prepared.stateRoot + '/calibration-result.json', {
     schemaVersion: 'hephaera-performance-rig-calibration/v1', requestId: prepared.requestId, pinned,
     request: prepared.requestRef, context: { path: launched.contextFile, sha256: launched.hostContextSha256 }, ...data
-  }, prepared.revalidateVoice);
+  }, prepared.revalidateAdmission);
 }
 
 module.exports = { PLAN, admit, checkedResult, retain };

@@ -6,7 +6,7 @@ const crypto = require('node:crypto');
 const runtime = require('./bubo-runtime.cjs');
 const styles = require('./style-contract.cjs');
 const engines = require('./engine-contract.cjs');
-const { document } = require('./bubo-splat-adapter.cjs');
+const { boundedBytes, document } = require('./bubo-splat-adapter.cjs');
 const { validateMedia } = require('./bubo-media-adapter.cjs');
 const modelReview = require('./model-review.cjs');
 
@@ -280,15 +280,29 @@ function checkMode(brief, operation) {
   if (operation === 'speech' && !['generated', 'hybrid'].includes(brief.mode)) fail('Speech inference requires generated or hybrid mode.');
 }
 
+function policyBytes(root, reference) {
+  guardEvidence(root, reference);
+  return boundedBytes(projectFile(root, reference.path), JSON_LIMIT, reference.sha256, { singleLink: true });
+}
+
 function collectPolicy(root, task, brief, provider, add, observe) {
   const style = add('STYLE.md', 'policy', JSON_LIMIT, true);
-  const styleInfo = styles.validate(projectFile(root, style.path));
+  const styleInfo = styles.validate(projectFile(root, style.path), () => policyBytes(root, style));
   const policyFiles = ['ENGINE.md', 'ARCHITECTURE.md'];
   for (const name of policyFiles) observe?.(name);
-  const engine = engines.resolve(root);
+  const admitted = new Map();
+  for (const name of policyFiles)
+    if (fs.existsSync(projectFile(root, name))) admitted.set(name, add(name, 'policy', JSON_LIMIT, true));
+  const engine = engines.resolve(root, {
+    readEvidence(file) {
+      const name = path.relative(root, file).split(path.sep).join('/');
+      observe?.(name);
+      const reference = admitted.get(name) ?? evidenceIdentity(root, name, JSON_LIMIT, true);
+      return policyBytes(root, reference);
+    }
+  });
   if (engine.outputScope || engine.selectionSource === 'prompt') fail('Performance does not accept prototype engine overrides.');
   if (brief.engine && brief.engine !== engine.effectiveEngine) fail('The brief names a different selected engine.');
-  for (const name of policyFiles) if (fs.existsSync(projectFile(root, name))) add(name, 'policy', JSON_LIMIT, true);
   const policy = { pipeline: styleInfo.primary, styleSha256: style.sha256, engine,
     libraries: styleInfo.libraries.map(item => ({ id: item.id, root: item.path })) };
   if (brief.selection) {
@@ -441,7 +455,8 @@ function admitBrief(root, name, selected, operation, observe) {
     clock: data.clock, audioSelection: brief.audio, model, body, rig
   }, recordExpiry) : undefined;
   return { briefRef, brief, recipe, provider, budgets: budgets(brief.budgets), references,
-    policy: collectPolicy(root, selected.task, brief, provider, add, observe), authoring, revalidateVoice, revalidateRights };
+    policy: collectPolicy(root, selected.task, brief, provider, add, observe), authoring, revalidateVoice,
+    revalidateRights: deadlines.length ? revalidateRights : undefined };
 }
 
 function authoringSubject({ model, body, bodyClip, source, rig }) {
