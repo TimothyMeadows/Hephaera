@@ -85,6 +85,39 @@ test('a new version cannot approve or admit its rejected parent rig by copying t
   assert.equal((await fixed.call('record', {kind:'rig', reviewer:'rig-fixed', evidence:accepted.path})).verdict, 'pass');
 });
 
+test('omitting ancestry cannot erase a rig revision for the same task and asset', async t => {
+  const rejected = fixture(t);
+  const revise = rejected.evidence('revise', 'prior-revision');
+  await rejected.call('record', {kind:'rig', reviewer:'prior-revision', evidence:revise.path});
+  const sibling = fixture(t, {sharedRoot:rejected.root, version:'line-v2'});
+  const passing = sibling.evidence('pass', 'fresh-reviewer');
+  assert.throws(() => assertRigRevision(sibling.root, sibling.scope, sibling.inspection.sha256), /changed exact subject/);
+  await assert.rejects(sibling.call('record', {kind:'rig', reviewer:'fresh-reviewer', evidence:passing.path}), /changed exact subject/);
+});
+
+test('independent review serializes across versions of the same task and asset', async t => {
+  const first = fixture(t);
+  const sibling = fixture(t, {sharedRoot:first.root, version:'line-v2'});
+  let enter, resume;
+  const entered = new Promise(resolve => { enter = resolve; });
+  const paused = new Promise(resolve => { resume = resolve; });
+  const result = first.call('review', {}, {
+    async run(operation) {
+      enter();
+      await paused;
+      return first.native.run(operation);
+    }
+  });
+  try {
+    await entered;
+    await assert.rejects(sibling.call('review'), /operation is active/);
+  } finally {
+    resume();
+    await result;
+  }
+  assert.equal((await sibling.call('review')).subject, sibling.revision);
+});
+
 test('an active release owner serializes writes and a dead owner can be recovered', async t => {
   const f = fixture(t);
   const child = spawn(process.execPath, ['-e', 'process.stdin.resume()'], {stdio:['pipe','ignore','ignore']});
@@ -176,7 +209,8 @@ function releaseFixture(t, options = {}) {
     return {path:name, sha256:file.sha256, bytes:fs.statSync(path.join(f.root, file.path)).size};
   };
   const audio = options.voiced ? {assetId:'forge-line', playableStart:'0', playableEnd:'48000'} : undefined;
-  const audioFile = audio ? f.save(f.scope.host + '/authorized.wav', {fixture:'authorized audio'}) : undefined;
+  const audioFile = audio ? f.save(options.publishedAudio ? 'assets/dialogue/authorized.wav' : f.scope.host + '/authorized.wav',
+    {fixture:'authorized audio'}) : undefined;
   const packageRef = f.save(folder + '/package.json', {
     schemaVersion:'hephaera-performance-package/v1', clip:'PerformanceFace', rigFingerprint:'f'.repeat(64),
     clock, channels:[], glb:ref('performance.glb'), bindings:ref('bindings.json'), audio
@@ -222,9 +256,12 @@ function releaseFixture(t, options = {}) {
     });
     return {exact, record:() => f.call('record', {kind:'final-model', reviewer, evidence:evidence.path}, adapter)};
   }
-  const grantFor = (destination, decision) => f.save(f.scope.host + '/publish-' + path.basename(destination) + '.json', {
+  const grantFor = (destination, decision, expiresAt = '2099-01-01T00:00:00Z') =>
+    f.save(f.scope.host + '/publish-' + path.basename(destination) + '.json', {
     schemaVersion:'hephaera-performance-promotion-authorization/v1', task:'test-run', manifest:f.manifest,
-    package:packageRef, decision, destination, authorized:true, expiresAt:'2099-01-01T00:00:00Z',
+    package:packageRef, decision, destination, authorized:true, expiresAt,
+    ...(options.publishedAudio ? { audioDistribution:{assetId:audio.assetId, publishedFile:audioFile,
+      rights:f.save(f.scope.host + '/voice-distribution.json', {fixtureOnly:true})} } : {}),
     evidence:f.save(f.scope.host + '/authorization-' + path.basename(destination) + '.json', {fixtureOnly:true})
   });
   function promote(destination, grant, native = adapter) {
@@ -286,6 +323,15 @@ test('independent approval respects rejected runtime observations across multipl
     artifacts:{...child.observations.artifacts, profile:child.save(child.scope.host + '/new-profile.json', {measurements:[2, 4]})}});
   const fixed = await child.review('reviewer-fixed', 'pass', revised.path);
   assert.equal((await fixed.record()).verdict, 'pass');
+});
+
+test('runtime review cannot reuse rejected observations by omitting a parent manifest', async t => {
+  const rejected = releaseFixture(t);
+  await (await rejected.review('reviewer-one', 'revise')).record();
+  const sibling = releaseFixture(t, {sharedRoot:rejected.root, version:'unrelated-version'});
+  const passing = await sibling.review('fresh-reviewer');
+  await assert.rejects(passing.record(), /changed exact subject|changed candidate bytes or runtime observations/);
+  assert.equal(latest(sibling.root, sibling.scope, 'final-model'), undefined);
 });
 
 test('runtime audio checks approved bytes and protected VOICE ownership before opening the reference', async t => {
@@ -536,6 +582,47 @@ test('post-publication failure withdraws the owned directory and preserves unexp
   assert.deepEqual(fs.readdirSync(recoveryOutput(target)), ['unapproved.txt']);
   hook.mock.restore();
   assert.equal((await f.promote(destination, grant)).promoted, true);
+});
+
+test('a move that outlasts publication authority withdraws its uncompleted owned directory', async t => {
+  const f = releaseFixture(t);
+  const approved = await f.review('fixture-reviewer');
+  const destination = 'assets/models/smith';
+  const expiresAt = '2099-01-01T00:00:00Z';
+  const grant = f.grantFor(destination, (await approved.record()).decision, expiresAt);
+  const now = Date.now, move = f.adapter.moveDirectory, actions = [];
+  let expired = false;
+  t.mock.method(Date, 'now', () => expired ? Date.parse(expiresAt) : now());
+  t.mock.method(f.adapter, 'moveDirectory', async (root, selected, request, ...args) => {
+    const outcome = await move(root, selected, request, ...args);
+    actions.push(request.action);
+    if (request.action === 'publish' && outcome === 'moved') expired = true;
+    return outcome;
+  });
+  await assert.rejects(f.promote(destination, grant), /Promotion authorization is stale/);
+  assert.deepEqual(actions, ['publish', 'withdraw']);
+  assert.equal(fs.existsSync(path.join(f.root, destination)), false);
+  assert.ok(!fs.readdirSync(path.join(f.root, f.scope.host, 'promotion')).some(file => file.endsWith('-published.json')));
+});
+
+test('changing separately published dialogue during the move leaves no performance publication', async t => {
+  const f = releaseFixture(t, {voiced:true, publishedAudio:true});
+  const approved = await f.review('fixture-reviewer');
+  const destination = 'assets/models/smith';
+  const grant = f.grantFor(destination, (await approved.record()).decision);
+  const audio = path.join(f.root, f.observations.audioFile.path);
+  const move = f.adapter.moveDirectory, actions = [];
+  t.mock.method(f.adapter, 'moveDirectory', async (root, selected, request, ...args) => {
+    const outcome = await move(root, selected, request, ...args);
+    actions.push(request.action);
+    if (request.action === 'publish' && outcome === 'moved') fs.writeFileSync(audio, 'new external dialogue');
+    return outcome;
+  });
+  await assert.rejects(f.promote(destination, grant), /Performance input changed.*authorized\.wav/);
+  assert.deepEqual(actions, ['publish', 'withdraw']);
+  assert.equal(fs.existsSync(path.join(f.root, destination)), false);
+  assert.equal(fs.readFileSync(audio, 'utf8'), 'new external dialogue');
+  assert.ok(!fs.readdirSync(path.join(f.root, f.scope.host, 'promotion')).some(file => file.endsWith('-published.json')));
 });
 
 test('post-publication verification preserves a destination directory replaced by another writer', async t => {

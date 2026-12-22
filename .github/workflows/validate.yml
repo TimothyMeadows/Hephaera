@@ -122,6 +122,24 @@ jobs:
       - name: Pinned facial performance in clone and submodule installs
         shell: bash
         run: python3 tests/test-performance-installed.py --evidence .local/performance-installed-ci
+      - name: Extract verified Blender 4.5 LTS for the Windows performance fixtures
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP 'hephaera-blender-4.5.18-windows-x64.zip'
+          $tools = Join-Path $env:RUNNER_TEMP 'hephaera-performance-tools'
+          Invoke-WebRequest 'https://download.blender.org/release/Blender4.5/blender-4.5.18-windows-x64.zip' -OutFile $archive
+          $digest = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($digest -ne 'a30713554b8fe83e92114d7792a75cbc5204333b6edd886852c82195572a6c34') {
+            throw 'The Blender performance test tool failed archive verification.'
+          }
+          Expand-Archive -LiteralPath $archive -DestinationPath $tools
+          $blender = (Resolve-Path -LiteralPath (Join-Path $tools 'blender-4.5.18-windows-x64/blender.exe')).Path
+          "HEPHAERA_PERFORMANCE_TEST_BLENDER=$blender" >> $env:GITHUB_ENV
+      - name: Require Blender calibration and contact checks in both install layouts
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: python tests/test-performance-installed.py --evidence .local/fnative --blender $env:HEPHAERA_PERFORMANCE_TEST_BLENDER --calibrate --contact-qa
       - name: Required facial playback browser fixture on Edge SwiftShader
         if: runner.os == 'Windows'
         shell: bash

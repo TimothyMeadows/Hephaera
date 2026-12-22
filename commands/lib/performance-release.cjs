@@ -233,48 +233,67 @@ function requireRevisedContent(root, selected, subject, history) {
     }
   }
   requireChange(selected, history);
-  for (const scope of reviewAncestors(root, selected)) requireChange(scope, decisions(root, scope, subject.kind));
+  const checked = new Set([selected.version]);
+  for (const scope of reviewAncestors(root, selected)) {
+    requireChange(scope, decisions(root, scope, subject.kind));
+    checked.add(scope.version);
+  }
+  const siblings = fs.readdirSync(projectFile(root, path.posix.dirname(selected.host)), { withFileTypes: true });
+  for (const entry of siblings) {
+    if (!entry.isDirectory() || checked.has(entry.name)) continue;
+    const scope = locationFromManifest(path.posix.dirname(selected.output) + '/' + entry.name + '/manifest.json');
+    const decisionsPath = projectFile(root, scope.host + '/decisions/' + subject.kind);
+    if (fs.existsSync(decisionsPath)) {
+      const init = taskFile(root, scope, scope.host + '/init-result.json');
+      const initialized = retainedTaskFile(root, scope, read(root, init, undefined, singleLink).manifest);
+      if (initialized.path !== scope.manifest) fail('A reviewed performance version lost its exact initialization.');
+      requireChange(scope, decisions(root, scope, subject.kind));
+    }
+  }
 }
 
-async function withReleaseLock(root, selected, work) {
-  return maintenance.run(root, async () => {
-    const folder = selected.host + '/release-lock';
-    const directory = projectFile(root, folder);
-    const entries = fs.existsSync(directory) ? fs.readdirSync(directory).sort() : [];
-    const claimNames = entries.filter(name => /^[0-9]{8}\.json$/.test(name));
-    if (claimNames.length >= 16384 || entries.some(name => !/^[0-9]{8}(\.done)?\.json$/.test(name)))
-      fail('Unexpected or excessive performance release lock history.');
-    const claimName = index => String(index).padStart(8, '0');
-    if (claimNames.some((name, index) => name !== claimName(index + 1) + '.json'))
-      fail('Performance release lock history has a gap.');
-    let prior = null;
-    if (claimNames.length) {
-      const head = folder + '/' + claimName(claimNames.length);
-      prior = identity(root, head + '.json');
-      const owner = read(root, prior);
-      const done = head + '.done.json';
-      if (fs.existsSync(projectFile(root, done))) {
-        if (!equal(read(root, done), { owner: prior })) fail('Performance release lock completion changed.');
-      } else {
-        if (owner.schemaVersion !== 'hephaera-performance-release-lock/v1' || owner.host !== os.hostname()
-            || !Number.isSafeInteger(owner.pid) || owner.pid < 1 || owner.pid > 2147483647)
-          fail('The previous performance release owner cannot be verified locally.');
-        try {
-          process.kill(owner.pid, 0);
-          fail('Another performance release operation is active.');
-        } catch (error) {
-          if (error.code !== 'ESRCH') throw error;
-        }
+async function claimReleaseLock(root, folder, work) {
+  const directory = projectFile(root, folder);
+  const entries = fs.existsSync(directory) ? fs.readdirSync(directory).sort() : [];
+  const claimNames = entries.filter(name => /^[0-9]{8}\.json$/.test(name));
+  if (claimNames.length >= 16384 || entries.some(name => !/^[0-9]{8}(\.done)?\.json$/.test(name)))
+    fail('Unexpected or excessive performance release lock history.');
+  const claimName = index => String(index).padStart(8, '0');
+  if (claimNames.some((name, index) => name !== claimName(index + 1) + '.json'))
+    fail('Performance release lock history has a gap.');
+  let prior = null;
+  if (claimNames.length) {
+    const head = folder + '/' + claimName(claimNames.length);
+    prior = identity(root, head + '.json');
+    const owner = read(root, prior);
+    const done = head + '.done.json';
+    if (fs.existsSync(projectFile(root, done))) {
+      if (!equal(read(root, done), { owner: prior })) fail('Performance release lock completion changed.');
+    } else {
+      if (owner.schemaVersion !== 'hephaera-performance-release-lock/v1' || owner.host !== os.hostname()
+          || !Number.isSafeInteger(owner.pid) || owner.pid < 1 || owner.pid > 2147483647)
+        fail('The previous performance release owner cannot be verified locally.');
+      try {
+        process.kill(owner.pid, 0);
+        fail('Another performance release operation is active.');
+      } catch (error) {
+        if (error.code !== 'ESRCH') throw error;
       }
     }
-    const head = folder + '/' + claimName(claimNames.length + 1);
-    const owner = write(root, head + '.json', {
-      schemaVersion: 'hephaera-performance-release-lock/v1', host: os.hostname(),
-      pid: process.pid, token: crypto.randomUUID(), previous: prior
-    });
-    try { return await work(); }
-    finally { write(root, head + '.done.json', { owner }); }
+  }
+  const head = folder + '/' + claimName(claimNames.length + 1);
+  const owner = write(root, head + '.json', {
+    schemaVersion: 'hephaera-performance-release-lock/v1', host: os.hostname(),
+    pid: process.pid, token: crypto.randomUUID(), previous: prior
   });
+  try { return await work(); }
+  finally { write(root, head + '.done.json', { owner }); }
+}
+
+function withReleaseLock(root, selected, work) {
+  const assetLock = selected.taskRoot + '/performance-release-locks/' + selected.asset;
+  return maintenance.run(root, () => claimReleaseLock(root, assetLock,
+    () => claimReleaseLock(root, selected.host + '/release-lock', work)));
 }
 
 async function review(root, selected, options, native) {
@@ -341,6 +360,7 @@ function promotionGrant(root, selected, authorization, destination, current, las
     persistedIdentity(root, audio.publishedFile, BINARY_LIMIT, singleLink);
     retainedTaskFile(root, selected, audio.rights);
   } else if (grant.audioDistribution) fail('Silent performance cannot publish unrelated dialogue.');
+  if (!currentExpiry(grant.expiresAt)) fail('Promotion authorization is stale after verifying the publication inputs.');
   return ref;
 }
 
@@ -485,7 +505,8 @@ function publicationCompletion(root, file, intentRef) {
   return completion;
 }
 
-function publishedReceipt(root, selected, intent, owner, recoverExistingOnly = false, isCompleted = () => false) {
+function publishedReceipt(root, selected, intent, owner, { recoverExistingOnly = false,
+  isCompleted = () => false, checkCommit = () => {} } = {}) {
   const failure = 'Published performance inventory changed.';
   const expected = expectedPublicationReceipt(selected, intent);
   const name = expected.path;
@@ -494,6 +515,7 @@ function publishedReceipt(root, selected, intent, owner, recoverExistingOnly = f
     if (snapshot.nlink !== 1n) fail('The publication receipt must have a single link.');
     const ref = persistedIdentity(root, expected, undefined, singleLink);
     checkInventory(root, intent.destination, intent.output, failure, owner, true);
+    checkCommit();
     if (!sameChangeState(fileStat(receipt), snapshot)) fail('The publication receipt changed during inventory verification.');
     return ref;
   }
@@ -501,6 +523,7 @@ function publishedReceipt(root, selected, intent, owner, recoverExistingOnly = f
   if (existing) return verifyReceipt(existing);
   if (recoverExistingOnly) fail('The runtime destination already exists without a verified publication receipt or retained ownership.');
   checkInventory(root, intent.destination, intent.output, failure, owner, true);
+  checkCommit();
 
   const pending = write(root, name + '-' + crypto.randomUUID() + '.pending', intent);
   const pendingFile = projectFile(root, pending.path);
@@ -550,11 +573,12 @@ async function promote(root, selected, options, nativeAdapter) {
   if (!equal(current.packet, packet) || current.observed.value.qualification !== 'production' || !current.observed.passed)
     fail('Promotion requires current exact production engine evidence.');
   const subject = { kind: 'final-model', fingerprint: current.candidate.ref.sha256, subject: 'final-model/' + reviewed.sha256,
-    reviewedRuntimePath: reviewed.path };
+    reviewedRuntimePath: reviewed.path, observationsFingerprint: observationFingerprint(current.candidate.ref.sha256, current.observed.value) };
   const accepted = decision(root, selected, { reviewer: last.value.reviewer, evidence: last.value.evidence }, subject);
   verifyRetainedDecision(last, subject, accepted.value);
   if (accepted.value.decision !== 'approved' || accepted.value.modelReview.verdict !== 'pass')
     fail('Promotion requires an approved decision from a passing independent model review.');
+  requireRevisedContent(root, selected, subject, decisions(root, selected, 'final-model'));
   const grant = promotionGrant(root, selected, options.authorization, destination, current, last);
   const target = projectFile(root, destination);
   function checkLibraryOverlap(file, state) {
@@ -594,11 +618,11 @@ async function promote(root, selected, options, nativeAdapter) {
   if (intentRef && !equal(read(root, intentRef, undefined, singleLink), intent)) fail('Retained performance publication intent changed.');
   const completion = publicationCompletion(root, completionPath, intentRef);
 
-  function moveFor(state) {
+  function moveFor(state, authority = grant) {
     if (typeof nativeAdapter.moveDirectory !== 'function') fail('An atomic no-replace directory mover is required for performance publication.');
     return (action, source, destination, owner) => nativeAdapter.moveDirectory(root, selected, {
       action, source, destination, identity: { device: owner.dev, inode: owner.ino, birthtimeUnixNanoseconds: owner.birthtimeNs }
-    }, state.policy, grant);
+    }, state.policy, authority);
   }
 
   async function finish(owner, state, recoveringReceipt = false) {
@@ -620,10 +644,19 @@ async function promote(root, selected, options, nativeAdapter) {
         checkLibraryOverlap(projectFile(root, owner.stagePath), state);
         cleanOwned(root, owner.stagePath, owner.stageOwner, owner.files, output);
       }
-      receipt = publishedReceipt(root, selected, intent, owner, false, isCompleted);
+      const reverified = await runtimeSubject(root, selected, nativeAdapter, packet.evidence);
+      if (!equal(packet, reverified.packet) || !equal(current.candidate.items, reverified.candidate.items)
+          || !equal(state.policy, reverified.state.policy)) fail('Candidate or policy changed while publishing performance.');
+      function checkCommit() {
+        const latestDecision = latest(root, selected, 'final-model');
+        if (!equal(last.ref, latestDecision?.ref)) fail('Model review changed while publishing performance.');
+        runtimeReviewPacket(root, selected, reviewed.path);
+        promotionGrant(root, selected, grant, destination, reverified, last);
+      }
+      receipt = publishedReceipt(root, selected, intent, owner, { isCompleted, checkCommit });
     } catch (error) {
       if (!recoveringReceipt && !isCompleted())
-        await withdrawOwned(root, intent, owner, file => checkLibraryOverlap(file, state), moveFor(state));
+        await withdrawOwned(root, intent, owner, file => checkLibraryOverlap(file, state), moveFor(state, owner.ref));
       throw error;
     }
     // A durable publication receipt makes the owned output recoverable even if writing its completion marker fails.
@@ -640,7 +673,7 @@ async function promote(root, selected, options, nativeAdapter) {
         && previouslyReceipted) {
       if (completion && !equal(completion.ownership, retained?.ref))
         fail('The completed runtime destination differs from its retained directory ownership.');
-      const receipt = publishedReceipt(root, selected, intent, retained, true);
+      const receipt = publishedReceipt(root, selected, intent, retained, { recoverExistingOnly: true });
       if (completion && !equal(completion.receipt, receipt)) fail('The completed publication receipt changed.');
       return { promoted: true, destination, output, receipt };
     }
