@@ -359,10 +359,17 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
         for (const ref of prepared.scope.values())
           if (ref.protectedEvidence) evidenceIdentity(root, plain(ref), ref.limit);
         verifyProtectedTool(root, prepared);
-        prepared.revalidateVoice?.();
         prepared.auditLaunch?.({ request: prepared.requestRef,
           context: { path: ownership.contextFile, sha256: ownership.hostContextSha256 } });
         owner?.beforeLaunch(ownership, prepared.requestRef, prepared.stateRoot);
+        try {
+          prepared.revalidateVoice?.();
+        } catch (error) {
+          // The transport has not reached spawn. Close the retained launch
+          // intent through the same no-child path as a synchronous spawn failure.
+          owner?.closed({ pid: null, launchState: 'spawn-failed', spawned: false, status: null, signal: null });
+          throw error;
+        }
         launched = ownership;
       },
       ...(owner && { spawned: owner.spawned, closed: owner.closed })

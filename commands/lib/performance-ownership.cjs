@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const crypto = require('node:crypto');
 const { SHA, equal, fail, fields, evidenceIdentity, projectFile, read, write } = require('./performance-pipeline.cjs');
+const { assertNoProtectedVoiceIdentity } = require('./performance-voice-handoff.cjs');
 
 const SCHEMA = 'hephaera-performance-operation-owner/v1';
 const EVENT = 'hephaera-performance-operation-event/v1';
@@ -45,6 +46,10 @@ function ownerAt(root, folder, sequence, attempts) {
     if (entry && equalEntry(before, entry)) { origin = candidate; directory = attempt; break; }
   }
   if (!origin) invalid();
+  assertNoProtectedVoiceIdentity(root, index);
+  assertNoProtectedVoiceIdentity(root, directory + '/owner.json');
+  if (!equalEntry(before, fs.lstatSync(indexFile, { bigint: true }))
+      || !equalEntry(before, fs.lstatSync(origin, { bigint: true }))) invalid();
   const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0);
   const fd = fs.openSync(indexFile, flags);
   const bytes = Buffer.alloc(Number(before.size));

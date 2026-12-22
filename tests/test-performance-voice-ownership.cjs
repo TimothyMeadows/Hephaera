@@ -9,6 +9,7 @@ const { admit, admitSnapshot, assertNoProtectedVoiceIdentity, assertNoProtectedV
 const { admitBrief, collect, importedSpeechSubject, locations } = require('../commands/lib/performance-pipeline.cjs');
 const { canonical } = require('../commands/lib/bubo-runtime.cjs');
 const { createAdapter } = require('../commands/lib/bubo-performance-adapter.cjs');
+const nativeOwnership = require('../commands/lib/performance-ownership.cjs');
 const { checkSpeechResult, installedSpeech, isNativeTrack, locations: inferenceLocations, MEDIA_STATE,
   SPEECH_BACKEND } = require('../commands/lib/performance-inference.cjs');
 const { checkGnmResult, installedGnm } = require('../commands/lib/performance-gnm-inference.cjs');
@@ -754,38 +755,121 @@ test('protected source decisions, upstream evidence and direction stop before op
   assert.deepEqual(opened, []);
 });
 
-test('imported speech cannot open protected VOICE cloning metadata as either ancestry or reviewed evidence', async t => {
-  const f = fixture(t);
-  const cloned = await f.makeCandidate('consented-cloning', 'speech-evidence-source', .375);
-  const evidence = cloned.reference.transcript;
-  const original = f.save('test-performance/independent-dialogue.wav', wav(.125));
-  const audio = f.selection('recording', original);
-  const track = f.save('test-performance/speech.json', { schemaVersion: 'bubo-face-track/v1', kind: 'speech', clock,
-    channels: [{ id: 'jaw.open', neutral: 0, keys: [{ tick: '0', value: 0 }, { tick: '24', value: 1 }] }] });
+function generatedBrief(f, { audio, evidence, playable = clock }) {
+  const original = audio.output;
+  const track = f.save('test-performance/speech.json', { schemaVersion: 'bubo-face-track/v1', kind: 'speech', clock: playable,
+    channels: [{ id: 'jaw.open', neutral: 0, keys: [{ tick: '0', value: 0 }, { tick: playable.length, value: 1 }] }] });
   const trackGrant = f.save('test-performance/speech-grant.json', { schemaVersion: 'bubo-performance-input-authorization/v1',
     task: performance, purpose: 'model-to-performance', scope: 'speech-animation', source: track, authorized: true,
     expiresAt: new Date(Date.now() + 60000).toISOString() });
   const model = f.save('test-performance/actor.glb', 'synthetic model');
   const rig = f.save('test-performance/rig.json', { schemaVersion: 'bubo-face-rig/v1', channels: [] });
   const recipe = f.save('test-performance/recipe.json', { schemaVersion: 'bubo-performance-recipe/v1', mode: 'generated',
-    rig, clock, frameRate: { numerator: 60, denominator: 1 }, sources: [{ track, authorization: trackGrant }] });
+    rig, clock: playable, frameRate: { numerator: 60, denominator: 1 }, sources: [{ track, authorization: trackGrant }] });
   const asset = 'actor', reviewer = 'fixture-reviewer';
   const rights = f.save('test-performance/rights.json', { schemaVersion: 'hephaera-performance-model-use/v1', task: performance,
     asset, purpose, model, allowed: true, evidence: f.evidence });
   const acceptance = f.save('test-performance/acceptance.json', { schemaVersion: 'hephaera-performance-source-acceptance/v1',
     kind: 'source-model', source: model, decision: 'approved', human: false, reviewer, reason: 'Synthetic decision.',
     modelReview: modelReceipt('source-model/' + model.sha256, reviewer, true) });
-  const receipt = { schemaVersion: 'hephaera-performance-speech-ancestry/v1', track, original, clock, playableStart: '0',
-    playableEnd: clock.length, evidence, reviewer };
+  const receipt = { schemaVersion: 'hephaera-performance-speech-ancestry/v1', track, original, clock: playable, playableStart: '0',
+    playableEnd: playable.length, evidence, reviewer };
   const ancestry = f.save('test-performance/ancestry.json', { ...receipt, modelReview: modelReceipt(importedSpeechSubject(receipt), reviewer, true) });
   const brief = { schemaVersion: 'hephaera-performance-brief/v1', mode: 'generated', purpose, model, recipe, rights, audio,
     acceptance: { model: acceptance }, budgets: { timeoutSeconds: 30, maxLogBytes: 16384 } };
+  return { asset, brief, ancestry };
+}
+
+test('imported speech cannot open protected VOICE cloning metadata as either ancestry or reviewed evidence', async t => {
+  const f = fixture(t);
+  const cloned = await f.makeCandidate('consented-cloning', 'speech-evidence-source', .375);
+  const evidence = cloned.reference.transcript;
+  const original = f.save('test-performance/independent-dialogue.wav', wav(.125));
+  const { asset, brief, ancestry } = generatedBrief(f, { audio: f.selection('recording', original), evidence });
   const candidates = [evidence, ancestry].map((ref, index) => f.save('test-performance/brief-' + index + '.json',
     { ...brief, speechAncestry: [ref] }));
   const opened = monitorProtectedReads(t, f.root, [evidence]);
   for (const candidate of candidates)
     assert.throws(() => admitBrief(f.root, candidate, { task: performance, asset, version: 'v1' }, 'init'), protectedVoice);
   assert.deepEqual(opened, []);
+});
+
+test('status and recovery leave both names of a protected native operation claim unopened', async t => {
+  for (const declared of ['claim index', 'attempt owner']) await t.test(declared, async sub => {
+    const f = fixture(sub);
+    const asset = 'actor', version = 'v1';
+    const selected = { task: performance, asset, version, ...locations(performance, asset, version) };
+    f.save(selected.host + '/state.json', { schemaVersion: 'hephaera-performance-host/v1', task: performance,
+      asset, version, mode: 'directed' });
+    await nativeOwnership.run(f.root, selected, 'init', async () => {});
+    const status = () => createAdapter().run('status', { root: f.root, manifest: selected.manifest });
+    const first = (await status()).nativeOperation;
+    assert.equal(first.state, 'completed');
+    const claim = f.lifecycle.identity(f.root, selected.host + '/native-operations/claim-000001.json');
+    const owner = f.lifecycle.identity(f.root, first.attempt + '/owner.json');
+    const physical = [claim, owner].map(ref => fs.statSync(path.join(f.root, ref.path), { bigint: true }));
+    assert.equal(physical[0].ino, physical[1].ino);
+    assert.deepEqual(physical.map(stat => stat.nlink), [2n, 2n]);
+    await f.makeCandidate('consented-cloning', 'retained-protected-claim', .375,
+      { transcript: declared === 'claim index' ? claim : owner });
+
+    const opened = monitorProtectedReads(sub, f.root, [claim, owner]);
+    const current = await status();
+    assert.equal(current.nativeOperation.state, 'unverified');
+    assert.match(current.nativeOperation.reason, protectedVoice);
+    let recovered = false;
+    await assert.rejects(nativeOwnership.run(f.root, selected, 'init', async () => { recovered = true; }), protectedVoice);
+    assert.equal(recovered, false);
+    assert.equal(fs.existsSync(path.join(f.root, selected.host, 'native-operations', 'claim-000002.json')), false);
+    assert.deepEqual(opened, []);
+  });
+});
+
+test('VOICE rejection during durable launch bookkeeping prevents a spawn and retires the operation claim', async t => {
+  const f = fixture(t);
+  const candidate = await f.makeCandidate('preset-speech', 'owned-launch-dialogue', .25, { native: true, reviewable: true });
+  await f.acceptPreset(candidate);
+  const evidence = f.save('test-performance/speech-review.txt', 'Synthetic exact take and speech track review.');
+  const { asset, brief, ancestry } = generatedBrief(f, { audio: f.selection('VOICE', candidate.output, candidate.state),
+    playable: { rate: 24000, length: '3840' }, evidence });
+  const version = 'v1', selected = { task: performance, asset, version, ...locations(performance, asset, version) };
+  f.save('STYLE.md', fs.readFileSync(path.join(__dirname, '..', 'STYLE.md')));
+  f.save(selected.taskRoot + '/TASK.md', '# Protected launch VOICE fixture');
+  const input = f.save('test-performance/init-brief.json', { ...brief, speechAncestry: [ancestry] });
+  const pinned = { apiVersion: 2, revision: 'c'.repeat(40), resourceCatalogSha256: 'd'.repeat(64) };
+  const info = { pinned, capability: { apiVersions: [2], build: { cliSha256: 'e'.repeat(64) }, performance: {
+    schemaVersions: { request: 'bubo-performance-request/v1' }, operations: ['init'], backends: []
+  } } };
+  let launched = false, rejectedDuringWrite = false;
+  const adapter = createAdapter({ metadata: { verified: () => info }, lease: (_root, work) => work(),
+    async execute(_workflow, _operation, _options, prepared, _info, _provisioning, hooks) {
+      const context = f.save(prepared.stateRoot + '/context.json', prepared.context);
+      const link = fs.linkSync;
+      t.mock.method(fs, 'linkSync', (source, destination) => {
+        link(source, destination);
+        if (!rejectedDuringWrite && path.basename(destination) === 'launch.json') {
+          rejectedDuringWrite = true;
+          f.review(candidate, 'content', 'rejected');
+        }
+      });
+      hooks.beforeLaunch({ contextFile: context.path, hostContextSha256: context.sha256 });
+      launched = true;
+      assert.fail('The protected operation reached spawn after VOICE rejection.');
+    } });
+  await assert.rejects(adapter.run('init', { root: f.root, task: performance, asset, version, actor: 'actor',
+    brief: input.path }), /Current VOICE technical and independent content decisions/);
+  assert.equal(rejectedDuringWrite, true);
+  assert.equal(launched, false);
+  assert.equal(f.lifecycle.status({ root: f.root, stateFile: candidate.stateFile }).contentReview, 'rejected');
+  const { nativeOperation } = await adapter.run('status', { root: f.root, manifest: selected.manifest });
+  assert.equal(nativeOperation.state, 'failed');
+  const attempt = path.join(f.root, nativeOperation.attempt);
+  const closed = JSON.parse(fs.readFileSync(path.join(attempt, 'closed.json'), 'utf8'));
+  assert.equal(closed.state, 'spawn-failed');
+  assert.equal(closed.spawned, false);
+  assert.equal(closed.pid, null);
+  assert.equal(fs.existsSync(path.join(attempt, 'child.json')), false);
+  assert.equal(await nativeOwnership.run(f.root, selected, 'compose', async owner => owner.predecessor.observation), 'failed');
 });
 
 test('admit-voice, diagnostic and retained brief metadata never open a protected selection or its hard-link alias', async t => {
