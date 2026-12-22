@@ -1620,19 +1620,64 @@ test('publication rechecks recording ownership after final guarded policy reads'
   publication.recheck();
 });
 
-test('retained stage writes withdraw their new receipt when exact native evidence changes at unlink', async t => {
+function cloneDeclarationFixture(f, transcript) {
+  const voice = require('../commands/lib/voice-pipeline.cjs');
+  const lifecycle = require('../commands/lib/media-pipeline-state.cjs');
+  const audio = f.save('private/source.wav', fixtureWav());
+  const evidence = f.save('private/source-consent.txt', 'Synthetic fixture source consent.');
+  const rights = f.save('private/source-rights.json', { schemaVersion: 'bubo-voice-reference-rights/v1', task,
+    owner: 'Synthetic fixture', audio, transcript, recordingRightsConfirmed: true });
+  const consent = f.save('private/source-consent.json', { schemaVersion: 'bubo-voice-consent/v1', task, speaker: 'Synthetic fixture',
+    audio, transcript, speakerRightsConfirmed: true, consentGranted: true, scope: 'local-voice-cloning', sourceEvidence: evidence });
+  const reference = { audio, transcript, rights, consent };
+  const localUse = f.save('private/local-use.json', { schemaVersion: 'hephaera-voice-local-use/v1', task, purpose,
+    scope: 'local-voice-cloning', references: [{ itemId: 'line', ...reference }], generationAllowed: false, sourceEvidence: evidence });
+  const promptRights = f.save('private/prompt-rights.json', { schemaVersion: 'bubo-media-rights/v1', task, owner: 'Synthetic fixture',
+    promptRightsConfirmed: true, generationAllowed: false });
+  const license = f.save('private/license.json', { schemaVersion: 'bubo-media-license-evidence/v1', accepted: true,
+    backends: ['qwen3-tts-base'], licenseIds: ['fixture-only'] });
+  const installation = f.save('private/installation.json', { schemaVersion: 'bubo-media-installation/v1', backend: 'qwen3-tts-base', licenses: [license] });
+  const brief = { schemaVersion: 'hephaera-voice-brief/v1', kind: 'consented-cloning', purpose, provider: 'LOCAL', spatialization: '2d',
+    loopIntent: false, localUse, technical: { maxPeak: 1, maxClippedFraction: 0, maxSilentFraction: 1 },
+    request: { rights: promptRights, installation, settings: { device: 'cuda:0', precision: 'bfloat16', offload: 'none' },
+      budget: { maximumOutputs: 1, maximumBytesPerOutput: 4096, maximumTotalBytes: 4096, maximumAudioSeconds: 10, maximumPixels: 4096 },
+      items: [{ id: 'line', prompt: 'Synthetic fixture.', negativePrompt: '', seed: 4, loopCandidate: false,
+        voice: { language: 'english', preset: null, expression: '', reference, sampling: { maximumNewTokens: 64, doSample: true,
+          temperature: .9, topK: 50, topP: 1, repetitionPenalty: 1, subtalkerDoSample: true,
+          subtalkerTemperature: .9, subtalkerTopK: 50, subtalkerTopP: 1 } } }] } };
+  let cloningConsentSources;
+  voice.validateBrief(brief, { root: f.root, task, recordCloningConsentSources: sources => { cloningConsentSources = sources; } });
+  const saved = f.save('private/cloning-brief.json', brief);
+  return () => lifecycle.init({ root: f.root, task, domain: 'VOICE', modality: 'consented-cloning', asset: 'late-custody', version: 'v1',
+    brief: saved, stagingRoot: '.art-staging/private-voice-copy', cloningConsentSources,
+    referenceMapper: (ref, trail) => voice.mapReference(ref, trail, { document: 'brief', root: f.root, brief }) });
+}
+
+test('retained stage writes withdraw their new receipt when native evidence or custody changes at unlink', async t => {
   const cases = [
-    { operation: 'compose', stage: 'composition', artifact: (_root, data) => data.curves.path },
-    { operation: 'prepare-rig', stage: 'rig', artifact: (_root, data) => data.inspection.path },
-    { operation: 'bake', stage: 'bake', artifact: (root, data) => read(root, data.bakeReceipt).authoredBindings.path },
-    { operation: 'bake', stage: 'bake', artifact: (_root, data) => path.posix.dirname(data.package.path) + '/performance.glb' }
+    { name: 'curves', operation: 'compose', stage: 'composition', artifact: (_root, data) => data.curves.path },
+    { name: 'rig inspection', operation: 'prepare-rig', stage: 'rig', artifact: (_root, data) => data.inspection.path },
+    { name: 'authored bake bindings', operation: 'bake', stage: 'bake', artifact: (root, data) => read(root, data.bakeReceipt).authoredBindings.path },
+    { name: 'portable GLB', operation: 'bake', stage: 'bake', artifact: (_root, data) => path.posix.dirname(data.package.path) + '/performance.glb' },
+    { name: 'curves declared as protected VOICE', operation: 'compose', stage: 'composition', artifact: (_root, data) => data.curves.path, custody: true },
+    { name: 'portable GLB declared as protected VOICE', operation: 'bake', stage: 'bake',
+      artifact: (_root, data) => path.posix.dirname(data.package.path) + '/performance.glb', custody: true }
   ];
-  for (const [index, { operation, stage, artifact }] of cases.entries()) await t.test(operation + ' ' + index, async sub => {
-    let artifactFile, previousBytes;
+  for (const { name, operation, stage, artifact, custody } of cases) await t.test(name, async sub => {
+    let artifactFile, previousBytes, declare, transcript, originalStat, stateFile;
     const f = fixture(sub, envelope => {
-      if (envelope.operation === operation) artifactFile = f.file(artifact(f.root, envelope.data));
+      if (envelope.operation === operation) {
+        artifactFile = f.file(artifact(f.root, envelope.data));
+        if (custody) {
+          previousBytes = fs.readFileSync(artifactFile);
+          transcript = f.save('private/output-copy.txt', previousBytes);
+          declare = cloneDeclarationFixture(f, transcript);
+          originalStat = fs.statSync(artifactFile, { bigint: true });
+        }
+      }
       return envelope;
     });
+    if (custody) require('../commands/lib/media-pipeline-contract.cjs').generate({ root: f.root, domain: 'VOICE', inline: true });
     if (operation !== 'compose') {
       const source = f.save('models/stage-rig.blend', 'synthetic Blender source');
       const authorization = f.save('models/stage-rig-use.json', { schemaVersion: 'bubo-performance-input-authorization/v1', task,
@@ -1654,23 +1699,43 @@ test('retained stage writes withdraw their new receipt when exact native evidenc
     }
     const retained = f.file(scope.host + '/' + stage + '-result.json');
     const unlink = fs.unlinkSync;
-    let changed = false;
+    const open = fs.openSync;
+    let changed = false, openedAfterDeclaration = 0;
+    const readCheck = sub.mock.method(fs, 'openSync', (file, ...args) => {
+      if (custody && stateFile && [artifactFile, f.file(transcript.path)].includes(file)) openedAfterDeclaration++;
+      return open(file, ...args);
+    });
     const mutation = sub.mock.method(fs, 'unlinkSync', file => {
       unlink(file);
       if (!changed && typeof file === 'string' && file.startsWith(retained + '.') && file.endsWith('.pending') && fs.existsSync(retained)) {
-        previousBytes = fs.readFileSync(artifactFile);
-        const altered = Buffer.from(previousBytes);
-        altered[0] ^= 1;
-        fs.writeFileSync(artifactFile, altered);
         changed = true;
+        if (custody) {
+          ({ stateFile } = declare());
+        } else {
+          previousBytes = fs.readFileSync(artifactFile);
+          const altered = Buffer.from(previousBytes);
+          altered[0] ^= 1;
+          fs.writeFileSync(artifactFile, altered);
+        }
       }
     });
-    await assert.rejects(f.native.run(operation, options), /stage evidence changed|verified portable candidate changed/);
+    await assert.rejects(f.native.run(operation, options),
+      custody ? /protected VOICE cloning reference/ : /stage evidence changed|verified portable candidate changed/);
     assert.ok(changed);
     assert.equal(fs.existsSync(retained), false);
+    mutation.mock.restore();
+    readCheck.mock.restore();
     assert.equal((await f.later('status')).mode, 'directed');
     assert.ok(fs.existsSync(artifactFile));
-    mutation.mock.restore();
+    if (custody) {
+      assert.equal(openedAfterDeclaration, 0);
+      assert.ok(fs.existsSync(f.file(stateFile)));
+      const stat = fs.statSync(artifactFile, { bigint: true });
+      for (const field of ['dev', 'ino', 'size', 'mtimeNs', 'ctimeNs', 'nlink']) assert.equal(stat[field], originalStat[field]);
+      assert.deepEqual(fs.readFileSync(artifactFile), previousBytes);
+      assert.deepEqual(fs.readFileSync(f.file(transcript.path)), previousBytes);
+      return;
+    }
     fs.writeFileSync(artifactFile, previousBytes);
     const accepted = await f.native.run(operation, options);
     const originalReceipt = fs.readFileSync(retained);

@@ -183,7 +183,8 @@ function bakedInventory(root, selected, baked, observe, expectedRig) {
     bind(value.curves, TRACK_LIMIT);
   }
   const candidate = require('./performance-release.cjs').portable(root, selected, baked);
-  return { receipt, package: candidate.ref, blend: value.blend, verification: value.verification, recheck: candidate.recheck };
+  return { receipt, package: candidate.ref, blend: value.blend, verification: value.verification,
+    items: candidate.items, recheck: candidate.recheck };
 }
 
 function verifyBlender(root, selection) {
@@ -333,9 +334,12 @@ function prepare(root, selected, operation, admitted, manifest, parentManifest, 
 
 function checkedResult(prepared, selected, operation, result, launched) {
   const { root, requestRef, requestId } = prepared;
-  const custody = prepared.inference || prepared.diagnostic || prepared.contact
+  const custody = prepared.stageEvidence || prepared.inference || prepared.diagnostic || prepared.contact
     ? pipeline.observeReceiptEvidence(root) : undefined;
-  const observe = prepared.stageEvidence?.observe ?? custody?.observe;
+  const observe = prepared.stageEvidence ? ref => {
+    prepared.stageEvidence.observe(ref);
+    custody.observe(ref);
+  } : custody?.observe;
   function bind(ref) {
     observe?.(ref);
     return evidenceIdentity(root, ref);
@@ -392,7 +396,10 @@ function checkedResult(prepared, selected, operation, result, launched) {
         || prepared.retainedBake.verification && !equal(prepared.retainedBake.verification, received.verification)))
       fail('Native verification substituted a retained package, editable source or verification artifact.');
     const inventory = bakedInventory(root, selected, received, observe, observe ? prepared.rigApproval : undefined);
-    if (observe) prepared.recheckStagePackage = inventory.recheck;
+    if (prepared.stageEvidence) {
+      for (const item of inventory.items) observe(item);
+      prepared.recheckStagePackage = inventory.recheck;
+    }
   }
   return result.data;
 }
@@ -400,18 +407,17 @@ function checkedResult(prepared, selected, operation, result, launched) {
 function retainStage(root, selected, name, result, prepared, admitted) {
   const destination = selected.host + '/' + name + '-result.json';
   const observed = prepared.stageEvidence;
-  function beforeCommit() {
-    const recheck = prepared.revalidateAdmission?.();
+  const beforeCommit = pipeline.admitAtCommit(prepared.revalidateAdmission, () => {
+    observed.verify();
+    const verifyCustody = prepared.receiptEvidence.verify();
+    const verifyDiscovery = admitted.revalidatePolicy();
     return () => {
-      observed.verify();
-      const verifyDiscovery = admitted.revalidatePolicy();
-      recheck?.();
-      prepared.revalidateAdmission?.();
       verifyDiscovery();
       prepared.recheckStagePackage?.();
+      verifyCustody();
       observed.verify();
     };
-  }
+  });
   if (fs.existsSync(projectFile(root, destination))) observed.observe(destination);
   const prior = stageReceipt(root, selected, name);
   if (!prior) write(root, destination, result, beforeCommit);
