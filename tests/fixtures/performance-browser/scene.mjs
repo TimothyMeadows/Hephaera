@@ -262,18 +262,46 @@ window.exerciseBakedActor = async packageSha256 => {
   check(pausedDriftSamples === 0, 'The baked actor or audio position did not stay paused over multiple animation frames');
   check(worldPoseError(hand, initialHand) < 0.00001, 'Facial presentation changed the current ForgeIdle world pose');
   bodyMixer.setTime(0.75);
+  const sourcePrototype = AudioBufferSourceNode.prototype;
+  const startDescriptor = Object.getOwnPropertyDescriptor(sourcePrototype, 'start');
+  check(typeof startDescriptor?.value === 'function', 'The browser audio buffer source has no observable start method');
+  const starts = [];
   const earliestStart = context.currentTime + leadSeconds;
-  await controller.resume();
+  Object.defineProperty(sourcePrototype, 'start', {
+    ...startDescriptor,
+    value(...args) {
+      const result = Reflect.apply(startDescriptor.value, this, args);
+      if (this.context === context) {
+        const [when, offset, duration] = args;
+        starts.push({when, offset, duration, fixtureBuffer:this.buffer === buffer});
+      }
+      return result;
+    }
+  });
+  try {
+    await controller.resume();
+  } finally {
+    Object.defineProperty(sourcePrototype, 'start', startDescriptor);
+  }
   const latestStart = context.currentTime + leadSeconds;
   check((latestStart - earliestStart) * rate <= frameTicks, 'Web Audio resume scheduling exceeded one frame');
+  const [sourceStart] = starts;
+  check(starts.length === 1 && sourceStart.fixtureBuffer && sourceStart.when >= earliestStart && sourceStart.when <= latestStart,
+    'Resume did not schedule one native start of the fixture audio buffer');
+  const offsetSamples = sourceStart.offset * buffer.sampleRate;
+  const durationSamples = sourceStart.duration * buffer.sampleRate;
+  const expectedOffset = Number(sealed.audio.playableStart) + pausedTick;
+  check(Math.abs(offsetSamples - expectedOffset) < 0.000001
+    && Math.abs(durationSamples - (Number(length) - pausedTick)) < 0.000001,
+    'Native Web Audio scheduled the wrong resumed PCM offset or duration');
   const resumeAudio = transport.read();
   check((resumeAudio.state === 'scheduled' && resumeAudio.tick === pausedTick) || resumeAudio.state === 'playing',
     'Resuming the Blender actor did not retain its paused sample');
-  const expectedTick = (at, start) => pausedTick + Math.max(0, Math.floor((at - start) * rate));
+  const expectedTick = at => pausedTick + Math.max(0, Math.floor((at - sourceStart.when) * rate));
   let firstPlaying, previousTick = pausedTick, advancingSamples = 0;
   const resumed = await waitForPlayingFrame(0, (sample, before, after) => {
-    const minTick = expectedTick(before, latestStart);
-    const maxTick = expectedTick(after, earliestStart);
+    const minTick = expectedTick(before);
+    const maxTick = expectedTick(after);
     check(Number.isFinite(minTick) && Number.isFinite(maxTick) && sample.tick >= previousTick
       && sample.tick >= minTick - 1 && sample.tick <= maxTick + 1,
       'Resumed playback did not progress from the paused sample at the Web Audio clock rate');
@@ -325,7 +353,8 @@ window.exerciseBakedActor = async packageSha256 => {
     peakWink, oppositeWink, jawTravel, bodyPoseError, sampleTick:resumed.tick,
     pausedTick, pausedWink:pausedPose, pausedDriftSamples, pausedFrames, pausedVisibleWinkPixels,
     resumed:{phaseStartTick:middleTick, phaseEndTick, outputTick:resumed.outputTick, expectedWink:resumedExpected,
-      visibleWinkPixels:resumed.visibleWinkPixels, firstPlaying, advancingSamples}};
+      visibleWinkPixels:resumed.visibleWinkPixels, firstPlaying, advancingSamples,
+      nativeStart:{time:sourceStart.when, offsetSamples:Math.round(offsetSamples), durationSamples:Math.round(durationSamples)}}};
 };
 
 async function main() {
