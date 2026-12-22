@@ -655,12 +655,12 @@ process.stdout.write(JSON.stringify({ schemaVersion: 'bubo-execution-result/v1',
     const refs = { track: data.track, receipt: data.evidence, observations };
     const targetFile = f.file(refs[target].path);
     const privateCapture = operation === 'capture' ? [f.original, f.prep.rgb, f.prep.timeline, f.prep.evidence] : [];
-    const protectedFiles = new Set([...Object.values(refs), f.source, f.capturePreparation, ...privateCapture]
-      .filter(Boolean).map(item => f.file(item.path)));
+    const historical = [f.source, f.capturePreparation, ...privateCapture].filter(Boolean);
+    const protectedFiles = new Set([...Object.values(refs), ...historical].map(item => f.file(item.path)));
     const current = artBrief(f, operation, data.track)();
     f.save('model-to-performance', childScript);
     let launching = false, invalidated = false, inject = true;
-    const observed = monitorCaptureResultReads(sub, protectedFiles, targetFile, () => launching, () => invalidated);
+    const observed = monitorCaptureResultReads(sub, protectedFiles, targetFile, () => launching || invalidated, () => invalidated);
     if (change === 'expiry') sub.mock.method(Date, 'now', () => invalidated ? expiry : expiry - 1);
     const invalidate = () => {
       invalidated = true;
@@ -692,6 +692,8 @@ process.stdout.write(JSON.stringify({ schemaVersion: 'bubo-execution-result/v1',
         assert.equal(registered?.sha256, reference.sha256);
         assert.equal(typeof registered.assertReadAuthority, 'function');
       }
+      for (const reference of historical)
+        assert.equal(prepared.scope.has(reference.path), false, 'receiving scope excludes ' + reference.path);
       return execute(workflow, operation, flags, prepared, info, emit, {
         ...hooks,
         beforeLaunch(ownership) {
@@ -700,6 +702,8 @@ process.stdout.write(JSON.stringify({ schemaVersion: 'bubo-execution-result/v1',
             assert.deepEqual(context.references.find(item => item.path === reference.path), {
               ...reference, kind: reference.path === data.track.path ? 'input' : 'review'
             });
+          for (const reference of historical)
+            assert.ok(!context.references.some(item => item.path === reference.path), 'persisted receiving context excludes ' + reference.path);
           launching = true;
           try { hooks.beforeLaunch(ownership); } finally { launching = false; }
         }
