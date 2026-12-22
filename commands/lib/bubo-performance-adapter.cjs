@@ -144,7 +144,7 @@ function stageReceipt(root, selected, name, observe) {
   if (!stage.exists) return null;
   const reference = observe && typeof stage.reference === 'string'
     ? evidenceIdentity(root, stage.reference, JSON_LIMIT, true) : stage.reference;
-  observe?.(reference, JSON_LIMIT);
+  observe?.(reference, JSON_LIMIT, typeof stage.reference === 'string');
   return stage.value ?? read(root, reference);
 }
 
@@ -208,14 +208,15 @@ function admitBakeComposition(root, selected, manifest, observe, expected, requi
     observe?.(reference, limit);
   });
   const pathToComposition = projectFile(root, directory), inventory = [];
-  if (fs.existsSync(pathToComposition)) {
+  const hasComposition = fs.existsSync(pathToComposition);
+  if (hasComposition) {
     observe?.(directory);
     const entries = fs.opendirSync(pathToComposition);
     try {
       for (let entry; inventory.length < 3 && (entry = entries.readSync());) inventory.push(entry.name);
     } finally { entries.closeSync(); }
   }
-  if (!composed && !expected && !required && !inventory.length) return;
+  if (!composed && !expected && !required && !hasComposition) return;
   if (!equal(inventory.sort(), ['curves.json', 'receipt.json'])) fail('The native composition inventory is incomplete or unexpected.');
   const hosted = composed && compositionEvidence(root, selected, composed, observe);
   if (expected && !equal(host, expected.host)) fail('The exact host composition receipt changed before baking.');
@@ -1047,11 +1048,16 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
           const stagePath = selected.host + '/' + stage + '-result.json';
           bakeAdmission?.observe(stagePath);
           if (fs.existsSync(projectFile(root, stagePath))) {
-            priorStage = stageReceipt(root, selected, stage, ref => {
+            let legacy;
+            priorStage = stageReceipt(root, selected, stage, (ref, _limit, legacyReceipt) => {
               stageEvidence.observe(ref);
-              if (typeof ref !== 'string') priorStageReference = ref;
+              if (typeof ref !== 'string') {
+                priorStageReference = ref;
+                legacy = legacyReceipt;
+              }
             });
             if (!priorStage) fail('The existing host ' + stage + ' receipt changed before native launch.');
+            if (legacy) owner.retainStageAdmission(priorStageReference, stageEvidence.verify);
           } else if (nativeOwnership.requireSettledStage(root, selected, stage).exists) {
             fail('The host ' + stage + ' receipt appeared before native launch.');
           }

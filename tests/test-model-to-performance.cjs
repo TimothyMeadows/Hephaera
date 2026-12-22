@@ -2474,6 +2474,10 @@ test('bake requires the exact independently reviewed rig and keeps the Blender s
   await assert.rejects(bake(), /composition inventory is incomplete/);
   assert.equal(f.calls.length, callsBeforeOrphan);
   fs.unlinkSync(f.file(orphan.path));
+  await assert.rejects(bake(), /composition inventory is incomplete/);
+  assert.equal(f.calls.length, callsBeforeOrphan);
+  assert.deepEqual(fs.readdirSync(path.dirname(f.file(orphan.path))), []);
+  fs.rmdirSync(path.dirname(f.file(orphan.path)));
   corruptGeneratedComposition = true;
   await assert.rejects(bake(), /input changed: .*composition\/curves\.json/);
   assert.ok(!fs.existsSync(f.file(scope.host + '/bake-result.json')));
@@ -2514,7 +2518,28 @@ test('bake requires the exact independently reviewed rig and keeps the Blender s
   }
   await withLegacyBake(legacyBake, async () => {
     assert.equal((await f.later('status')).stage, 'baked');
+    const beforeRetry = f.calls.length, canonical = f.file(hostBake);
+    const original = f.file('admitted-legacy-bake.json');
+    const native = fs.statSync(f.file(baked.bakeReceipt.path), { bigint: true });
+    await assert.rejects(f.later('bake'), /Record a passing independent rig review/);
+    assert.equal(f.calls.length, beforeRetry);
+    assert.equal((await f.later('status')).stage, 'baked');
+    fs.renameSync(canonical, original);
+    fs.copyFileSync(original, canonical);
+    const unopened = monitorPathReads(t, file => assert.notEqual(file, canonical, 'A different legacy receipt inode must remain unopened.'));
+    try {
+      await assert.rejects(bake(), /legacy performance stage result does not match its retained admission/);
+      assert.equal(f.calls.length, beforeRetry);
+    } finally {
+      unopened();
+      fs.unlinkSync(canonical);
+      fs.renameSync(original, canonical);
+    }
     assert.deepEqual((await bake()).bakeReceipt, baked.bakeReceipt);
+    assert.equal(f.calls.length, beforeRetry + 1);
+    assert.deepEqual(f.calls.at(-1).request.bakeReceipt, baked.bakeReceipt);
+    const recovered = fs.statSync(f.file(baked.bakeReceipt.path), { bigint: true });
+    assert.deepEqual([recovered.ino, recovered.mtimeNs], [native.ino, native.mtimeNs]);
   });
   const originalStageLocation = f.file(hostBake);
   fs.renameSync(originalStageLocation, modernStage);
