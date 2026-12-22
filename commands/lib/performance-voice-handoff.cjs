@@ -4,6 +4,7 @@ const voice = require('./voice-pipeline.cjs');
 const media = require('./media-pipeline-state.cjs');
 const modelReview = require('./model-review.cjs');
 const fs = require('node:fs');
+const path = require('node:path');
 const { createHash } = require('node:crypto');
 const runtime = require('./bubo-runtime.cjs');
 const { originalIdentity } = require('./media-audio-evidence.cjs');
@@ -89,17 +90,19 @@ function denyLinkedReference(root, ref) {
     fail('Performance evidence requires a single-link file to exclude private VOICE aliases.');
 }
 
-function voiceOwnership(root, recording) {
+function voiceOwnership(root, recording, observe) {
   const managed = identityIndex(), protectedInputs = identityIndex(), declaredCloneInputs = identityIndex();
   const directories = new Set(), states = new Map(), stateRefs = [], cloneStates = [], currentOutputs = new Map();
   const indexedConsent = new Map(), unindexedConsent = new Set();
   const pendingRoots = new Set();
   let entries = 0;
   function admitScanMetadata(ref) {
+    observe?.(ref);
     if (declaredCloneInputs.has(ref) || protectedInputs.has(ref)) voiceMetadataError();
     denyLinkedReference(root, ref);
   }
   function* children(relative, optional) {
+    observe?.(relative);
     const folder = projectFile(root, relative);
     let handle;
     try { handle = fs.opendirSync(folder); }
@@ -190,6 +193,7 @@ function voiceOwnership(root, recording) {
   // Clone declarations can refer to an existing lifecycle event. Establish
   // the full protected set before opening any event in any state.
   for (const stateFile of stateRefs) {
+    observe?.(path.posix.dirname(stateFile.path) + '/events');
     const state = media.load({ root, stateFile, singleLink: true, guardMetadata: admitScanMetadata });
     states.set(state.stateFile, state.identity.sha256);
     const staging = storedPath(state.asset.stagingRoot);
@@ -317,6 +321,17 @@ function assertNoProtectedVoiceReferences(root, refs) {
     assertNoProtected(ref);
     denyLinkedReference(root, ref);
   }
+}
+
+function observeVoiceCustody(root, refs) {
+  const evidence = observeFiles(root, 'VOICE ownership changed during receipt commitment:');
+  const { assertNoProtected } = voiceOwnership(root, undefined, evidence.observe);
+  for (const ref of refs) {
+    assertNoProtected(ref);
+    denyLinkedReference(root, ref);
+  }
+  evidence.verify();
+  return evidence.verify;
 }
 
 function assertNoProtectedVoiceDigest(root, digest) {
@@ -585,4 +600,4 @@ function admit(root, task, purpose, audio, maximumBytes) {
 }
 
 module.exports = { admit, admitSnapshot, assertNoProtectedVoiceIdentity, assertNoProtectedVoiceReference,
-  assertNoProtectedVoiceReferences, assertNoProtectedVoiceDigest };
+  assertNoProtectedVoiceReferences, assertNoProtectedVoiceDigest, observeVoiceCustody };

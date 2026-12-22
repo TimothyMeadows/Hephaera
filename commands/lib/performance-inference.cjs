@@ -112,13 +112,15 @@ function admitSpeech(root, selected, options) {
     speech: { wav, authorization, installation, terms, map, clock, playableStart: '0', playableEnd: clock.length } };
 }
 
-function checkSpeechResult(root, selected, data, input) {
+function checkSpeechResult(root, selected, data, input, observe) {
   fields(data, ['operation', 'stage', 'track', 'evidence', 'qualified'], [], 'Audio2Face result');
   const prefix = selected.output + '/audio2face/attempts/';
   const attempt = typeof data.track?.path === 'string' ? path.posix.dirname(data.track.path) : '';
   if (data.operation !== 'speech' || data.stage !== 'inferred-track' || data.qualified !== false || !attempt.startsWith(prefix)
       || !/^[a-f0-9]{32}$/.test(attempt.slice(prefix.length)) || data.track.path !== attempt + '/speech-track.json'
       || data.evidence?.path !== attempt + '/receipt.json') fail('The Audio2Face result differs from its private attempt allocation.');
+  observe?.(data.track);
+  observe?.(data.evidence);
   const trackRef = evidenceIdentity(root, data.track, TRACK_LIMIT), evidence = evidenceIdentity(root, data.evidence);
   const track = read(root, trackRef, TRACK_LIMIT), receipt = read(root, evidence);
   if (track.schemaVersion !== 'bubo-face-track/v1' || track.kind !== 'speech' || !equal(track.clock, input.clock)

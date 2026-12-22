@@ -1620,12 +1620,20 @@ const speechCommitFailures = [
   ['revoked VOICE content', /Current VOICE technical and independent content decisions/],
   ['expired speech analysis', /source authorization expired.*analysis\.json/],
   ['expired model terms', /source authorization expired.*terms\.json/],
-  ['expired model terms at proof commitment', /source authorization expired.*terms\.json/]
+  ['expired model terms at proof commitment', /source authorization expired.*terms\.json/],
+  ['recording in pending VOICE at proof commitment', managed],
+  ['changed native track at proof commitment', /Protected performance receipt evidence changed.*speech-track\.json/]
 ];
 for (const [failure, expected] of speechCommitFailures) test('speech receipt rejects ' + failure, async t => {
   const f = fixture(t);
-  const candidate = await f.makeCandidate('preset-speech', 'late-inference-take', .25, { native: true, reviewable: true });
-  await f.acceptPreset(candidate);
+  const recordingConflict = failure === 'recording in pending VOICE at proof commitment';
+  const changedTrack = failure === 'changed native track at proof commitment';
+  const candidate = recordingConflict ? undefined
+    : await f.makeCandidate('preset-speech', 'late-inference-take', .25, { native: true, reviewable: true });
+  if (candidate) await f.acceptPreset(candidate);
+  const recordingBytes = wav(.125);
+  const source = candidate?.output ?? f.save('recordings/inference.wav', recordingBytes);
+  const pendingVoice = recordingConflict && await f.makeCandidate('preset-speech', 'pending-inference-copy', .25, { pending: true });
   // This host-only fixture substitutes the native worker, including on ARM test hosts.
   const arch = Object.getOwnPropertyDescriptor(process, 'arch');
   Object.defineProperty(process, 'arch', { ...arch, value: 'x64' });
@@ -1639,12 +1647,12 @@ for (const [failure, expected] of speechCommitFailures) test('speech receipt rej
     sdkRevision: 'b'.repeat(40), target, profile: 'regression', modelId: 'fixture', toolRoot, worker, model,
     samplingRate: 16000, files: [worker, model, solver, notice] });
   const expiresAt = '2099-01-01T00:00:00Z', early = '2044-01-01T00:00:00Z';
-  const failedProof = failure === 'expired model terms at proof commitment';
+  const failedProof = failure === 'expired model terms at proof commitment' || recordingConflict || changedTrack;
   const terms = f.save('speech-admin/terms.json', { schemaVersion: 'bubo-audio2face-terms/v1', task: performance,
     purpose: 'local-audio2face-inference', installation, modelId: 'fixture', authorized: true, maximumAttempts: 1,
     expiresAt: failure.startsWith('expired model terms') ? early : expiresAt });
   const authorization = f.save('speech-admin/analysis.json', { schemaVersion: 'bubo-performance-input-authorization/v1',
-    task: performance, purpose: 'model-to-performance', scope: 'speech-analysis', source: candidate.output, authorized: true,
+    task: performance, purpose: 'model-to-performance', scope: 'speech-analysis', source, authorized: true,
     expiresAt: failure === 'expired speech analysis' ? early : expiresAt });
   const style = f.save('STYLE.md', fs.readFileSync(path.join(__dirname, '..', 'STYLE.md')));
   const scope = inferenceLocations(performance);
@@ -1652,7 +1660,7 @@ for (const [failure, expected] of speechCommitFailures) test('speech receipt rej
   const localSelection = f.save(scope.taskRoot + '/local-selection.json', { schemaVersion: 1, pipeline: 'LOCAL',
     fallbackPolicy: 'stop', styleContract: 'STYLE.md', styleSha256: style.sha256, selectionSource: 'prompt' });
   const map = f.save('speech-admin/map.json', { schemaVersion: 'bubo-audio2face-map/v1', bindings: [{ fixture: true }] });
-  const audio = f.selection('VOICE', candidate.output, candidate.state);
+  const audio = candidate ? f.selection('VOICE', source, candidate.state) : f.selection('recording', source);
   const selection = f.save('speech-admin/input.json', { schemaVersion: 'hephaera-performance-speech-selection/v1',
     backend: SPEECH_BACKEND, audio, authorization, installation,
     terms, map, localSelection, budgets: { timeoutSeconds: 30, maxLogBytes: 16384 } });
@@ -1684,7 +1692,17 @@ for (const [failure, expected] of speechCommitFailures) test('speech receipt rej
       }
       return fd;
     });
-    if (failure !== 'edited pending result') t.mock.method(fs, 'fsyncSync', fd => {
+    if (recordingConflict || changedTrack) {
+      const unlink = fs.unlinkSync;
+      t.mock.method(fs, 'unlinkSync', file => {
+        unlink(file);
+        if (file === pendingFile && !changed) {
+          if (recordingConflict) f.save(pendingVoice.staging + '/copied.wav', recordingBytes);
+          else fs.appendFileSync(path.join(f.root, track.path), ' ');
+          changed = true;
+        }
+      });
+    } else if (failure !== 'edited pending result') t.mock.method(fs, 'fsyncSync', fd => {
       sync(fd);
       if (!changed && fd === pending) {
         changed = true;
@@ -1715,10 +1733,18 @@ for (const [failure, expected] of speechCommitFailures) test('speech receipt rej
     assert.equal(fs.existsSync(proofFolder), false);
     return;
   }
-  expiry.mock.restore();
+  expiry?.mock.restore();
   assert.deepEqual(fs.readdirSync(proofFolder), []);
   const outcome = JSON.parse(fs.readFileSync(path.join(f.root, outcomePath), 'utf8'));
   assert.deepEqual(outcome.track, nativeTrack);
+  if (recordingConflict) {
+    assert.deepEqual(fs.readFileSync(path.join(f.root, pendingVoice.staging, 'copied.wav')), recordingBytes);
+    return;
+  }
+  if (changedTrack) {
+    assert.notEqual(identity(f.root, nativeTrack.path).sha256, nativeTrack.sha256);
+    return;
+  }
   const copiedTrack = f.save('test-performance/copied-native.json', fs.readFileSync(path.join(f.root, nativeTrack.path)));
   assert.equal(copiedTrack.sha256, nativeTrack.sha256);
   fs.unlinkSync(path.join(f.root, nativeTrack.path));

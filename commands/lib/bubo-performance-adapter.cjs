@@ -318,9 +318,16 @@ function checkedResult(prepared, selected, operation, result, launched) {
       || result.status !== 'succeeded' || !launched || result.hostContextSha256 !== launched.hostContextSha256) {
     fail('Native performance result does not bind the exact workflow, operation, request and context.');
   }
-  evidenceIdentity(root, { path: launched.contextFile, sha256: launched.hostContextSha256 });
-  for (const ref of prepared.scope.values())
+  const context = { path: launched.contextFile, sha256: launched.hostContextSha256 };
+  const custody = prepared.inference || prepared.diagnostic || prepared.contact ? pipeline.observeReceiptEvidence(root) : undefined;
+  const observe = custody?.observe;
+  observe?.(context);
+  evidenceIdentity(root, context);
+  for (const ref of prepared.scope.values()) {
+    observe?.(plain(ref));
     (ref.protectedEvidence ? evidenceIdentity : persistedIdentity)(root, plain(ref), ref.limit);
+  }
+  prepared.receiptEvidence = custody;
   verifyProtectedTool(root, prepared);
   if (!result.data || typeof result.data !== 'object' || Array.isArray(result.data)) fail('Native performance data envelope is missing.');
   if (prepared.registration)
@@ -329,15 +336,15 @@ function checkedResult(prepared, selected, operation, result, launched) {
   if (prepared.stream)
     return bufferedPlayback.checkedResult(root, selected, result.data, prepared.stream, requestRef, launched.hostContextSha256);
   if (prepared.inference) {
-    if (operation === 'speech') return localInference.checkSpeechResult(root, selected, result.data, prepared.inference.speech);
-    const { workerTrack } = gnmInference.gnmResultEvidence(root, selected, operation, result.data, prepared.inference, prepared.backend);
+    if (operation === 'speech') return localInference.checkSpeechResult(root, selected, result.data, prepared.inference.speech, observe);
+    const { workerTrack } = gnmInference.gnmResultEvidence(root, selected, operation, result.data, prepared.inference, prepared.backend, { observe });
     prepared.gnmWorkerTrack = workerTrack;
     return result.data;
   }
   if (prepared.rigApproval && !equal(prepared.rigApproval.decision,
     require('./performance-release.cjs').latest(root, selected, 'rig')?.ref ?? null)) fail('The latest rig review changed during execution.');
-  if (prepared.diagnostic) return calibration.checkedResult(root, selected, prepared.diagnostic, result.data);
-  if (prepared.contact) return contactQa.checkedResult(root, selected, prepared.contact, result.data);
+  if (prepared.diagnostic) return calibration.checkedResult(root, selected, prepared.diagnostic, result.data, observe);
+  if (prepared.contact) return contactQa.checkedResult(root, selected, prepared.contact, result.data, observe);
   if (['init', 'compose'].includes(operation) || result.data.manifest) {
     if (result.data.manifest?.path !== selected.manifest) fail('Native result references a different performance manifest.');
     evidenceIdentity(root, result.data.manifest);
@@ -449,9 +456,11 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
       if (!equal(fresh[key], admitted[key]) || !equal(fresh.policy, admitted.policy) || !equal(fresh.tool, tool)
           || !equal([...fresh.scope.values()], [...admitted.scope.values()])) fail('The inference selection changed during execution.');
       const pinned = diagnosticIdentity(info);
-      const writeResult = (resultRoot, name, value) => write(resultRoot, name, value, prepared.revalidateAdmission);
+      const verifyCommit = pipeline.admitAtCommit(prepared.revalidateAdmission, prepared.receiptEvidence?.verify);
+      const writeResult = (resultRoot, name, value) => write(resultRoot, name, value, verifyCommit);
       const workerEvidence = prepared.gnmWorkerTrack ? { workerTrack: prepared.gnmWorkerTrack } : {};
       const outcome = writeResult(root, stateRoot + '/' + operation + '-result.json', { ...data, pinned, requestId, ...workerEvidence });
+      prepared.receiptEvidence?.observe(outcome);
       if (speech) localInference.retainSpeech(writeResult, root, data, prepared, launched, pinned, outcome);
       else writeResult(root, stateRoot + '/gnm-provenance.json', { schemaVersion: 'hephaera-performance-verified-gnm/v1', requestId, pinned,
         request: requestRef, context: { path: launched.contextFile, sha256: launched.hostContextSha256 }, result: outcome,

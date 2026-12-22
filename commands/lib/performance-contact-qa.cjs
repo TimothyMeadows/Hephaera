@@ -1,7 +1,7 @@
 'use strict';
 
 const path = require('node:path');
-const { BINARY_LIMIT, JSON_LIMIT, TRACK_LIMIT, equal, fail, fields, readEvidence, write } = require('./performance-pipeline.cjs');
+const { BINARY_LIMIT, JSON_LIMIT, TRACK_LIMIT, equal, fail, fields, readEvidence, write, admitAtCommit } = require('./performance-pipeline.cjs');
 
 const PROBES = 'bubo-performance-contact-probes/v1';
 const REPORT = 'bubo-performance-contact-qa/v1';
@@ -46,7 +46,7 @@ function admit(root, selected, mode, { baked, rig, inspection, review, manifest,
     calibration: { rigReceipt, inspection, review } };
 }
 
-function checkedResult(root, selected, admitted, data) {
+function checkedResult(root, selected, admitted, data, observe) {
   const keys = ['manifest', 'bakeReceipt', 'package', 'glb', 'probes'];
   if (data.stage !== 'contact-measured' || data.mode !== admitted.mode || keys.some(key => !equal(data[key], admitted[key])))
     fail('Native contact measurement does not identify the exact admitted candidate and probes.');
@@ -55,6 +55,7 @@ function checkedResult(root, selected, admitted, data) {
   if (typeof evidence?.path !== 'string' || !evidence.path.startsWith(prefix)
       || !/^[a-f0-9]{32}\/contact-qa\/contact-qa\.json$/.test(evidence.path.slice(prefix.length)))
     fail('Native contact report escaped its allocated private attempt path.');
+  observe?.(evidence);
   const report = readEvidence(root, evidence, REPORT_LIMIT);
   if (report.schemaVersion !== REPORT || !/^4\.5\./.test(report.blenderVersion || '') || report.freshImport !== true
       || report.clip !== CLIP || report.units !== 'meters' || report.bodyLayer !== 'independent-face'
@@ -77,7 +78,7 @@ function retain(root, prepared, launched, pinned, data) {
     schemaVersion: 'hephaera-performance-contact-measurement/v1', requestId: prepared.requestId, pinned,
     request: prepared.requestRef, context: { path: launched.contextFile, sha256: launched.hostContextSha256 },
     calibration: prepared.contact.calibration, ...data
-  }, prepared.revalidateAdmission);
+  }, admitAtCommit(prepared.revalidateAdmission, prepared.receiptEvidence?.verify));
 }
 
 module.exports = { admit, checkedResult, retain };

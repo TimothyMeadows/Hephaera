@@ -95,6 +95,39 @@ function observeAuthorizations(root) {
   };
 }
 
+function observeReceiptEvidence(root) {
+  const files = observeFiles(root, 'Protected performance receipt evidence changed during commitment:');
+  const references = new Map();
+  return {
+    observe(ref) {
+      files.observe(ref);
+      references.set(ref.path, ref);
+    },
+    verify() {
+      const { observeVoiceCustody } = require('./performance-voice-handoff.cjs');
+      const verifyCustody = observeVoiceCustody(root, [...references.values()]);
+      files.verify();
+      return () => {
+        verifyCustody();
+        files.verify();
+      };
+    }
+  };
+}
+
+function admitAtCommit(revalidate, verifyEvidence) {
+  if (!revalidate && !verifyEvidence) return undefined;
+  return () => {
+    const verify = revalidate?.();
+    return () => {
+      const settled = verifyEvidence?.();
+      verify?.();
+      revalidate?.();
+      settled?.();
+    };
+  };
+}
+
 function identity(root, value, limit = JSON_LIMIT, options = {}) {
   const ref = typeof value === 'string' ? { path: value } : fields(value, ['path', 'sha256'], [], 'file identity');
   if (typeof value !== 'string' && (typeof ref.sha256 !== 'string' || !SHA.test(ref.sha256))) fail('A SHA-256 file identity is required.');
@@ -596,5 +629,5 @@ function admitAuthoring(root, add, task, selected, { clock, audioSelection, mode
 
 module.exports = { CACHE, ID, SHA, JSON_LIMIT, TRACK_LIMIT, BINARY_LIMIT, fail, equal, fields, ident, currentExpiry, rootDirectory,
   projectFile, identity, persistedIdentity, read, persistedRead, evidenceIdentity, readEvidence, locations, locationFromManifest, write,
-  reconcileInterruptedWrite, collect, collectPolicy, budgets,
+  reconcileInterruptedWrite, collect, collectPolicy, budgets, admitAtCommit, observeReceiptEvidence,
   admitBrief, admitDialogue, authoringSubject, importedSpeechSubject, observeFiles, observeAuthorizations };

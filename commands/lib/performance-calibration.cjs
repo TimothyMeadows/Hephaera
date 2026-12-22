@@ -1,6 +1,7 @@
 'use strict';
 
-const { BINARY_LIMIT, JSON_LIMIT, TRACK_LIMIT, SHA, equal, fail, fields, evidenceIdentity, readEvidence, write } = require('./performance-pipeline.cjs');
+const { BINARY_LIMIT, JSON_LIMIT, TRACK_LIMIT, SHA, equal, fail, fields, evidenceIdentity, readEvidence, write,
+  admitAtCommit } = require('./performance-pipeline.cjs');
 
 const PLAN = 'bubo-performance-calibration-plan/v1';
 const STAGE = 'rig-calibration-verified';
@@ -66,7 +67,7 @@ function admit(root, selected, admitted, manifest, rig, tool, planPath, add, cat
     source, build, rigFingerprint: rigMap.rigFingerprint, clip: CLIP, controlCoverage, poses, peaks };
 }
 
-function checkedResult(root, selected, admitted, data) {
+function checkedResult(root, selected, admitted, data, observe) {
   const identityFields = ['manifest', 'mode', 'stage', 'calibration', 'rigReceipt', 'inspection', 'rigFingerprint', 'clip', 'controlCoverage'];
   fields(data, [...identityFields, 'clock', 'poses', ...Object.keys(ARTIFACTS), 'evidence'], [], 'native calibration result');
   if (identityFields.some(key => !equal(data[key], admitted[key]))) fail('Native calibration changed the exact admitted rig, plan or coverage.');
@@ -91,6 +92,7 @@ function checkedResult(root, selected, admitted, data) {
   if (!ATTEMPT.test(attempt) || leaf !== 'receipt.json' || trailing !== undefined) fail('Native calibration receipt escaped its private attempt.');
   for (const [key, [leafPath, limit]] of Object.entries(ARTIFACTS)) {
     if (data[key]?.path !== `${selected.staging}/${attempt}/${leafPath}`) fail('Native calibration artifact escaped its allocated attempt: ' + key);
+    observe?.(data[key]);
     evidenceIdentity(root, data[key], limit);
   }
   const curveData = readEvidence(root, data.curves, TRACK_LIMIT);
@@ -112,6 +114,7 @@ function checkedResult(root, selected, admitted, data) {
       || reimport.maxRotationTravelErrorDegrees < 0 || reimport.maxRotationTravelErrorDegrees > .25)
     fail('Calibration requires fresh Blender 4.5 verification of the exact diagnostic artifacts.');
   const { evidence, ...result } = data;
+  observe?.(evidence);
   const receipt = readEvidence(root, evidence);
   if (receipt.schemaVersion !== 'bubo-performance-calibration-receipt/v1' || !equal(receipt.source, admitted.source)
       || receipt.runtimeBuildSha256 !== admitted.build || !equal(receipt.result, result))
@@ -123,7 +126,7 @@ function retain(root, prepared, launched, pinned, data) {
   return write(root, prepared.stateRoot + '/calibration-result.json', {
     schemaVersion: 'hephaera-performance-rig-calibration/v1', requestId: prepared.requestId, pinned,
     request: prepared.requestRef, context: { path: launched.contextFile, sha256: launched.hostContextSha256 }, ...data
-  }, prepared.revalidateAdmission);
+  }, admitAtCommit(prepared.revalidateAdmission, prepared.receiptEvidence?.verify));
 }
 
 module.exports = { PLAN, admit, checkedResult, retain };

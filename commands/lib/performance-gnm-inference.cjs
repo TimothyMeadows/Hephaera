@@ -175,13 +175,15 @@ function admitGnm(root, selected, options, operation, capability) {
     gnm: { backend: value.backend, installation: registration, terms, source, authorization } };
 }
 
-function gnmResultEvidence(root, selected, operation, data, admitted, capability, { historical = false } = {}) {
+function gnmResultEvidence(root, selected, operation, data, admitted, capability, { historical = false, observe } = {}) {
   fields(data, ['operation', 'stage', 'track', 'evidence', 'qualified'], [], 'GNM result');
   const prefix = selected.output + '/gnm/attempts/';
   const attempt = typeof data.track?.path === 'string' ? path.posix.dirname(data.track.path) : '';
   if (data.operation !== operation || data.stage !== 'inferred-track' || data.qualified !== false || !attempt.startsWith(prefix)
       || !/^[a-f0-9]{32}$/.test(attempt.slice(prefix.length)) || data.track.path !== attempt + '/track.json' || data.evidence?.path !== attempt + '/receipt.json')
     fail('The GNM result differs from its allocated private attempt.');
+  observe?.(data.track);
+  observe?.(data.evidence);
   const track = evidenceIdentity(root, data.track, TRACK_LIMIT), evidence = evidenceIdentity(root, data.evidence);
   const receipt = read(root, evidence), canonical = read(root, track, TRACK_LIMIT), request = admitted.gnm;
   if (canonical.schemaVersion !== 'bubo-face-track/v1' || canonical.kind !== (operation === 'poses' ? 'authored' : 'capture')
@@ -190,12 +192,16 @@ function gnmResultEvidence(root, selected, operation, data, admitted, capability
       || !equal(receipt.original, admitted.original) || !equal(receipt.track, track) || !equal(receipt.clock, admitted.clock)
       || !['source', 'installation', 'terms', 'authorization'].every(name => equal(receipt[name], request[name]))
       || !exactRef(receipt.observations, attempt + '/worker-evidence.json')) fail('The GNM result does not bind the selected source, model and protected request.');
+  observe?.(receipt.observations);
   const observations = evidenceIdentity(root, receipt.observations, 2 * MB);
   const workerTrack = receipt.workerTrack;
   const observedWorker = read(root, observations, 2 * MB).workerTrackSha256;
   if (!exactRef(workerTrack, attempt + '/worker-track.json') || observedWorker !== workerTrack.sha256)
     fail('The GNM worker track differs from its retained native observations.');
-  if (!historical) evidenceIdentity(root, workerTrack, TRACK_LIMIT);
+  if (!historical) {
+    observe?.(workerTrack);
+    evidenceIdentity(root, workerTrack, TRACK_LIMIT);
+  }
   return { workerTrack, observations };
 }
 
