@@ -487,8 +487,9 @@ test('an intact legacy version still admits its exact original recipe', async t 
 });
 
 test('a killed init resumes from its owned reservation before native creation or recovers the verified manifest', async t => {
-  for (const phase of ['reservation', 'manifest', 'result link']) {
+  for (const phase of ['reservation', 'manifest', 'result link', 'original result unlink']) {
     const afterWrite = phase === 'manifest', afterLink = phase === 'result link';
+    const afterOriginalUnlink = phase === 'original result unlink';
     await t.test(phase, async sub => {
       const f = fixture(sub);
       const expiry = '2044-01-01T00:00:00Z';
@@ -537,7 +538,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { createAdapter } = require(${JSON.stringify(require.resolve('../commands/lib/bubo-performance-adapter.cjs'))});
 const metadata = { verified: () => (${JSON.stringify(metadata)}) };
-const execute = ${afterWrite || afterLink} ? undefined : () => {
+const execute = ${afterWrite || afterLink || afterOriginalUnlink} ? undefined : () => {
   fs.writeFileSync('interrupt-ready', '', { flag: 'wx' });
   return new Promise(() => setInterval(() => {}, 1000));
 };
@@ -548,6 +549,13 @@ if (${afterLink}) {
     if (path.basename(to) === 'init-result.json') process.exit(89);
   };
 }
+if (${afterOriginalUnlink}) {
+  const unlink = fs.unlinkSync;
+  fs.unlinkSync = file => {
+    unlink(file);
+    if (path.basename(file).startsWith('init-result.json.') && file.endsWith('.pending')) process.exit(86);
+  };
+}
 createAdapter({ metadata, execute }).run('init', ${JSON.stringify(options)}).catch(error => { console.error(error); process.exitCode = 1; });
 `);
       const host = startTestHost(f.root, f.file(writer.path));
@@ -556,6 +564,45 @@ createAdapter({ metadata, execute }).run('init', ${JSON.stringify(options)}).cat
         if (host.child.exitCode === null && host.child.signalCode === null) host.child.kill('SIGKILL');
         await host.closed;
       });
+      if (afterOriginalUnlink) {
+        await host.exited;
+        assert.equal(host.child.exitCode, 86, host.errors);
+        const receipt = f.file(scope.host + '/init-result.json');
+        assert.equal(fs.statSync(receipt).nlink, 1);
+        const initialized = identity(f.root, scope.manifest);
+        const claims = () => fs.readdirSync(f.file(operationFolder)).filter(name => /^claim-/.test(name)).length;
+        assert.equal(claims(), 1);
+        const retry = () => createAdapter({ metadata: { verified: () => metadata }, execute() {
+          assert.fail('Single-link recovery must not launch Bubo');
+        } }).run('init', options);
+        const foreign = receipt + '.original';
+        fs.renameSync(receipt, foreign);
+        fs.copyFileSync(foreign, receipt);
+        const open = fs.openSync;
+        const spy = sub.mock.method(fs, 'openSync', (file, ...args) => {
+          assert.notEqual(file, receipt, 'the unresolved original publication receipt must stay unopened');
+          return open(file, ...args);
+        });
+        const interrupted = await f.later('status');
+        assert.equal(interrupted.stage, 'initialization-incomplete');
+        assert.equal(interrupted.nativeOperation.state, 'recoverable');
+        await assert.rejects(f.later('compose'), /Retry init with the exact retained inputs/);
+        await assert.rejects(f.init({ version: 'take-02', 'parent-manifest': scope.manifest }), /Retry init with the exact retained inputs/);
+        assert.equal(claims(), 1);
+        await assert.rejects(retry(), /does not match its retained publication/);
+        assert.equal((await f.later('status')).stage, 'initialization-incomplete');
+        spy.mock.restore();
+        fs.unlinkSync(receipt);
+        fs.renameSync(foreign, receipt);
+        assert.deepEqual(await retry(), { manifest: initialized, mode: 'directed', stage: 'initialized' });
+        assert.equal(claims(), 3);
+        assert.equal(f.calls.length, 0);
+        assert.equal(fs.readFileSync(f.file('native-operation-log'), 'utf8').trim(), 'init');
+        const recovered = await f.later('status');
+        assert.equal(recovered.stage, 'initialized');
+        assert.equal(recovered.nativeOperation.state, 'completed');
+        return;
+      }
       if (afterLink) {
         await host.exited;
         assert.equal(host.child.exitCode, 89, host.errors);

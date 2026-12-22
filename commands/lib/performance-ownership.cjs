@@ -159,10 +159,16 @@ function unfinishedInitRecovery(root, selected, history) {
   for (const owner of initializationHistory(root, selected, history)) {
     const observed = outcome(root, owner);
     if (observed.state === 'completed' || !observed.observation) return null;
-    if (observed.observation === 'interrupted-before-launch') {
-      const recovery = event(root, owner, 'init-result-recovery');
-      if (recovery) return { owner, recovery };
-    }
+    if (observed.state !== 'recoverable') continue;
+    const recovery = observed.observation === 'interrupted-before-launch';
+    if (!recovery && !['observed-close', 'native-process-exited'].includes(observed.observation)) continue;
+    const name = recovery ? 'init-result-recovery' : 'init-result-publication';
+    const witness = event(root, owner, name);
+    if (!witness) continue;
+    const originSha256 = recovery ? witness.originSha256 : owner.ref.sha256;
+    const resultSha256 = recovery ? witness.resultSha256 : witness.publication?.sha256;
+    if (![originSha256, resultSha256].every(value => typeof value === 'string' && SHA.test(value))) invalid();
+    return { owner, name, witness, originSha256, resultSha256 };
   }
   return null;
 }
@@ -269,8 +275,8 @@ function acquire(root, selected, operation, initializationSha256, recoverInitRes
               || !['observed-close', 'native-process-exited'].includes(observed.observation)
               || !published.publication || !published.result || !reservation || !dispatch)
             fail('A linked initialization result has no exact retired publication witness.');
-          if (interruptedRecovery && (interruptedRecovery.recovery.originSha256 !== previous.ref.sha256
-              || interruptedRecovery.recovery.resultSha256 !== published.publication.sha256))
+          if (interruptedRecovery && (interruptedRecovery.originSha256 !== previous.ref.sha256
+              || interruptedRecovery.resultSha256 !== published.publication.sha256))
             fail('The single-link initialization receipt differs from its interrupted recovery.');
           return { owner: previous.ref, observed, launch: dispatch, reservation, publication: published.publication, result: published.result };
         }
@@ -288,7 +294,7 @@ function acquire(root, selected, operation, initializationSha256, recoverInitRes
           if (!recoveryRef) invalid();
           evidenceIdentity(root, recoveryRef, 16384);
           if (!equal(inspect(), retained) || interruptedRecovery
-              && !equal(event(root, interruptedRecovery.owner, 'init-result-recovery'), interruptedRecovery.recovery))
+              && !equal(event(root, interruptedRecovery.owner, interruptedRecovery.name), interruptedRecovery.witness))
             fail('The retired initialization publication witness changed.');
         }
       };
