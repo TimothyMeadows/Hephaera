@@ -1402,6 +1402,10 @@ adapter.run('bake', ${JSON.stringify(stageOptions)}).catch(error => { console.er
       assert.notEqual(substituted.stageBuild, '0'.repeat(64));
       fs.writeFileSync(launch, JSON.stringify({ ...substituted, stageBuild: '0'.repeat(64) }), { flag: 'wx' });
       await blocked(/stage journal has no exact retired native close/, 'A changed retired launch cannot open the linked journal or pending body.');
+      const otherRequest = substituted.request.path.replace(/\/perf-[^/]+\/request\.json$/, '/perf-' + crypto.randomUUID() + '/request.json');
+      assert.notEqual(otherRequest, substituted.request.path);
+      fs.writeFileSync(launch, JSON.stringify({ ...substituted, request: { ...substituted.request, path: otherRequest } }));
+      await blocked(/stage journal has no exact retired native close/, 'A foreign request path with the original digest cannot open the linked journal.');
       stillOwned(savedLaunch, launchBefore);
       stillOwned(close, closeBefore);
       stillOwned(witness, witnessBefore);
@@ -1432,6 +1436,35 @@ adapter.run('bake', ${JSON.stringify(stageOptions)}).catch(error => { console.er
     assert.equal(fs.existsSync(first.pending), false);
     stillOwned(f.file(nativeReceipt), nativeBefore);
     assert.deepEqual(recovered.bakeReceipt, first.result.receipt);
+    assert.equal(fs.readFileSync(f.file('bake-native-log'), 'utf8').trim(), 'author\nverify');
+    return;
+  }
+  if (firstPublisherCase === 'close only') {
+    const first = await interruptedBake('first-completed-close', { ...options, 'rig-review': review.path }, 'closed');
+    const close = f.file(first.recordPath), witness = close.replace(/\.json$/, '-publication.json');
+    const stat = fs.statSync(close, { bigint: true });
+    const native = fs.statSync(f.file(nativeReceipt), { bigint: true });
+    assert.equal(stat.nlink, 1n);
+    assert.ok(fs.statSync(witness).isFile());
+    assert.ok(!fs.existsSync(path.join(path.dirname(close), 'stage-result-publication.json')));
+    const held = close + '.retained';
+    fs.renameSync(close, held);
+    fs.copyFileSync(held, close);
+    assert.notEqual(fs.statSync(close, { bigint: true }).ino, stat.ino);
+    const unopened = monitorPathReads(t, file => assert.notEqual(file, close, 'A foreign close body must remain unopened.'));
+    try {
+      await assert.rejects(adapter.run('bake', options), /settled performance stage result does not match.*closed\.json/);
+      assert.equal(fs.readFileSync(f.file('bake-native-log'), 'utf8').trim(), 'author');
+      assert.ok(!fs.existsSync(f.file(hostReceipt)));
+    } finally {
+      unopened();
+      fs.unlinkSync(close);
+      fs.renameSync(held, close);
+    }
+    const recovered = await adapter.run('bake', options);
+    assert.deepEqual(recovered.bakeReceipt, first.bakeEnvelope.data.bakeReceipt);
+    assert.equal(fs.statSync(close, { bigint: true }).ino, stat.ino);
+    assert.equal(fs.statSync(f.file(nativeReceipt), { bigint: true }).ino, native.ino);
     assert.equal(fs.readFileSync(f.file('bake-native-log'), 'utf8').trim(), 'author\nverify');
     return;
   }
@@ -1506,20 +1539,21 @@ adapter.run('bake', ${JSON.stringify(stageOptions)}).catch(error => { console.er
   assert.equal(fs.statSync(firstRecord).nlink, 1);
   assert.equal(fs.existsSync(first.pending), false);
   const firstClose = f.file(first.recordPath), originalClose = fs.readFileSync(firstClose);
+  const alteredClose = /settled performance stage result does not match.*closed\.json/;
   const unprovenClose = JSON.parse(originalClose);
   delete unprovenClose.bakeEnvelope;
   fs.writeFileSync(firstClose, JSON.stringify(unprovenClose));
-  await assert.rejects(adapter.run('bake', { ...options, 'rig-review': review.path }), /no exact retired successful result/);
+  await assert.rejects(adapter.run('bake', { ...options, 'rig-review': review.path }), alteredClose);
   delete unprovenClose.pid;
   fs.writeFileSync(firstClose, JSON.stringify(unprovenClose));
-  await assert.rejects(adapter.run('bake', { ...options, 'rig-review': review.path }), /no exact launch and close evidence/);
+  await assert.rejects(adapter.run('bake', { ...options, 'rig-review': review.path }), alteredClose);
   unprovenClose.pid = JSON.parse(originalClose).pid;
   delete unprovenClose.signal;
   fs.writeFileSync(firstClose, JSON.stringify(unprovenClose));
-  await assert.rejects(adapter.run('bake', { ...options, 'rig-review': review.path }), /no exact launch and close evidence/);
+  await assert.rejects(adapter.run('bake', { ...options, 'rig-review': review.path }), alteredClose);
   for (const impossible of [{ status:0x100000000, signal:null }, { status:null, signal:'SIGBOGUS' }]) {
     fs.writeFileSync(firstClose, JSON.stringify({ ...unprovenClose, ...impossible }));
-    await assert.rejects(adapter.run('bake', { ...options, 'rig-review': review.path }), /no exact launch and close evidence/);
+    await assert.rejects(adapter.run('bake', { ...options, 'rig-review': review.path }), alteredClose);
     onlyAuthor();
   }
   const displacedClose = f.file('original-closed-event.json');
@@ -1701,6 +1735,7 @@ adapter.run('bake', ${JSON.stringify(stageOptions)}).catch(error => { console.er
 
 test('interrupted bake retries verify the exact completed native bake without authoring again', t => interruptedBakeFixture(t));
 test('interrupted bake retries settle an exact linked publication journal', t => interruptedBakeFixture(t, 'linked journal'));
+test('interrupted bake retries require the exact completed close before any stage publication', t => interruptedBakeFixture(t, 'close only'));
 test('interrupted bake retries fence a first publisher without close or publication evidence',
   t => interruptedBakeFixture(t, 'missing proofs'));
 test('interrupted bake retries fence missing first receipts while the publisher witness survives',
@@ -2621,6 +2656,36 @@ test('bake requires the exact independently reviewed rig and keeps the Blender s
   assert.deepEqual(f.calls.at(-1).request.bakeReceipt, baked.bakeReceipt);
   assert.equal(f.calls.at(-1).request.bodyClip, 'Forge idle');
   assert.deepEqual(f.calls.at(-1).context.tools[0], { ...blender, kind: 'blender' });
+  const publishedOwner = nativeOwnership.describe(f.root, f.scope).attempt;
+  await t.test('a surviving publication witness prevents a foreign stage receipt from being admitted as legacy', async sub => {
+    const journal = f.file(publishedOwner + '/stage-result-publication.json');
+    const witness = f.file(publishedOwner + '/stage-result-publication-publication.json');
+    const receipt = f.file(scope.host + '/bake-result.json');
+    const original = fs.statSync(receipt, { bigint: true });
+    assert.equal(read(f.root, publishedOwner + '/finished.json').outcome, 'completed');
+    assert.ok(fs.statSync(witness).isFile());
+    fs.renameSync(journal, journal + '.retained');
+    fs.renameSync(receipt, receipt + '.retained');
+    fs.copyFileSync(receipt + '.retained', receipt);
+    assert.notEqual(fs.statSync(receipt, { bigint: true }).ino, original.ino);
+    const pathReads = [];
+    const watch = monitorPathReads(sub, file => { if (file === receipt) pathReads.push(file); });
+    try {
+      const start = f.calls.length;
+      assert.match((await f.later('status')).reason, /bake receipt is incomplete/);
+      await assert.rejects(f.later('verify-package'), /bake receipt is incomplete/);
+      await assert.rejects(bake(), /bake receipt is incomplete/);
+      assert.equal(f.calls.length, start);
+      assert.deepEqual(pathReads, [], 'The foreign legacy-looking receipt must stay unopened.');
+    } finally {
+      watch();
+      fs.unlinkSync(receipt);
+      fs.renameSync(receipt + '.retained', receipt);
+      fs.renameSync(journal + '.retained', journal);
+    }
+    assert.equal(fs.statSync(receipt, { bigint: true }).ino, original.ino);
+    assert.equal((await f.later('status')).stage, 'baked');
+  });
   missingVerification = true;
   await assert.rejects(bake(), /omitted the exact verification artifact/);
   missingVerification = false;

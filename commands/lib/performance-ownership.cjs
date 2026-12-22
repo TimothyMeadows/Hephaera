@@ -122,12 +122,31 @@ function event(root, owner, name, reference) {
   if (!fs.existsSync(projectFile(root, location))) return null;
   if (reference && reference.path !== location) invalid();
   const lengthLimit = name === 'closed' || name === 'stage-result-publication' ? JSON_LIMIT : 16384;
-  const value = read(root, reference ?? location, lengthLimit);
+  const value = name === 'closed' ? ownedClose(root, owner, reference).value
+    : read(root, reference ?? location, lengthLimit);
+  return validateEvent(owner, name, value);
+}
+
+function validateEvent(owner, name, value) {
   if (value.schemaVersion !== EVENT || value.ownerSha256 !== owner.ref.sha256 || value.event !== name) invalid();
   return value;
 }
 
-function settleOwnerEvent(root, owner, name, current) {
+function ownedClose(root, owner, expected) {
+  const name = owner.directory + '/closed.json';
+  const witnessName = owner.directory + '/closed-publication.json';
+  if (!fs.existsSync(projectFile(root, witnessName))) {
+    const reference = expected ?? evidenceIdentity(root, name, JSON_LIMIT, true);
+    return { value: read(root, reference, JSON_LIMIT), reference };
+  }
+  const witness = evidenceIdentity(root, witnessName, JSON_LIMIT, true);
+  const { publication, value } = fields(read(root, witness), ['publication', 'value'], [], 'native close publication');
+  const retained = readPublishedStage(root, name, publication, validateEvent(owner, 'closed', value));
+  if (expected && !equal(retained.reference, expected)) invalid();
+  return { ...retained, witness };
+}
+
+function settleOwnerEvent(root, selected, owner, name, current) {
   const location = owner.directory + '/' + name + '.json';
   const stat = fs.lstatSync(projectFile(root, location), { bigint: true, throwIfNoEntry: false });
   if (stat?.nlink !== 2n) return;
@@ -140,7 +159,7 @@ function settleOwnerEvent(root, owner, name, current) {
     if (!equal(current().prior?.ref, owner.ref) || processState(owner.value.pid) !== 'exited') invalid();
     evidenceIdentity(root, witness, JSON_LIMIT);
     if (name === 'stage-result-publication') {
-      const retained = retiredStageJournal(root, owner, value);
+      const retained = retiredStageJournal(root, selected, owner, value);
       if (stageRetirement && !equal(retained, stageRetirement)) invalid();
       stageRetirement = retained;
     }
@@ -260,30 +279,36 @@ function retiredNativePublication(root, owner, observed, dispatch, allowComplete
   if (!dispatch || !['failed', 'recoverable'].includes(observed.state) && !(allowCompleted && observed.state === 'completed')) return null;
   const name = owner.directory + '/closed.json';
   if (!fs.existsSync(projectFile(root, name))) return null;
-  const reference = evidenceIdentity(root, name, JSON_LIMIT, true);
-  const closed = event(root, owner, 'closed', reference), child = event(root, owner, 'child');
+  const { reference, value } = ownedClose(root, owner);
+  const closed = validateEvent(owner, 'closed', value), child = event(root, owner, 'child');
   return closed?.state === 'started' && closed.spawned === true && validPid(closed.pid)
     && closed.status === 0 && closed.signal === null && equal(closed.context, dispatch.context)
     && (!child || child.pid === closed.pid && equal(child.context, dispatch.context)) ? reference : null;
 }
 
-function retiredStageJournal(root, owner, journal) {
+function retiredStageJournal(root, selected, owner, journal) {
   const closeName = owner.directory + '/closed.json';
   const witnessName = owner.directory + '/closed-publication.json';
   const evidence = observeFiles(root, 'The linked stage journal native close changed:');
   for (const name of [closeName, witnessName, owner.directory + '/launch.json']) evidence.observe(name);
-  const witness = evidenceIdentity(root, witnessName, JSON_LIMIT, true);
-  const { publication, value } = fields(read(root, witness), ['publication', 'value'], [], 'native close publication');
-  const committed = readPublishedStage(root, closeName, publication, value).reference;
+  const { witness, reference: committed, value } = ownedClose(root, owner);
   const observed = outcome(root, owner);
   const { launch, closed, successful } = stageClose(root, owner, observed);
   const reference = retiredNativePublication(root, owner, observed, launch);
   const envelope = journal.envelope;
-  if (!successful || !equal(reference, committed) || !equal(closed, value)
+  const requestId = envelope?.requestId;
+  const dispatch = typeof requestId === 'string' && requestId.startsWith('perf-') && TOKEN.test(requestId.slice(5))
+    ? selected.host + '/dispatch/' + requestId : null;
+  const contextBase = dispatch + '/bubo-host/', contextSuffix = '/host-context.json';
+  const contextPath = launch?.context?.path;
+  if (!witness || !successful || !equal(reference, committed) || !equal(closed, value)
       || !stageName(owner.value.operation) || envelope?.operation !== owner.value.operation
       || envelope.schemaVersion !== 'bubo-execution-result/v1' || envelope.apiVersion !== 2
       || envelope.workflow !== 'model-to-performance' || envelope.status !== 'succeeded'
       || !SHA.test(journal.build || '') || journal.build !== launch?.stageBuild
+      || !dispatch || launch?.request?.path !== dispatch + '/request.json' || typeof contextPath !== 'string'
+      || !contextPath.startsWith(contextBase) || !contextPath.endsWith(contextSuffix)
+      || !TOKEN.test(contextPath.slice(contextBase.length, -contextSuffix.length))
       || !SHA.test(launch?.request?.sha256 || '') || envelope.requestSha256 !== launch.request.sha256
       || !SHA.test(launch?.context?.sha256 || '') || envelope.hostContextSha256 !== launch.context.sha256
       || owner.value.operation === 'bake' && !equal(value.bakeEnvelope, envelope))
@@ -397,6 +422,7 @@ function requireSettledStage(root, selected, stage) {
     }
     const published = event(root, owner, 'stage-result-publication');
     if (!published) {
+      if (completed && fs.existsSync(projectFile(root, owner.directory + '/stage-result-publication-publication.json'))) incomplete();
       admission ??= event(root, owner, 'stage-result-admission');
       if (!completed && retired.observation) unproven = true;
       continue;
@@ -432,7 +458,7 @@ function acquire(root, selected, operation, initializationSha256, recoverInitRes
   const history = latest(root, selected);
   const { folder, prior, attempts } = history;
   if (prior) for (const name of recoverableEvents)
-    settleOwnerEvent(root, prior, name, () => latest(root, selected));
+    settleOwnerEvent(root, selected, prior, name, () => latest(root, selected));
   const observed = prior && outcome(root, prior);
   if (observed && !observed.observation) fail('Performance operation ownership is ' + observed.state + '; inspect status before retrying.');
   if (operation === 'init' && prior?.value.initializationSha256 && prior.value.initializationSha256 !== initializationSha256)
