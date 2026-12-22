@@ -193,6 +193,10 @@ for (const operation of ['poses', 'capture']) test(`GNM ${operation} binds the o
   const f = fixture(t, operation, { nativeWorkerTrack: true });
   const { admitted, data, contextValue, context, outcome, output, proof, proofPath } = retainOlderDispatch(f, operation);
   const nativeReceipt = read(f.root, data.evidence);
+  const stripped = f.save(data.evidence.path, { ...nativeReceipt, workerTrack: undefined });
+  assert.throws(() => checkGnmResult(f.root, f.selected, operation, { ...data, evidence: stripped }, admitted, f.backend),
+    /differs from its retained native observations/);
+  f.save(data.evidence.path, nativeReceipt);
   // Earlier complete records did not repeat the worker digest in host state.
   fs.unlinkSync(f.file(nativeReceipt.workerTrack.path));
   const admit = artBrief(f, operation, data.track);

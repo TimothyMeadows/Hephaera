@@ -188,8 +188,10 @@ function gnmResultEvidence(root, selected, operation, data, admitted, capability
       || receipt.observations?.path !== attempt + '/worker-evidence.json') fail('The GNM result does not bind the selected source, model and protected request.');
   const observations = evidenceIdentity(root, receipt.observations, 2 * MB);
   const workerTrack = receipt.workerTrack;
-  if (workerTrack !== undefined && (!exactRef(workerTrack, attempt + '/worker-track.json')
-      || read(root, observations, 2 * MB).workerTrackSha256 !== workerTrack.sha256))
+  const observedWorker = read(root, observations, 2 * MB).workerTrackSha256;
+  if (observedWorker !== workerTrack?.sha256
+      || ((workerTrack !== undefined || receipt.workerRequest !== undefined || receipt.producer !== undefined)
+        && !exactRef(workerTrack, attempt + '/worker-track.json')))
     fail('The GNM worker track differs from its retained native observations.');
   return { workerTrack, observations };
 }
