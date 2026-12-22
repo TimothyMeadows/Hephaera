@@ -412,7 +412,7 @@ function verifySpeechDispatch(root, receiptRef, track, value, readOriginal, obse
         fail('Native speech ancestry differs from its original protected ' + kind + ' reference.');
     }
   }
-  return { producer, speech: request.speech, context };
+  return { producer, speech: request.speech, context: protectedContext };
 }
 
 function verifySpeechProducer(root, add, receiptRef, track, rights) {
