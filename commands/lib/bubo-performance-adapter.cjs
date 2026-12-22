@@ -322,7 +322,7 @@ function checkedResult(prepared, selected, operation, result, launched) {
   if (prepared.inference) {
     if (operation === 'speech') return localInference.checkSpeechResult(root, selected, result.data, prepared.inference.speech);
     const { workerTrack } = gnmInference.gnmResultEvidence(root, selected, operation, result.data, prepared.inference, prepared.backend);
-    if (workerTrack) prepared.gnmWorkerTrack = evidenceIdentity(root, workerTrack, TRACK_LIMIT);
+    prepared.gnmWorkerTrack = workerTrack;
     return result.data;
   }
   if (prepared.rigApproval && !equal(prepared.rigApproval.decision,

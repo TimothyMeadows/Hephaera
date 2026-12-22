@@ -18,11 +18,15 @@ const requestIdentity = /^perf-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[
 const nativeTrackPath = /^\.hephaera\/\.cache\/tasks\/([a-z0-9][a-z0-9_-]{0,63})\/performance-inference\/gnm\/attempts\/([a-f0-9]{32})\/(track|worker-track)\.json$/i;
 const proofName = 'gnm-provenance.json';
 
-function installation(root, selected, supplied, capability, operation, add) {
-  const ref = add(supplied.installation, 'input', 8 * MB);
-  const install = fields(read(root, ref, 8 * MB),
+function installationDocument(root, ref) {
+  return fields(read(root, ref, 8 * MB),
     ['schemaVersion', 'sourceRevision', 'target', 'backend', 'modelId', 'pythonVersion', 'toolRoot', 'python', 'sitePackages', 'notices', 'models', 'files'],
     ['glrPreset'], 'GNM installation');
+}
+
+function installation(root, selected, supplied, capability, operation, add) {
+  const ref = add(supplied.installation, 'input', 8 * MB);
+  const install = installationDocument(root, ref);
   const { toolRoot } = install;
   if (install.schemaVersion !== 'bubo-gnm-installation/v1' || install.backend !== supplied.backend
       || !SHA40.test(install.sourceRevision || '') || install.sourceRevision !== capability.sourceRevision
@@ -171,7 +175,7 @@ function admitGnm(root, selected, options, operation, capability) {
     gnm: { backend: value.backend, installation: registration, terms, source, authorization } };
 }
 
-function gnmResultEvidence(root, selected, operation, data, admitted, capability) {
+function gnmResultEvidence(root, selected, operation, data, admitted, capability, { historical = false } = {}) {
   fields(data, ['operation', 'stage', 'track', 'evidence', 'qualified'], [], 'GNM result');
   const prefix = selected.output + '/gnm/attempts/';
   const attempt = typeof data.track?.path === 'string' ? path.posix.dirname(data.track.path) : '';
@@ -185,14 +189,13 @@ function gnmResultEvidence(root, selected, operation, data, admitted, capability
       || receipt.backend !== request.backend || receipt.sourceRevision !== capability.sourceRevision || receipt.operation !== operation
       || !equal(receipt.original, admitted.original) || !equal(receipt.track, track) || !equal(receipt.clock, admitted.clock)
       || !['source', 'installation', 'terms', 'authorization'].every(name => equal(receipt[name], request[name]))
-      || receipt.observations?.path !== attempt + '/worker-evidence.json') fail('The GNM result does not bind the selected source, model and protected request.');
+      || !exactRef(receipt.observations, attempt + '/worker-evidence.json')) fail('The GNM result does not bind the selected source, model and protected request.');
   const observations = evidenceIdentity(root, receipt.observations, 2 * MB);
   const workerTrack = receipt.workerTrack;
   const observedWorker = read(root, observations, 2 * MB).workerTrackSha256;
-  if (observedWorker !== workerTrack?.sha256
-      || ((workerTrack !== undefined || receipt.workerRequest !== undefined || receipt.producer !== undefined)
-        && !exactRef(workerTrack, attempt + '/worker-track.json')))
+  if (!exactRef(workerTrack, attempt + '/worker-track.json') || observedWorker !== workerTrack.sha256)
     fail('The GNM worker track differs from its retained native observations.');
+  if (!historical) evidenceIdentity(root, workerTrack, TRACK_LIMIT);
   return { workerTrack, observations };
 }
 
@@ -357,9 +360,9 @@ function requireGnmProvenance(root, ref, track, add) {
   const request = read(root, add(proof.request, 'review'));
   const context = read(root, add(proof.context, 'review'));
   const output = read(root, add(proof.result, 'review'));
-  const evidence = add(proof.evidence, 'review'), receipt = read(root, evidence);
+  const evidence = add(proof.evidence, 'review');
   if (request.schemaVersion !== 'bubo-performance-request/v1' || request.operation !== operation || request.requestId !== id
-      || request.gnm?.backend !== backends[operation] || !SHA40.test(receipt.sourceRevision || '')
+      || request.gnm?.backend !== backends[operation]
       || context.schemaVersion !== 'bubo-host-context/v1' || context.projectRoot !== root || context.task !== producer.task
       || context.roots?.state !== producer.output || context.roots?.mediaState !== MEDIA_STATE || context.policy?.pipeline !== 'LOCAL'
       || !Array.isArray(context.references)
@@ -384,13 +387,17 @@ function requireGnmProvenance(root, ref, track, add) {
   if (original.schemaVersion !== SELECTION || !Object.keys(gnm).every(key => equal(original[key], gnm[key]))
       || !equal(original.capturePreparation, proof.capturePreparation))
     fail('The native GNM track differs from its original protected selection.');
+  const install = installationDocument(root, add(gnm.installation, 'input', 8 * MB));
+  if (install.schemaVersion !== 'bubo-gnm-installation/v1' || install.backend !== gnm.backend
+      || install.target !== 'win-x64' || !SHA40.test(install.sourceRevision || ''))
+    fail('The native GNM track differs from its original protected installation.');
   const packet = sourcePacket(root, add(gnm.source, 'input'), poses);
   const grant = sourceGrant(root, add(gnm.authorization, grantRole), producer.task, poses, gnm.source);
   assertCaptureGrant(grant, packet);
   if (!poses) for (const file of [packet.capture.original, packet.capture.rgb, packet.capture.timeline]) requireRole(file, 'input');
   const { requestId, pinned, workerTrack, ...nativeOutput } = output;
   const retainedEvidence = gnmResultEvidence(root, producer, operation, nativeOutput,
-    { gnm, clock: packet.clock, original: poses ? gnm.source : packet.capture.original }, { sourceRevision: receipt.sourceRevision });
+    { gnm, clock: packet.clock, original: poses ? gnm.source : packet.capture.original }, { sourceRevision: install.sourceRevision }, { historical: true });
   if ((workerTrack !== undefined || proof.workerTrack !== undefined)
       && (!equal(retainedEvidence.workerTrack, workerTrack) || !equal(retainedEvidence.workerTrack, proof.workerTrack)))
     fail('The verified GNM dispatch differs from its native worker track.');
