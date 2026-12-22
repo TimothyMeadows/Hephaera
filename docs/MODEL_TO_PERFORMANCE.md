@@ -6,6 +6,10 @@
 
 With a compatible pinned Bubo revision, use `setup --task TASK --selection FILE` to check a local installation. Use `provision --task TASK --selection FILE --execute` to record the verified inventory. Omit `--execute` from `provision` to get the same read-only inventory verification as selected `setup`. `setup --brief FILE` continues to plan general prerequisites.
 
+The provider record identifies the terms that cover the exact code and weights installed on the worker. Google publishes GNM and the public Head v4 weights under Apache 2.0. NVIDIA publishes the Audio2Face-3D SDK under MIT and its public Claire regression weights under the no-charge NVIDIA Open Model License. These regular profiles require no purchased license key. NVIDIA's agreement treats use of its weights as acceptance of the model terms. [GNM](https://github.com/google/GNM) · [Head v4](https://huggingface.co/google/gnm-v4) · [Audio2Face SDK](https://github.com/NVIDIA/Audio2Face-3D-SDK/blob/main/LICENSE.txt) · [Claire weights](https://huggingface.co/nvidia/Audio2Face-3D-v2.3.1-Claire) · [NVIDIA model terms](https://www.nvidia.com/en-us/agreements/enterprise-software/nvidia-open-model-license/)
+
+Using a recording or video requires separate permission for the intended processing and any game distribution. Optional Audio2Emotion has its own access terms and stays off by default. [Audio2Emotion terms](https://huggingface.co/nvidia/Audio2Emotion-v2.2)
+
 ```bash
 performance=./.hephaera/commands/model-to-performance.sh
 bash "$performance" setup --task forge-line --selection inputs/gnm-registration.json
