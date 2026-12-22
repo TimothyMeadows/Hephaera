@@ -1175,7 +1175,6 @@ test('interrupted bake retries verify the exact completed native bake without au
     blender: { path: f.file(executable.path), sha256: executable.sha256 } } });
   const { manifest } = await f.init();
   const inspected = await f.later('prepare-rig');
-  const composed = await f.later('compose');
   const reviewer = { id: 'fixture-bake-reviewer', model: 'fixture', effort: 'high', mode: 'higher-effort' };
   const review = f.save(scope.taskRoot + '/reviews/bake-rig.json', {
     kind: 'rig', human: false, reviewer: reviewer.id, decision: 'approved', fingerprint: inspected.inspection.sha256,
@@ -1186,7 +1185,7 @@ test('interrupted bake retries verify the exact completed native bake without au
   const hostReceipt = scope.host + '/bake-result.json';
   const metadata = { executable: process.execPath, pinned: { revision, apiVersion: 2, resourceCatalogSha256 },
     capability: { apiVersions: [2], build: fixtureBuild, performance: { schemaVersions: { request: 'bubo-performance-request/v1' },
-      operations: ['bake', 'verify-package', 'validate'], backends: [] } } };
+      operations: ['compose', 'bake', 'verify-package', 'validate'], backends: [] } } };
   f.save('model-to-performance', `
 const assert = require('node:assert/strict'), fs = require('node:fs'), path = require('node:path'), crypto = require('node:crypto');
 const bake = ${fixtureBake.toString()};
@@ -1203,8 +1202,20 @@ function save(name, value) {
 if (request.bakeReceipt) {
   assert.deepEqual(context.references.find(ref => ref.path === request.bakeReceipt.path), { ...request.bakeReceipt, kind: 'input' });
 }
-const result = bake(process.cwd(), request, context.roots.staging, save, bind);
-fs.appendFileSync('bake-native-log', (request.bakeReceipt ? 'verify' : 'author') + '\\n');
+let result, stage;
+if (operation === 'compose') {
+  const output = path.posix.dirname(request.manifest.path);
+  const curves = save(output + '/composition/curves.json', { schemaVersion: 'bubo-face-curves/v1' });
+  const composition = save(output + '/composition/receipt.json', { schemaVersion: 'bubo-performance-composition/v1',
+    manifest: request.manifest, curves, rigFingerprint: '3'.repeat(64), channels: 1 });
+  result = { curves, composition };
+  stage = 'composed';
+  fs.appendFileSync('compose-native-log', 'compose\\n');
+} else {
+  result = bake(process.cwd(), request, context.roots.staging, save, bind);
+  stage = 'baked';
+  fs.appendFileSync('bake-native-log', (request.bakeReceipt ? 'verify' : 'author') + '\\n');
+}
 if (request.bakeReceipt && fs.existsSync('hold-native-verification')) {
   fs.writeFileSync('native-verification-entered', 'verify-only');
   const deadline = Date.now() + 30000;
@@ -1214,9 +1225,41 @@ if (request.bakeReceipt && fs.existsSync('hold-native-verification')) {
 }
 process.stdout.write(JSON.stringify({ schemaVersion: 'bubo-execution-result/v1', apiVersion: 2, workflow: 'model-to-performance',
   operation, status: 'succeeded', requestId: request.requestId, requestSha256: hash(requestBytes), hostContextSha256: hash(contextBytes),
-  data: { manifest: request.manifest, stage: 'baked', valid: true, ...result } }));
+  data: { manifest: request.manifest, stage, valid: true, ...result } }));
 `);
   const options = { root: f.root, manifest: manifest.path };
+  const adapter = createAdapter({ metadata: { verified: () => metadata } });
+  const hostComposition = f.file(scope.host + '/composition-result.json');
+  const composeHost = f.save('compose-crash-host.cjs', `
+const fs = require('node:fs');
+const { createAdapter } = require(${JSON.stringify(require.resolve('../commands/lib/bubo-performance-adapter.cjs'))});
+const adapter = createAdapter({ metadata: { verified: () => (${JSON.stringify(metadata)}) } });
+const link = fs.linkSync;
+fs.linkSync = (from, to) => {
+  link(from, to);
+  if (to === ${JSON.stringify(hostComposition)}) process.kill(process.pid, 'SIGKILL');
+};
+adapter.run('compose', ${JSON.stringify(options)}).catch(error => { console.error(error); process.exitCode = 1; });
+`);
+  const killedCompose = startTestHost(f.root, f.file(composeHost.path));
+  t.after(async () => {
+    if (killedCompose.child.exitCode === null && killedCompose.child.signalCode === null) killedCompose.child.kill('SIGKILL');
+    await killedCompose.closed;
+  });
+  await killedCompose.closed;
+  assert.equal(fs.statSync(hostComposition).nlink, 2, killedCompose.errors);
+  const openedComposition = fs.openSync;
+  const composeAlias = t.mock.method(fs, 'openSync', (file, ...args) => {
+    assert.notEqual(file, hostComposition, 'An interrupted host composition receipt must remain unopened.');
+    return openedComposition(file, ...args);
+  });
+  await assert.rejects(adapter.run('bake', { ...options, 'rig-review': review.path }), /composition receipt is incomplete/);
+  composeAlias.mock.restore();
+  assert.ok(!fs.existsSync(f.file('bake-native-log')));
+  assert.ok(!fs.existsSync(f.file(nativeReceipt)));
+  const composed = await adapter.run('compose', options);
+  assert.equal(composed.stage, 'composed');
+  assert.equal(fs.readFileSync(f.file('compose-native-log'), 'utf8').trim(), 'compose');
   async function interruptedBake(suffix, stageOptions, stagePublication = false) {
     const checkpoint = 'bake-checkpoint-' + suffix + '.json';
     const script = f.save('bake-host-' + suffix + '.cjs', `
@@ -1257,12 +1300,17 @@ adapter.run('bake', ${JSON.stringify(stageOptions)}).catch(error => { console.er
   assert.equal(first.status, 0);
   assert.deepEqual(first.bakeEnvelope.data.bakeReceipt, original);
   const originalStat = fs.statSync(f.file(nativeReceipt), { bigint: true });
-  const adapter = createAdapter({ metadata: { verified: () => metadata } });
   const nativeLog = f.file('bake-native-log');
   const onlyAuthor = () => assert.equal(fs.readFileSync(nativeLog, 'utf8').trim(), 'author');
   const savedNative = f.file('original-native-receipt');
   fs.renameSync(f.file(nativeReceipt), savedNative);
   await assert.rejects(adapter.run('bake', { ...options, 'rig-review': review.path }), /exact native bake receipt is missing/);
+  const firstClose = f.file(first.recordPath), originalClose = fs.readFileSync(firstClose);
+  const unprovenClose = JSON.parse(originalClose);
+  delete unprovenClose.bakeEnvelope;
+  fs.writeFileSync(firstClose, JSON.stringify(unprovenClose));
+  await assert.rejects(adapter.run('bake', { ...options, 'rig-review': review.path }), /no exact retired successful result/);
+  fs.writeFileSync(firstClose, originalClose);
   assert.ok(!fs.existsSync(f.file(nativeReceipt)) && !fs.existsSync(f.file(hostReceipt)));
   onlyAuthor();
   fs.renameSync(savedNative, f.file(nativeReceipt));
@@ -1314,11 +1362,27 @@ adapter.run('bake', ${JSON.stringify(stageOptions)}).catch(error => { console.er
   assert.equal(fs.statSync(f.file(nativeReceipt), { bigint: true }).ino, originalStat.ino);
   fs.renameSync(savedLaunch, launch);
   fs.unlinkSync(f.file('hold-native-verification'));
+  // The fallback composition still has a verified identity even when only the
+  // native composition receipt remains in this version.
+  fs.renameSync(hostComposition, f.file('prior-host-composition.json'));
   const unsettled = await interruptedBake('stage-result', options, true);
   assert.deepEqual(unsettled.receipt, original);
   const canonical = f.file(hostReceipt), saved = f.file('original-stage-receipt.json');
   const stat = fs.statSync(canonical, { bigint: true });
   assert.equal(stat.nlink, 1n);
+
+  const originalLaunch = fs.readFileSync(launch);
+  const changedLaunch = { ...JSON.parse(originalLaunch), stageBuild: 'a'.repeat(64) };
+  fs.writeFileSync(launch, JSON.stringify(changedLaunch));
+  await assert.rejects(adapter.run('bake', options), /retained original owner, launch or composition witness/);
+  assert.equal(fs.statSync(canonical, { bigint: true }).ino, stat.ino);
+  fs.writeFileSync(launch, originalLaunch);
+  const originalComposition = fs.readFileSync(composition);
+  fs.writeFileSync(composition, JSON.stringify({ ...JSON.parse(originalComposition), channels: 2 }));
+  await assert.rejects(adapter.run('bake', options), /input changed: .*composition\/receipt\.json/);
+  assert.equal(fs.statSync(canonical, { bigint: true }).ino, stat.ino);
+  fs.writeFileSync(composition, originalComposition);
+
   fs.renameSync(canonical, saved);
   fs.copyFileSync(saved, canonical);
   assert.notEqual(fs.statSync(canonical, { bigint: true }).ino, stat.ino);
@@ -1337,13 +1401,49 @@ adapter.run('bake', ${JSON.stringify(stageOptions)}).catch(error => { console.er
   spy();
   fs.unlinkSync(canonical);
   fs.renameSync(saved, canonical);
+  const originalOwner = f.file(path.posix.dirname(first.recordPath) + '/owner.json');
+  const originalPid = JSON.parse(fs.readFileSync(originalOwner, 'utf8')).pid, kill = process.kill;
+  const recycledPid = t.mock.method(process, 'kill', (pid, signal) =>
+    pid === originalPid && signal === 0 ? true : kill(pid, signal));
   const recovered = await adapter.run('bake', options);
+  recycledPid.mock.restore();
   assert.deepEqual(recovered.bakeReceipt, original);
   assert.equal(fs.statSync(canonical, { bigint: true }).ino, stat.ino);
   assert.equal(fs.statSync(f.file(nativeReceipt), { bigint: true }).ino, originalStat.ino);
   assert.equal(fs.statSync(f.file(nativeReceipt), { bigint: true }).mtimeNs, originalStat.mtimeNs);
   assert.deepEqual(read(f.root, hostReceipt).receipt, original);
-  assert.deepEqual(fs.readFileSync(nativeLog, 'utf8').trim().split('\n'), ['author', 'verify', 'verify', 'verify']);
+  const nativeOperations = ['author', 'verify', 'verify', 'verify'];
+  assert.deepEqual(fs.readFileSync(nativeLog, 'utf8').trim().split('\n'), nativeOperations);
+
+  const exists = fs.existsSync;
+  let displaced = false;
+  const removeReceipts = () => {
+    fs.renameSync(canonical, saved);
+    fs.renameSync(f.file(nativeReceipt), savedNative);
+    displaced = true;
+  };
+  const restoreReceipts = () => {
+    assert.ok(displaced && !fs.existsSync(canonical) && !fs.existsSync(f.file(nativeReceipt)));
+    assert.deepEqual(fs.readFileSync(nativeLog, 'utf8').trim().split('\n'), nativeOperations);
+    fs.renameSync(saved, canonical);
+    fs.renameSync(savedNative, f.file(nativeReceipt));
+    displaced = false;
+  };
+  const receiptLookup = t.mock.method(fs, 'existsSync', file => {
+    const found = exists(file);
+    if (file === canonical && found && !displaced) removeReceipts();
+    return found;
+  });
+  await assert.rejects(adapter.run('bake', { ...options, 'rig-review': review.path }), /ENOENT.*bake-result\.json/);
+  receiptLookup.mock.restore();
+  restoreReceipts();
+  const lateReceiptLoss = createAdapter({ metadata: { verified: () => metadata }, execute: (...args) => {
+    removeReceipts();
+    return executePerformanceNative(...args);
+  } });
+  await assert.rejects(lateReceiptLoss.run('bake', { ...options, 'rig-review': review.path }),
+    /ENOENT.*bake-receipt\.json|retained bake changed/);
+  restoreReceipts();
 });
 
 test('a terminated performance host leaves a live native owner protected and admits retry after it exits', async t => {

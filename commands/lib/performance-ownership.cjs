@@ -290,9 +290,10 @@ function acquire(root, selected, operation, initializationSha256, recoverInitRes
   const priorInits = () => initializationHistory(root, selected, history);
   return {
     predecessor: prior && { operation: prior.value.operation, observation: observed.observation },
-    retainStagePublication(publication, result, envelope, build) {
+    retainStagePublication(publication, result, envelope, build, bakeEvidence) {
       if (!stageName(operation) || !launch || !safeToFinish) invalid();
-      recordEvent('stage-result-publication', { publication, result, envelope, build });
+      if (bakeEvidence && operation !== 'bake') invalid();
+      recordEvent('stage-result-publication', { publication, result, envelope, build, bakeEvidence });
     },
     previousStagePublication() {
       const stage = stageName(operation);
@@ -323,13 +324,13 @@ function acquire(root, selected, operation, initializationSha256, recoverInitRes
         if (file.nlink !== 1n) fail('The linked performance stage result has no exact retired publication witness.');
         return;
       }
-      const { publication, result, envelope, build } = retained.published;
+      const { publication, result, envelope, build, bakeEvidence } = retained.published;
       const physical = { device: String(file.dev), inode: String(file.ino), birthtimeNs: String(file.birthtimeNs) };
       if (!file.ino || !equal(publication.physical, physical))
         fail('The linked performance result does not match its retained publication: ' + destination);
       let recovery;
       return {
-        publication, result, envelope, build, launch: retained.launch,
+        publication, result, envelope, build, bakeEvidence, launch: retained.launch,
         reconcilesSingleLink: file.nlink === 1n,
         arm() {
           recovery = recordEvent('stage-result-recovery', { origin: retained.owner, resultSha256: publication.sha256 });
@@ -344,20 +345,28 @@ function acquire(root, selected, operation, initializationSha256, recoverInitRes
     previousBakeCompletion({ recoverStage = false } = {}) {
       if (operation !== 'bake' || launch) invalid();
       const nativeReceipt = selected.output + '/bake-receipt.json';
-      if (!recoverStage && fs.existsSync(projectFile(root, selected.host + '/bake-result.json'))) return;
       const unproven = () => fail('The native bake receipt has no exact retired successful result. Preserve the existing bake files.');
       function inspect() {
         if (!equal(latest(root, selected).prior?.ref, owner.ref)) invalid();
         let replayReceipt, completedWithoutWitness = false;
+        let predecessor = owner.value.previous;
         for (const previous of operationHistory(root, history)) {
-          if (previous.value.manifest !== selected.manifest) invalid();
+          if (previous.value.manifest !== selected.manifest || predecessor?.sha256 !== previous.ref.sha256) invalid();
+          const { observation } = predecessor;
+          predecessor = previous.value.previous;
           if (previous.value.operation !== operation) continue;
-          const retired = outcome(root, previous);
-          if (!retired.observation) invalid();
+          // The successor already verified this predecessor's retirement. An
+          // older PID may now belong to an unrelated process.
+          const finished = event(root, previous, 'finished');
+          const settled = observation === 'completed' || observation === 'failed';
+          if (settled ? finished?.outcome !== observation
+            : finished || !['observed-close', 'interrupted-before-launch', 'native-process-exited'].includes(observation)) invalid();
+          const retired = { state: settled ? observation : 'recoverable', observation };
           const closed = event(root, previous, 'closed');
           const envelope = closed?.bakeEnvelope;
           if (!envelope) {
-            if (retired.state === 'completed') completedWithoutWitness = true;
+            if (retired.state === 'completed' || closed?.state === 'started' && closed.spawned === true
+                && closed.status === 0 && closed.signal === null) completedWithoutWitness = true;
             continue;
           }
           const receipt = envelope.data?.bakeReceipt, requestId = envelope.requestId;
@@ -367,7 +376,7 @@ function acquire(root, selected, operation, initializationSha256, recoverInitRes
           const context = dispatch?.context?.path;
           const contextDirectory = dispatchRoot + '/bubo-host/';
           const contextSuffix = '/host-context.json';
-          if (!reference || !equal(event(root, previous, 'closed', reference), closed)
+          if (!reference || !settled && observation !== 'observed-close' || !equal(event(root, previous, 'closed', reference), closed)
               || envelope.schemaVersion !== 'bubo-execution-result/v1' || envelope.apiVersion !== 2
               || envelope.workflow !== 'model-to-performance' || envelope.operation !== 'bake' || envelope.status !== 'succeeded'
               || typeof requestId !== 'string' || !requestId.startsWith('perf-') || !TOKEN.test(requestId.slice(5))
@@ -387,7 +396,7 @@ function acquire(root, selected, operation, initializationSha256, recoverInitRes
             replayReceipt = receipt;
             continue;
           }
-          return { owner: previous.ref, alias: previous.directory + '/owner.json', launch: dispatch, launchRef,
+          return { owner: previous.ref, alias: previous.directory + '/owner.json', retirement: retired, launch: dispatch, launchRef,
             closed: reference, build: dispatch.stageBuild, envelope };
         }
         if (replayReceipt || completedWithoutWitness || recoverStage || fs.existsSync(projectFile(root, nativeReceipt))) unproven();
