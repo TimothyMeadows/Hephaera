@@ -297,6 +297,17 @@ function monitorProtectedReads(t, root, references) {
   return opened;
 }
 
+test('a selected reviewed VOICE take is bounded before its WAV can be opened', async t => {
+  const f = fixture(t);
+  const candidate = await f.makeCandidate('preset-speech', 'bounded-reviewed-take', .25, { native: true, reviewable: true });
+  await f.acceptPreset(candidate);
+  const selection = f.selection('VOICE', candidate.output, candidate.state);
+  const bytes = fs.statSync(path.join(f.root, candidate.output.path)).size;
+  const opened = monitorProtectedReads(t, f.root, [candidate.output]);
+  assert.throws(() => admit(f.root, performance, purpose, selection, bytes - 1), /VOICE WAV exceeds its byte bound/);
+  assert.deepEqual(opened, []);
+});
+
 test('the private-input read monitor catches explicit opens and direct UTF-8 path reads', t => {
   const target = __filename;
   const opened = monitorProtectedReads(t, path.dirname(target), [{ path: path.basename(target) }]);
@@ -1862,9 +1873,9 @@ test('admit-voice, diagnostic and retained brief metadata never open a protected
   const output = f.save('recordings/independent.wav', wav(.125));
   const selected = f.selection('recording', output);
   const original = f.save('sealed/voice-selection.json', selected);
-  const safe = f.save('recordings/independent-selection.json', { ...selected,
-    authorization: f.selection('recording', output).authorization });
-  await f.makeCandidate('consented-cloning', 'private-selection-source', .375, { transcript: original });
+  const safe = f.save('recordings/independent-selection.json', JSON.stringify({ ...selected,
+    authorization: f.selection('recording', output).authorization }) + '\n');
+  const cloning = await f.makeCandidate('consented-cloning', 'private-selection-source', .375, { transcript: original });
   f.save('.hephaera/.cache/tasks/' + performance + '/TASK.md', '# Synthetic performance fixture');
   const asset = 'actor', version = 'v1', retained = locations(performance, asset, version);
   const manifest = f.save(retained.manifest, { synthetic: true });
@@ -1873,7 +1884,12 @@ test('admit-voice, diagnostic and retained brief metadata never open a protected
   f.save(retained.host + '/init-result.json', { manifest });
   const alias = 'recordings/private-alias.json';
   fs.linkSync(path.join(f.root, original.path), path.join(f.root, alias));
-  const opened = monitorProtectedReads(t, f.root, [original, { path: alias }]);
+  const archived = 'sealed/archived-selection-copy.json';
+  const originalBytes = fs.readFileSync(path.join(f.root, original.path));
+  f.save(archived, originalBytes);
+  const header = f.lifecycle.loadHeader({ root: f.root, stateFile: cloning.stateFile }).asset;
+  assert.deepEqual(header.cloningReferenceSizes.find(file => file.path === original.path), { ...original, bytes: originalBytes.length });
+  const opened = monitorProtectedReads(t, f.root, [original, { path: alias }, { path: archived }]);
   const command = require(path.join(f.root, '.hephaera/commands/lib/model-to-performance-command.cjs'));
   const argumentsFor = (operation, name) => operation === 'admit-voice'
     ? [operation, '--root', f.root, '--task', performance, '--purpose', purpose, '--selection', name]
@@ -1885,6 +1901,11 @@ test('admit-voice, diagnostic and retained brief metadata never open a protected
   const status = await command.run(['status', '--root', f.root, '--manifest', retained.manifest]);
   assert.equal(status.stage, 'stale');
   assert.match(status.reason, protectedVoice);
+  assert.deepEqual((await command.run(argumentsFor('admit-voice', safe.path))).output, output);
+  fs.unlinkSync(path.join(f.root, alias));
+  fs.unlinkSync(path.join(f.root, original.path));
+  for (const operation of ['admit-voice', 'doctor'])
+    await assert.rejects(() => command.run(argumentsFor(operation, archived)), protectedVoice);
   assert.deepEqual((await command.run(argumentsFor('admit-voice', safe.path))).output, output);
   assert.deepEqual(opened, []);
 });
@@ -2058,7 +2079,7 @@ test('Audio2Face rechecks the worker after dispatch without opening a substitute
     expiresAt: '2099-01-01T00:00:00Z' });
   const style = f.save('STYLE.md', fs.readFileSync(path.join(__dirname, '..', 'STYLE.md')));
   const scope = inferenceLocations(performance);
-  f.save(scope.taskRoot + '/TASK.md', '# Synthetic performance fixture');
+  f.save(scope.taskRoot + '/TASK.md', '# Synthetic performance fixture for the Audio2Face worker recheck\n');
   const localSelection = f.save(scope.taskRoot + '/local-selection.json', { schemaVersion: 1, pipeline: 'LOCAL',
     fallbackPolicy: 'stop', styleContract: 'STYLE.md', styleSha256: style.sha256, selectionSource: 'prompt' });
   const selection = f.save('speech-admin/registration.json', { schemaVersion: 'hephaera-performance-registration-selection/v1',
@@ -2201,12 +2222,13 @@ for (const [failure, expected] of speechCommitFailures) test('speech receipt rej
   assert.ok(fs.existsSync(path.join(f.root, nativeEvidence.path)));
   const outcomePath = dispatchFolder + '/speech-result.json', proofFolder = path.join(f.root, scope.host, 'verified-speech');
   if (!failedProof) {
-    assert.ok(!fs.readdirSync(path.join(f.root, dispatchFolder)).some(name => name.startsWith('speech-result.json')));
+    assert.ok(fs.readdirSync(path.join(f.root, dispatchFolder)).filter(name => name.startsWith('speech-result.json'))
+      .every(name => name === 'speech-result.json.publication-witness.json'));
     assert.equal(fs.existsSync(proofFolder), false);
     return;
   }
   expiry?.mock.restore();
-  assert.deepEqual(fs.readdirSync(proofFolder), []);
+  assert.ok(fs.readdirSync(proofFolder).every(name => name.endsWith('.json.publication-witness.json')));
   const outcome = JSON.parse(fs.readFileSync(path.join(f.root, outcomePath), 'utf8'));
   assert.deepEqual(outcome.track, nativeTrack);
   if (recordingConflict) {
@@ -2242,7 +2264,7 @@ for (const [failure, expected] of speechCommitFailures) test('speech receipt rej
     channels: [{ id: 'jaw.open', neutral: 0, keys: [{ tick: '0', value: 0 }, { tick: playable.length, value: 0.25 }] }]
   });
   assert.notEqual(unrelated.sha256, copiedTrack.sha256);
-  assert.throws(admission(unrelated), needsProof, 'an unverifiable archived attempt cannot exclude the unrelated track yet');
+  assert.equal(admission(unrelated)().brief.mode, 'generated');
   f.save(nativeTrack.path, originalTrack);
   assert.notEqual(fs.statSync(path.join(f.root, nativeTrack.path)).size, fs.statSync(path.join(f.root, unrelated.path)).size);
   assert.equal(admission(unrelated)().brief.mode, 'generated');
@@ -2314,7 +2336,7 @@ test('GNM rechecks installed Python and dependencies without opening substituted
     const member = beforeLaunch ? dependency : python;
     const style = f.save('STYLE.md', fs.readFileSync(path.join(__dirname, '..', 'STYLE.md')));
     const scope = inferenceLocations(performance);
-    f.save(scope.taskRoot + '/TASK.md', '# Synthetic performance fixture');
+    f.save(scope.taskRoot + '/TASK.md', '# Synthetic performance fixture for the GNM installation recheck\n');
     const localSelection = f.save(scope.taskRoot + '/local-selection.json', { schemaVersion: 1, pipeline: 'LOCAL',
       fallbackPolicy: 'stop', styleContract: 'STYLE.md', styleSha256: style.sha256, selectionSource: 'prompt' });
     const selection = f.save('gnm-admin/registration.json', { schemaVersion: 'hephaera-performance-registration-selection/v1',

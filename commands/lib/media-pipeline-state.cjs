@@ -44,7 +44,7 @@ function identity(root, value, readOptions) {
   return result;
 }
 function equal(left, right, message) { if (canonical(left) !== canonical(right)) fail(message); }
-function typedReferences(root,value,mapper) {
+function typedReferences(root,value,mapper,bind=identity) {
   if (mapper!==undefined && typeof mapper!=='function') fail('Typed evidence mapper must be a trusted function.');
   const found=new Map(); let nodes=0;
   function visit(item,depth=0,trail=[]) {
@@ -58,7 +58,7 @@ function typedReferences(root,value,mapper) {
       const original={path:item.path,sha256:item.sha256};
       const mapped=mapper?mapper({...original},[...trail]):original;
       if (!mapped || mapped.sha256!==original.sha256) fail('Typed evidence mapping must preserve the declared hash.');
-      const ref=identity(root,mapped);found.set(ref.path,ref);
+      const ref=bind(root,mapped);found.set(ref.path,ref);
       if (found.size>128) fail('Typed evidence reference bound exceeded.');
     }
     for (const [key,child] of Object.entries(item)) visit(child,depth+1,[...trail,key]);
@@ -105,9 +105,21 @@ function init(options) {
   if (cloningConsentSources!==undefined && (domain!=='VOICE' || context.modality!=='consented-cloning'
       || !Array.isArray(cloningConsentSources) || cloningConsentSources.length<1 || cloningConsentSources.length>4))
     fail('Native consent sources require a bounded VOICE cloning declaration.');
-  const references = [...new Map([...(options.references || []).map(value => identity(root,value)),
-    ...typedReferences(root,briefValue,options.referenceMapper),
-    ...(cloningConsentSources || []).map(source=>identity(root,source.sourceEvidence))].map(ref=>[ref.path,ref])).values()];
+  const cloneSizes = domain === 'VOICE' && context.modality === 'consented-cloning' ? new Map() : null;
+  function bindReference(projectRoot, value) {
+    if (!cloneSizes) return identity(projectRoot, value);
+    const name = typeof value === 'string' ? value : value?.path;
+    const file = runtime.projectPath(projectRoot, name);
+    const expectedFile = fs.lstatSync(file, {bigint:true});
+    const ref = identity(projectRoot, value, {expectedFile});
+    const bytes = Number(expectedFile.size);
+    if (!Number.isSafeInteger(bytes) || bytes < 0) fail('VOICE cloning reference length is outside the supported range.');
+    cloneSizes.set(ref.path, {...ref,bytes});
+    return ref;
+  }
+  const references = [...new Map([...(options.references || []).map(value => bindReference(root,value)),
+    ...typedReferences(root,briefValue,options.referenceMapper,bindReference),
+    ...(cloningConsentSources || []).map(source=>bindReference(root,source.sourceEvidence))].map(ref=>[ref.path,ref])).values()];
   if (references.length > 128) fail('Too many asset references.');
   const parent = options.parent ? identity(root,options.parent) : null;
   if (parent) {
@@ -122,7 +134,8 @@ function init(options) {
   const assetRecord = {schemaVersion:'hephaera-media-asset/v1',task,domain,modality:context.modality,asset,version,
     nativeRequestId:nativeId({task,domain,asset,version}),policySha256:context.policySha256,
     stagingRoot:relative(root,staging),selection,brief,references,parent,createdAt:new Date().toISOString(),
-    ...(cloningConsentSources!==undefined && {cloningConsentSources})};
+    ...(cloningConsentSources!==undefined && {cloningConsentSources}),
+    ...(cloneSizes && {cloningReferenceSizes:[...cloneSizes.values()]})};
   lock(root,directory,() => put(root,stateFile,assetRecord));
   return {stateFile,asset:assetRecord};
 }
@@ -184,7 +197,7 @@ function load(options) {
   return {...header,events};
 }
 const latest = (state,kind,predicate=()=>true) => [...state.events].reverse().find(event=>event.kind===kind && predicate(event.data));
-function observe(state, readOptions, guardReference, selectedVoiceOutput) {
+function observe(state, readOptions, guardReference, selectedVoiceOutput, selectedVoiceMaximumBytes) {
   const {root,asset} = state, stale = [];
   const candidate = latest(state,'candidate'), promoted=latest(state,'promotion-completed');
   const matchesOutput = (ref, output) => ref?.path === output.path && ref?.sha256 === output.sha256;
@@ -204,7 +217,9 @@ function observe(state, readOptions, guardReference, selectedVoiceOutput) {
       guardReference(ref, inventory);
     }
     if (inventory && otherVoiceOutputs.some(output => matchesOutput(ref, output))) return;
-    return identity(root,ref,readOptions);
+    const selected = selectedVoiceOutput && matchesOutput(ref, selectedVoiceOutput);
+    return identity(root, ref, selected && selectedVoiceMaximumBytes !== undefined
+      ? { ...readOptions, maximumBytes: selectedVoiceMaximumBytes } : readOptions);
   }
   let context = null;
   try {
@@ -271,7 +286,7 @@ function status(options) { return statusFromState(load(options),options); }
 function statusFromState(state, options) {
   const readOptions = options.singleLink === true || options.assertReadAuthority
     ? {singleLink:options.singleLink === true,assertReadAuthority:options.assertReadAuthority} : undefined;
-  const observed = observe(state, readOptions, options.guardReference, options.selectedVoiceOutput);
+  const observed = observe(state, readOptions, options.guardReference, options.selectedVoiceOutput, options.selectedVoiceMaximumBytes);
   const content = latest(state,'review',data=>data.kind==='content');
   const technical = latest(state,'technical'), promoted=latest(state,'promotion-completed');
   const promotionStarted=latest(state,'promotion-started'),promotionFailed=latest(state,'promotion-failed');

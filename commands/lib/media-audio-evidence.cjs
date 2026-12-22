@@ -177,8 +177,10 @@ function technical(spec,context){
     const actual=match.measured;
     // The retained native manifest supplies the other items' reviewed sizes. A
     // receiving grant for one take permits rehashing just that exact output.
+    const selectedOptions=selectedVoiceOutput&&context.selectedVoiceMaximumBytes!==undefined
+      ? {...context.readOptions,maximumBytes:context.selectedVoiceMaximumBytes} : context.readOptions;
     const bytes=!selectedVoiceOutput||selectedOutput(output)
-      ? fs.statSync(readIdentity(root,output,context.readOptions)).size : actual.bytes;
+      ? fs.statSync(readIdentity(root,output,selectedOptions)).size : actual.bytes;
     if(!Number.isSafeInteger(bytes)||bytes<=0||actual.bytes!==bytes||actual.sampleRate!==spec.sampleRate||actual.channels!==spec.channels||!Number.isSafeInteger(actual.frames)||actual.frames<=0||!Number.isFinite(actual.peak)||actual.peak<0||!Number.isFinite(actual.rms)||actual.rms<0||!Number.isFinite(actual.clippedFraction)||actual.clippedFraction<0||actual.clippedFraction>1||!Number.isFinite(actual.silentFraction)||actual.silentFraction<0||actual.silentFraction>1)fail('Actual native measured audio format/counters are invalid.');
     const requested=checked.request.items.find(item=>item.id===actual.id);
     if(!requested||coveredItems.has(actual.id))fail('Native output coverage requires each requested item exactly once; duplicate or missing item identity.');

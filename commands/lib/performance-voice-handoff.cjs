@@ -95,7 +95,7 @@ function denyLinkedReference(root, ref) {
 
 function voiceOwnership(root, recording, observe, { assertReadAuthority, scanAudio = true } = {}) {
   const managed = identityIndex(), protectedInputs = identityIndex(), declaredCloneInputs = identityIndex();
-  const protectedFiles = new Set();
+  const protectedFiles = new Map();
   const directories = new Set(), privateDirectories = new Set(), states = new Map(), stateRefs = [], cloneStates = [], currentOutputs = new Map();
   const publishedOutputs = new Map();
   const indexedConsent = new Map(), unindexedConsent = new Set();
@@ -166,10 +166,32 @@ function voiceOwnership(root, recording, observe, { assertReadAuthority, scanAud
     admitScanMetadata(asset.brief);
     const brief = voice.validateBrief(persistedRead(root, asset.brief, JSON_LIMIT, singleLink));
     if (brief.kind !== asset.modality) voiceMetadataError();
+    const sizeFacts = new Map();
+    if (asset.cloningReferenceSizes !== undefined) {
+      if (!Array.isArray(asset.cloningReferenceSizes) || asset.cloningReferenceSizes.length > 128) voiceMetadataError();
+      for (const fact of asset.cloningReferenceSizes) {
+        const { path: name, sha256, bytes } = fields(fact, ['path', 'sha256', 'bytes'], [], 'retained VOICE reference size');
+        if (sizeFacts.has(name) || !Number.isSafeInteger(bytes) || bytes < 0
+            || !asset.references.some(item => equal(item, { path: name, sha256 }))) voiceMetadataError();
+        sizeFacts.set(name, BigInt(bytes));
+      }
+    }
     const keepProtected = ref => {
       if (!asset.references.some(item => equal(item, ref))) voiceMetadataError();
       protectedInputs.add(ref);
-      protectedFiles.add(ref.path);
+      const key = ref.path + ':' + ref.sha256;
+      let size = sizeFacts.get(ref.path);
+      if (size === undefined && !protectedFiles.has(key)) {
+        const stat = fs.lstatSync(projectFile(root, ref.path), { bigint: true, throwIfNoEntry: false });
+        const recorded = Date.parse(asset.createdAt);
+        if (stat?.isFile() && Number.isFinite(recorded)) {
+          const created = BigInt(recorded + 1) * 1_000_000n;
+          if (stat.mtimeNs < created && stat.ctimeNs < created) size = stat.size;
+        }
+      }
+      const previous = protectedFiles.get(key);
+      if (previous !== undefined && size !== undefined && previous !== size) voiceMetadataError();
+      protectedFiles.set(key, size ?? previous);
     };
     const sources = asset.cloningConsentSources;
     if (sources !== undefined && (!Array.isArray(sources) || sources.length !== brief.request.items.length)) voiceMetadataError();
@@ -318,11 +340,9 @@ function voiceOwnership(root, recording, observe, { assertReadAuthority, scanAud
     if (typeof ref !== 'string') return;
     const offered = fs.lstatSync(projectFile(root, ref), { bigint: true, throwIfNoEntry: false });
     if (!offered?.isFile()) return;
-    for (const name of protectedFiles) {
-      const original = fs.lstatSync(projectFile(root, name), { bigint: true, throwIfNoEntry: false });
-      if (original?.isFile() && original.size === offered.size)
-        fail('A path-only metadata input could be a protected VOICE cloning reference. Use an exact metadata reference for this step.');
-    }
+    for (const size of protectedFiles.values())
+      if (size === undefined || size === offered.size)
+        fail('A path-only metadata input could be a protected VOICE cloning reference. Use an exact metadata reference: ' + ref);
     for (const { ref: output } of currentOutputs.values()) {
       const original = fs.lstatSync(projectFile(root, output.path), { bigint: true, throwIfNoEntry: false });
       if (original?.isFile() && original.size === offered.size)
@@ -678,6 +698,10 @@ function preset(root, task, purpose, audio, maximumBytes, verifyScope, guardMeta
     } else guardPresetReferences(guardOutputMetadata, event);
   }
   const { references, requireCurrentGrant } = grantFor(root, task, purpose, audio, guardOutputMetadata);
+  const selectedVoiceMaximumBytes = maximumBytes;
+  const extent = fs.lstatSync(projectFile(root, audio.output.path), { bigint: true });
+  if (!extent.isFile() || extent.size < 1n || extent.size > BigInt(selectedVoiceMaximumBytes))
+    fail('VOICE WAV exceeds its byte bound or is empty.');
   snapshot.observe(audio.output);
   function assertReadAuthority() {
     requireCurrentGrant();
@@ -718,13 +742,13 @@ function preset(root, task, purpose, audio, maximumBytes, verifyScope, guardMeta
   assertReadAuthority();
   const readOptions = { ...singleLink, assertReadAuthority };
   const selectedVoiceOutput = audio.output;
-  const status = media.statusFromState(state, { ...lifecycle, assertReadAuthority, selectedVoiceOutput,
+  const status = media.statusFromState(state, { ...lifecycle, assertReadAuthority, selectedVoiceOutput, selectedVoiceMaximumBytes,
     guardReference: (ref, inventory) => (inventory ? guardOutputInventory : guardOutputMetadata)(ref) });
   assertReadAuthority();
   if (status.stale.length) fail('The selected VOICE take has stale evidence: ' + status.stale.join(', ') + '.');
   if (technicalEvent.assetSha256 !== status.assetSha256 || contentEvent.assetSha256 !== status.assetSha256)
     fail('Current VOICE technical and independent content decisions are required.');
-  const context = { root, state, status, candidate, brief, readOptions, selectedVoiceOutput };
+  const context = { root, state, status, candidate, brief, readOptions, selectedVoiceOutput, selectedVoiceMaximumBytes };
   voice.validateTechnicalReport(technical, context);
   voice.validateReview(content, context);
   const hits = technical.measurements.filter(item => item.path === audio.output.path && item.sha256 === audio.output.sha256);
