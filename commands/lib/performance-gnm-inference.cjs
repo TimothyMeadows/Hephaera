@@ -110,6 +110,31 @@ function preparedCapture(root, selected, ref, capture, preparation, preset, add)
   return prep;
 }
 
+function sourcePacket(root, source, poses) {
+  const packet = fields(read(root, source), ['schemaVersion', 'clock', 'bindings', poses ? 'pose' : 'capture'], [], 'GNM source');
+  if (packet.schemaVersion !== 'bubo-gnm-source/v1' || !Array.isArray(packet.bindings) || packet.bindings.length < 1
+      || packet.bindings.length > 68) fail('Select a versioned GNM source with a bounded semantic mapping.');
+  fields(packet.clock, ['rate', 'length'], [], 'GNM clock');
+  if (!Number.isInteger(packet.clock.rate) || packet.clock.rate < 1 || packet.clock.rate > 1_000_000_000
+      || typeof packet.clock.length !== 'string' || !/^[1-9][0-9]{0,12}$/.test(packet.clock.length)
+      || BigInt(packet.clock.length) > BigInt(packet.clock.rate) * 3600n) fail('Select the exact bounded GNM clock.');
+  return packet;
+}
+
+function sourceGrant(root, authorization, task, poses, source) {
+  const grant = fields(read(root, authorization), ['schemaVersion', 'task', 'purpose', 'scope', 'source', 'expiresAt', 'authorized'],
+    ['original', 'performer'], 'GNM source authority');
+  if (grant.schemaVersion !== 'bubo-gnm-source-authorization/v1' || grant.task !== task || grant.purpose !== 'model-to-performance'
+      || grant.scope !== (poses ? 'gnm-pose' : 'gnm-capture') || !equal(grant.source, source) || grant.authorized !== true)
+    fail('GNM source authority must bind the exact task, scope and source.');
+  return grant;
+}
+
+function assertCaptureGrant(grant, packet) {
+  if (!equal(grant.original ?? null, packet.capture?.original ?? null) || !equal(grant.performer ?? null, packet.capture?.performer ?? null))
+    fail('GNM consent does not cover the exact original or selected performer.');
+}
+
 function admitGnm(root, selected, options, operation, capability) {
   const refs = new Map(), add = collect(root, refs);
   const selection = add(options.selection, 'input', JSON_LIMIT, true);
@@ -126,22 +151,12 @@ function admitGnm(root, selected, options, operation, capability) {
   const rights = observeAuthorizations(root);
   rights.observe(value.authorization);
   const authorization = add(value.authorization, poses ? 'rights' : 'consent');
-  const grant = fields(read(root, authorization), ['schemaVersion', 'task', 'purpose', 'scope', 'source', 'expiresAt', 'authorized'],
-    ['original', 'performer'], 'GNM source authority');
-  if (grant.schemaVersion !== 'bubo-gnm-source-authorization/v1' || grant.task !== selected.task || grant.purpose !== 'model-to-performance'
-      || grant.scope !== (poses ? 'gnm-pose' : 'gnm-capture') || !equal(grant.source, value.source)
-      || grant.authorized !== true || !currentExpiry(grant.expiresAt)) fail('Current GNM source authority must bind the exact task, scope and source.');
+  const grant = sourceGrant(root, authorization, selected.task, poses, value.source);
+  if (!currentExpiry(grant.expiresAt)) fail('Current GNM source authority must bind the exact task, scope and source.');
   rights.deadline(authorization, grant.expiresAt);
   const source = add(value.source);
-  const packet = fields(read(root, source), ['schemaVersion', 'clock', 'bindings', poses ? 'pose' : 'capture'], [], 'GNM source');
-  if (packet.schemaVersion !== 'bubo-gnm-source/v1' || !Array.isArray(packet.bindings) || packet.bindings.length < 1
-      || packet.bindings.length > 68) fail('Select a versioned GNM source with a bounded semantic mapping.');
-  fields(packet.clock, ['rate', 'length'], [], 'GNM clock');
-  if (!Number.isInteger(packet.clock.rate) || packet.clock.rate < 1 || packet.clock.rate > 1_000_000_000
-      || typeof packet.clock.length !== 'string' || !/^[1-9][0-9]{0,12}$/.test(packet.clock.length)
-      || BigInt(packet.clock.length) > BigInt(packet.clock.rate) * 3600n) fail('Select the exact bounded GNM clock.');
-  if (!equal(grant.original ?? null, packet.capture?.original ?? null) || !equal(grant.performer ?? null, packet.capture?.performer ?? null))
-    fail('GNM consent does not cover the exact original or selected performer.');
+  const packet = sourcePacket(root, source, poses);
+  assertCaptureGrant(grant, packet);
   rights.observe(value.terms);
   const { ref: registration, install, tool, toolRoot, terms, expiresAt } = installedGnm(root, selected, value, capability, operation, add);
   rights.deadline(terms, expiresAt);
@@ -156,7 +171,7 @@ function admitGnm(root, selected, options, operation, capability) {
     gnm: { backend: value.backend, installation: registration, terms, source, authorization } };
 }
 
-function checkGnmResult(root, selected, operation, data, admitted, capability) {
+function gnmResultEvidence(root, selected, operation, data, admitted, capability) {
   fields(data, ['operation', 'stage', 'track', 'evidence', 'qualified'], [], 'GNM result');
   const prefix = selected.output + '/gnm/attempts/';
   const attempt = typeof data.track?.path === 'string' ? path.posix.dirname(data.track.path) : '';
@@ -171,7 +186,16 @@ function checkGnmResult(root, selected, operation, data, admitted, capability) {
       || !equal(receipt.original, admitted.original) || !equal(receipt.track, track) || !equal(receipt.clock, admitted.clock)
       || !['source', 'installation', 'terms', 'authorization'].every(name => equal(receipt[name], request[name]))
       || receipt.observations?.path !== attempt + '/worker-evidence.json') fail('The GNM result does not bind the selected source, model and protected request.');
-  evidenceIdentity(root, receipt.observations, 2 * MB);
+  const observations = evidenceIdentity(root, receipt.observations, 2 * MB);
+  const workerTrack = receipt.workerTrack;
+  if (workerTrack !== undefined && (!exactRef(workerTrack, attempt + '/worker-track.json')
+      || read(root, observations, 2 * MB).workerTrackSha256 !== workerTrack.sha256))
+    fail('The GNM worker track differs from its retained native observations.');
+  return { workerTrack, observations };
+}
+
+function checkGnmResult(root, selected, operation, data, admitted, capability) {
+  gnmResultEvidence(root, selected, operation, data, admitted, capability);
   return data;
 }
 
@@ -194,7 +218,8 @@ function rejectWorkerTrack(ref) {
 }
 
 function exactRef(ref, name) {
-  return Boolean(ref) && ref.path === name && typeof ref.sha256 === 'string' && SHA.test(ref.sha256) && Object.keys(ref).length === 2;
+  return Boolean(ref) && typeof name === 'string' && ref.path === name
+    && typeof ref.sha256 === 'string' && SHA.test(ref.sha256) && Object.keys(ref).length === 2;
 }
 
 function nativeAttempt(producer, track) {
@@ -208,6 +233,11 @@ function readIfPresent(root, file) {
   return fs.existsSync(projectFile(root, file)) ? read(root, file) : undefined;
 }
 
+function selectedDigest(record, folder, digest) {
+  return record.track.sha256 === digest
+    || exactRef(record.workerTrack, folder + '/worker-track.json') && record.workerTrack.sha256 === digest;
+}
+
 function retainedHostTrack(root, producer, digest, budget) {
   // Surviving dispatch records establish ownership even after native cleanup.
   // Only requireGnmProvenance can admit the original track for reuse.
@@ -217,17 +247,19 @@ function retainedHostTrack(root, producer, digest, budget) {
     const directory = dispatch + '/' + entry.name;
     for (const operation of Object.keys(backends)) {
       const outcome = readIfPresent(root, directory + '/' + operation + '-result.json');
-      if (outcome?.track?.sha256 !== digest) continue;
+      if (outcome?.track?.sha256 !== digest && outcome?.workerTrack?.sha256 !== digest) continue;
       const folder = nativeAttempt(producer, outcome.track);
-      if (folder && outcome.requestId === entry.name && outcome.operation === operation && outcome.stage === 'inferred-track'
+      if (folder && selectedDigest(outcome, folder, digest)
+          && outcome.requestId === entry.name && outcome.operation === operation && outcome.stage === 'inferred-track'
           && outcome.qualified === false && exactRef(outcome.evidence, folder + '/receipt.json') && validPinned(outcome.pinned))
         return true;
     }
     const proof = readIfPresent(root, directory + '/' + proofName);
-    if (proof?.track?.sha256 !== digest) continue;
+    if (proof?.track?.sha256 !== digest && proof?.workerTrack?.sha256 !== digest) continue;
     const folder = nativeAttempt(producer, proof.track);
     const operation = Object.keys(backends).find(name => exactRef(proof.result, directory + '/' + name + '-result.json'));
-    if (folder && operation && proof.requestId === entry.name && proof.schemaVersion === 'hephaera-performance-verified-gnm/v1'
+    if (folder && selectedDigest(proof, folder, digest)
+        && operation && proof.requestId === entry.name && proof.schemaVersion === 'hephaera-performance-verified-gnm/v1'
         && exactRef(proof.evidence, folder + '/receipt.json') && exactRef(proof.request, directory + '/request.json')
         && typeof proof.context?.path === 'string' && proof.context.path.startsWith(directory + '/')
         && exactRef(proof.context, proof.context.path) && Boolean(proof.capturePreparation) === (operation === 'capture')
@@ -311,7 +343,7 @@ function requireGnmProvenance(root, ref, track, add) {
   if (!retained) fail('The native GNM track requires its committed native provenance.');
   const { proof, proofRef, directory, id } = retained;
   fields(proof, ['schemaVersion', 'requestId', 'pinned', 'request', 'context', 'result', 'track', 'evidence'],
-    ['capturePreparation'], 'verified GNM dispatch');
+    ['capturePreparation', 'workerTrack'], 'verified GNM dispatch');
   if (!operation || proof.schemaVersion !== 'hephaera-performance-verified-gnm/v1' || proof.requestId !== id
       || !equal(proof.track, ref) || proof.evidence?.path !== evidencePath
       || proof.request?.path !== directory + '/request.json' || !proof.context?.path?.startsWith(directory + '/')
@@ -328,15 +360,40 @@ function requireGnmProvenance(root, ref, track, add) {
       || request.gnm?.backend !== backends[operation] || !SHA40.test(receipt.sourceRevision || '')
       || context.schemaVersion !== 'bubo-host-context/v1' || context.projectRoot !== root || context.task !== producer.task
       || context.roots?.state !== producer.output || context.roots?.mediaState !== MEDIA_STATE || context.policy?.pipeline !== 'LOCAL'
-      || !Array.isArray(context.references) || !context.references.some(item =>
-        item.path === proof.request.path && item.sha256 === proof.request.sha256 && item.kind === 'input')
+      || !Array.isArray(context.references)
       || output.requestId !== id || !equal(output.pinned, proof.pinned) || !equal(output.track, ref) || !equal(output.evidence, evidence))
     fail('The native GNM track differs from its verified request, context or result.');
-  const { requestId, pinned, ...nativeOutput } = output;
-  checkGnmResult(root, producer, operation, nativeOutput, { gnm: request.gnm, clock: track.clock, original: receipt.original },
-    { sourceRevision: receipt.sourceRevision });
-  add(receipt.observations, 'review', 2 * MB);
-  if (proof.capturePreparation) add(proof.capturePreparation, 'review');
+  const gnm = fields(request.gnm, ['backend', 'installation', 'terms', 'source', 'authorization'], [], 'protected GNM request');
+  const poses = operation === 'poses', grantRole = poses ? 'rights' : 'consent';
+  function requireRole(file, kind) {
+    const roles = context.references.filter(item => item?.path === file?.path);
+    if (!exactRef(file, file?.path) || roles.length !== 1 || roles[0].sha256 !== file.sha256 || roles[0].kind !== kind)
+      fail('The native GNM track differs from its original protected ' + kind + ' reference.');
+  }
+  for (const file of [proof.request, gnm.installation, gnm.source]) requireRole(file, 'input');
+  requireRole(gnm.terms, 'rights');
+  requireRole(gnm.authorization, grantRole);
+  if (!poses) requireRole(proof.capturePreparation, 'review');
+  // GNM admission registers the exact selection before its supporting references.
+  const selection = { path: context.references[0]?.path, sha256: context.references[0]?.sha256 };
+  requireRole(selection, 'input');
+  const original = fields(read(root, add(selection, 'input')), ['schemaVersion', 'backend', 'installation', 'terms', 'source', 'authorization', 'budgets'],
+    ['localSelection', 'engine', 'capturePreparation'], 'original GNM selection');
+  if (original.schemaVersion !== SELECTION || !Object.keys(gnm).every(key => equal(original[key], gnm[key]))
+      || !equal(original.capturePreparation, proof.capturePreparation))
+    fail('The native GNM track differs from its original protected selection.');
+  const packet = sourcePacket(root, add(gnm.source, 'input'), poses);
+  const grant = sourceGrant(root, add(gnm.authorization, grantRole), producer.task, poses, gnm.source);
+  assertCaptureGrant(grant, packet);
+  if (!poses) for (const file of [packet.capture.original, packet.capture.rgb, packet.capture.timeline]) requireRole(file, 'input');
+  const { requestId, pinned, workerTrack, ...nativeOutput } = output;
+  const retainedEvidence = gnmResultEvidence(root, producer, operation, nativeOutput,
+    { gnm, clock: packet.clock, original: poses ? gnm.source : packet.capture.original }, { sourceRevision: receipt.sourceRevision });
+  if ((workerTrack !== undefined || proof.workerTrack !== undefined)
+      && (!equal(retainedEvidence.workerTrack, workerTrack) || !equal(retainedEvidence.workerTrack, proof.workerTrack)))
+    fail('The verified GNM dispatch differs from its native worker track.');
+  add(retainedEvidence.observations, 'review', 2 * MB);
+  if (!poses) add(proof.capturePreparation, 'review');
 }
 
-module.exports = { backends, installedGnm, admitGnm, checkGnmResult, rejectWorkerTrack, requireGnmProvenance };
+module.exports = { backends, installedGnm, admitGnm, checkGnmResult, gnmResultEvidence, rejectWorkerTrack, requireGnmProvenance };

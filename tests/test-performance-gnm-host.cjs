@@ -19,7 +19,7 @@ const media = '# MEDIA.md\nGenerated from Hephaera media pipeline templates:\n- 
     .map(heading => '## ' + heading + '\n').join('\n')
   + 'Image, music, sound-effect SFX and voice are separately declared. Require the user to choose a provider. Never switch or fall back between providers silently.\n';
 
-function fixture(t, operation) {
+function fixture(t, operation, { nativeWorkerTrack = false } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hephaera-protected-gnm-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const file = name => path.join(root, name);
@@ -78,11 +78,13 @@ function fixture(t, operation) {
   const calls = [];
   function result(admitted, changes = {}) {
     const attempt = selected.output + '/gnm/attempts/' + 'a'.repeat(32);
-    const track = save(attempt + '/track.json', { schemaVersion: 'bubo-face-track/v1', kind: isCapture ? 'capture' : 'authored', clock,
-      channels: [{ id: 'blink.left', neutral: 0, keys: [{ tick: '50', value: 0.7 }] }] });
-    const observations = save(attempt + '/worker-evidence.json', { fixture: true });
+    const trackValue = { schemaVersion: 'bubo-face-track/v1', kind: isCapture ? 'capture' : 'authored', clock,
+      channels: [{ id: 'blink.left', neutral: 0, keys: [{ tick: '50', value: 0.7 }] }] };
+    const track = save(attempt + '/track.json', trackValue);
+    const workerTrack = nativeWorkerTrack ? save(attempt + '/worker-track.json', JSON.stringify(trackValue, null, 2) + '\n') : undefined;
+    const observations = save(attempt + '/worker-evidence.json', { fixture: true, workerTrackSha256: workerTrack?.sha256 });
     const evidence = save(attempt + '/receipt.json', { schemaVersion: 'bubo-performance-gnm/v1', ...admitted.gnm,
-      operation, sourceRevision, original: admitted.original, track, clock, observations, ...changes });
+      operation, sourceRevision, original: admitted.original, track, clock, observations, workerTrack, ...changes });
     return { operation, stage: 'inferred-track', track, evidence, qualified: false };
   }
   const adapter = createAdapter({ lease: (_root, work) => work(), metadata: { verified: () => ({
@@ -121,6 +123,25 @@ function artBrief(f, operation, track) {
   return () => admitBrief(f.root, brief, { task, asset }, 'init');
 }
 
+function retainOlderDispatch(f, operation) {
+  const admitted = f.admit(), data = f.result(admitted);
+  const requestId = 'perf-73dbd1b6-868d-47b0-be75-1375ce8cf7ff';
+  const directory = f.selected.host + '/dispatch/' + requestId;
+  const pinned = { apiVersion: 2, revision: version, resourceCatalogSha256: 'd'.repeat(64) };
+  const request = f.save(directory + '/request.json', { schemaVersion: 'bubo-performance-request/v1', operation, requestId, gnm: admitted.gnm });
+  const contextValue = { schemaVersion: 'bubo-host-context/v1', projectRoot: f.root, task,
+    roots: { state: f.selected.output, mediaState: MEDIA_STATE }, policy: { pipeline: 'LOCAL' },
+    references: [...[...admitted.scope.values()].map(({ path, sha256, kind }) => ({ path, sha256, kind })), { ...request, kind: 'input' }] };
+  const context = f.save(directory + '/context.json', contextValue);
+  const output = { ...data, requestId, pinned };
+  const outcome = f.save(directory + '/' + operation + '-result.json', output);
+  const proofPath = directory + '/gnm-provenance.json';
+  const proof = { schemaVersion: 'hephaera-performance-verified-gnm/v1', requestId, pinned, request, context,
+    result: outcome, track: data.track, evidence: data.evidence, capturePreparation: admitted.preparation };
+  f.save(proofPath, proof);
+  return { admitted, data, contextValue, context, outcome, output, proof, proofPath };
+}
+
 test('public GNM routes select private pre-init requests with no protected options', () => {
   for (const operation of ['poses', 'capture']) {
     assert.deepEqual(parse([operation, '--root', 'project', '--task', 'gnm', '--selection', 'selection.json']).options,
@@ -156,8 +177,41 @@ test('GNM host refuses stale shared terms, alternate model closure, and mismatch
   assert.throws(() => checkGnmResult(f.root, f.selected, 'poses', bad, admitted, f.backend), /does not bind the selected source/);
 });
 
+test('GNM capture provenance requires the original protected review identity', t => {
+  const f = fixture(t, 'capture');
+  const { data, proof, proofPath } = retainOlderDispatch(f, 'capture');
+  const admit = artBrief(f, 'capture', data.track);
+  assert.doesNotThrow(admit);
+  const substituted = f.save('private/substituted-preparation.json', { ...f.prep, decoder: 'Another preparation of the same fixture' });
+  f.save(proofPath, { ...proof, capturePreparation: substituted });
+  assert.throws(admit, /original protected review reference/);
+  f.save(proofPath, { ...proof, capturePreparation: f.prep.evidence });
+  assert.throws(admit, /original protected selection/);
+});
+
+for (const operation of ['poses', 'capture']) test(`GNM ${operation} binds the original source grant role and independently verifies the original`, t => {
+  const f = fixture(t, operation, { nativeWorkerTrack: true });
+  const { admitted, data, contextValue, context, outcome, output, proof, proofPath } = retainOlderDispatch(f, operation);
+  const nativeReceipt = read(f.root, data.evidence);
+  // Earlier complete records did not repeat the worker digest in host state.
+  fs.unlinkSync(f.file(nativeReceipt.workerTrack.path));
+  const admit = artBrief(f, operation, data.track);
+  assert.doesNotThrow(admit);
+  const changedContext = f.save(context.path, { ...contextValue, references: contextValue.references.map(ref =>
+    ref.path === admitted.gnm.authorization.path ? { ...ref, kind: 'input' } : ref) });
+  f.save(proofPath, { ...proof, context: changedContext });
+  assert.throws(admit, /original protected (rights|consent) reference/);
+  f.save(context.path, contextValue);
+
+  const unrelatedOriginal = f.save('private/unrelated-original.mp4', 'Different owned source bytes.');
+  const evidence = f.save(data.evidence.path, { ...nativeReceipt, original: unrelatedOriginal });
+  const changedOutcome = f.save(outcome.path, { ...output, evidence });
+  f.save(proofPath, { ...proof, result: changedOutcome, evidence });
+  assert.throws(admit, /does not bind the selected source, model and protected request/);
+});
+
 for (const operation of ['poses', 'capture']) test(`GNM ${operation} uses the shared native context and retains fixture provenance`, async t => {
-  const f = fixture(t, operation);
+  const f = fixture(t, operation, { nativeWorkerTrack: operation === 'capture' });
   if (process.platform !== 'win32') {
     await assert.rejects(f.run(), /Windows x64/);
     assert.equal(f.calls.length, 0);
@@ -177,6 +231,13 @@ for (const operation of ['poses', 'capture']) test(`GNM ${operation} uses the sh
   assert.deepEqual(retained.track, data.track);
   assert.deepEqual(retained.evidence, data.evidence);
   assert.equal(Boolean(retained.capturePreparation), operation === 'capture');
+  if (operation === 'capture') {
+    const nativeWorker = read(f.root, data.evidence).workerTrack;
+    assert.notEqual(nativeWorker.sha256, data.track.sha256);
+    assert.deepEqual(retained.workerTrack, nativeWorker);
+    assert.deepEqual(read(f.root, retained.result).workerTrack, nativeWorker);
+    assert.equal(data.workerTrack, undefined);
+  }
   const admit = artBrief(f, operation, data.track);
   const references = admit().references;
   assert.deepEqual(references.get(dispatch + '/gnm-provenance.json').sha256,
@@ -187,7 +248,7 @@ for (const operation of ['poses', 'capture']) test(`GNM ${operation} uses the sh
 
 for (const operation of ['poses', 'capture']) test(`GNM ${operation} enforces source and provider authority at result commitment`, async t => {
   for (const role of ['source', 'terms']) await t.test(role, async phase => {
-    const f = fixture(phase, operation), expiresAt = '2044-01-01T00:00:00Z';
+    const f = fixture(phase, operation, { nativeWorkerTrack: true }), expiresAt = '2044-01-01T00:00:00Z';
     const branch = role === 'source' ? 'authorization' : 'terms';
     const expiring = f.save('inputs/expiring-' + branch + '.json', {
       ...(role === 'source' ? f.grant : f.termsValue), expiresAt
@@ -228,8 +289,15 @@ for (const operation of ['poses', 'capture']) test(`GNM ${operation} enforces so
     assert.equal(copy.sha256, originalTrack.sha256);
     assert.throws(artBrief(f, operation, copy), /original GNM track with its committed native provenance/);
     if (role === 'terms') {
+      const nativeReceipt = read(f.root, path.posix.dirname(trackPath) + '/receipt.json');
+      const worker = nativeReceipt.workerTrack;
+      const workerCopy = f.save('inputs/copied-gnm-worker.json', fs.readFileSync(f.file(worker.path), 'utf8'));
+      assert.equal(workerCopy.sha256, worker.sha256);
+      assert.notEqual(workerCopy.sha256, originalTrack.sha256);
+      assert.deepEqual(read(f.root, dispatch + '/' + operation + '-result.json').workerTrack, worker);
       removeAttemptFiles(f, path.posix.dirname(trackPath));
       assert.throws(artBrief(f, operation, copy), /original GNM track with its committed native provenance/);
+      assert.throws(artBrief(f, operation, workerCopy), /original GNM track with its committed native provenance/);
     }
   });
 });
@@ -271,24 +339,28 @@ function removeAttemptFiles(f, relative) {
 test('retained GNM host records identify exact copies after the native attempt is removed', async t => {
   for (const [operation, record] of [['poses', 'interrupted outcome'], ['capture', 'verified host record']]) {
     await t.test(record, phase => {
-      const f = fixture(phase, operation);
+      const f = fixture(phase, operation, { nativeWorkerTrack: true });
       const data = f.result(f.admit());
       const copied = f.save('inputs/copied-retained-track.json', fs.readFileSync(f.file(data.track.path), 'utf8'));
+      const { workerTrack } = read(f.root, data.evidence);
+      const rawCopy = f.save('inputs/copied-retained-worker.json', fs.readFileSync(f.file(workerTrack.path), 'utf8'));
       assert.equal(copied.sha256, data.track.sha256);
+      assert.equal(rawCopy.sha256, workerTrack.sha256);
       const id = 'perf-73dbd1b6-868d-47b0-be75-1375ce8cf7ff', dispatch = f.selected.host + '/dispatch/' + id;
       const pinned = { apiVersion: 2, revision: version, resourceCatalogSha256: 'd'.repeat(64) };
-      const outcome = f.save(dispatch + '/' + operation + '-result.json', { ...data, pinned, requestId: id });
+      const outcome = f.save(dispatch + '/' + operation + '-result.json', { ...data, pinned, requestId: id, workerTrack });
       if (record === 'verified host record') {
         const request = f.save(dispatch + '/request.json', { schemaVersion: 'bubo-performance-request/v1', operation, requestId: id,
           gnm: f.admit().gnm });
         const context = f.save(dispatch + '/context.json', { schemaVersion: 'bubo-host-context/v1', projectRoot: f.root, task });
         f.save(dispatch + '/gnm-provenance.json', { schemaVersion: 'hephaera-performance-verified-gnm/v1',
           requestId: id, pinned, request, context, result: outcome, track: data.track, evidence: data.evidence,
-          capturePreparation: f.admit().preparation });
+          capturePreparation: f.admit().preparation, workerTrack });
         fs.unlinkSync(f.file(outcome.path));
       }
       removeAttemptFiles(f, path.posix.dirname(data.track.path));
       assert.throws(artBrief(f, operation, copied), /original GNM track with its committed native provenance/);
+      assert.throws(artBrief(f, operation, rawCopy), /original GNM track with its committed native provenance/);
       const independent = f.save('inputs/independent-track.json', { ...read(f.root, copied), channels: [] });
       assert.doesNotThrow(artBrief(f, operation, independent));
     });

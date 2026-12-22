@@ -321,7 +321,9 @@ function checkedResult(prepared, selected, operation, result, launched) {
     return bufferedPlayback.checkedResult(root, selected, result.data, prepared.stream, requestRef, launched.hostContextSha256);
   if (prepared.inference) {
     if (operation === 'speech') return localInference.checkSpeechResult(root, selected, result.data, prepared.inference.speech);
-    return gnmInference.checkGnmResult(root, selected, operation, result.data, prepared.inference, prepared.backend);
+    const { workerTrack } = gnmInference.gnmResultEvidence(root, selected, operation, result.data, prepared.inference, prepared.backend);
+    if (workerTrack) prepared.gnmWorkerTrack = evidenceIdentity(root, workerTrack, TRACK_LIMIT);
+    return result.data;
   }
   if (prepared.rigApproval && !equal(prepared.rigApproval.decision,
     require('./performance-release.cjs').latest(root, selected, 'rig')?.ref ?? null)) fail('The latest rig review changed during execution.');
@@ -433,11 +435,12 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
           || !equal([...fresh.scope.values()], [...admitted.scope.values()])) fail('The inference selection changed during execution.');
       const pinned = diagnosticIdentity(info);
       const writeResult = (resultRoot, name, value) => write(resultRoot, name, value, prepared.revalidateAdmission);
-      const outcome = writeResult(root, stateRoot + '/' + operation + '-result.json', { ...data, pinned, requestId });
+      const workerEvidence = prepared.gnmWorkerTrack ? { workerTrack: prepared.gnmWorkerTrack } : {};
+      const outcome = writeResult(root, stateRoot + '/' + operation + '-result.json', { ...data, pinned, requestId, ...workerEvidence });
       if (speech) localInference.retainSpeech(writeResult, root, data, prepared, launched, pinned, outcome);
       else writeResult(root, stateRoot + '/gnm-provenance.json', { schemaVersion: 'hephaera-performance-verified-gnm/v1', requestId, pinned,
         request: requestRef, context: { path: launched.contextFile, sha256: launched.hostContextSha256 }, result: outcome,
-        capturePreparation: admitted.preparation, track: data.track, evidence: data.evidence });
+        capturePreparation: admitted.preparation, track: data.track, evidence: data.evidence, ...workerEvidence });
       return data;
     });
   }
