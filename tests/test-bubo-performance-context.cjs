@@ -12,6 +12,7 @@ const { admitBrief, collect, identity, observeAuthorizations, projectFile, read 
 const { createAdapter, requireCapability } = require('../commands/lib/bubo-performance-adapter.cjs');
 const { MEDIA_STATE, readVerifiedSpeechReceipt } = require('../commands/lib/performance-inference.cjs');
 const { assertCommandRoot, parse, run } = require('../commands/lib/model-to-performance-command.cjs');
+const runtime = require('../commands/lib/bubo-runtime.cjs');
 const providerRegistration = require('../commands/lib/performance-registration.cjs');
 const bufferedPlayback = require('../commands/lib/performance-stream.cjs');
 const { monitorPathReads, observeMethod } = require('./lib/path-read-monitor.cjs');
@@ -562,7 +563,7 @@ test('pre-init speech registers exact takes and tools under shared state without
       backend: resultSubstitution?.backend ?? backend,
       track, original: request.speech.wav, clock: sampleClock, installation: request.speech.installation, map,
       authorization: request.speech.authorization, terms: request.speech.terms, playableStart: '0', playableEnd: sampleClock.length,
-      ...(backend === diffusion && { model: profile.model, identityIndex: profile.identityIndex, frameRate: profile.cadence }),
+      ...(backend === diffusion && { model: profile.model, sdkRevision: profile.sdkRevision, identityIndex: profile.identityIndex, frameRate: profile.cadence }),
       ...(conditioned && { model: profile.model, sdkRevision: profile.sdkRevision, conditioning: {
         ...selection, releaseRevision: conditioned.releaseRevision, model: conditioned.model, sourceNetwork: conditioned.sourceNetwork
       } }),
@@ -859,7 +860,8 @@ test('pre-init speech registers exact takes and tools under shared state without
   assert.equal(calls.at(-1).request.speech.backend, undefined);
   assert.equal(read(root, defaulted.evidence).backend, regression);
   const previousCalls = calls.length;
-  function diffusionFixture(directory, sdkRevision = regressionInstallation.sdkRevision) {
+  const sdkRevision = '1ca0f02535ed774f5dbcd724a31cd486368dc783';
+  function diffusionFixture(directory) {
     const fixtureRoot = 'tools/' + directory;
     const files = regressionInstallation.files.map(ref => {
       const name = path.posix.basename(ref.path);
@@ -895,6 +897,18 @@ test('pre-init speech registers exact takes and tools under shared state without
     installation = save('inputs/' + label + '-installation.json', value);
     if (bindTerms) terms = save('inputs/' + label + '-terms.json', { ...termsValue, installation, expiresAt: '2099-01-01T00:00:00Z' });
   };
+  install({ ...diffusionInstallation, sdkRevision: regressionInstallation.sdkRevision }, true, 'unexpected-sdk');
+  const waveFile = projectFile(root, output.path);
+  const unexpectedSdkReads = [];
+  const monitorSdk = monitorPathReads(t, file => { if (file === waveFile) unexpectedSdkReads.push(file); });
+  try {
+    assert.ok(fs.readFileSync(waveFile).length > 0);
+    assert.ok(unexpectedSdkReads.length > 0);
+    unexpectedSdkReads.length = 0;
+    await assert.rejects(speech({ backend: diffusion }), /requires the pinned SDK revision/);
+    assert.deepEqual(unexpectedSdkReads, []);
+    assert.equal(calls.length, previousCalls);
+  } finally { monitorSdk(); }
   install(diffusionInstallation);
   await assert.rejects(speech({ backend: undefined }), /pinned Audio2Face regression worker/);
   await assert.rejects(speech(), /pinned Audio2Face regression worker/);
@@ -926,6 +940,7 @@ test('pre-init speech registers exact takes and tools under shared state without
   for (const [override, pattern] of [
     [{ backend: regression }, /do not bind the approved take/],
     [{ identityIndex: 0 }, /differs from the selected identity/],
+    [{ sdkRevision: regressionInstallation.sdkRevision }, /differs from the selected identity, SDK/],
     [{ frameRate: { numerator: 30, denominator: 1 } }, /differs from the selected identity/]
   ]) {
     receiptOverrides = override;
@@ -934,19 +949,31 @@ test('pre-init speech registers exact takes and tools under shared state without
 
   receiptOverrides = undefined;
   const a2eProfile = 'audio2emotion-v2.2';
-  const releaseRevision = 'ce1358310179ed7f6b6ea63fe4fa9de5694c1b87', sdkRevision = '1ca0f02535ed774f5dbcd724a31cd486368dc783';
-  const conditionedSpeechInstallation = diffusionFixture('audio2face-conditioned-diffusion', sdkRevision);
+  const releaseRevision = 'ce1358310179ed7f6b6ea63fe4fa9de5694c1b87';
+  const conditionedSpeechInstallation = diffusionFixture('audio2face-conditioned-diffusion');
   install(conditionedSpeechInstallation, true, 'conditioned-speech');
   const conditioningRoot = 'tools/voice-conditioning';
-  const conditioningModel = save(conditioningRoot + '/model.json', { fixture: 'mock local model, never loaded' });
-  const sourceNetwork = { path: conditioningRoot + '/network.onnx',
-    sha256: '92eab06c234b78ee3d5efe4762d0ac198cf39e085f942fe8e1065120e3d411b7' };
+  const conditioningModel = save(conditioningRoot + '/model.json', {
+    networkInfoPath: 'network_info.json', networkPath: 'network.trt', modelConfigPath: 'model_config.json'
+  });
+  const fixtureNetwork = save(conditioningRoot + '/network.onnx', 'Synthetic published source network stand-in.');
+  const sourceNetwork = { ...fixtureNetwork, sha256: '92eab06c234b78ee3d5efe4762d0ac198cf39e085f942fe8e1065120e3d411b7' };
+  const fixtureNetworkPath = projectFile(root, fixtureNetwork.path);
+  const physicalHash = runtime.hash;
+  // Hash the actual synthetic file with ordinary production custody. Substitute
+  // the gated vendor catalogue identity only for its exact known fixture bytes.
+  observeMethod(t, runtime, 'hash', (file, options) => {
+    const digest = physicalHash(file, options);
+    return file === fixtureNetworkPath && digest === fixtureNetwork.sha256 ? sourceNetwork.sha256 : digest;
+  });
   const license = save(conditioningRoot + '/LICENSE', 'Synthetic test-only license fixture.');
+  const networkInfo = save(conditioningRoot + '/network_info.json', { fixture: 'network metadata' });
+  const modelConfig = save(conditioningRoot + '/model_config.json', { fixture: 'conditioning model configuration' });
+  const modelPlan = save(conditioningRoot + '/network.trt', 'Synthetic local solver plan.');
   const conditioningInstallation = save('inputs/conditioning-installation.json', {
     schemaVersion: 'bubo-audio2emotion-installation/v1', releaseRevision, sdkRevision, target: diffusionInstallation.target,
     toolRoot: conditioningRoot, model: conditioningModel, sourceNetwork, license,
-    files: [conditioningModel, sourceNetwork, license,
-      ...['network_info.json', 'model_config.json', 'network.trt'].map(name => ({ path: conditioningRoot + '/' + name, sha256: '4'.repeat(64) }))]
+    files: [conditioningModel, sourceNetwork, license, networkInfo, modelConfig, modelPlan]
   });
   const conditioningGrant = { schemaVersion: 'bubo-audio2emotion-terms/v1', task, purpose: 'offline-audio2face-internal-conditioning',
     releaseRevision, installation, conditioningInstallation, model: conditioningModel, sourceNetwork, license, wav: output,
@@ -977,6 +1004,39 @@ test('pre-init speech registers exact takes and tools under shared state without
     }
   } finally { monitorConditioning(); }
 
+  await t.test('conditioning verifies the bounded physical inventory before opening dialogue', async sub => {
+    const errors = [
+      { ref: modelPlan, body: undefined, error: /missing an exact required file/ },
+      { ref: sourceNetwork, body: Buffer.from('Changed synthetic source network'), error: /Performance input changed: .*network\.onnx/ },
+      { ref: conditioningModel, body: Buffer.alloc(65_537), error: /oversized performance input: .*model\.json/ },
+    ];
+    const wavOpens = [];
+    const artifacts = new Set([conditioningModel, sourceNetwork, license, networkInfo, modelConfig, modelPlan]
+      .map(ref => projectFile(root, ref.path)));
+    const opened = new Set();
+    const stop = monitorPathReads(sub, file => {
+      if (file === waveFile) wavOpens.push(file);
+      if (artifacts.has(file)) opened.add(file);
+    });
+    try {
+      for (const { ref, body, error } of errors) {
+        const file = projectFile(root, ref.path), original = fs.readFileSync(file);
+        wavOpens.length = 0;
+        const priorLaunches = launches;
+        if (body === undefined) fs.unlinkSync(file);
+        else fs.writeFileSync(file, body);
+        try {
+          await assert.rejects(speech({ backend: diffusion, conditioning }), error);
+          assert.deepEqual(wavOpens, []);
+          assert.equal(launches, priorLaunches);
+        } finally { fs.writeFileSync(file, original); }
+      }
+      opened.clear();
+      assert.equal((await speech({ backend: diffusion, conditioning })).stage, 'inferred-track');
+      assert.deepEqual(opened, artifacts);
+      assert.ok(wavOpens.length > 0);
+    } finally { stop(); }
+  });
   const selectedResult = await speech({ backend: diffusion, conditioning });
   const selectedDispatch = calls.at(-1);
   assert.deepEqual(calls.at(-1).request.speech.conditioning, conditioning);

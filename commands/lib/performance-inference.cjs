@@ -13,7 +13,10 @@ const DIFFUSION_BACKEND = 'audio2face-3d-diffusion';
 const CONDITIONING_PROFILE = 'audio2emotion-v2.2';
 const CONDITIONING_RELEASE = 'ce1358310179ed7f6b6ea63fe4fa9de5694c1b87';
 const CONDITIONING_SOURCE = '92eab06c234b78ee3d5efe4762d0ac198cf39e085f942fe8e1065120e3d411b7';
-const CONDITIONING_SDK = '1ca0f02535ed774f5dbcd724a31cd486368dc783';
+// The audited Audio2Face worker and conditioning installation schema share this SDK revision.
+const AUDIO2FACE_SDK = '1ca0f02535ed774f5dbcd724a31cd486368dc783';
+const CONDITIONING_FILE_LIMIT = 8 * 1024 * 1024 * 1024;
+const CONDITIONING_DESCRIPTOR_LIMIT = 65_536;
 const CONDITIONING_INSTALLATION = 'bubo-audio2emotion-installation/v1';
 const CONDITIONING_TERMS = 'bubo-audio2emotion-terms/v1';
 const speechProfiles = new Map([[SPEECH_BACKEND, 'regression'], [DIFFUSION_BACKEND, 'diffusion']]);
@@ -95,7 +98,7 @@ function admitConditioning(root, selected, input, candidate, face, add, rights, 
   const model = fields(read(root, installation, JSON_LIMIT, options), ['schemaVersion', 'releaseRevision', 'sdkRevision',
     'target', 'toolRoot', 'model', 'sourceNetwork', 'license', 'files'], [], 'Audio2Emotion installation');
   if (model.schemaVersion !== CONDITIONING_INSTALLATION || model.releaseRevision !== CONDITIONING_RELEASE
-      || model.sdkRevision !== CONDITIONING_SDK || model.sdkRevision !== face.sdkRevision
+      || model.sdkRevision !== AUDIO2FACE_SDK || model.sdkRevision !== face.sdkRevision
       || model.target !== face.target || !['win-x64', 'linux-x64'].includes(model.target) || typeof model.toolRoot !== 'string'
       || [face.toolRoot, selected.taskRoot, MEDIA_STATE, input.wav.path].some(folder => overlaps(root, folder, model.toolRoot))
       || historicalContext && !historicalContext.roots?.tools?.includes(model.toolRoot)
@@ -114,9 +117,23 @@ function admitConditioning(root, selected, input, candidate, face, add, rights, 
       || !equal(model.license, inventory.get(model.toolRoot + '/LICENSE'))
       || !equal(model.sourceNetwork, inventory.get(model.toolRoot + '/network.onnx')) || model.sourceNetwork.sha256 !== CONDITIONING_SOURCE)
     fail('Audio2Emotion requires the exact v2.2 source network, local model and license.');
-  if (!historicalContext) {
-    rights.verify();
-    assertNoProtectedVoiceReferences(root, model.files);
+  rights.verify();
+  rights.observe(model.toolRoot);
+  const directory = fs.opendirSync(projectFile(root, model.toolRoot));
+  try {
+    let count = 0;
+    for (let entry = directory.readSync(); entry; entry = directory.readSync()) {
+      rights.verify();
+      if (++count > inventory.size || !entry.isFile() || !inventory.has(model.toolRoot + '/' + entry.name))
+        fail('Audio2Emotion conditioning contains an unexpected directory entry.');
+    }
+    if (count !== inventory.size) fail('Audio2Emotion conditioning is missing an exact required file.');
+  } finally { directory.closeSync(); }
+  for (const entry of inventory.values()) {
+    assertDialogueMetadata(entry, input.wav);
+    rights.observe(entry);
+    const limit = entry.path === model.model.path ? CONDITIONING_DESCRIPTOR_LIMIT : CONDITIONING_FILE_LIMIT;
+    evidenceIdentity(root, entry, limit, false, options);
   }
   rights.verify();
   const selection = { profile: CONDITIONING_PROFILE, installation, terms };
@@ -140,6 +157,7 @@ function installedSpeech(root, installation, selected, supplied, add, { offline 
       || typeof value.toolRoot !== 'string' || !Array.isArray(value.files) || value.files.length < 4 || value.files.length > 256)
     fail('Select an exact local installation of the pinned Audio2Face ' + profile + ' worker for this platform.');
   if (backend === DIFFUSION_BACKEND) {
+    if (value.sdkRevision !== AUDIO2FACE_SDK) fail('Audio2Face diffusion requires the pinned SDK revision.');
     if (!diffusionIdentity(value.identityIndex) || !supportedCadence(value.cadence))
       fail('Audio2Face diffusion requires a selected identity and exact provider cadence.');
     fields(value.cadence, ['numerator', 'denominator'], [], 'Audio2Face diffusion cadence');
@@ -333,9 +351,10 @@ function checkSpeechResult(root, selected, data, input, { observe, assertReadAut
 function checkDiffusionReceipt(receipt, install) {
   const cadence = receipt.frameRate, expected = install?.cadence;
   if (!diffusionIdentity(receipt.identityIndex) || receipt.identityIndex !== install?.identityIndex
+      || receipt.sdkRevision !== AUDIO2FACE_SDK || receipt.sdkRevision !== install?.sdkRevision
       || !equal(receipt.model, install?.model) || !supportedCadence(cadence) || !supportedCadence(expected)
       || cadence.numerator * expected.denominator !== expected.numerator * cadence.denominator)
-    fail('The diffusion speech receipt differs from the selected identity, model, terms or provider cadence.');
+    fail('The diffusion speech receipt differs from the selected identity, SDK, model, terms or provider cadence.');
 }
 
 function checkConditioningReceipt(receipt, conditioning, install) {
@@ -451,6 +470,8 @@ function verifySpeechProducer(root, add, receiptRef, track, rights) {
   const install = readOriginal(installation, 'input', 1048576);
   if (install.schemaVersion !== 'bubo-audio2face-installation/v1' || install.profile !== speechProfiles.get(backend) || install.modelId !== policy.modelId)
     fail('Current Audio2Face producer terms must cover the exact installed model.');
+  if (backend === DIFFUSION_BACKEND && install.sdkRevision !== AUDIO2FACE_SDK)
+    fail('Audio2Face diffusion requires the pinned SDK revision.');
   const conditioning = choice === undefined ? undefined : admitConditioning(root, producer, speech, choice, install, add, rights, context);
   rights.verify();
   return { speech, install, conditioning };
