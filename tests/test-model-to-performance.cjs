@@ -2586,13 +2586,15 @@ test('a canonical Audio2Face track stays unopened until its grant and original s
   const signatures = candidates.map(file => fs.statSync(file, { bigint: true }));
   const producerFiles = [receipt, output, model, speech.map].map(ref => f.file(ref.path));
   const producerSignatures = producerFiles.map(file => fs.statSync(file, { bigint: true }));
-  let protectProducerInputs = false;
+  let protectProducerInputs = false, protectSelectedTrack = true;
   const opened = [], directReads = [], descriptorReads = [];
-  const isProtectedPath = file => candidates.includes(file) || protectProducerInputs && producerFiles.includes(file);
+  const isProtectedPath = file => (file !== trackFile || protectSelectedTrack) && candidates.includes(file)
+    || protectProducerInputs && producerFiles.includes(file);
   monitorPathReads(t, file => { if (isProtectedPath(file)) opened.push(file); });
   monitorDescriptorReads(t, fd => {
     const state = fs.fstatSync(fd, { bigint: true });
-    if ((protectProducerInputs ? [...signatures, ...producerSignatures] : signatures)
+    const protectedTracks = protectSelectedTrack ? signatures : signatures.slice(1);
+    if ((protectProducerInputs ? [...protectedTracks, ...producerSignatures] : protectedTracks)
       .some(physical => state.dev === physical.dev && state.ino === physical.ino)) descriptorReads.push(fd);
   }, file => { if (isProtectedPath(file)) directReads.push(file); });
   async function expectUnread(diagnostic) {
@@ -2655,6 +2657,12 @@ test('a canonical Audio2Face track stays unopened until its grant and original s
   } finally {
     protectProducerInputs = false;
   }
+  updateBrief(authorization);
+  const matchingBrief = read(f.root, f.brief.path);
+  f.save(f.brief.path, { ...matchingBrief, audio: { ...matchingBrief.audio, authorization: copy } });
+  protectSelectedTrack = false;
+  try { await expectUnread(privateMetadata); }
+  finally { protectSelectedTrack = true; }
   async function rejectUnread(grant, diagnostic, ancestry, selectedTrack) {
     updateBrief(grant, ancestry, selectedTrack);
     await expectUnread(diagnostic);

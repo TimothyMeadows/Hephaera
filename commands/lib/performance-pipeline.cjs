@@ -514,11 +514,7 @@ function sourceAcceptance(root, add, reference, source, kind) {
 function protectProducerMetadata(root, reference, dialogue) {
   require('./performance-voice-handoff.cjs').assertDialogueMetadata(reference, dialogue);
   require('./performance-inference.cjs').rejectPrivateProducerMetadata(root, reference);
-  const gnm = require('./performance-gnm-inference.cjs');
-  if (gnm.rejectPrivateProducerMetadata) gnm.rejectPrivateProducerMetadata(root, reference);
-  else if (gnm.isNativeGnmTrackPath(typeof reference === 'string' ? reference : reference?.path)
-      || typeof reference?.sha256 === 'string' && gnm.rejectCopiedNativeTrack(root, reference))
-    fail('A private native track cannot serve as performance metadata.');
+  require('./performance-gnm-inference.cjs').rejectPrivateProducerMetadata(root, reference);
 }
 
 function importedSpeechSubject({ track, original, clock, playableStart, playableEnd, evidence }) {
