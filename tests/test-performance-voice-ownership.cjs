@@ -975,9 +975,10 @@ test('guarded host receipt commitment returns the exact serialized single-link r
   assert.deepEqual(fs.readdirSync(path.join(f.root, 'test-performance')), ['result.json']);
 });
 
-test('a late edit to verified preset review or timing evidence blocks the host receipt', async t => {
-  for (const role of ['technical report', 'content review', 'independent decision', 'native timing provenance']) {
-    await t.test(role, async sub => {
+test('a late change to verified preset review or timing evidence blocks the host receipt', async t => {
+  const edit = ['technical report', 'content review', 'independent decision', 'native timing provenance'].map(role => [role, false]);
+  for (const [role, remove] of [...edit, ['independent decision', true]]) {
+    await t.test(remove ? 'independent decision removed during final WAV read' : role, async sub => {
       const f = fixture(sub);
       const candidate = await f.makeCandidate('preset-speech', 'receipt-evidence', .25, { native: true, reviewable: true });
       const { technical, content } = await f.acceptPreset(candidate);
@@ -990,15 +991,30 @@ test('a late edit to verified preset review or timing evidence blocks the host r
       const grant = f.selection('VOICE', candidate.output, candidate.state);
       const admission = admitDialogue(f.root, performance, purpose, grant);
       const open = fs.openSync, stateFile = path.join(f.root, candidate.stateFile);
+      const wavPath = path.join(f.root, candidate.output.path);
       const evidencePath = path.join(f.root, target.path);
-      let revalidated = false, changed = false;
+      let revalidated = false, changed = false, wavDescriptor;
       sub.mock.method(fs, 'openSync', (file, flags, ...args) => {
-        if (revalidated && !changed && typeof file === 'string' && path.resolve(file) === stateFile) {
+        const absolute = typeof file === 'string' ? path.resolve(file) : '';
+        if (!remove && revalidated && !changed && absolute === stateFile) {
           changed = true;
           fs.appendFileSync(evidencePath, ' ');
         }
-        return open(file, flags, ...args);
+        const fd = open(file, flags, ...args);
+        if (remove && absolute === wavPath) wavDescriptor = fd;
+        return fd;
       });
+      if (remove) {
+        const read = fs.readSync;
+        sub.mock.method(fs, 'readSync', (fd, bytes, offset, length, position) => {
+          const count = read(fd, bytes, offset, length, position);
+          if (!changed && fd === wavDescriptor && length === 12 && position === 0 && bytes.toString('ascii', 0, 4) === 'RIFF') {
+            changed = true;
+            fs.unlinkSync(evidencePath);
+          }
+          return count;
+        });
+      }
       const receipt = 'test-performance/approved-result.json';
       let failure;
       try {
@@ -1009,7 +1025,8 @@ test('a late edit to verified preset review or timing evidence blocks the host r
         });
       } catch (error) { failure = error; }
       assert.equal(changed, true);
-      assert.notEqual(f.lifecycle.identity(f.root, target.path).sha256, target.sha256);
+      if (remove) assert.equal(fs.existsSync(evidencePath), false);
+      else assert.notEqual(f.lifecycle.identity(f.root, target.path).sha256, target.sha256);
       assert.equal(fs.existsSync(path.join(f.root, receipt)), false);
       assert.match(failure?.message ?? '', /The VOICE approval evidence changed during handoff/);
     });
