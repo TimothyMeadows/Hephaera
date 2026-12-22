@@ -2628,3 +2628,38 @@ test('release recovery leaves protected and unexplained lock aliases unopened', 
     });
   }
 });
+
+test('receipt acceptance protects an unchanged bindings member registered as VOICE during the linked grant hash', async t => {
+  const f = releaseFixture(t);
+  const approved = await f.review('reviewer-one');
+  const destination = 'assets/models/smith';
+  const grant = f.grantFor(destination, (await approved.record()).decision);
+  const target = path.join(f.root, destination);
+  const grantFile = path.join(f.root, grant.path), member = path.join(target, 'bindings.json');
+  const link = fs.linkSync, open = fs.openSync, hash = runtimeFiles.hash;
+  let receipt, protectedNow = false, snapshot;
+  t.mock.method(fs, 'linkSync', (from, to) => {
+    link(from, to);
+    if (to.endsWith('-published.json')) receipt = to;
+  });
+  t.mock.method(runtimeFiles, 'hash', (file, ...args) => {
+    const digest = hash(file, ...args);
+    if (file === grantFile && receipt && !protectedNow) {
+      snapshot = fs.statSync(member, { bigint: true });
+      declareReleaseTranscript(f, destination + '/bindings.json');
+      protectedNow = true;
+    }
+    return digest;
+  });
+  t.mock.method(fs, 'openSync', (file, ...args) => {
+    assert.ok(!protectedNow || typeof file !== 'string' || path.basename(file) !== 'bindings.json',
+      'a newly protected inventory member must stay unopened during acceptance and withdrawal');
+    return open(file, ...args);
+  });
+  await assert.rejects(f.promote(destination, grant), /protected VOICE cloning reference/);
+  assert.ok(protectedNow);
+  assert.ok(!fs.existsSync(receipt));
+  assert.ok(!fs.existsSync(receipt.replace(/-published\.json$/, '-complete.json')));
+  const preserved = fs.statSync(path.join(recoveryOutput(target), 'bindings.json'), { bigint: true });
+  for (const field of ['ino', 'size', 'mtimeNs', 'nlink']) assert.equal(preserved[field], snapshot[field]);
+});
