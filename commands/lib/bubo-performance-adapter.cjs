@@ -292,8 +292,10 @@ function verifyRetainedBake(root, selected, baked, approval, retained, observe, 
     recheck();
     for (const { ref, physical, maximumBytes } of files.values()) {
       if (!ref) continue;
-      assertNoProtectedVoiceReference(root, ref);
-      const observed = runtime.hash(projectFile(root, ref.path), { singleLink: true, maximumBytes, expectedFile: physical });
+      const assertReadAuthority = () => assertNoProtectedVoiceReference(root, ref);
+      const observed = runtime.hash(projectFile(root, ref.path), {
+        singleLink: true, maximumBytes, expectedFile: physical, assertReadAuthority
+      });
       if (observed !== ref.sha256) fail('Retained bake input changed: ' + ref.path);
     }
     recheck();

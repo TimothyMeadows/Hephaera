@@ -48,6 +48,7 @@ function regularFile(file, action, options = {}) {
     if (['dev', 'ino', 'birthtimeNs', 'mtimeNs', 'ctimeNs', 'size', 'mode', 'nlink'].some(key => stat[key] !== options.expectedFile[key]))
       fail('Retained file identity changed before reading.');
   }
+  options.assertReadAuthority?.();
   if (options.expectedFile) requireExpected(fs.lstatSync(file, { bigint: true }));
   const fd = fs.openSync(file, flags);
   try {
@@ -55,7 +56,11 @@ function regularFile(file, action, options = {}) {
     if (!opened.isFile() || signature(before) !== signature(opened)) fail('File changed before it could be read.');
     if (options.singleLink && opened.nlink !== 1) fail('Expected a single-link file before reading.');
     if (options.maximumBytes !== undefined && opened.size > options.maximumBytes) fail('Input exceeds its byte bound.');
-    if (options.expectedFile) requireExpected(fs.fstatSync(fd, { bigint: true }));
+    options.assertReadAuthority?.();
+    if (options.expectedFile) {
+      requireExpected(fs.fstatSync(fd, { bigint: true }));
+      if (options.assertReadAuthority) requireExpected(fs.lstatSync(file, { bigint: true }));
+    }
     const value = action(fd, opened.size);
     const current = fs.lstatSync(file), after = fs.fstatSync(fd);
     if (!current.isFile() || current.isSymbolicLink() || signature(opened) !== signature(after)

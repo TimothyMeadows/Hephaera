@@ -2570,15 +2570,16 @@ test('bake requires the exact independently reviewed rig and keeps the Blender s
       fs.unlinkSync(canonical);
       fs.renameSync(original, canonical);
     }
-    await t.test('legacy receipt custody is checked after opening and before reading', async sub => {
-      require('../commands/lib/media-pipeline-contract.cjs').generate({ root: f.root, domain: 'VOICE', inline: true });
+    require('../commands/lib/media-pipeline-contract.cjs').generate({ root: f.root, domain: 'VOICE', inline: true });
+    for (const boundary of ['recovery', 'launch rehash']) await t.test(`legacy receipt custody is checked before descriptor reads at ${boundary}`, async sub => {
       const copy = f.save('private/admitted-legacy-receipt-copy.txt', fs.readFileSync(canonical));
       const declare = cloneDeclarationFixture(f, copy);
       const { openSync, readSync, closeSync } = fs;
-      let opened, stateFile, reads = 0;
+      let active = boundary === 'recovery', opened, stateFile, reads = 0;
+      if (!active) beforeBakeConsumer = operation => { if (operation === 'bake') active = true; };
       const observeOpen = sub.mock.method(fs, 'openSync', (file, ...args) => {
         const fd = openSync(file, ...args);
-        if (!stateFile && file === canonical) {
+        if (active && !stateFile && file === canonical) {
           opened = fd;
           ({ stateFile } = declare());
         }
@@ -2598,12 +2599,13 @@ test('bake requires the exact independently reviewed rig and keeps the Blender s
         assert.equal(reads, 0);
         assert.equal(f.calls.length, beforeRetry);
       } finally {
+        beforeBakeConsumer = () => {};
         observeOpen.mock.restore();
         observeRead.mock.restore();
         observeClose.mock.restore();
         if (stateFile) {
           const directory = path.dirname(f.file(stateFile));
-          fs.renameSync(directory, f.file('private/retained-legacy-receipt-custody'));
+          fs.renameSync(directory, f.file('private/retained-legacy-receipt-' + boundary.replaceAll(' ', '-')));
           fs.rmdirSync(path.dirname(directory));
         }
       }
