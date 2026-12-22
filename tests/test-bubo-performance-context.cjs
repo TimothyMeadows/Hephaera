@@ -283,10 +283,13 @@ test('provision refuses a deadline reached during final provider inventory verif
 
 test('provision binds current authority and verified native receipt across host result commitment', async t => {
   for (const [boundary, source] of [['fsync', 'authorization expiry'], ['fsync', 'edited evidence'],
-    ['link', 'removed evidence'], ['link', 'native receipt']]) await t.test(`${source} at ${boundary}`, async checkpoint => {
+    ['fsync', 'terms expiry'], ['link', 'terms expiry'], ['link', 'removed evidence'],
+    ['link', 'native receipt']]) await t.test(`${source} at ${boundary}`, async checkpoint => {
     const f = registrationFixture(checkpoint);
-    const now = Date.now, deadline = now() + 300_000;
-    const grant = f.save('inputs/commit-authorization.json', {...f.authorizationValue, expiresAt:new Date(deadline).toISOString()});
+    const now = Date.now, deadline = now() + 300_000, expiresAt = new Date(deadline).toISOString();
+    const terms = source === 'terms expiry' ? f.save('inputs/commit-terms.json', {...f.termsValue, expiresAt}) : f.terms;
+    const grant = f.save('inputs/commit-authorization.json', {...f.authorizationValue, terms,
+      ...(source === 'authorization expiry' && {expiresAt})});
     let pending, changed = false;
     function change() {
       changed = true;
@@ -297,7 +300,7 @@ test('provision binds current authority and verified native receipt across host 
         + f.calls[0].requestRef.sha256 + '/receipt.json'), ' ');
     }
     const open = fs.openSync, sync = fs.fsyncSync, link = fs.linkSync;
-    checkpoint.mock.method(Date, 'now', () => changed && source === 'authorization expiry' ? deadline + 1 : now());
+    checkpoint.mock.method(Date, 'now', () => changed && source.endsWith('expiry') ? deadline + 1 : now());
     checkpoint.mock.method(fs, 'openSync', (file, flags, ...args) => {
       const fd = open(file, flags, ...args);
       if (typeof file === 'string' && flags === 'wx+' && path.basename(file).startsWith('registration-result.json.')) pending = fd;
@@ -311,7 +314,7 @@ test('provision binds current authority and verified native receipt across host 
       link(privateFile, file);
       if (boundary === 'link' && path.basename(file) === 'registration-result.json') change();
     });
-    await assert.rejects(f.invoke('provision', f.selection({authorization:grant}), '--execute'),
+    await assert.rejects(f.invoke('provision', f.selection({terms, authorization:grant}), '--execute'),
       /source authorization (?:changed|expired)|receipt changed during host commitment/);
     assert.equal(changed, true);
     assert.equal(f.calls.length, 1);
