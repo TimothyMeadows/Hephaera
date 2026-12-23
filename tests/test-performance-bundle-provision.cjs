@@ -26,7 +26,7 @@ const media = '# MEDIA.md\nGenerated from Hephaera media pipeline templates:\n- 
     .map(heading => '## ' + heading + '\n').join('\n')
   + 'Image, music, sound-effect SFX and voice are separately declared. Require the user to choose a provider. Never switch or fall back between providers silently.\n';
 
-function fixture(t) {
+function fixture(t, grantExpiry = expiresAt) {
   const temporary = fs.realpathSync.native(os.tmpdir());
   const root = fs.mkdtempSync(path.join(temporary, 'performance-bundle-'));
   t.after(() => {
@@ -56,10 +56,11 @@ function fixture(t) {
     ] };
   const bundle = save('inputs/bundle.json', manifest);
   const destination = store + '/gnm-head/win-x64/v1.2-test';
-  const terms = { schemaVersion: 'bubo-performance-provider-bundle-terms/v1', task, bundle, accepted: true, expiresAt,
+  const terms = { schemaVersion: 'bubo-performance-provider-bundle-terms/v1', task, bundle, accepted: true,
+    expiresAt: '2098-01-01T00:00:00Z',
     notices: [{ path: 'docs/NOTICE.txt', sha256: digest(fixtureBytes[0]) }] };
   const grant = { schemaVersion: 'bubo-performance-provider-bundle-authorization/v1', task, purpose: mode,
-    bundle, destination, authorized: true, expiresAt, terms: save('inputs/terms.json', terms),
+    bundle, destination, authorized: true, expiresAt: grantExpiry, terms: save('inputs/terms.json', terms),
     evidence: save('inputs/evidence.txt', 'Synthetic offline installation only.') };
   const authorization = save('inputs/grant.json', grant);
   const selection = { schemaVersion: 'hephaera-performance-bundle-provision-selection/v1', bundle, budgets, localSelection };
@@ -202,7 +203,7 @@ test('accept an exact private receipt and deny stale identities or implied regis
   const receipt = { schemaVersion: 'bubo-performance-provider-bundle-receipt/v1', mode, task, request, hostContextSha256,
     runtimeBuildSha256: crypto.createHash('sha256').update(JSON.stringify(build)).digest('hex'),
     authorization: f.authorization, terms: f.grant.terms, plan: admitted.expected, materialized: true,
-    registered: false, smokeTested: false, qualified: false, recordedAt: '2026-01-01T00:00:00Z' };
+    registered: false, smokeTested: false, qualified: false, authorityExpiresAt: f.terms.expiresAt };
   const result = changes => ({ operation: 'provision', stage: 'installation-materialized', mode, plan: admitted.expected,
     receipt: f.save(f.destination + '/receipt.json', { ...receipt, ...changes }) });
   const check = (data, observe) => checkedResult(f.root, selected, data, 'provision', admitted, request,
@@ -211,11 +212,17 @@ test('accept an exact private receipt and deny stale identities or implied regis
   const observed = [];
   assert.equal(check(exact, ref => observed.push(ref)), exact);
   assert.deepEqual(observed, [exact.receipt]);
+  assert.throws(() => check(result({ recordedAt: '2026-01-01T00:00:00Z' })), /receipt fields/);
+  assert.throws(() => check(result({ authorityExpiresAt: undefined })), /receipt fields/);
+  const sameInstant = result({ authorityExpiresAt: '2098-01-01T01:00:00+01:00' });
+  assert.equal(check(sameInstant), sameInstant);
   assert.throws(() => check({ ...exact, receipt: f.bundle }), /destination/);
   assert.throws(() => check({ ...exact, plan: { ...exact.plan, downloadBytes: 12 } }), /admitted plan/);
   assert.throws(() => check({ ...exact, receipt: { ...exact.receipt, sha256: '0'.repeat(64) } }), /input changed/);
   for (const changes of [{ task: 'other' }, { hostContextSha256: build.cliSha256 }, { request: f.bundle },
-    { runtimeBuildSha256: build.cliSha256 }, { terms: f.bundle }, { authorization: f.bundle }, { recordedAt: expiresAt }, { recordedAt: '2026' },
+    { runtimeBuildSha256: build.cliSha256 }, { terms: f.bundle }, { authorization: f.bundle },
+    { authorityExpiresAt: f.grant.expiresAt }, { authorityExpiresAt: '2097-12-31T23:59:59.999Z' },
+    { authorityExpiresAt: 'invalid' }, { authorityExpiresAt: null },
     { plan: { ...exact.plan, installBytes: 0 } }, { materialized: false }, { registered: true }, { smokeTested: true },
     { qualified: true }]) assert.throws(() => check(result(changes)), /does not bind/);
   assert.throws(() => check(result(), () => f.save(f.grant.terms.path, { ...f.terms, accepted: false })), /authorization changed/);
@@ -255,6 +262,8 @@ function checkRetained(f, result, pinned, runtimeInputs = []) {
   assert.equal(retained.context.sha256, receipt.hostContextSha256);
   assert.equal(result.receipt.path, f.destination + '/receipt.json');
   assert.equal(receipt.materialized, true);
+  assert.equal(Date.parse(receipt.authorityExpiresAt), Math.min(Date.parse(f.terms.expiresAt), Date.parse(f.grant.expiresAt)));
+  assert.equal(Object.hasOwn(receipt, 'recordedAt'), false);
   assert.equal(receipt.registered, false);
   assert.equal(receipt.qualified, false);
   assert.equal(receipt.smokeTested, false);
@@ -262,7 +271,7 @@ function checkRetained(f, result, pinned, runtimeInputs = []) {
 }
 
 test('public setup and provision dispatch isolate the bundle route and only retain an exact installation', async t => {
-  const f = fixture(t);
+  const f = fixture(t, '2097-01-01T00:00:00Z');
   const build = { cliSha256: 'a'.repeat(64), resourceCatalogSha256: 'b'.repeat(64) };
   const pinned = { apiVersion: 2, revision: 'fixture-only', resourceCatalogSha256: build.resourceCatalogSha256 };
   const capability = { apiVersions: [2], build, performance: { schemaVersions: { request: 'bubo-performance-request/v1' },
@@ -293,7 +302,7 @@ test('public setup and provision dispatch isolate the bundle route and only reta
         schemaVersion: 'bubo-performance-provider-bundle-receipt/v1', mode, task, request: requestRef, plan,
         runtimeBuildSha256: wrongBuild ? build.cliSha256 : crypto.createHash('sha256').update(JSON.stringify(build)).digest('hex'),
         hostContextSha256: protectedContext.sha256, authorization: f.authorization, terms: f.grant.terms,
-        materialized: true, registered: false, smokeTested: false, qualified: false, recordedAt: new Date().toISOString()
+        materialized: true, registered: false, smokeTested: false, qualified: false, authorityExpiresAt: f.grant.expiresAt
       });
       return { schemaVersion: 'bubo-execution-result/v1', apiVersion: 2, workflow, operation, status: 'succeeded',
         requestId: request.requestId, requestSha256: requestRef.sha256, hostContextSha256: protectedContext.sha256, data };

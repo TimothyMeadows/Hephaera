@@ -204,17 +204,15 @@ function checkedResult(root, selected, data, operation, admitted, request, hostC
   const ref = evidenceIdentity(root, data.receipt, MANIFEST_LIMIT);
   const receipt = fields(read(root, ref, MANIFEST_LIMIT), ['schemaVersion', 'mode', 'task', 'request',
     'hostContextSha256', 'runtimeBuildSha256', 'authorization', 'terms', 'plan', 'materialized',
-    'registered', 'smokeTested', 'qualified', 'recordedAt'], [], 'provider bundle receipt');
-  const recordedAt = Date.parse(receipt.recordedAt);
+    'registered', 'smokeTested', 'qualified', 'authorityExpiresAt'], [], 'provider bundle receipt');
+  const expires = Math.min(Date.parse(admitted.termsExpiresAt), Date.parse(admitted.authorizationExpiresAt));
   const runtimeBuildSha256 = crypto.createHash('sha256').update(JSON.stringify(build)).digest('hex');
   if (receipt.schemaVersion !== 'bubo-performance-provider-bundle-receipt/v1' || receipt.mode !== MODE
       || receipt.task !== selected.task || !equal(receipt.request, request) || receipt.hostContextSha256 !== hostContextSha256
       || receipt.runtimeBuildSha256 !== runtimeBuildSha256 || !equal(receipt.authorization, admitted.authorization)
       || !equal(receipt.terms, admitted.terms) || !equal(receipt.plan, expected) || receipt.materialized !== true
       || receipt.registered !== false || receipt.smokeTested !== false || receipt.qualified !== false
-      || typeof receipt.recordedAt !== 'string' || !Number.isFinite(recordedAt)
-      || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/.test(receipt.recordedAt)
-      || recordedAt >= Math.min(Date.parse(admitted.termsExpiresAt), Date.parse(admitted.authorizationExpiresAt)))
+      || !currentExpiry(receipt.authorityExpiresAt) || Date.parse(receipt.authorityExpiresAt) !== expires)
     fail('Provider bundle receipt does not bind the exact request, authority, runtime, materialization and plan.');
   admitted.revalidateRights();
   return data;
