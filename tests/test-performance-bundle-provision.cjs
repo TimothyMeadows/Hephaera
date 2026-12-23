@@ -83,6 +83,9 @@ test('planning binds the complete declaration without a payload, grant or instal
   assert.deepEqual(result.inputs, []);
   assert.deepEqual(result.request, { bundle: f.bundle });
   assert.ok(!fs.existsSync(projectFile(f.root, sourceRoot)) && !fs.existsSync(projectFile(f.root, store)));
+  const planOnly = { ...profile, canInstall: false };
+  assert.deepEqual(f.check({}, false, [], planOnly).expected, result.expected);
+  assert.throws(() => f.check({ authorization: f.authorization }, true, [], planOnly), /cannot atomically install/);
   for (const backend of ['audio2face-3d-regression', 'audio2face-3d-diffusion']) {
     const audio = f.plan({ backend, target: 'linux-x64', sourceRevision: '1ca0f02535ed774f5dbcd724a31cd486368dc783',
       files: [files[0], { ...files[1], executable: true }] });
@@ -115,7 +118,7 @@ test('only an authorized execution exposes the input root, never the payload byt
 
 test('reject undeclared capabilities, extra fields, stale metadata and missing execution authority', t => {
   const f = fixture(t);
-  for (const changes of [{ canInstall: false }, { canDownload: true }, { permitsInference: true }, { mode: 'verify-existing-local' }])
+  for (const changes of [{ canInstall: 'no' }, { canDownload: true }, { permitsInference: true }, { mode: 'verify-existing-local' }])
     assert.throws(() => f.check({}, false, [], { ...profile, ...changes }), /does not advertise/);
   assert.throws(() => f.check({}, true), /requires separate/);
   assert.throws(() => f.check({ authorization: false }), /unsupported/);

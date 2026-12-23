@@ -117,8 +117,9 @@ function authorize(root, task, ref, bundle, destination, notices, add, rights) {
 function admit(root, selected, input, capability, execute = false, runtimeRoots = []) {
   const profile = capability?.providerBundleProvision;
   if (typeof execute !== 'boolean' || profile?.operation !== 'provision' || profile.mode !== MODE
-      || profile.canDownload !== false || profile.canInstall !== true || profile.permitsInference !== false)
+      || profile.canDownload !== false || typeof profile.canInstall !== 'boolean' || profile.permitsInference !== false)
     fail('Pinned Bubo does not advertise isolated offline provider bundle provisioning.');
+  if (execute && !profile.canInstall) fail('This Bubo platform cannot atomically install a provider bundle.');
   const scope = new Map(), collectReference = collect(root, scope), rights = observeAuthorizations(root);
   const reserved = [selected.output, selected.staging, selected.host, MEDIA_STATE, CACHE + '/tools', '.hephaera/runtime/bubo', ...runtimeRoots];
   function guard(ref) {
