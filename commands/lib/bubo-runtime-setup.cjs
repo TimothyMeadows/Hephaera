@@ -24,8 +24,9 @@ async function main(args) {
       return;
     }
     runtime.resource('proof-to-model/manifest.schema.json');
-    runtime.run('dotnet', ['--version']);
-    const script = path.join(runtime.BASE, 'runtime/bubo/scripts', process.platform === 'win32' ? 'build.ps1' : 'build.sh');
+    const buboRoot = path.join(runtime.BASE, 'runtime', 'bubo');
+    runtime.run('dotnet', ['--version'], { cwd: buboRoot });
+    const script = path.join(buboRoot, 'scripts', process.platform === 'win32' ? 'build.ps1' : 'build.sh');
     const executable = process.platform === 'win32' ? 'powershell.exe' : 'bash';
     const values = process.platform === 'win32' ? ['-NoProfile','-ExecutionPolicy','Bypass','-File',script,'-Configuration',configuration] : [script,configuration];
     await ownedProcess(executable,values,1800000);
