@@ -99,7 +99,7 @@ Choose unsigned shape controls from the rig's expression and articulation region
 
 ### Author speech with timed visemes
 
-Use authored timed visemes when you have exact sample cues and a reviewed control table for the target rig. Start with the approved recording’s decoded playable interval. Express each cue as a sample offset from that interval’s start. The cue sheet supplies calibrated channel neutrals, named viseme poses, and their strictly increasing sample positions. Use the [Bubo cue-sheet example](../runtime/bubo/resources/model-to-performance/README.md#author-speech-with-timed-visemes) to set up the document.
+Use authored timed visemes when you have exact sample cues and a reviewed control table for the target rig. Start with the approved recording’s decoded playable interval. Express each cue as a sample offset from that interval’s start. The cue sheet supplies calibrated channel neutrals, named viseme poses, and their strictly increasing sample positions. [Bubo cue-sheet example](https://github.com/TimothyMeadows/Bubo/blob/b1677386a23b9e36ba90071b6109638b3d96f074/resources/model-to-performance/README.md#author-speech-with-timed-visemes)
 
 From the game root, resolve the tool from the pinned, audited Bubo catalogue and write the track to a fresh file in approved private storage. The sample paths below represent your selected private authoring directory.
 
@@ -280,7 +280,7 @@ For the [runtime evidence packet](#runtime-acceptance-and-promotion), use `inspe
 
 ## Engine qualification
 
-For Unity, the [Bubo Editor qualification fixture](../runtime/bubo/tests/performance-unity/README.md) can exercise two actors with the exact GLB, a selected offline importer and an installed Unity 6.0 Editor. Record Editor fixture results and target-player or device results separately.
+For Unity, the Editor qualification fixture can exercise two actors with the exact GLB, a selected offline importer and an installed Unity 6.0 Editor. Record Editor fixture results and target-player or device results separately. [Bubo Editor qualification fixture](https://github.com/TimothyMeadows/Bubo/blob/b1677386a23b9e36ba90071b6109638b3d96f074/tests/performance-unity/README.md)
 
 The verified Bubo `model-to-performance/engines` resources include the shared package reader, engine playback ports and the offline curve converter. The game owns its actual audio driver, playback clock, character lifetime and camera. Each test below used synthetic content.
 
@@ -319,7 +319,7 @@ Start the command and connect a same-user local client to the endpoint named by 
 
 ## Incremental local NPC playback
 
-The [Bubo native speech qualification commands](../runtime/bubo/README.md#opt-in-native-speech-qualification) run against a disposable registered project with the compatible local worker and authorized take. The live harness measures the protected pipe with a controlled playback cursor. Measure actual audio-device synchronization and game load in the selected engine separately.
+The native speech qualification commands run against a disposable registered project with the compatible local worker and authorized take. The live harness measures the protected pipe with a controlled playback cursor. Measure actual audio-device synchronization and game load in the selected engine separately. [Bubo native speech qualification commands](https://github.com/TimothyMeadows/Bubo/blob/b1677386a23b9e36ba90071b6109638b3d96f074/README.md#opt-in-native-speech-qualification)
 
 When the pinned runtime advertises `performance.audio2FaceLive`, a compatible x64 Windows or Linux host can select the streaming-capable Audio2Face regression worker. Use the same rig and approved mono WAV that the project has authorized for the live dialogue purpose.
 
