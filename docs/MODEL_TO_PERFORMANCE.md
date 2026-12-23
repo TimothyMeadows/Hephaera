@@ -280,7 +280,7 @@ For the [runtime evidence packet](#runtime-acceptance-and-promotion), use `inspe
 
 ## Engine qualification
 
-For Unity, the Editor qualification fixture can exercise two actors with the exact GLB, a selected offline importer and an installed Unity 6.0 Editor. Record Editor fixture results and target-player or device results separately. [Bubo Editor qualification fixture](https://github.com/TimothyMeadows/Bubo/blob/b1677386a23b9e36ba90071b6109638b3d96f074/tests/performance-unity/README.md)
+For Unity, inspect the actual GLB in the matching Unity 6.0 Editor with the reviewed offline importer. The standalone fixture builds and separately launches a Windows 64-bit player, checks the packed geometry and decoded PCM, and exercises the two actors, seek, interruption and replacement. Record Editor, standalone and target-device evidence separately. [Bubo Unity qualification fixture](https://github.com/TimothyMeadows/Bubo/blob/756ba11dc4ad347934e389ebf914617cd3983342/tests/performance-unity/README.md#windows-standalone-player)
 
 For Unreal, stage the sealed Blender package beside reviewed Content imported by the selected Unreal 5.6 patch. The Editor fixture builds the Bubo receiver and checks imported morph sections, jaw direction, two actors and the body-owned prop. The CPU staging suite has passed with the sealed fixture. Editor execution and packaged playback still need native verification. [Bubo Unreal Editor qualification fixture](https://github.com/TimothyMeadows/Bubo/blob/c4f8913a46494994df250fec103fd06b28de8088/tests/performance-unreal/README.md)
 
