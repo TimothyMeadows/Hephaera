@@ -306,7 +306,11 @@ For Unity, inspect the actual GLB in the matching Unity 6.0 Editor with the revi
 
 For Unreal, stage the sealed Blender package beside reviewed Content imported by the selected Unreal 5.6 patch. The Editor fixture checks the split morphs, signed jaw, two actors and the body-owned prop. The Win64 fixture verifies the synthetic SoundWave at import, launches a separate cooked game and drives the face from Unreal's reported playback position. It checks pause, resume, seek and interruption. CPU staging passed with the sealed Blender package. Native Editor and player runs still need the matching Win64 engine, build tools and imported Content. The player also needs an audio output. [Bubo Unreal qualification fixture](https://github.com/TimothyMeadows/Bubo/blob/3011dd63f4db71beeb8809e588db35f1db9dc05f/tests/performance-unreal/README.md#windows-cooked-player)
 
-The verified Bubo `model-to-performance/engines` resources include the shared package reader, engine playback ports and the offline curve converter. The game owns its actual audio driver, playback clock, character lifetime and camera. Each test below used synthetic content.
+The verified Bubo `model-to-performance/engines` resources include the shared package reader, engine playback ports and the offline curve converter. The game owns its actual audio driver, playback clock, character lifetime and camera.
+
+For Three.js or Babylon.js, use the game’s reviewed `reducedChannels` profile to keep the semantic controls needed for speech at gameplay distance. Select the IDs from the verified bindings for that rig. The same ID covers every primitive that implements it. Pass `{reducedChannels}` as the fourth argument to `prepareSealedThreePerformance` or include `reducedChannels` in the `bindBabylonPerformance` options. Choose `full`, `reduced` or `culled` when calling `present()`. A culled actor rejoins at the current audio position when shown again. Verify closures and the return from culling against the final recording on the intended device.
+
+Each test below used synthetic content.
 
 | Target | Evidence |
 | --- | --- |
