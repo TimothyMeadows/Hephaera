@@ -2,15 +2,20 @@
 
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
+const { spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
 const { generate } = require('../commands/lib/engine-contract.cjs');
-const { CACHE, identity, projectFile } = require('../commands/lib/performance-pipeline.cjs');
+const { CACHE, identity, projectFile, read } = require('../commands/lib/performance-pipeline.cjs');
 const { admit, locations, checkedResult } = require('../commands/lib/performance-bundle-provision.cjs');
+const { createAdapter } = require('../commands/lib/bubo-performance-adapter.cjs');
+const { run } = require('../commands/lib/model-to-performance-command.cjs');
 const { monitorPathReads } = require('./lib/path-read-monitor.cjs');
 
+const fixtureBytes = ['Test notice', 'fixture'];
+const digest = text => crypto.createHash('sha256').update(text).digest('hex');
 const task = 'bundle-test', selected = locations(task), expiresAt = '2099-01-01T00:00:00Z';
 const mode = 'materialize-local-bundle';
 const profile = { operation: 'provision', mode, canInstall: true, canDownload: false, permitsInference: false };
@@ -46,13 +51,13 @@ function fixture(t) {
     environment: { abi: 'fixture ABI', toolchain: 'fixture tools', dependencies: [{ id: 'example', version: '0.1' }],
       buildSettings: ['offline'], cacheLayout: 'isolated' },
     notices: ['docs/NOTICE.txt'], files: [
-      { path: 'docs/NOTICE.txt', bytes: 11, sha256: '1'.repeat(64) },
-      { path: 'bin/tool', bytes: 7, sha256: '2'.repeat(64), executable: false }
+      { path: 'docs/NOTICE.txt', bytes: 11, sha256: digest(fixtureBytes[0]) },
+      { path: 'bin/tool', bytes: 7, sha256: digest(fixtureBytes[1]), executable: false }
     ] };
   const bundle = save('inputs/bundle.json', manifest);
   const destination = store + '/gnm-head/win-x64/v1.2-test';
   const terms = { schemaVersion: 'bubo-performance-provider-bundle-terms/v1', task, bundle, accepted: true, expiresAt,
-    notices: [{ path: 'docs/NOTICE.txt', sha256: '1'.repeat(64) }] };
+    notices: [{ path: 'docs/NOTICE.txt', sha256: digest(fixtureBytes[0]) }] };
   const grant = { schemaVersion: 'bubo-performance-provider-bundle-authorization/v1', task, purpose: mode,
     bundle, destination, authorized: true, expiresAt, terms: save('inputs/terms.json', terms),
     evidence: save('inputs/evidence.txt', 'Synthetic offline installation only.') };
@@ -214,4 +219,130 @@ test('accept an exact private receipt and deny stale identities or implied regis
     { plan: { ...exact.plan, installBytes: 0 } }, { materialized: false }, { registered: true }, { smokeTested: true },
     { qualified: true }]) assert.throws(() => check(result(changes)), /does not bind/);
   assert.throws(() => check(result(), () => f.save(f.grant.terms.path, { ...f.terms, accepted: false })), /authorization changed/);
+});
+
+function bundleCommand(f, adapter, operation, changes, ...flags) {
+  return run([operation, '--root', f.root, '--task', task, '--selection', f.choose(changes), ...flags], adapter);
+}
+
+function checkContext(f, context, request, execute, runtimeInputs = []) {
+  assert.equal(context.task, task);
+  assert.equal(context.policy.pipeline, 'LOCAL');
+  assert.deepEqual(context.permissions, { provisioning: execute, promotion: false });
+  assert.deepEqual(context.roots, { state: selected.output, staging: selected.staging, tools: [store],
+    inputs: [...runtimeInputs, ...(execute ? [f.manifest.sourceRoot] : [])], outputs: [],
+    mediaState: CACHE + '/local-media/shared-state' });
+  assert.deepEqual(context.tools, []);
+  assert.equal(Object.hasOwn(request, 'registration'), false);
+  assert.deepEqual(request.bundleProvision, { bundle: f.bundle, ...(execute ? { authorization: f.authorization } : {}) });
+  const rights = context.references.filter(item => item.kind === 'rights');
+  assert.equal(rights.length, execute ? 3 : 0);
+  if (execute) for (const ref of [f.authorization, f.grant.terms, f.grant.evidence])
+    assert.ok(rights.some(item => item.path === ref.path && item.sha256 === ref.sha256));
+  assert.ok(context.references.some(item => item.kind === 'input' && item.path === f.bundle.path && item.sha256 === f.bundle.sha256));
+  assert.ok(!context.references.some(item => item.path.startsWith(f.manifest.sourceRoot + '/')));
+}
+
+function checkRetained(f, result, pinned, runtimeInputs = []) {
+  const receipt = read(f.root, result.receipt);
+  const state = path.posix.dirname(receipt.request.path);
+  const retained = read(f.root, state + '/bundle-result.json');
+  assert.equal(retained.schemaVersion, 'hephaera-performance-verified-bundle/v1');
+  assert.deepEqual(retained.pinned, pinned);
+  assert.deepEqual(retained.request, receipt.request);
+  assert.deepEqual(retained.authorization, f.authorization);
+  assert.deepEqual(retained.receipt, result.receipt);
+  assert.equal(retained.context.sha256, receipt.hostContextSha256);
+  assert.equal(result.receipt.path, f.destination + '/receipt.json');
+  assert.equal(receipt.materialized, true);
+  assert.equal(receipt.registered, false);
+  assert.equal(receipt.qualified, false);
+  assert.equal(receipt.smokeTested, false);
+  checkContext(f, read(f.root, retained.context), read(f.root, retained.request), true, runtimeInputs);
+}
+
+test('public setup and provision dispatch isolate the bundle route and only retain an exact installation', async t => {
+  const f = fixture(t);
+  const build = { cliSha256: 'a'.repeat(64), resourceCatalogSha256: 'b'.repeat(64) };
+  const pinned = { apiVersion: 2, revision: 'fixture-only', resourceCatalogSha256: build.resourceCatalogSha256 };
+  const capability = { apiVersions: [2], build, performance: { schemaVersions: { request: 'bubo-performance-request/v1' },
+    operations: ['setup', 'provision'], backends: [], providerBundleProvision: profile,
+    providerRegistration: { ...profile, mode: 'verify-existing-local', canInstall: false } } };
+  const runtimeInput = '.hephaera/runtime/bubo/artifacts/bubo';
+  const calls = [];
+  let wrongBuild = true;
+  const adapter = createAdapter({
+    metadata: { verified: () => ({ pinned, capability, folder: projectFile(f.root, runtimeInput) }) },
+    execute: async (workflow, operation, flags, prepared, _info, _emit, hooks) => {
+      const { context, stateRoot, requestRef } = prepared;
+      const request = read(f.root, requestRef);
+      const execute = flags.get('execute') === 'true';
+      assert.equal(workflow, 'model-to-performance');
+      assert.equal(request.operation, operation);
+      assert.equal(flags.get('request'), requestRef.path);
+      assert.equal(flags.has('bundle'), false);
+      checkContext(f, context, request, execute, [runtimeInput]);
+      const protectedContext = f.save(stateRoot + '/context.json', context);
+      hooks.beforeLaunch({ contextFile: protectedContext.path, hostContextSha256: protectedContext.sha256 });
+      calls.push({ operation, execute, stateRoot });
+      const { sourceRoot, files, schemaVersion, ...metadata } = f.manifest;
+      const plan = { ...metadata, bundle: f.bundle, destination: f.destination, toolRoot: f.destination + '/payload',
+        fileCount: files.length, installBytes: 18, downloadBytes: 0 };
+      const data = { operation, stage: execute ? 'installation-materialized' : 'bundle-plan', mode, plan };
+      if (execute) data.receipt = f.save(f.destination + '/receipt.json', {
+        schemaVersion: 'bubo-performance-provider-bundle-receipt/v1', mode, task, request: requestRef, plan,
+        runtimeBuildSha256: wrongBuild ? build.cliSha256 : crypto.createHash('sha256').update(JSON.stringify(build)).digest('hex'),
+        hostContextSha256: protectedContext.sha256, authorization: f.authorization, terms: f.grant.terms,
+        materialized: true, registered: false, smokeTested: false, qualified: false, recordedAt: new Date().toISOString()
+      });
+      return { schemaVersion: 'bubo-execution-result/v1', apiVersion: 2, workflow, operation, status: 'succeeded',
+        requestId: request.requestId, requestSha256: requestRef.sha256, hostContextSha256: protectedContext.sha256, data };
+    }
+  });
+  const invoke = (...args) => bundleCommand(f, adapter, ...args);
+  await assert.rejects(invoke('setup', {}), /registration selection fields/);
+  await assert.rejects(invoke('setup', {}, '--bundle', '--execute'), /protected performance option/);
+  await assert.rejects(invoke('provision', {}, '--bundle', '--execute'), /requires separate/);
+  assert.equal(calls.length, 0);
+  for (const operation of ['setup', 'provision']) assert.equal((await invoke(operation, {}, '--bundle')).stage, 'bundle-plan');
+  assert.ok(!fs.existsSync(projectFile(f.root, store)));
+  const execute = () => invoke('provision', { authorization: f.authorization }, '--bundle', '--execute');
+  await assert.rejects(execute(), /receipt does not bind/);
+  assert.ok(!fs.existsSync(projectFile(f.root, calls.at(-1).stateRoot + '/bundle-result.json')));
+  wrongBuild = false;
+  const installed = await execute();
+  assert.equal(installed.stage, 'installation-materialized');
+  checkRetained(f, installed, pinned, [runtimeInput]);
+  assert.deepEqual(calls.map(({ operation, execute }) => [operation, execute]),
+    [['setup', false], ['provision', false], ['provision', true], ['provision', true]]);
+});
+
+const developerApphost = process.env.HEPHAERA_TEST_BUNDLE_BUBO;
+test('opt-in local developer Bubo materializes only a synthetic bundle over the normal transport', {
+  skip: !developerApphost, timeout: 120000
+}, async t => {
+  assert.ok(path.isAbsolute(developerApphost), 'Choose an explicit local developer apphost.');
+  const response = spawnSync(developerApphost, ['capabilities', '--api-version', '2'],
+    { encoding: 'utf8', windowsHide: true, timeout: 30000 });
+  assert.equal(response.status, 0, response.error?.message ?? response.stderr);
+  const capability = JSON.parse(response.stdout);
+  assert.deepEqual(capability.performance.providerBundleProvision, profile);
+  // This fixture exercises the selected developer binary. It never claims the release lock admitted that binary.
+  const pinned = { apiVersion: 2, revision: 'developer-fixture-unpinned', resourceCatalogSha256: capability.build.resourceCatalogSha256 };
+  const adapter = createAdapter({ metadata: { verified: () => ({ pinned, capability, executable: developerApphost }) } });
+  const f = fixture(t);
+  const plan = await bundleCommand(f, adapter, 'setup', {}, '--bundle');
+  assert.equal(plan.stage, 'bundle-plan');
+  assert.equal(plan.plan.installBytes, 18);
+  assert.ok(!fs.existsSync(projectFile(f.root, store)));
+  for (const [i, item] of f.manifest.files.entries()) {
+    const source = f.save(f.manifest.sourceRoot + '/' + item.path, fixtureBytes[i]);
+    assert.equal(source.sha256, item.sha256);
+  }
+  const result = await bundleCommand(f, adapter, 'provision', { authorization: f.authorization }, '--bundle', '--execute');
+  assert.deepEqual(result.plan, plan.plan);
+  assert.equal(result.stage, 'installation-materialized');
+  checkRetained(f, result, pinned);
+  for (const item of f.manifest.files)
+    assert.equal(identity(f.root, result.plan.toolRoot + '/' + item.path).sha256, item.sha256);
 });
