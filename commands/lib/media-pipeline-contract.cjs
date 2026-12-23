@@ -19,11 +19,12 @@ function rootDirectory(argument) {
   if (!fs.statSync(root).isDirectory()) fail('Project root must be a real directory.');
   return root;
 }
-function read(file, maximum = 1048576) {
+function read(file, maximum = 1048576, options) {
   runtime.components(file);
   const stat = fs.lstatSync(file);
   if (!stat.isFile() || stat.size > maximum) fail('Pipeline policy must be a bounded regular file.');
-  const bytes = fs.readFileSync(file);
+  const bytes = options?.expectedFile
+    ? require('./bubo-splat-adapter.cjs').boundedBytes(file, maximum, undefined, options) : fs.readFileSync(file);
   if (bytes.length > maximum) fail('Pipeline policy exceeded its read bound.');
   return { bytes, text: bytes.toString('utf8').replace(/\r\n/g, '\n'), sha256: digest(bytes) };
 }
@@ -83,15 +84,17 @@ function route({ domain, modality } = {}, data = registry()) {
   if (!selected) fail('Select a media domain or modality, or use --all for independent contexts.');
   return { domain: selected, modality: selectedModality };
 }
-function reference(root, argument, optional = false) {
+function reference(root, argument, optional = false, scopeReadOptions) {
   const file = runtime.projectPath(root, argument);
   if (!fs.existsSync(file)) {
     // Inspect even dangling links; components() above rejects them before existence.
     if (optional) return null;
     fail('Requested pipeline policy is missing: ' + argument);
   }
-  const value = read(file);
-  return { path: path.relative(root, file).split(path.sep).join('/'), sha256: value.sha256 };
+  const name = path.relative(root, file).split(path.sep).join('/');
+  const options = scopeReadOptions?.(root, name, {maximumBytes:1048576});
+  const sha256 = options?.expectedFile ? runtime.hash(file, options) : read(file).sha256;
+  return { path:name, sha256 };
 }
 function sections(text, heading) {
   const lines = text.split('\n'), starts = lines.flatMap((line, index) => line === '## ' + heading ? [index] : []);
@@ -100,10 +103,12 @@ function sections(text, heading) {
   while (end < lines.length && !lines[end].startsWith('## ')) end++;
   return lines.slice(start, end).map(line => line.trim()).filter(Boolean);
 }
-function validate({ root: rootArgument, domain: domainArgument, contract: contractArgument } = {}) {
+function validate({ root: rootArgument, domain: domainArgument, contract: contractArgument, scopeReadOptions } = {}) {
   const root = rootDirectory(rootArgument), data = registry();
   const { domain } = route({ domain: domainArgument }, data), definition = data.domains[domain];
-  const file = runtime.projectPath(root, contractArgument || definition.contract), value = read(file);
+  const file = runtime.projectPath(root, contractArgument || definition.contract);
+  const name = path.relative(root, file).split(path.sep).join('/');
+  const value = read(file, 1048576, scopeReadOptions?.(root, name));
   const { text } = value, lines = text.split('\n');
   if (!lines.includes('# ' + domain + '.md') || lines.filter(line => line === '<!-- hephaera-media-pipeline:v1 domain=' + domain + ' -->').length !== 1
       || [...text.matchAll(/<!-- hephaera-media-pipeline:v1 domain=([A-Z]+) -->/g)].length !== 1) fail('Pipeline contract identity does not match ' + domain + '.');
@@ -165,9 +170,9 @@ function resolve(options = {}) {
   const root = rootDirectory(options.root), data = registry();
   const selected = route(options, data), definition = data.domains[selected.domain];
   const contractPath = options.contract || definition.contract;
-  const contract = reference(root, contractPath, !options.contract);
-  if (contract) validate({ root, domain: selected.domain, contract: contract.path });
-  const mediaPath = options.media || 'MEDIA.md', media = reference(root, mediaPath, !options.media);
+  const contract = reference(root, contractPath, !options.contract, options.scopeReadOptions);
+  if (contract) validate({ root, domain: selected.domain, contract: contract.path, scopeReadOptions:options.scopeReadOptions });
+  const mediaPath = options.media || 'MEDIA.md', media = reference(root, mediaPath, !options.media, options.scopeReadOptions);
   const declaration = read(shared(definition.declaration)), template = read(shared(definition.template));
   const unavailableReasons = [];
   if (!contract) unavailableReasons.push('Configure ' + definition.contract + ' explicitly before this domain workflow.');

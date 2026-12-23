@@ -33,11 +33,11 @@ function disclosed(value,expected,label){
   if(expected!==undefined&&expected!==null){if(value!==expected)fail(label+' contradicts the disclosed native identity.');return;}
   if(!value||typeof value!=='object'||value.unavailable!==true||typeof value.reason!=='string'||!value.reason.trim())fail(label+' requires an explicit unavailable marker when undisclosed.');
 }
-function revision(root,parameters,native,result,hostContext,originalRoot){
+function revision(root,parameters,native,result,hostContext,originalRoot,readEvidence=read){
   let value=typeof result.runtime.sourceRevision==='string'?result.runtime.sourceRevision:null;
   const evidence=parameters.runtime?.sourceRevisionEvidence;
   if(evidence){
-    const record=read(root,evidence,8388608).value;
+    const record=readEvidence(root,evidence,8388608).value;
     if(record.schemaVersion==='bubo-build/v1'){
       if(record.sourceDirty!==false)fail('Native source-revision receipt is dirty or unverified.');
       same(record.capabilities?.build,result.runtime,'Source-revision build receipt');
@@ -56,54 +56,79 @@ function revision(root,parameters,native,result,hostContext,originalRoot){
   if(value!==null&&!/^([a-f0-9]{40}|[a-f0-9]{64})$/.test(value))fail('Disclosed native source revision is not an exact commit.');
   return value;
 }
+// A receiving performance operation can bind descriptors throughout the synchronous
+// media validators, including nested installation, license and analysis references.
+const evidenceReads = new (require('node:async_hooks').AsyncLocalStorage)();
+function withEvidenceReadOptions(root, optionsFor, action) {
+  const outer = evidenceReads.getStore();
+  if (outer?.root !== root) return evidenceReads.run({root, optionsFor}, action);
+  if (outer.optionsFor === optionsFor) return action();
+  function combined(project, ref, options) {
+    const retained = outer.optionsFor(project, ref, options);
+    return retained?.expectedFile ? retained : optionsFor(project, ref, retained);
+  }
+  return evidenceReads.run({root, optionsFor:combined}, action);
+}
+function evidenceReadOptions(root, ref, options) {
+  const active = evidenceReads.getStore();
+  return active?.root === root ? active.optionsFor(root, ref, options) : options;
+}
 function read(root,identity,maximum=1048576){
   typed(identity);const file=runtime.projectPath(root,identity.path);
-  if(path.relative(root,file).split(path.sep).join('/')!==identity.path||!fs.statSync(file).isFile()||fs.statSync(file).size>maximum||runtime.hash(file)!==identity.sha256)fail('Referenced media evidence is noncanonical, changed or oversized.');
+  if(path.relative(root,file).split(path.sep).join('/')!==identity.path)fail('Referenced media evidence is noncanonical, changed or oversized.');
+  const options = evidenceReadOptions(root, identity);
+  if (options?.expectedFile) {
+    const {boundedBytes} = require('./bubo-splat-adapter.cjs');
+    const bytes = boundedBytes(file, maximum, identity.sha256, options);
+    return {file,value:JSON.parse(bytes.toString('utf8'))};
+  }
+  if(!fs.statSync(file).isFile()||fs.statSync(file).size>maximum||runtime.hash(file)!==identity.sha256)fail('Referenced media evidence is noncanonical, changed or oversized.');
   return {file,value:JSON.parse(fs.readFileSync(file,'utf8'))};
 }
-function nested(root,value,depth=0,historicalRoot,guardReference){
+function nested(root,value,depth=0,historicalRoot,guardReference,readReference=readIdentity){
   if(depth>24)fail('media assertion nesting bound exceeded.');
-  if(Array.isArray(value)){if(value.length>256)fail('media assertion array bound exceeded.');for(const item of value)nested(root,item,depth+1,historicalRoot,guardReference);return;}
+  if(Array.isArray(value)){if(value.length>256)fail('media assertion array bound exceeded.');for(const item of value)nested(root,item,depth+1,historicalRoot,guardReference,readReference);return;}
   if(!value||typeof value!=='object')return;
   if(typeof value.path==='string'&&Object.hasOwn(value,'sha256')){
-    guardReference?.(value,historicalRoot);readIdentity(root,originalIdentity(root,value,historicalRoot));
+    guardReference?.(value,historicalRoot);readReference(root,originalIdentity(root,value,historicalRoot));
   }
-  for(const item of Object.values(value))nested(root,item,depth+1,historicalRoot,guardReference);
+  for(const item of Object.values(value))nested(root,item,depth+1,historicalRoot,guardReference,readReference);
 }
-function readIdentity(root,identity,readOptions){typed(identity);const file=runtime.projectPath(root,identity.path);if(path.relative(root,file).split(path.sep).join('/')!==identity.path||!fs.statSync(file).isFile()||runtime.hash(file,readOptions)!==identity.sha256)fail('Nested media assertion source changed.');return file;}
-function requireRights(backend,brief,{root,task,requireGeneration=false,guardReference}={}){
+function readIdentity(root,identity,readOptions){typed(identity);const file=runtime.projectPath(root,identity.path);if(path.relative(root,file).split(path.sep).join('/')!==identity.path||!fs.statSync(file).isFile()||runtime.hash(file,evidenceReadOptions(root,identity,readOptions))!==identity.sha256)fail('Nested media assertion source changed.');return file;}
+function requireRights(backend,brief,{root,task,requireGeneration=false,guardReference,readEvidence=read,readReference=readIdentity}={}){
   typed(brief.request.rights,'rights');
   if(!root)return;
-  const value=read(root,brief.request.rights).value;
+  const value=readEvidence(root,brief.request.rights).value;
   fields(value,['schemaVersion','task','owner','promptRightsConfirmed','generationAllowed'],['schemaVersion','task','owner','promptRightsConfirmed','generationAllowed'],'generation rights');
   if(value.schemaVersion!=='bubo-media-rights/v1'||value.promptRightsConfirmed!==true||typeof value.generationAllowed!=='boolean'
       ||(requireGeneration&&(value.generationAllowed!==true||(task&&value.task!==task))))fail('Current scoped prompt rights and applicable task-bound generation authority are required.');
   text(value.task,'rights task',80);text(value.owner,'rights owner',160);
   if(!ID.test(value.task))fail('Prompt rights must name a safe original task identity.');
   if(brief.provider==='LOCAL'){
-    const receipt=read(root,brief.request.installation,33554432).value;
+    const receipt=readEvidence(root,brief.request.installation,33554432).value;
     if(receipt.schemaVersion!=='bubo-media-installation/v1'||receipt.backend!==backend||!Array.isArray(receipt.licenses)||receipt.licenses.length<1||receipt.licenses.length>16)fail('Applicable LOCAL installation/license assertions are required.');
     for(const ref of receipt.licenses){
       guardReference?.(ref,brief.historicalRoot);
-      const license=read(root,originalIdentity(root,ref,brief.historicalRoot)).value;
+      const license=readEvidence(root,originalIdentity(root,ref,brief.historicalRoot)).value;
       if(license.schemaVersion!=='bubo-media-license-evidence/v1'||license.accepted!==true||!Array.isArray(license.backends)||!license.backends.includes(backend)||!Array.isArray(license.licenseIds)||!license.licenseIds.length)fail('Applicable explicit license evidence is missing.');
       if(license.licenseIds.some(id=>typeof id!=='string'||!id.trim()))fail('Explicit nonempty license identifiers are required.');
       if(license.sourceEvidence!==undefined){
         guardReference?.(license.sourceEvidence,brief.historicalRoot);
-        readIdentity(root,originalIdentity(root,license.sourceEvidence,brief.historicalRoot));
+        readReference(root,originalIdentity(root,license.sourceEvidence,brief.historicalRoot));
       }
-      nested(root,license,0,brief.historicalRoot,guardReference);
+      nested(root,license,0,brief.historicalRoot,guardReference,readReference);
     }
   }
 }
 function candidateData(value){return value?.kind==='candidate'?value.data:value;}
 function technical(spec,context){
   const {root,state,brief,status}=context,candidate=candidateData(context.candidate),record=state?.asset||state;
+  const readEvidence=spec.readEvidence??read;
   const checked=spec.validateBrief(brief,{root,task:record?.task});
   if(!candidate||!Array.isArray(candidate.outputs)||!status?.assetSha256)fail('Current candidate and composite fingerprint are required.');
   const { selectedVoiceOutput }=context;
   const selectedOutput=ref=>ref.path===selectedVoiceOutput.path&&ref.sha256===selectedVoiceOutput.sha256;
-  if(selectedVoiceOutput&&(spec.domain!=='VOICE'||checked.kind!=='preset-speech'||candidate.outputs.filter(selectedOutput).length!==1))
+  if(selectedVoiceOutput&&(spec.domain!=='VOICE'||checked.kind!==(spec.retainedCloneOutput?'consented-cloning':'preset-speech')||candidate.outputs.filter(selectedOutput).length!==1))
     fail('A selected output must identify one exact preset VOICE candidate take.');
   if(candidate.provider!==checked.provider)fail('Candidate provider differs from its explicit audio brief.');
   const report={schemaVersion:'hephaera-media-technical/v1',assetSha256:status.assetSha256,outputs:candidate.outputs,status:'passed',checks:[],measurements:[],references:[],generationIdentities:[],unavailable:{lufs:{unavailable:true,reason:'No loudness analyzer was selected; native metrics are peak/RMS/clipping/silence.'},loopQuality:{unavailable:true,reason:'Only an actual complete listening/seam review establishes a usable loop.'},cleanupCounters:{unavailable:true,reason:spec.cleanupUnavailable||'This domain supplied no independent allocator/driver memory counters.'}}};
@@ -115,9 +140,9 @@ function technical(spec,context){
   if(!manifests.length||manifests.length>128)fail('Complete bounded native provenance is required.');
   const mapped=new Map();
   for(const manifestIdentity of manifests){
-    const neutral=read(root,manifestIdentity).value,parameters=neutral.generation?.parameters;
+    const neutral=readEvidence(root,manifestIdentity).value,parameters=neutral.generation?.parameters;
     if(neutral.schemaVersion!==1||neutral.modality!==spec.nativeModality||neutral.backend?.kind!=='local'||neutral.backend.capability!==spec.backend||!parameters)fail('audio native provenance identifies another capability.');
-    const native=read(root,parameters.nativeManifest).value,result=read(root,parameters.nativeResult,8388608).value,hostContext=read(root,parameters.hostContext,8388608).value,source=read(root,parameters.sourceRequest).value;
+    const native=readEvidence(root,parameters.nativeManifest).value,result=readEvidence(root,parameters.nativeResult,8388608).value,hostContext=readEvidence(root,parameters.hostContext,8388608).value,source=readEvidence(root,parameters.sourceRequest).value;
     if(parameters.historicalRoot!==checked.historicalRoot)fail('Historical-root mapping differs between the brief and retained provenance.');
     if(checked.historicalRoot!==undefined&&!['historical-import','external-import'].includes(candidate.origin))fail('Historical-root media requires an explicit import origin, never a new dispatch claim.');
     const originalRoot=sourceRoot(root,checked.historicalRoot),recordedRoot=typeof hostContext.projectRoot==='string'?runtime.native(hostContext.projectRoot):null;
@@ -130,7 +155,7 @@ function technical(spec,context){
     if(hostContext.schemaVersion!=='bubo-host-context/v1'||hostContext.policy?.purpose!=='local-media'||hostContext.policy.pipeline!=='LOCAL'||hostContext.policy.media?.sha256!==native.mediaPolicySha256)fail('Native host context lacks the recorded LOCAL media authority.');
     object(result.runtime,'actual native runtime build');
     same(result.data,native,'Native returned manifest');same(result.runtime,parameters.runtime?.build,'Native runtime');same(native.runtimeBuild,result.runtime,'Native build');
-    const sourceRevision=revision(root,parameters,native,result,hostContext,originalRoot);
+    const sourceRevision=revision(root,parameters,native,result,hostContext,originalRoot,readEvidence);
     disclosed(neutral.backend.toolVersion,sourceRevision,'Neutral backend version');disclosed(neutral.workflow?.revision,sourceRevision,'Neutral workflow revision');disclosed(parameters.runtime.revision,sourceRevision,'Claimed native runtime revision');
     if(parameters.runtime.sourceRevisionEvidence)report.references.push(parameters.runtime.sourceRevisionEvidence);
     if(!SHA.test(result.runtime.resourceCatalogSha256||'')||native.resourceCatalogSha256!==result.runtime.resourceCatalogSha256)fail('Native resource catalogs contradict the actual build.');
@@ -138,7 +163,7 @@ function technical(spec,context){
     disclosed(neutral.workflow?.digest,native.workerSourceSha256,'Neutral workflow worker digest');
     if(parameters.modelCatalog){
       if(parameters.modelCatalog.sha256!==native.catalogSha256)fail('Model catalogue snapshot differs from the native generation catalogue.');
-      const catalog=read(root,parameters.modelCatalog).value,definitions=catalog.backends?.filter(item=>item.id===spec.backend),definition=definitions?.[0];
+      const catalog=readEvidence(root,parameters.modelCatalog).value,definitions=catalog.backends?.filter(item=>item.id===spec.backend),definition=definitions?.[0];
       if(definitions?.length!==1||!definition||!Array.isArray(definition.files)||!definition.files.length||definition.files.length>4096)fail('Selected native catalogue lacks bounded model provenance.');
       const files=definition.files.map(file=>{
         if(typeof file.path!=='string'||!SHA.test(file.sha256||''))fail('Native catalogue model identity is malformed.');
@@ -160,7 +185,7 @@ function technical(spec,context){
     if(native.actualSettings?.device!==source.settings.device||native.actualSettings.precision!==source.settings.precision||native.actualSettings.offload!==source.settings.offload)fail('Native execution changed device, precision or offload.');
     same(originalIdentity(root,source.rights,checked.historicalRoot),checked.request.rights,'Native prompt rights');same(originalIdentity(root,source.installation,checked.historicalRoot),checked.request.installation,'Native installation identity');
     if(native.unloaded!==true||native.modelLoads!==1)fail('Native execution did not report its required one-load/unload lifecycle.');
-    if(spec.inspectBatch){const execution=spec.inspectBatch(native,result,source,{root,brief:checked,reference:ref=>report.references.push(ref),read,readIdentity,originalIdentity,same,fields,number,text,typed,nested});if(execution!==undefined){(report.executions??=[]).push(execution);delete report.unavailable.cleanupCounters;}}
+    if(spec.inspectBatch){const execution=spec.inspectBatch(native,result,source,{root,brief:checked,reference:ref=>report.references.push(ref),read:readEvidence,readIdentity,originalIdentity,same,fields,number,text,typed,nested});if(execution!==undefined){(report.executions??=[]).push(execution);delete report.unavailable.cleanupCounters;}}
     for(const output of neutral.outputs||[]){
       const measured=native.outputs.find(item=>originalIdentity(root,{path:item.path,sha256:item.sha256},checked.historicalRoot).path===output.stagedPath&&item.sha256===output.sha256);
       if(!measured||mapped.has(output.stagedPath))fail('Native output identity is missing or duplicated.');
@@ -185,7 +210,7 @@ function technical(spec,context){
     const requested=checked.request.items.find(item=>item.id===actual.id);
     if(!requested||coveredItems.has(actual.id))fail('Native output coverage requires each requested item exactly once; duplicate or missing item identity.');
     coveredItems.add(actual.id);same(spec.normalizeItem(actual.requested),requested,'Measured native request');
-    const observed=spec.validateObserved(actual,requested,{root,brief:checked,reference:ref=>report.references.push(ref),read,readIdentity,originalIdentity,same,fields,number,text,typed,nested});
+    const observed=spec.validateObserved(actual,requested,{root,brief:checked,reference:ref=>report.references.push(ref),read:readEvidence,readIdentity,originalIdentity,same,fields,number,text,typed,nested});
     const durationSeconds=actual.frames/actual.sampleRate;total+=bytes;
     const measurement={path:output.path,sha256:output.sha256,bytes,durationSeconds,sampleRate:actual.sampleRate,channels:actual.channels,frames:actual.frames,peak:actual.peak,rms:actual.rms,clippedFraction:actual.clippedFraction,silentFraction:actual.silentFraction,amplitudePreserved:true,...observed};
     report.measurements.push(measurement);
@@ -197,4 +222,4 @@ function technical(spec,context){
   check('total-output-budget',candidate.outputs.length<=checked.request.budget.maximumOutputs&&total<=checked.request.budget.maximumTotalBytes,'Current complete output count and total bytes fit the explicit batch budget.');
   report.references=[...new Map(report.references.map(ref=>[ref.path,ref])).values()];return report;
 }
-module.exports={SHA,ID,fail,canonical,same,object,fields,text,number,typed,sourceRoot,originalIdentity,disclosed,revision,read,nested,readIdentity,requireRights,normalizeNativeItem,candidateData,technical};
+module.exports={withEvidenceReadOptions,evidenceReadOptions,SHA,ID,fail,canonical,same,object,fields,text,number,typed,sourceRoot,originalIdentity,disclosed,revision,read,nested,readIdentity,requireRights,normalizeNativeItem,candidateData,technical};

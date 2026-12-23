@@ -2,12 +2,13 @@
 
 const assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
-const { createHash } = require('node:crypto');
+const { createHash, randomUUID } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { test } = require('node:test');
 const { monitorPathReads, monitorDescriptorReads, observeMethod } = require('./lib/path-read-monitor.cjs');
-const { admit, admitSnapshot, assertNoManagedVoiceMetadata, assertNoProtectedVoiceIdentity, assertNoProtectedVoiceReference } =
+const { admit, admitSnapshot, assertNoManagedVoiceMetadata, assertNoProtectedVoiceIdentity, assertNoProtectedVoiceReference,
+  observePlaybackVoiceCustody } =
   require('../commands/lib/performance-voice-handoff.cjs');
 const { admitBrief, admitDialogue, collect, collectPolicy, dialogueMetadataGuard, identity, importedSpeechSubject, locations,
   protectProducerMetadata, write: writePerformance } =
@@ -45,7 +46,9 @@ function presetProvenance(root, save, prefix, selected, output, sample, frames, 
   const { request } = selected;
   const item = request.items[itemIndex];
   const { voice } = item;
-  const backend = 'qwen3-tts-customvoice', sourceRevision = '1'.repeat(40), modelRevision = '2'.repeat(40);
+  const cloned = selected.kind === 'consented-cloning';
+  const backend = cloned ? 'qwen3-tts-base' : 'qwen3-tts-customvoice';
+  const sourceRevision = '1'.repeat(40), modelRevision = '2'.repeat(40);
   const files = ['config.json', 'model.safetensors', 'speech_tokenizer/model.safetensors'].map((name, index) => ({
     path: name, sha256: String(index + 3).repeat(64), revision: modelRevision, license: 'fixture-only'
   }));
@@ -59,11 +62,11 @@ function presetProvenance(root, save, prefix, selected, output, sample, frames, 
   const build = { sourceRevision, resourceCatalogSha256: '6'.repeat(64) };
   const measurements = { sampleRate: 24000, channels: 1, frames, peak: sample,
     rms: sample / Math.sqrt(frames), clippedFraction: 0, silentFraction: (frames - 1) / frames };
-  const componentPrecisions = ['talker:bfloat16', 'speech-tokenizer:bfloat16'];
+  const componentPrecisions = ['talker:bfloat16', 'speech-tokenizer:bfloat16', ...(cloned ? ['speaker-encoder:bfloat16'] : [])];
   const upstreamKeys = ['max_new_tokens', 'do_sample', 'temperature', 'top_k', 'top_p', 'repetition_penalty',
     'subtalker_dosample', 'subtalker_temperature', 'subtalker_top_k', 'subtalker_top_p'];
   const nativeSettings = save(prefix + '/settings.json', { protocol: 'bubo-voice-settings/v1', backend, sourceRevision,
-    identities: { revision: modelRevision, modelType: 'custom_voice', modelSize: '1b7', configSha256: files[0].sha256,
+    identities: { revision: modelRevision, modelType: cloned ? 'base' : 'custom_voice', modelSize: '1b7', configSha256: files[0].sha256,
       weightsSha256: files[1].sha256, speechTokenizerWeightsSha256: files[2].sha256,
       sourceRevision, sourceFiles: [], sourceAdaptations: [] },
     text: item.prompt, language: voice.language, preset: voice.preset, expression: voice.expression, sampling: voice.sampling,
@@ -76,7 +79,17 @@ function presetProvenance(root, save, prefix, selected, output, sample, frames, 
       generatedTokens: 3, audioCodeFrames: 2, maximumNewTokens: voice.sampling.maximumNewTokens,
       observation: 'actual-talker-generate-sequences-before-wrapper-code-filter' },
     intrinsicDecoderClamp: { minimum: -1, maximum: 1, source: 'Qwen3TTSTokenizerV2Decoder.forward', preserved: true },
-    componentPrecisions, measurements, reference: null, referencePrefixRemoval: null });
+    componentPrecisions, measurements, reference: cloned ? {
+      originalSha256: voice.reference.audio.sha256, transcriptSha256: voice.reference.transcript.sha256,
+      rightsSha256: voice.reference.rights.sha256, consentSha256: voice.reference.consent.sha256,
+      decoder: 'PyAV', decoderVersion: '19.0.2', externalDataReferences: false, denoise: false, trim: false,
+      normalization: false, xVectorOnlyMode: false, sampleRate: 24000, channels: 1, sampleFormat: 'float32',
+      sampleFormatConversion: 'libswresample planar float32 full-scale PCM conversion',
+      downmix: 'arithmetic-mean-of-source-channels', resampling: 'libswresample-mono-float32-to24000Hz',
+      decodedFile: 'reference-' + String(itemIndex).padStart(3, '0') + '.wav', decodedSha256: '8'.repeat(64), decodedPcmSha256: '9'.repeat(64),
+      frames: 24000, sourceSampleRate: 24000, sourceChannels: 1, container: 'wav', codec: 'pcm_f32le',
+      selfContainedDataReferences: 0, decoderLibraries: {} } : null,
+    referencePrefixRemoval: cloned ? 'upstream-proportional-code-prefix' : null });
   const actual = { seed: item.seed, steps: null, guidance: null, scheduler: 'autoregressive-sampling', nativeMetadata: nativeSettings };
   const execution = { ...request.settings, componentPrecisions, modelVersion: modelRevision, linkedLibraryCommit: sourceRevision };
   const native = { schemaVersion: 'bubo-media-manifest/v1', status: 'generated-staged', backend, promotion: false,
@@ -194,9 +207,9 @@ function fixture(t) {
     const item = { id: 'line', prompt: 'Fictional synthetic fixture.', voice: speech,
       ...(local ? { negativePrompt: '', seed: 4, loopCandidate: false } : {}) };
     const items = outputCount === 1 ? [item] : [item, { ...item, id: 'other-line', prompt: 'Independent synthetic line.', seed: 5 }];
-    const localUse = cloned ? save(shared.localUsePath ?? 'voice-admin/local-use.json', { schemaVersion: 'hephaera-voice-local-use/v1',
-      task, purpose, scope: 'local-voice-cloning', references: [{ itemId: item.id, ...reference }],
-      generationAllowed: false, sourceEvidence: evidence }) : undefined;
+    const localUse = cloned ? save(shared.localUsePath ?? ('voice-admin/' + name + '-local-use.json'), { schemaVersion: 'hephaera-voice-local-use/v1',
+      task, purpose, scope: 'local-voice-cloning', references: items.map(item => ({ itemId: item.id, ...item.voice.reference })),
+      generationAllowed: false, sourceEvidence: save('voice-admin/' + name + '-original-use-evidence.txt', 'Synthetic original-use evidence for ' + name) }) : undefined;
     const selectedRights = shared.native ? save('voice-admin/native-fixture-rights.json', { schemaVersion: 'bubo-media-rights/v1',
       task, owner: 'Synthetic fixture', promptRightsConfirmed: true, generationAllowed: true }) : rights;
     const selected = { schemaVersion: 'hephaera-voice-brief/v1',
@@ -216,6 +229,11 @@ function fixture(t) {
     }
     const initialized = await coordinator.run(voice, ['init', '--root', root, '--task', task, '--asset', name,
       '--version', 'v1', '--brief', brief.path, '--staging-root', staging]);
+    if (shared.omitCloneProjection) {
+      const { cloningUse, ...legacy } = lifecycle.loadHeader({ root, stateFile: initialized.stateFile }).asset;
+      assert.ok(cloningUse);
+      save(initialized.stateFile, legacy);
+    }
     if (shared.pending) return { stateFile: initialized.stateFile, brief, staging };
     const frames = shared.reviewable ? 3840 : 24;
     const output = save(staging + '/dialogue.wav', wav(sample, frames));
@@ -264,7 +282,7 @@ function fixture(t) {
       reviewer: 'fixture-reviewer', reason: 'Synthetic review decision for lifecycle verification',
       criteria: { listenedEntireOutput: true, spokenTextReviewed: true, pronunciationReviewed: true,
         artifactsAcceptable: true, presetOrReferenceMatchReviewed: true } };
-    const reviewName = 'voice-admin/preset-content.json';
+    const reviewName = 'voice-admin/content-' + candidate.stateFile.split('/').slice(-3, -1).join('-') + '.json';
     const content = save(reviewName, mediaEvidence(root, reviewName, 'VOICE', base));
     const reviewed = await coordinator.run(voice, ['review', ...options, '--review', content.path]);
     assert.equal(reviewed.verdict, 'accepted');
@@ -285,7 +303,8 @@ function fixture(t) {
   }
   const revise = candidate => coordinator.run(voice, ['revise', '--root', root, '--state', candidate.stateFile,
     '--version', 'v2', '--brief', candidate.brief.path]);
-  return { root, save, evidence, selection, makeCandidate, review, acceptPreset, lifecycle, promotion, interrupt, revise };
+  return { root, save, evidence, selection, makeCandidate, review, acceptPreset, lifecycle, promotion, interrupt, revise,
+    runVoice: options => coordinator.run(voice, options) };
 }
 
 function monitorProtectedReads(t, root, references) {
@@ -299,6 +318,81 @@ function monitorProtectedReads(t, root, references) {
   });
   return opened;
 }
+
+for (const cloned of [false, true]) test(cloned
+  ? 'issued clone output headers and provenance retain original descriptors without opening clone sources'
+  : 'issued VOICE headers, lifecycle events and technical provenance retain their descriptors through performance admission', async t => {
+  const { withContactReadGuard } = require('../commands/lib/performance-pipeline.cjs');
+  const f = fixture(t);
+  const candidate = await f.makeCandidate(cloned ? 'consented-cloning' : 'preset-speech',
+    cloned ? 'issued-clone' : 'issued-preset', .25, { native:true, reviewable:true });
+  const approved = await f.acceptPreset(candidate);
+  const selection = f.selection('VOICE', candidate.output, candidate.state);
+  const privateFiles = new Set();
+  if (cloned) {
+    const grant = JSON.parse(fs.readFileSync(path.join(f.root, selection.authorization.path)));
+    selection.authorization = f.save(selection.authorization.path, { ...grant, scope: 'cloned-output-facial-performance',
+      expiresAt: new Date(Date.now() + 900000).toISOString() });
+    const { asset } = f.lifecycle.loadHeader({ root: f.root, stateFile: candidate.stateFile });
+    for (const file of asset.cloningUse.files) privateFiles.add(path.join(f.root, file.path));
+  }
+  const neutral = JSON.parse(fs.readFileSync(path.join(f.root, candidate.manifest.path)));
+  const inputs = ['VOICE.md', 'MEDIA.md', candidate.output.path, candidate.state.path, candidate.brief.path, candidate.manifest.path, neutral.generation.parameters.nativeManifest.path,
+    approved.technical.path, path.posix.dirname(candidate.state.path) + '/events/000001.json'];
+  const indexed = new Map(inputs.map(name => [name, fs.statSync(path.join(f.root, name), {bigint:true})]));
+  const watched = new Map(inputs.map(name => [path.join(f.root, name), name]));
+  const opened = new Map(), reads = new Set();
+  const {openSync, fstatSync, readSync, readFileSync, closeSync} = fs;
+  t.mock.method(fs, 'openSync', (file, ...args) => {
+    assert.ok(!privateFiles.has(file), 'Clone output admission cannot open any declared clone input.');
+    const fd = openSync(file, ...args);
+    if (watched.has(file)) opened.set(fd, {name:watched.get(file), verified:false});
+    return fd;
+  });
+  t.mock.method(fs, 'fstatSync', (fd, options) => {
+    const stat = fstatSync(fd, options), item = opened.get(fd);
+    if (item && options?.bigint) {
+      const issued = indexed.get(item.name);
+      for (const key of ['dev', 'ino', 'birthtimeNs', 'mtimeNs', 'ctimeNs', 'size', 'mode', 'nlink'])
+        assert.equal(stat[key], issued[key]);
+      item.verified = true;
+    }
+    return stat;
+  });
+  t.mock.method(fs, 'readSync', (fd, ...args) => {
+    const item = opened.get(fd);
+    if (item) {
+      assert.ok(item.verified, 'Missing original VOICE descriptor before reading ' + item.name);
+      reads.add(item.name);
+    }
+    return readSync(fd, ...args);
+  });
+  t.mock.method(fs, 'readFileSync', (file, ...args) => {
+    assert.ok(!privateFiles.has(file), 'Clone output admission cannot read any declared clone input.');
+    assert.ok(!watched.has(file), 'Selected provenance requires its original descriptor on every body read.');
+    return readFileSync(file, ...args);
+  });
+  t.mock.method(fs, 'closeSync', fd => { opened.delete(fd); return closeSync(fd); });
+  const check = ref => indexed.get(typeof ref === 'string' ? ref : ref.path);
+  const handoff = withContactReadGuard(f.root, check, () => admit(f.root, performance, purpose, selection));
+  assert.deepEqual(handoff.output, candidate.output);
+  assert.deepEqual(reads, new Set(inputs));
+});
+
+test('nested provenance scopes retain the outer descriptor only for its selected project file', () => {
+  const {withEvidenceReadOptions, evidenceReadOptions} = require('../commands/lib/media-audio-evidence.cjs');
+  const first = {expectedFile:{ino:1n}}, second = {expectedFile:{ino:2n}};
+  const original = {singleLink:true};
+  const scope = (file, selected) => (_root, ref, options) => ref === file ? selected : options;
+  withEvidenceReadOptions('project-a', scope('asset.json', first), () =>
+    withEvidenceReadOptions('project-a', scope('native.json', second), () => {
+      assert.equal(evidenceReadOptions('project-a', 'asset.json', original), first);
+      assert.equal(evidenceReadOptions('project-a', 'native.json', original), second);
+      assert.equal(evidenceReadOptions('project-a', 'other.json', original), original);
+      assert.equal(evidenceReadOptions('project-b', 'asset.json', original), original);
+    }));
+  assert.equal(evidenceReadOptions('project-a', 'asset.json', original), original);
+});
 
 test('a selected reviewed VOICE take is bounded before its WAV can be opened', async t => {
   const f = fixture(t);
@@ -1145,13 +1239,439 @@ test('clone output and cloning source are refused before reference files are ope
   const standalone = f.save('recordings/approved.wav', wav(.125));
   const requests = [
     [f.selection('recording', candidate.output), managed],
-    [f.selection('VOICE', candidate.output, candidate.state, candidate.reference.transcript), /admits reviewed preset speech/],
+    [f.selection('VOICE', candidate.output, candidate.state, candidate.reference.transcript), /explicitly authorize this exact cloned output/],
     [f.selection('recording', candidate.reference.audio), managed],
     [f.selection('recording', standalone, undefined, candidate.reference.transcript), managed]
   ];
   const opened = monitorProtectedReads(t, f.root, Object.values(candidate.reference));
   for (const [request, expected] of requests)
     assert.throws(() => admit(f.root, performance, purpose, request), expected);
+  assert.deepEqual(opened, []);
+});
+
+test('the receiver admits only the exact approved clone output and keeps all original inputs unopened', async t => {
+  const f = fixture(t);
+  const candidate = await f.makeCandidate('consented-cloning', 'reviewed-clone', .375, { reviewable: true, siblingSample: .25 });
+  await f.acceptPreset(candidate);
+  const { asset } = f.lifecycle.loadHeader({ root: f.root, stateFile: candidate.stateFile });
+  const grant = { schemaVersion: 'hephaera-performance-dialogue-use/v1', task: performance, purpose,
+    take: { state: candidate.state, output: candidate.output }, allowed: true, evidence: f.evidence,
+    scope: 'cloned-output-facial-performance', expiresAt: new Date(Date.now() + 900000).toISOString() };
+  const authorization = f.save('recordings/clone-consent.json', grant);
+  const request = { kind: 'VOICE', ...grant.take, authorization };
+  const expired = f.save('recordings/expired-clone-consent.json', { ...grant, expiresAt: '2001-01-01T00:00:00Z' });
+  const wrongScope = f.save('recordings/wrong-clone-scope.json', { ...grant, scope: 'local-voice-cloning' });
+  const paths = asset.cloningUse.files;
+  const opened = monitorProtectedReads(t, f.root, [...paths, candidate.sibling]);
+  const admitted = admitSnapshot(f.root, performance, purpose, request);
+  assert.deepEqual(admitted.handoff.output, candidate.output);
+  assert.deepEqual(admitted.handoff.playable, { rate: 24000, length: '3840' });
+  assert.equal(admitted.handoff.language, 'japanese');
+  for (const { file } of admitted.handoff.references) assert.ok(!paths.some(ref => ref.path === file.path));
+  admitted.verify();
+  assert.throws(() => admitSnapshot(f.root, performance, purpose, { ...request, authorization: expired }), /explicitly authorize/);
+  assert.throws(() => admitSnapshot(f.root, performance, purpose, { ...request, authorization: wrongScope }), /explicitly authorize/);
+  assert.throws(() => admitSnapshot(f.root, performance, 'another purpose', request), /explicitly authorize/);
+  const denied = f.save(authorization.path, { ...grant, allowed: false });
+  assert.throws(() => admitted.verify(), /authorization or supporting evidence changed/);
+  assert.throws(() => admitSnapshot(f.root, performance, purpose, { ...request, authorization: denied }), /explicitly authorize/);
+  const renewed = f.save(authorization.path, grant);
+  fs.unlinkSync(path.join(f.root, candidate.reference.consent.path));
+  assert.throws(() => admitSnapshot(f.root, performance, purpose, { ...request, authorization: renewed }), /clone authority changed or was withdrawn/);
+  assert.deepEqual(opened, []);
+});
+
+test('an authorized VOICE revision reuses legacy cloned output bytes without new synthesis', async t => {
+  const f = fixture(t);
+  const candidate = await f.makeCandidate('consented-cloning', 'legacy-clone-output', .375, { reviewable: true, omitCloneProjection: true });
+  await f.acceptPreset(candidate);
+  function request(state) {
+    const take = { state, output: candidate.output };
+    const authorization = f.save('recordings/legacy-clone-use.json', { schemaVersion: 'hephaera-performance-dialogue-use/v1',
+      task: performance, purpose, take, allowed: true, evidence: f.evidence, scope: 'cloned-output-facial-performance',
+      expiresAt: new Date(Date.now() + 900000).toISOString() });
+    return { kind: 'VOICE', ...take, authorization };
+  }
+  assert.throws(() => admit(f.root, performance, purpose, request(candidate.state)), /legacy VOICE take lacks a retained clone consent projection/);
+  const revision = await f.revise(candidate);
+  assert.equal(revision.generation, false);
+  await f.runVoice(['import', '--root', f.root, '--state', revision.stateFile, '--provider', 'LOCAL',
+    '--origin', 'external-import', '--manifest', candidate.manifest.path]);
+  await f.acceptPreset({ ...candidate, stateFile: revision.stateFile });
+  const { asset, identity: current } = f.lifecycle.loadHeader({ root: f.root, stateFile: revision.stateFile });
+  assert.deepEqual(asset.parent, candidate.state);
+  assert.deepEqual(f.lifecycle.identity(f.root, candidate.stateFile), candidate.state);
+  const opened = monitorProtectedReads(t, f.root, asset.cloningUse.files);
+  assert.deepEqual(admit(f.root, performance, purpose, request(current)).output, candidate.output);
+  assert.deepEqual(opened, []);
+});
+
+test('private clone admission rechecks separate license evidence and protects producer roles', async t => {
+  for (const protectedRole of [false, true]) await t.test(protectedRole ? 'private producer role' : 'withdrawn license', async sub => {
+    const f = fixture(sub);
+    const name = protectedRole
+      ? inferenceLocations(performance).output + '/audio2face/attempts/' + '2'.repeat(32) + '/receipt.json'
+      : 'voice-admin/separate-license-evidence.txt';
+    const sourceEvidence = f.save(name, protectedRole ? 'Synthetic separate license support record.' : Buffer.alloc(1024 * 1024 + 257, 0x61));
+    const producerTrack = protectedRole && f.save(path.posix.dirname(name) + '/speech-track.json', 'synthetic producer bytes\n'.repeat(4099));
+    const candidate = await f.makeCandidate('consented-cloning', 'clone-license', .375,
+      { reviewable:true, licenseDetails:{ sourceEvidence } });
+    await f.acceptPreset(candidate);
+    const { asset } = f.lifecycle.loadHeader({ root:f.root, stateFile:candidate.stateFile });
+    const take = { state:candidate.state, output:candidate.output };
+    const authorization = f.save('voice-admin/clip-consent.json', { schemaVersion:'hephaera-performance-dialogue-use/v1',
+      task:performance, purpose, take, allowed:true, evidence:f.evidence, scope:'cloned-output-facial-performance',
+      expiresAt:new Date(Date.now() + 900000).toISOString() });
+    const opened = monitorProtectedReads(sub, f.root, [...asset.cloningUse.files, ...(protectedRole ? [sourceEvidence, producerTrack] : [])]);
+    const admitClip = () => admit(f.root, performance, purpose, { kind:'VOICE', ...take, authorization });
+    if (protectedRole) assert.throws(admitClip, /private native track cannot serve as performance metadata/i);
+    else {
+      assert.deepEqual(admitClip().output, candidate.output);
+      const source = path.join(f.root, sourceEvidence.path), edited = fs.readFileSync(source);
+      edited[edited.length - 1] ^= 1;
+      fs.writeFileSync(source, edited);
+      assert.throws(admitClip, /Nested media assertion source changed/);
+    }
+    assert.deepEqual(opened, []);
+  });
+});
+
+test('release commands bind production clone audio to its selected VOICE publication before reading playback', async t => {
+  const f = fixture(t);
+  const publicUseExpiry = '2099-01-01T00:00:00Z';
+  const dialogueUseExpiry = '2099-02-01T00:00:00Z';
+  const promotionExpiry = '2099-03-01T00:00:00Z';
+  f.save('STYLE.md', fs.readFileSync(path.join(__dirname, '..', 'STYLE.md')));
+  const candidate = await f.makeCandidate('consented-cloning', 'published-clone', .375, { reviewable: true, siblingSample: .375 });
+  await f.acceptPreset(candidate);
+  const stateOptions = { root: f.root, stateFile: candidate.stateFile };
+  const opts = ['--root', f.root, '--state', candidate.stateFile];
+  const { assetSha256 } = f.lifecycle.status(stateOptions);
+  const { asset } = f.lifecycle.loadHeader(stateOptions);
+  const engine = f.lifecycle.engineIdentity(f.root), outputs = [candidate.output, candidate.sibling];
+  const target = { directory: 'assets/dialogue/cloned', codecs: ['wav'], sampleRates: [24000], channels: [1],
+    maxOutputBytes: 65536, maxAudioSeconds: 10, spatialization: '2d', loopIntent: false };
+  const distributionSource = f.save('voice-admin/clone-distribution-source.txt', Buffer.alloc(1024 * 1024 + 259, 0x62));
+  const rightsEvidence = f.save('voice-admin/clone-distribution.json', { schemaVersion: 'hephaera-voice-distribution/v1',
+    task, purpose, rightsConfirmed: true, publicDisclosureConfirmed: true, sourceEvidence: distributionSource });
+  const targetSource = f.save('voice-admin/clone-target-source.txt', Buffer.alloc(1024 * 1024 + 263, 0x63));
+  const targetEvidence = f.save('voice-admin/clone-target.json', { schemaVersion: 'hephaera-voice-runtime-evidence/v1',
+    task, engine, outputs, spatialization: '2d', loopIntent: false, playbackReviewed: true,
+    loadDisposeReviewed: true, sourceEvidence: targetSource });
+  const disclosure = { schemaVersion: 'hephaera-voice-disclosure/v1', task, purpose, outputs,
+    references: ['line', 'other-line'].map(itemId => ({ itemId, ...candidate.reference })), disclosureAllowed: true,
+    sourceEvidence: f.save('voice-admin/clone-disclosure-evidence.txt', 'Synthetic separate clone release evidence.') };
+  const disclosureEvidence = f.save('voice-admin/clone-disclosure.json', disclosure);
+  const reviewName = 'voice-admin/clone-runtime-review.json';
+  const review = f.save(reviewName, mediaEvidence(f.root, reviewName, 'VOICE', {
+    schemaVersion: 'hephaera-media-review/v2', assetSha256, outputs, kind: 'runtime', verdict: 'accepted',
+    reviewer: 'fixture-reviewer', reason: 'Independent synthetic runtime review fixture',
+    criteria: { targetPlaybackReviewed: true, loadDisposeReviewed: true, spatializationReviewed: true },
+    engine, target, rightsEvidence, targetEvidence, disclosureEvidence }));
+  assert.equal((await f.runVoice(['review', ...opts, '--review', review.path])).verdict, 'accepted');
+  const promotionSource = f.save('voice-admin/clone-promotion-source.txt', 'Synthetic exact-copy authorization evidence.');
+  const voiceGrant = { schemaVersion: 'hephaera-media-promotion/v1', authorized: true,
+    assetSha256, outputs, target, authorizedBy: 'Fixture', reason: 'Publish synthetic cloned output', sourceEvidence: promotionSource };
+  const voiceAuthorization = f.save('voice-admin/clone-publish.json', voiceGrant);
+  const result = await f.runVoice(['promote', ...opts, '--authorization', voiceAuthorization.path]);
+  const [published, siblingPublished] = result.runtimeOutputs;
+  const counterfeit = f.save('assets/dialogue/other-copy.wav', wav(.375, 3840));
+  assert.equal(counterfeit.sha256, published.sha256);
+  assert.equal(siblingPublished.sha256, published.sha256);
+  const next = await f.revise(candidate);
+  const replay = f.save('voice-admin/clone-manifests.json', [candidate.manifest.path, 'voice-admin/published-clone-other-manifest.json']);
+  await f.runVoice(['import', '--root', f.root, '--state', next.stateFile, '--provider', 'LOCAL', '--origin', 'external-import', '--manifests', replay.path]);
+  await f.acceptPreset({ ...candidate, stateFile: next.stateFile });
+  const nextState = f.lifecycle.identity(f.root, next.stateFile);
+  const command = require('../commands/lib/model-to-performance-command.cjs');
+  const capability = { apiVersions:[2], performance:{ schemaVersions:{ request:'bubo-performance-request/v1' },
+    operations:['move-directory'], backends:[],
+    directoryMove:{ operation:'move-directory', mode:'atomic-no-replace', scope:'performance-publication', platformSupported:true } } };
+  let afterPublishMove, withdrawalCount = 0, beforeWithdrawalLaunch;
+  const directoryPort = createAdapter({ metadata:{ verified:() => ({ capability, pinned:{ apiVersion:2 } }) },
+    async execute(workflow, operation, _options, prepared, _info, _emit, hooks) {
+      const { context, stateRoot, requestRef, requestId } = prepared;
+      const hostContext = f.save(stateRoot + '/bubo-host/' + randomUUID() + '/host-context.json', context);
+      const { directoryMove:move } = JSON.parse(fs.readFileSync(path.join(f.root, requestRef.path)));
+      if (move.action === 'withdraw') beforeWithdrawalLaunch?.();
+      hooks.beforeLaunch({ contextFile:hostContext.path, hostContextSha256:hostContext.sha256 });
+      const source = path.join(f.root, move.source), destination = path.join(f.root, move.destination);
+      const owner = fs.lstatSync(source, { bigint:true });
+      assert.deepEqual(move.identity, { device:String(owner.dev), inode:String(owner.ino), birthtimeUnixNanoseconds:String(owner.birthtimeNs) });
+      let status = 'destination-exists';
+      if (!fs.existsSync(destination)) {
+        fs.renameSync(source, destination);
+        status = 'moved';
+        if (move.action === 'publish') afterPublishMove?.();
+        else withdrawalCount++;
+      }
+      return { schemaVersion:'bubo-execution-result/v1', apiVersion:2, status:'succeeded', workflow, operation, requestId,
+        requestSha256:requestRef.sha256, hostContextSha256:hostContext.sha256, data:{ ...move, status } };
+    } });
+  function performanceRelease(voiceState, version, publicPurpose = purpose, publicSource) {
+    const scope = locations(performance, 'published-clone', version);
+    const output = candidate.output, take = { output, state: voiceState };
+    const kind = 'VOICE';
+    const publicUse = f.save(scope.host + '/public-use.json', { schemaVersion:'hephaera-performance-clone-distribution/v1',
+      task:performance, purpose:publicPurpose, take, publishedFile:published, allowed:true,
+      expiresAt:publicUseExpiry, evidence:publicSource ??
+        f.save(scope.host + '/public-use-evidence.txt', 'Synthetic separate authorization for public use of this clone output.') });
+    const grant = f.save(scope.host + '/dialogue-use.json', { schemaVersion:'hephaera-performance-dialogue-use/v1',
+      task: performance, purpose, take, allowed: true, evidence: f.evidence, publicUse, scope: 'cloned-output-facial-performance',
+      expiresAt: dialogueUseExpiry });
+    const audio = { kind, ...take, authorization: grant };
+    const manifest = f.save(scope.manifest, { mode:'generated' });
+    f.save(scope.host + '/init-result.json', { manifest });
+    const clock = { rate: 24000, length: '3840' }, binding = { assetId:'line', playableStart:'0', playableEnd:clock.length };
+    const rights = f.save(scope.host + '/rights.json', { fixture: true });
+    const policy = collectPolicy(f.root, performance, { engine:'THREEJS' }, null, collect(f.root, new Map()));
+    const { effectiveEngine:id, contractSha256, definitionSha256, registrySha256 } = policy.engine;
+    const engine = { id, contractSha256, definitionSha256, registrySha256 };
+    const brief = f.save(scope.host + '/brief.json', { purpose, rights, audio, authoring: { audio: binding } });
+    f.save(scope.host + '/state.json', { brief, policy });
+    function artifact(name) {
+      const ref = f.save(scope.staging + '/portable/' + name, { synthetic: name });
+      return { ...ref, path:name, bytes:fs.statSync(path.join(f.root, ref.path)).size };
+    }
+    const packaged = f.save(scope.staging + '/portable/package.json', { schemaVersion:'hephaera-performance-package/v1',
+      clip:'PerformanceFace', rigFingerprint:'d'.repeat(64), clock, channels:[], audio:binding,
+      glb:artifact('performance.glb'), bindings:artifact('bindings.json') });
+    const verification = f.save(scope.staging + '/verification.json', { fixture:true });
+    const keys = ['actualEngine', 'normalSpeed', 'closeUp', 'gameplayCamera', 'bodyOwnership', 'pause', 'seek',
+      'interrupt', 'cleanup', 'twoActors', 'audioSync'];
+    const observed = { schemaVersion:'hephaera-performance-runtime/v1', manifest, package:packaged, clip:'PerformanceFace',
+      clock, engine, device:'Synthetic release protocol fixture', audio:binding, checks:Object.fromEntries(keys.map(key => [key, true])),
+      build:f.save(scope.host + '/fixture-build.json', { fixture:'build' }),
+      timing:{ maxDriftSamples:0, displayFramesPerSecond:60, observedFrames:12 },
+      artifacts:Object.fromEntries(['closeUp', 'gameplay', 'playbackLog', 'profile'].map(name =>
+        [name, f.save(scope.host + '/' + name + '.json', { fixture:name })])) };
+    const native = {
+      async run(operation) {
+        assert.equal(operation, 'verify-package');
+        const { assertReadAuthority } = admitSnapshot(f.root, performance, purpose, audio);
+        return { valid:true, manifest, package:packaged, verification, dialogueRead:{ output, voiceState, assertReadAuthority } };
+      },
+      revalidatePublication(root) { identity(root, rights); },
+      withdrawalPolicy:directoryPort.withdrawalPolicy,
+      moveDirectory:directoryPort.moveDirectory
+    };
+    const call = (operation, ...args) => command.run([operation, '--root', f.root, '--manifest', manifest.path, ...args], native);
+    const review = (name, qualification, audioFile) => call('review', '--runtime-evidence',
+      f.save(scope.host + '/runtime-' + name + '.json', { ...observed, qualification, audioFile }).path);
+    return { scope, call, review, manifest, packaged, audio, publicUse };
+  }
+
+  const release = performanceRelease(candidate.state, 'v1');
+  const privateProducerEvidence = f.save(inferenceLocations(performance).output + '/audio2face/attempts/' + '1'.repeat(32) + '/receipt.json',
+    { synthetic: 'Protected producer-role fixture.' });
+  const privateProducerTrack = f.save(path.posix.dirname(privateProducerEvidence.path) + '/speech-track.json', 'synthetic producer bytes\n'.repeat(4099));
+  const opened = monitorProtectedReads(t, f.root,
+    [...asset.cloningUse.files, counterfeit, siblingPublished, privateProducerEvidence, privateProducerTrack]);
+  const publicCustody = () => observePlaybackVoiceCustody(f.root, candidate.output, published,
+    { voiceState:candidate.state, requirePublication:true, dialogue:{ selection:release.audio, task:performance, purpose } });
+  const enginePaths = new Set(['registry.json', 'THREEJS.md'].map(name => path.join(f.root, '.hephaera', '.engine', name)));
+  const historicalPolicy = collectPolicy(f.root, performance, { engine:'THREEJS' }, null, collect(f.root, new Map()));
+  const verify = publicCustody();
+  verify();
+  let rejectEngineReads = true;
+  monitorPathReads(t, file => {
+    if (rejectEngineReads) assert.equal(enginePaths.has(file), false, 'Policy must reuse the guarded clone engine selection.');
+  });
+  try {
+    const policy = () => collectPolicy(f.root, performance, { engine:'THREEJS' }, null, collect(f.root, new Map()), undefined,
+      { checkPlayback:verify });
+    assert.deepEqual(policy(), historicalPolicy);
+    assert.deepEqual(policy(), historicalPolicy);
+  } finally { rejectEngineReads = false; }
+  const marker = path.join(f.root, 'project.godot');
+  fs.writeFileSync(marker, '; Synthetic fixture engine conflict');
+  try {
+    assert.throws(verify, /VOICE engine discovery changed/);
+    assert.throws(publicCustody, /GODOT.*conflicts with THREEJS/);
+  } finally { fs.unlinkSync(marker); }
+  const nested = fs.mkdtempSync(path.join(f.root, 'engine-discovery-'));
+  try {
+    assert.throws(verify, /VOICE engine discovery changed/);
+    fs.writeFileSync(path.join(nested, 'fixture.uproject'), '{}');
+    assert.throws(publicCustody, /UNREAL.*conflicts with THREEJS/);
+  } finally { fs.rmSync(nested, { recursive:true }); }
+  const expiresAt = Date.parse(JSON.parse(fs.readFileSync(path.join(f.root, release.publicUse.path))).expiresAt);
+  const expiredAfterDiscovery = publicCustody();
+  const now = Date.now(), readdir = fs.readdirSync, lstat = fs.lstatSync;
+  let discoveryFinished = false, expired = false;
+  const discoveryClock = observeMethod(t, fs, 'readdirSync', (dir, ...options) => {
+    const entries = readdir(dir, ...options);
+    if (dir === f.root && options[0]?.withFileTypes) discoveryFinished = true;
+    return entries;
+  });
+  const snapshotClock = observeMethod(t, fs, 'lstatSync', (file, ...options) => {
+    if (discoveryFinished && file === path.join(f.root, published.path)) expired = true;
+    return lstat(file, ...options);
+  });
+  const clockNow = t.mock.method(Date, 'now', () => expired ? expiresAt : now);
+  try {
+    assert.throws(expiredAfterDiscovery, /Clone public-use authorization expired during playback admission/);
+    assert.equal(expired, true);
+  } finally {
+    clockNow.mock.restore();
+    snapshotClock.mock.restore();
+    discoveryClock.mock.restore();
+  }
+  const registry = f.lifecycle.identity(f.root, '.hephaera/.engine/registry.json');
+  const definition = f.lifecycle.identity(f.root, '.hephaera/.engine/THREEJS.md');
+  const grantSource = JSON.parse(fs.readFileSync(path.join(f.root, release.publicUse.path))).evidence;
+  const roleToolRoot = 'producer-fixture/gnm', claimId = '7'.repeat(32), backend = 'gnm-head';
+  const files = Array.from({ length:12 }, (_, index) => f.save(roleToolRoot + '/' + index, 'Fixture installed row ' + index));
+  const installation = f.save('producer-fixture/installation.json', { schemaVersion:'bubo-gnm-installation/v1',
+    sourceRevision:'4'.repeat(40), target:'win-x64', backend, modelId:'fixture', pythonVersion:'3.12.0',
+    toolRoot:roleToolRoot, python:files[0], sitePackages:roleToolRoot, notices:[files[1]], models:{ head:files[2] }, files });
+  function assignProducerClaim(ref) {
+    const attempt = inferenceLocations(performance).output + '/gnm/attempts/' + claimId;
+    const directory = path.join(f.root, attempt);
+    fs.mkdirSync(directory, { recursive:true });
+    const claim = f.save(MEDIA_STATE + '/model-to-performance/gnm/' + backend + '/' + ref.sha256 + '/claim-' + claimId + '.json', {
+      attempt, task:performance, backend, requestId:'perf-' + randomUUID(), runtimeBuildSha256:'5'.repeat(64),
+      original:ref, source:ref, authorization:f.evidence, terms:f.evidence, installation });
+    return () => { fs.unlinkSync(path.join(f.root, claim.path)); fs.rmdirSync(directory); };
+  }
+  let deniedFile;
+  monitorPathReads(t, file => {
+    if (deniedFile) assert.notEqual(file, deniedFile, 'A protected producer input must not supply the clone metadata read.');
+  });
+  for (const ref of [grantSource, registry, definition]) {
+    deniedFile = path.join(f.root, ref.path);
+    try {
+      const cleanup = assignProducerClaim(ref);
+      try {
+        assert.throws(verify, /Private GNM producer data/);
+        assert.throws(publicCustody, /Private GNM producer data/);
+      } finally { cleanup(); }
+    } finally { deniedFile = undefined; }
+  }
+  const legacyPolicy = directoryPort.withdrawalPolicy(f.root, release.scope);
+  const withdrawProbe = { action:'withdraw', source:'assets/models/fake', destination:'assets/models/.performance-recovery-fake/output' };
+  for (const ref of [registry, definition, f.lifecycle.identity(f.root, 'STYLE.md'), f.lifecycle.identity(f.root, 'ENGINE.md'),
+    f.save('ARCHITECTURE.md', '# Synthetic architecture')]) {
+    deniedFile = path.join(f.root, ref.path);
+    const cleanup = assignProducerClaim(ref);
+    try {
+      assert.throws(() => directoryPort.withdrawalPolicy(f.root, release.scope), /Private GNM producer data/);
+      await assert.rejects(directoryPort.moveDirectory(f.root, release.scope, withdrawProbe, legacyPolicy, release.publicUse),
+        /Private GNM producer data/);
+    } finally {
+      cleanup();
+      deniedFile = undefined;
+    }
+  }
+  const styleFile = path.join(f.root, 'STYLE.md');
+  const duplicateStyle = path.join(f.root, 'policy-replacement.md');
+  fs.copyFileSync(styleFile, duplicateStyle);
+  beforeWithdrawalLaunch = () => {
+    fs.renameSync(duplicateStyle, styleFile);
+    deniedFile = styleFile;
+  };
+  try {
+    await assert.rejects(directoryPort.moveDirectory(f.root, release.scope, withdrawProbe, legacyPolicy, release.publicUse),
+      /Withdrawal policy file changed: STYLE\.md/);
+  } finally {
+    beforeWithdrawalLaunch = undefined;
+    deniedFile = undefined;
+  }
+  for (const ref of [registry, definition]) {
+    const readCustody = publicCustody(), file = path.join(f.root, ref.path), bytes = fs.readFileSync(file);
+    fs.appendFileSync(file, '\n');
+    try { assert.throws(readCustody, /VOICE playback custody changed/); }
+    finally { fs.writeFileSync(file, bytes); }
+  }
+  assert.equal((await release.review('private', 'fixture', candidate.output)).observedChecksPassed, true);
+  let blockStagedReads = true;
+  const staged = path.join(f.root, candidate.output.path);
+  monitorPathReads(t, file => {
+    if (blockStagedReads) assert.notEqual(file, staged, 'Production may not read a staged clone offered as public playback.');
+  });
+  await assert.rejects(release.review('staged', 'production', candidate.output), /exact published VOICE output/);
+  await assert.rejects(release.review('unknown-qualification', 'unknown', candidate.output), /explicit production or fixture qualification/);
+  blockStagedReads = false;
+  await assert.rejects(release.review('unmanaged', 'production', counterfeit), /exact published VOICE output/);
+  await assert.rejects(release.review('wrong-slot', 'production', siblingPublished), /exact published VOICE output/);
+  await assert.rejects(performanceRelease(nextState, 'v2').review('wrong-version', 'production', published), /exact published VOICE output/);
+  await assert.rejects(performanceRelease(candidate.state, 'v3', 'Unauthorised different public purpose')
+    .review('wrong-purpose', 'production', published), /public-use authorization must cover the exact receiving task, purpose/i);
+  const protectedRelease = performanceRelease(candidate.state, 'v4', purpose, privateProducerEvidence);
+  assert.equal((await protectedRelease.review('private', 'fixture', candidate.output)).observedChecksPassed, true);
+  await assert.rejects(protectedRelease.review('wrong-production-role', 'production', published), /private native track cannot serve as performance metadata/i);
+  const accepted = await release.review('approved', 'production', published);
+  assert.equal(accepted.observedChecksPassed, true);
+  const decision = f.save(release.scope.host + '/approval.json', { kind:'final-model', human:false, decision:'approved',
+    reviewer:'fixture-reviewer', fingerprint:accepted.fingerprint, reason:'Synthetic release test',
+    reviewedRuntimePath:accepted.reviewedRuntimePath, modelReview:modelReceipt(accepted.subject, 'fixture-reviewer', true) });
+  const record = () => release.call('record', '--kind', 'final-model', '--reviewer', 'fixture-reviewer', '--evidence', decision.path);
+  const recorded = await record();
+  assert.equal(recorded.verdict, 'pass');
+  const destination = 'assets/models/clone';
+  const releaseAuthorization = f.save(release.scope.host + '/publish.json', { schemaVersion:'hephaera-performance-promotion-authorization/v1',
+    task:performance, manifest:release.manifest, package:release.packaged, decision:recorded.decision, destination,
+    authorized:true, expiresAt:promotionExpiry,
+    evidence:f.save(release.scope.host + '/performance-permission.txt', 'Synthetic performance publication authority.'),
+    audioDistribution:{ assetId:'line', publishedFile:published, rights:release.publicUse } });
+  const promote = () => release.call('promote', '--destination', destination, '--authorization', releaseAuthorization.path);
+  const publish = JSON.parse(fs.readFileSync(path.join(f.root, releaseAuthorization.path)));
+  const wrongRights = f.save(release.scope.host + '/alternate-rights.json', { fixture: 'An unrelated distribution record.' });
+  const wrongPublication = f.save(release.scope.host + '/publish-wrong-rights.json', { ...publish,
+    audioDistribution:{ ...publish.audioDistribution, rights:wrongRights } });
+  await assert.rejects(release.call('promote', '--destination', destination, '--authorization', wrongPublication.path),
+    /exact downstream clone distribution authorization/);
+
+  let blockPublishedReads = true;
+  const releasePath = path.join(f.root, published.path);
+  monitorPathReads(t, file => {
+    if (blockPublishedReads) assert.notEqual(file, releasePath, 'Revoked distribution proof must fail before playback reads.');
+  });
+  for (const ref of [voiceAuthorization, promotionSource, distributionSource, disclosureEvidence, targetSource, release.publicUse]) {
+    const file = path.join(f.root, ref.path), prior = fs.readFileSync(file);
+    const edited = Buffer.from(prior);
+    edited[edited.length - 1] ^= 1;
+    fs.writeFileSync(file, edited);
+    try {
+      const denied = /Performance input changed|Nested media assertion source changed|stale evidence/;
+      await assert.rejects(release.review('revoked', 'production', published), denied);
+      await assert.rejects(record(), denied);
+      await assert.rejects(promote(), denied);
+    } finally { fs.writeFileSync(file, prior); }
+  }
+  const enginePath = path.join(f.root, 'ENGINE.md'), originalEngine = fs.readFileSync(enginePath);
+  fs.appendFileSync(enginePath, '\nSynthetic engine contract change.\n');
+  try { await assert.rejects(release.review('stale-engine', 'production', published), /Current VOICE runtime engine/); }
+  finally { fs.writeFileSync(enginePath, originalEngine); }
+  blockPublishedReads = false;
+  afterPublishMove = () => fs.writeFileSync(marker, '; Synthetic conflict after the publication move');
+  try {
+    await assert.rejects(promote(), /GODOT.*conflicts with THREEJS/);
+    assert.equal(fs.existsSync(path.join(f.root, destination)), false);
+  } finally {
+    afterPublishMove = undefined;
+    fs.rmSync(marker, { force:true });
+  }
+  assert.equal(withdrawalCount, 1);
+  let cleanupRegistryClaim;
+  afterPublishMove = () => {
+    cleanupRegistryClaim = assignProducerClaim(registry);
+    deniedFile = path.join(f.root, registry.path);
+  };
+  try {
+    await assert.rejects(promote(), /Private GNM producer data/);
+    assert.equal(fs.existsSync(path.join(f.root, destination)), false);
+  } finally {
+    afterPublishMove = undefined;
+    cleanupRegistryClaim?.();
+    deniedFile = undefined;
+  }
+  assert.equal(withdrawalCount, 2);
+  await promote();
+  assert.deepEqual(fs.readdirSync(path.join(f.root, destination)).sort(), ['bindings.json', 'package.json', 'performance.glb']);
+  const restored = publicCustody();
+  fs.unlinkSync(path.join(f.root, published.path));
+  assert.throws(restored, /VOICE playback custody changed/);
   assert.deepEqual(opened, []);
 });
 

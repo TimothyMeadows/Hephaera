@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "repository": "https://github.com/TimothyMeadows/Bubo.git",
   "path": "runtime/bubo",
-  "revision": "e5822d32ee358bd0f69c3d914444cf7b7c3554ad",
+  "revision": "fbd42c59e5ad346604e9b312f3e21b6cbc4543d1",
   "apiVersion": 2,
-  "resourceCatalogSha256": "e5783becacb4a66c6bbf6b6b804d3b218045d5b835863e4985fe227e65ce3142",
+  "resourceCatalogSha256": "0d557e212c75eb0ca90effafb4f765aa851950caf3a59b10f05988d461f8f3c4",
   "buildReceipt": "artifacts/bubo/build-info.json",
   "trackingIssue": "https://github.com/TimothyMeadows/Hephaera/issues/256",
   "acceptedPrerequisite": {

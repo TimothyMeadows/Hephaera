@@ -13,8 +13,8 @@ const fail = message => { throw new Error(message); };
 const normalized = value => String(value).toLowerCase().replace(/[\s._-]/g, '');
 // Packaging is a capability of the effective engine, never a second selector.
 // Read metadata at use time; receipts cannot inject a different packaging profile.
-function packagingSelection(id) {
-  const definition = registry().engines[id];
+function packagingSelection(id, data = registry()) {
+  const definition = data.engines[id];
   if (!definition || !['web', 'native'].includes(definition.runtimeKind)) fail(`Invalid runtimeKind metadata for ${id}; use web or native.`);
   const web = definition.runtimeKind === 'web';
   return {
@@ -26,8 +26,8 @@ function packagingSelection(id) {
 }
 // Particle selection follows the effective engine. It advertises the supported
 // integration; host package locks, installed APIs and rendering remain separate.
-function particleSelection(id) {
-  const definition = registry().engines[id];
+function particleSelection(id, data = registry()) {
+  const definition = data.engines[id];
   const expected = id === 'THREEJS' ? 'THREE_QUARKS' : null;
   if (!definition || !Object.hasOwn(definition, 'particleBackend') || definition.particleBackend !== expected) fail(`Invalid particleBackend metadata for ${id}; THREEJS requires THREE_QUARKS and other engines retain their own backend.`);
   return { particles: expected === null ? null : {
@@ -38,8 +38,8 @@ function particleSelection(id) {
 }
 // Screen effects retain the effective engine's raster renderer; path tracing
 // is not a postprocessing selector. Readiness always requires the actual host.
-function postprocessingSelection(id) {
-  const definition = registry().engines[id];
+function postprocessingSelection(id, data = registry()) {
+  const definition = data.engines[id];
   const expected = id === 'THREEJS' ? 'PMNDRS_POSTPROCESSING' : null;
   if (!definition || !Object.hasOwn(definition, 'postprocessingBackend') || definition.postprocessingBackend !== expected) fail(`Invalid postprocessingBackend metadata for ${id}.`);
   return { postprocessing: expected === null ? null : {
@@ -78,22 +78,24 @@ function inside(root, value, label = 'Path') {
   }
   return { absolute, relative: relative.split(path.sep).join('/') };
 }
-function contract(root, value = 'ENGINE.md', readEvidence = fs.readFileSync) {
+function contract(root, value = 'ENGINE.md', readEvidence = fs.readFileSync, shared) {
   const file = inside(root, value, 'Engine contract');
+  const data = shared?.data ?? registry();
   if (!fs.existsSync(file.absolute)) {
     if (file.relative !== 'ENGINE.md') fail('The requested engine contract is missing.');
-    return { projectEngine: registry().defaultEngine, selectionSource: 'default', contract: file.relative, contractSha256: null };
+    return { projectEngine: data.defaultEngine, selectionSource: 'default', contract: file.relative, contractSha256: null };
   }
   const bytes = readEvidence(file.absolute);
   const text = sourceText(bytes);
   const matches = [...text.matchAll(/^Selected Hephaera engine:\s*\n((?:- [^\n]+\n?)+)/gm)];
   if (matches.length !== 1) fail('ENGINE.md must declare exactly one Selected Hephaera engine block. Regenerate or migrate it explicitly.');
   const values = matches[0][1].trim().split('\n').map(v => v.replace(/^- /, '').trim());
-  if (values.length !== 1 || !Object.hasOwn(registry().engines, values[0])) fail('ENGINE.md must select one canonical registered engine. Use generate-engine.sh to migrate.');
+  if (values.length !== 1 || !Object.hasOwn(data.engines, values[0])) fail('ENGINE.md must select one canonical registered engine. Use generate-engine.sh to migrate.');
   const projectEngine = values[0];
   const directives = [...text.matchAll(/^Read `([^`]*\.engine\/([A-Z]+)\.md)` instructions\s*$/gm)];
   if (directives.some(m => m[2] !== projectEngine)) fail('ENGINE.md contains a conflicting engine read directive.');
-  const expectedDefinition = fs.realpathSync(path.join(BASE, '.engine', registry().engines[projectEngine].definition));
+  const definition = data.engines[projectEngine].definition;
+  const expectedDefinition = fs.realpathSync(shared ? shared.definitionPath(definition) : path.join(BASE, '.engine', definition));
   for (const directive of directives) {
     const target = path.resolve(root, nativePath(directive[1]));
     if (!fs.existsSync(target) || fs.realpathSync(target) !== expectedDefinition) fail('Engine read directive must resolve to its registered shared definition; repair the mount path.');
@@ -101,7 +103,8 @@ function contract(root, value = 'ENGINE.md', readEvidence = fs.readFileSync) {
   if (directives.length && text.includes('### Inline Engine Definition')) fail('ENGINE.md contains both read directives and an inline definition. Regenerate its managed block.');
   if (!directives.length) {
     const inline = text.match(/### Inline Engine Definition\n\n([\s\S]*?)\n\n<!-- hephaera-engine:end -->/);
-    if (!inline || inline[1].trim() !== read(path.join(BASE, '.engine', registry().engines[projectEngine].definition)).trim()) fail('ENGINE.md needs its matching read directive or current complete generated inline definition. Regenerate stale inline content.');
+    const definitionText = shared ? sourceText(shared.definitionBytes(definition)) : read(expectedDefinition);
+    if (!inline || inline[1].trim() !== definitionText.trim()) fail('ENGINE.md needs its matching read directive or current complete generated inline definition. Regenerate stale inline content.');
   }
   return { projectEngine, selectionSource: 'contract', contract: file.relative,
     contractSha256: crypto.createHash('sha256').update(bytes).digest('hex') };
@@ -181,14 +184,18 @@ function validateOutput(root, value, selection, hasReceipt) {
   }
   return output;
 }
-function resolveSelection(root, options, discover) {
+function resolveSelection(root, options, discover, shared) {
   root = fs.realpathSync(nativePath(root));
   if (options.contract && path.resolve(root, nativePath(options.contract)) !== path.join(root, 'ENGINE.md') && !options.validationOnly) fail('ENGINE.md is authoritative. Alternate contracts are supported only for read-only validation, not skill activation or production.');
-  const selected = contract(root, options.contract, options.readEvidence);
+  const selected = contract(root, options.contract, options.readEvidence, shared);
   const existing = discover ? productionEngines(root, options.readEvidence, options.readDiscovery) : [];
   if (existing.some(e => e !== selected.projectEngine)) fail(`Existing engine evidence (${existing.join(', ')}) conflicts with ${selected.projectEngine}. Migrate ENGINE.md and legacy architecture directives explicitly; no fallback or implicit installation was performed.`);
-  const definition = path.join(BASE, '.engine', registry().engines[selected.projectEngine].definition);
-  const result = { schemaVersion: 1, ...selected, effectiveEngine: selected.projectEngine, ...packagingSelection(selected.projectEngine), ...particleSelection(selected.projectEngine), ...postprocessingSelection(selected.projectEngine), definitionSha256: hash(definition), registrySha256: hash(path.join(BASE, '.engine/registry.json')), existingEngines: existing, outputScope: null, task: null };
+  const definition = (shared?.data ?? registry()).engines[selected.projectEngine].definition;
+  const result = { schemaVersion: 1, ...selected, effectiveEngine: selected.projectEngine,
+    ...packagingSelection(selected.projectEngine, shared?.data), ...particleSelection(selected.projectEngine, shared?.data),
+    ...postprocessingSelection(selected.projectEngine, shared?.data),
+    definitionSha256: shared ? crypto.createHash('sha256').update(shared.definitionBytes(definition)).digest('hex') : hash(path.join(BASE, '.engine', definition)),
+    registrySha256: shared?.registrySha256 ?? hash(path.join(BASE, '.engine/registry.json')), existingEngines: existing, outputScope: null, task: null };
   if (options.override && !options.recordOverride && !options.evidence) fail('An override requires --record-override --task TASK --scope prototypes/NAME, or an existing --evidence receipt.');
   if (options.recordOverride) {
     if (!options.override || !/^[a-z0-9][a-z0-9-]*$/.test(options.task || '')) fail('Record an explicit --override ENGINE and safe --task TASK.');
@@ -233,9 +240,26 @@ function resolveSelection(root, options, discover) {
 function resolve(root, options = {}) {
   return resolveSelection(root, options, true);
 }
+function resolveForReceiving(root, readEvidence, readDiscovery) {
+  return resolveGuarded(root, readEvidence, readDiscovery, true);
+}
+function resolveGuarded(root, readEvidence, readDiscovery, discover) {
+  root = fs.realpathSync(nativePath(root));
+  const directory = inside(root, '.hephaera/.engine', 'Installed engine definitions').absolute;
+  const registryFile = inside(directory, 'registry.json', 'Installed engine registry').absolute;
+  const bytes = readEvidence(registryFile);
+  const definitions = new Map();
+  const definitionPath = name => inside(directory, name, 'Installed engine definition').absolute;
+  const shared = { data: JSON.parse(sourceText(bytes)), registrySha256: crypto.createHash('sha256').update(bytes).digest('hex'),
+    definitionPath, definitionBytes(name) {
+      if (!definitions.has(name)) definitions.set(name, readEvidence(definitionPath(name)));
+      return definitions.get(name);
+    } };
+  return resolveSelection(root, { readEvidence, readDiscovery }, discover, shared);
+}
 // Withdrawal only needs the configured engine receipt for the native transport.
-function resolveForWithdrawal(root, { readEvidence } = {}) {
-  return resolveSelection(root, { readEvidence }, false);
+function resolveForWithdrawal(root, { readEvidence }) {
+  return resolveGuarded(root, readEvidence, undefined, false);
 }
 function classify(name) {
   const file = path.join(BASE, 'skills', name, 'SKILL.md');
@@ -483,6 +507,6 @@ function main() {
   } else fail(`Unknown operation ${operation}`);
   console.log(JSON.stringify(result, null, 2));
 }
-module.exports = { engineId, packagingSelection, particleSelection, postprocessingSelection, resolve, resolveForWithdrawal,
+module.exports = { engineId, packagingSelection, particleSelection, postprocessingSelection, resolve, resolveForReceiving, resolveForWithdrawal,
   skill, classify, requireEngine, codeProduction, generate, validateCatalog, roleCapabilities, inside, BASE };
 if (require.main === module) { try { main(); } catch (error) { console.error(JSON.stringify({ error: error.message, compatible: false })); process.exitCode = 1; } }

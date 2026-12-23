@@ -63,6 +63,152 @@ function test(...args) {
   return isolatedTest('general', ...args);
 }
 
+test('the contact bootstrap protects producer controls during nested read-only discovery', async t => {
+  const f = fixture(t);
+  const { protectProducerMetadata, withContactReadGuard } = require('../commands/lib/performance-pipeline.cjs');
+  const directory = speechInference.locations('contact-control-fixture').host + '/dispatch/perf-00000000-0000-4000-8000-000000000000';
+  for (const leaf of ['speech-result.json', 'poses-result.json']) await t.test(leaf, sub => {
+    const control = f.save(directory + '/' + leaf, { stage: 'fixture' });
+    const name = 'fixture/' + leaf + '/contact-qa-result.json';
+    const context = f.save('fixture/' + leaf + '/context.json', { fixture: true });
+    const evidence = f.save('fixture/report.json', { fixture: true });
+    const envelope = { status: 'fixture' };
+    const result = f.save('fixture/' + leaf + '/result.json', JSON.stringify(envelope, null, 2) + '\n');
+    const inventory = contactQa.issueInventory(f.root);
+    for (const ref of [control, context, evidence]) inventory.observe(ref);
+    contactQa.retainIssued(f.root, name, { context, evidence }, {
+      scope: new Map([[control.path, control]]), contactIssuance: inventory, protectContactMetadata() {},
+      contactResult: { path: result.path, physical: fs.statSync(f.file(result.path), { bigint: true }) }
+    }, envelope, true);
+    const bootstrap = contactQa.readBootstrap(f.root, name);
+    const check = ref => {
+      const file = typeof ref === 'string' ? ref : ref.path;
+      if (bootstrap.has(file)) return contactQa.protectIssuedFile(f.root, { path: file }, bootstrap.get(file));
+    };
+    let admittedRead = false;
+    const scan = () => withContactReadGuard(f.root, ref => {
+      const file = typeof ref === 'string' ? ref : ref.path;
+      if (file === control.path) admittedRead = true;
+      return check(ref);
+    }, () => protectProducerMetadata(f.root, name, undefined, { readOnly: true }));
+    scan();
+    assert.equal(admittedRead, true);
+    fs.renameSync(f.file(control.path), f.file(control.path + '.held'));
+    f.save(control.path, { stage: 'fixture' });
+    const changed = fs.statSync(f.file(control.path), { bigint: true });
+    let reads = 0;
+    monitorDescriptorReads(sub, fd => {
+      const stat = fs.fstatSync(fd, { bigint: true });
+      if (stat.ino === changed.ino && stat.dev === changed.dev) reads++;
+    });
+    assert.throws(() => contactQa.readBootstrap(f.root, name), /originally issued contact file physical identity changed/);
+    assert.throws(scan, /originally issued contact file physical identity changed/);
+    assert.equal(reads, 0);
+  });
+});
+
+test('contact timing stops at an interrupted sidecar publication before loading dispatch metadata', async t => {
+  const f = fixture(t);
+  const dispatch = scope.host + '/dispatch/perf-00000000-0000-4000-8000-000000000000';
+  const name = dispatch + '/contact-qa-result.json';
+  const context = f.save(dispatch + '/context.json', { fixture: true });
+  const evidence = f.save('fixture/contact-report.json', { fixture: true });
+  const envelope = { stage: 'fixture' };
+  const result = f.save(dispatch + '/result.json', JSON.stringify(envelope, null, 2) + '\n');
+  const inventory = contactQa.issueInventory(f.root);
+  for (const ref of [context, evidence]) inventory.observe(ref);
+  const link = fs.linkSync;
+  const interrupt = t.mock.method(fs, 'linkSync', (from, to) => {
+    if (to === f.file(name + '.issuance.json')) throw Error('Simulated sidecar interruption.');
+    return link(from, to);
+  });
+  try {
+    assert.throws(() => contactQa.retainIssued(f.root, name, { context, evidence }, {
+      scope: new Map(), contactIssuance: inventory, protectContactMetadata() {},
+      contactResult: { path: result.path, physical: fs.statSync(f.file(result.path), { bigint: true }) }
+    }, envelope, true), /Simulated sidecar interruption/);
+  } finally { interrupt.mock.restore(); }
+  assert.equal(fs.existsSync(f.file(name)), true);
+  assert.equal(fs.existsSync(f.file(name + '.issuance.json')), false);
+  const state = f.save(scope.host + '/state.json', { brief: f.brief });
+  const watched = [f.brief.path, name, state.path].map(file => fs.statSync(f.file(file), { bigint: true }));
+  const reads = [];
+  monitorDescriptorReads(t, fd => {
+    const current = fs.fstatSync(fd, { bigint: true });
+    if (watched.some(file => file.dev === current.dev && file.ino === current.ino)) reads.push(fd);
+  });
+  await assert.rejects(run(['contact-timing', '--root', f.root, '--manifest', scope.manifest,
+    '--measurement', name, '--annotations', evidence.path], f.native), /issued contact measurement is missing its original publication/);
+  assert.deepEqual(reads, []);
+  assert.deepEqual(f.calls, []);
+});
+
+test('contact timing checks the sealed dialogue projection before opening its brief', async t => {
+  const f = fixture(t), pipeline = require('../commands/lib/performance-pipeline.cjs');
+  const output = approvedRecordingFixture(f);
+  await f.init();
+  assert.equal(Object.hasOwn(read(f.root, scope.host + '/state.json'), 'audioOutput'), false);
+  assert.deepEqual(nativeOwnership.readSettledInitialization(f.root, scope).value.audioOutput, output);
+  const name = scope.host + '/dispatch/perf-00000000-0000-4000-8000-000000000000/contact-qa-result.json';
+  f.save(name, { stage: 'fixture' });
+  const original = pipeline.protectProducerMetadata;
+  let bound = false;
+  t.mock.method(pipeline, 'protectProducerMetadata', (root, ref, dialogue, options) => {
+    if (ref?.path === f.brief.path) {
+      assert.deepEqual(dialogue, output);
+      bound = true;
+    }
+    return original(root, ref, dialogue, options);
+  });
+  const target = fs.statSync(f.file(f.brief.path), { bigint: true });
+  let reads = 0;
+  monitorDescriptorReads(t, fd => {
+    const file = fs.fstatSync(fd, { bigint: true });
+    if (file.dev === target.dev && file.ino === target.ino) { assert.ok(bound); reads++; }
+  });
+  await assert.rejects(run(['contact-timing', '--root', f.root, '--manifest', scope.manifest,
+    '--measurement', name, '--annotations', f.evidence.path], f.native), /another protected dispatch/);
+  assert.ok(reads > 0);
+});
+
+test('historical timing admits an unissued diagnostic without trusting a raw state audio projection', async t => {
+  const f = fixture(t);
+  f.save(scope.host + '/init-result.json', { manifest: { path: scope.manifest, sha256: 'a'.repeat(64) } });
+  f.save(scope.host + '/state.json', { schemaVersion: 'hephaera-performance-host/v1', task, asset, version,
+    pinned: f.info.pinned, brief: f.brief, audioOutput: f.brief });
+  const measurement = f.save(scope.host + '/dispatch/perf-00000000-0000-4000-8000-000000000000/contact-qa-result.json',
+    { stage: 'legacy-diagnostic' });
+  // The deliberately incomplete historical measurement reaches its normal dispatch binding check.
+  await assert.rejects(run(['contact-timing', '--root', f.root, '--manifest', scope.manifest,
+    '--measurement', measurement.path, '--annotations', f.evidence.path], f.native), /another protected dispatch/);
+});
+
+test('normal directory publication rehashes the selected policy descriptor before native launch', async t => {
+  const f = fixture(t), pipeline = require('../commands/lib/performance-pipeline.cjs');
+  const policy = pipeline.collectPolicy(f.root, task, {}, null, collect(f.root, new Map()));
+  const file = f.file('STYLE.md'), initial = fs.lstatSync(file, { bigint: true });
+  const stop = new Error('Fixture reached the native launch boundary.');
+  const original = runtimeFiles.hash;
+  let rehashes = 0;
+  const adapter = createAdapter({ metadata: { verified: () => f.info },
+    async execute(_workflow, _operation, _options, _prepared, _info, _emit, hooks) {
+      t.mock.method(runtimeFiles, 'hash', (name, options) => {
+        if (name === file) {
+          assert.equal(options.expectedFile, initial);
+          rehashes++;
+        }
+        return original(name, options);
+      });
+      hooks.beforeLaunch({});
+      throw stop;
+    } });
+  const move = { action: 'publish', source: 'assets/models/.fixture-stage', destination: 'assets/models/fixture' };
+  const checkContactIssuance = ref => (typeof ref === 'string' ? ref : ref?.path) === 'STYLE.md' ? initial : undefined;
+  await assert.rejects(adapter.moveDirectory(f.root, scope, move, policy, f.evidence,
+    { ownership: f.brief, checkContactIssuance }), error => error === stop);
+  assert.ok(rehashes > 0);
+});
+
 test('a retired provider writer leaves an exact recoverable publication link', async t => {
   const f = fixture(t);
   const producer = speechInference.locations('interrupted-control');
@@ -426,6 +572,10 @@ function fixture(t, response = {}, capability = true, beforeNativeLaunch = () =>
       const envelope = { schemaVersion: 'bubo-execution-result/v1', apiVersion: 2, workflow, operation, status: 'succeeded',
         requestId: request.requestId, requestSha256: prepared.requestRef.sha256, hostContextSha256: context.sha256, data };
       const received = typeof response === 'function' ? response(envelope, save) : { ...envelope, ...response };
+      if (operation === 'contact-qa' || operation === 'contact-timing') {
+        const stored = save(path.posix.dirname(context.path) + '/result.json', JSON.stringify(received, null, 2) + '\n');
+        hooks.resultWritten({ resultFile: stored.path, resultPhysical: fs.lstatSync(file(stored.path), { bigint: true }) });
+      }
       if (operation === 'bake' && received.status === 'succeeded') hooks.closed?.({
         pid: process.pid, status: 0, signal: null, spawned: true, launchState: 'started', bakeEnvelope: received
       });
@@ -4029,10 +4179,15 @@ function approvedRecordingFixture(f, { outputPath = 'inputs/approved-recording.w
 }
 
 isolatedTest('publication', 'the real host routes keep voiced runtime evidence guarded through review and promotion', async t => {
-  for (const boundary of ['retained package verification', 'runtime observation', 'publication revalidation', 'current grant']) {
+  for (const boundary of ['retained package verification', 'public playback after native dispatch',
+    'runtime observation', 'publication revalidation', 'current grant']) {
     await t.test(boundary, async phase => {
-      let active, invalid = false, armed = false;
-      const f = fixture(phase, {}, true, operation => {
+      let active, invalid = false, publicExpired = false, armed = false;
+      const f = fixture(phase, envelope => {
+        if (armed && boundary === 'public playback after native dispatch' && envelope.operation === 'verify-package')
+          publicExpired = true;
+        return envelope;
+      }, true, operation => {
         if (operation === 'verify-package') active = 'retained package verification';
       });
       const expiry = '2044-01-01T00:00:00Z', deadline = Date.parse(expiry);
@@ -4087,6 +4242,11 @@ isolatedTest('publication', 'the real host routes keep voiced runtime evidence g
       }
       const nativeRun = f.native.run;
       phase.mock.method(f.native, 'run', async (...args) => {
+        if (args[0] === 'verify-package' && boundary === 'public playback after native dispatch') {
+          args[1] = { ...args[1], checkPlayback() {
+            if (publicExpired) throw new Error('Synthetic public playback grant expired.');
+          } };
+        }
         try {
           const result = await nativeRun(...args);
           active = args[0] === 'verify-package' ? 'runtime observation' : undefined;
@@ -4117,14 +4277,14 @@ isolatedTest('publication', 'the real host routes keep voiced runtime evidence g
       }
       const wav = f.file(output.path), physical = fs.statSync(wav, { bigint:true });
       const attempted = [], reads = new Map();
-      const afterExpiry = file => { if (invalid && file === wav) attempted.push('path'); };
+      const afterExpiry = file => { if ((invalid || publicExpired) && file === wav) attempted.push('path'); };
       monitorPathReads(phase, afterExpiry);
       const isWav = fd => {
         const state = fs.fstatSync(fd, { bigint:true });
         return state.dev === physical.dev && state.ino === physical.ino;
       };
       monitorDescriptorReads(phase, fd => {
-        if (invalid && isWav(fd)) attempted.push('descriptor');
+        if ((invalid || publicExpired) && isWav(fd)) attempted.push('descriptor');
       }, afterExpiry);
       const monitoredRead = fs.readSync;
       phase.mock.method(fs, 'readSync', (fd, ...args) => {
@@ -4154,6 +4314,12 @@ isolatedTest('publication', 'the real host routes keep voiced runtime evidence g
         assert.ok(records(publication).some(name => name.endsWith('-complete.json')));
         for (const inspected of ['retained package verification', 'runtime observation', 'publication revalidation'])
           assert.ok(reads.get(inspected) >= Number(physical.size), 'positive current WAV through ' + inspected);
+      } else if (boundary === 'public playback after native dispatch') {
+        await assert.rejects(command, /Synthetic public playback grant expired/);
+        assert.ok(publicExpired);
+        assert.deepEqual(attempted, [], 'native readmission must recheck public authority before reading the WAV');
+        assert.deepEqual(records(reviews), previousReviews);
+        assert.ok(f.calls.slice(previousCalls).some(call => call.operation === 'verify-package'));
       } else {
         await assert.rejects(command, /Dialogue-use grant expired/);
         assert.ok(invalid && reads.get(boundary) >= 65536, 'the selected verified descriptor yielded an actual first WAV chunk');
@@ -5433,6 +5599,11 @@ isolatedTest('bake', 'bake requires the exact independently reviewed rig and kee
     }
   });
 
+  // Exercise the deeper checks for an actual unissued legacy measurement.
+  delete retained.issuanceDigest;
+  fs.renameSync(f.file(measured.receipt.path + '.issuance'), f.file('retired-measurement-bootstrap'));
+  fs.unlinkSync(f.file(measured.receipt.path + '.issuance.json'));
+  f.save(measured.receipt.path, retained);
   const beforeInvalidTiming = f.calls.length;
   await assert.rejects(time(measured.evidence), /retained contact measurement/);
   const unallocated = f.save(scope.taskRoot + '/unallocated-contact.json', read(f.root, measured.evidence));
@@ -5588,6 +5759,8 @@ isolatedTest('bake', 'bake requires the exact independently reviewed rig and kee
   assert.equal(fs.existsSync(f.file(hostDispatch + '/contact-qa-result.json')), false);
   mutateContactResult = data => ({ ...data, evidence: f.save(scope.taskRoot + '/unallocated-report.json', read(f.root, data.evidence)) });
   await assert.rejects(contact(plan), /allocated private attempt path/);
+  mutateContactResult = data => data;
+  await require('./test-performance-contact-release-reader.cjs')(t, { f, initialized, baked, probeValue });
   const evidenceRoot = scope.taskRoot + '/runtime-evidence/';
   const selectedEngine = read(f.root, scope.host + '/state.json').policy.engine;
   const engine = { id: selectedEngine.effectiveEngine, contractSha256: selectedEngine.contractSha256,
@@ -5898,9 +6071,12 @@ test('timing reports derive percentiles from calibrated contact transitions', t 
   });
   assert.ok(new Set(roundedRatios).size > 1, 'Ordinary floating division would give the exact proportional basis multiple identities.');
   assert.throws(() => verify(sameCrossing, nontrivial), /same contact transition and physical probe pair must not overlap/);
+  const sameBlenderPoint = sameCrossing.map(({ probe }, index) => ({ ...calibration, id: probe,
+    first: point(6, 'UpperLip', [0, 1, 2], [.5 + index * 2 ** -35, .5 - index * 2 ** -35, 0]) }));
+  assert.throws(() => verify(sameCrossing, sameBlenderPoint), /same contact transition and physical probe pair must not overlap/);
   const distinct = sameCrossing.map(({ probe }, index) => ({
     ...calibration, id: probe, first: index % 2 === 0 ? point(6, 'UpperLip', [0, 1, 2],
-      [.5 + index * Number.EPSILON / 4, .5 - index * Number.EPSILON / 4, 0])
+      [.5 + index * 2 ** -24, .5 - index * 2 ** -24, 0])
       : point(8 + index, 'OtherContact', [0, 1, 2], [.5, .5, 0])
   }));
   assert.equal(verify(sameCrossing, distinct).passed, true);

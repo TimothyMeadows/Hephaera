@@ -255,7 +255,7 @@ test('runtime observation requires exact evidence digests and cannot reinterpret
 
 function releaseFixture(t, options = {}) {
   const f = fixture(t, options);
-  const folder = f.scope.staging + '/portable';
+  const folder = f.scope.staging + (options.issuedMeasurement ? '/bake-' + 'a'.repeat(32) : '') + '/portable';
   const clock = {rate:24000, length:'48000'};
   const engine = {definitionSha256:'a'.repeat(64), registrySha256:'b'.repeat(64)};
   const library = path.join(f.root, 'assets/models/private-library');
@@ -287,7 +287,8 @@ function releaseFixture(t, options = {}) {
     clock, channels:[], glb:ref('performance.glb'), bindings:ref('bindings.json'), audio
   });
   const rights = f.save(f.scope.host + '/model-rights.json', {fixtureOnly:true, allowed:true});
-  const brief = f.save(f.scope.host + '/brief.json', {rights, ...(audio && {audio:{output:sourceAudio}, authoring:{audio}})});
+  const brief = f.save(f.scope.host + '/brief.json', {rights, speechQuality:options.speechQuality,
+    ...(audio && {audio:{output:sourceAudio}, authoring:{audio}})});
   const policy = {engine:{...engine, effectiveEngine:'THREEJS'}, libraries:[{id:'private', root:library}]};
   f.save(f.scope.host + '/state.json', {brief,
     policy});
@@ -356,6 +357,507 @@ function releaseFixture(t, options = {}) {
   }
   return {...f, adapter, library, observations, review, grantFor, promote, rights, verified, sourceAudio};
 }
+
+// The adapter tests exercise the native receipts. Here the release boundary receives
+// verified observations and a live check on the private report behind those receipts.
+function issueFixtureMeasurement(f, directory, report, issuedReferences = []) {
+  const qa = require('../commands/lib/performance-contact-qa.cjs');
+  const requestId = path.posix.basename(directory);
+  const request = f.save(directory + '/request.json', { operation:'contact-qa' });
+  const context = f.save(directory + '/bubo-host/' + randomUUID() + '/host-context.json', { operation:'contact-qa' });
+  const data = { manifest:f.manifest, package:f.observations.package, evidence:report,
+    bakeReceipt:{ path:f.scope.output + '/bake-receipt.json', sha256:'c'.repeat(64) },
+    glb:identity(f.root, path.posix.dirname(f.observations.package.path) + '/performance.glb') };
+  const envelope = { schemaVersion:'bubo-execution-result/v1', apiVersion:2, workflow:'model-to-performance', operation:'contact-qa',
+    status:'succeeded', requestId, requestSha256:request.sha256, hostContextSha256:context.sha256, data };
+  const native = f.save(path.posix.dirname(context.path) + '/result.json', envelope);
+  const { brief } = JSON.parse(fs.readFileSync(path.join(f.root, f.scope.host, 'state.json'), 'utf8'));
+  const refs = [request, context, report, data.glb, data.package, brief, f.rights, ...issuedReferences];
+  const inventory = qa.issueInventory(f.root);
+  for (const ref of refs) inventory.observe(ref);
+  return qa.retainIssued(f.root, directory + '/contact-qa-result.json', {
+    schemaVersion:'hephaera-performance-contact-measurement/v1', requestId, request, context, ...data
+  }, { scope:new Map(refs.map(ref => [ref.path, ref])), contactIssuance:inventory,
+    contactResult:{ path:native.path, physical:fs.lstatSync(path.join(f.root, native.path), {bigint:true}) },
+    protectedDialogue:f.sourceAudio, protectContactMetadata() {} }, envelope, true);
+}
+
+function contactReleaseFixture(t, { calibrated = true, issuedMeasurement = false } = {}) {
+  const f = releaseFixture(t, { voiced:true, recording:true, publishedAudio:true,
+    speechQuality:calibrated ? 'calibrated-contact' : undefined, issuedMeasurement });
+  const cases = new Map(), verified = [];
+  function select(name, { measurementPassed = true, withTiming = true, timingPassed = true,
+    measurementKinds = ['lip-tooth-contact'], sampleTicks = [0, 8000, 30500], timingTicks = [16000, 16500],
+    maximumGap = .001, gap = 0, issuedReferences } = {}) {
+    const directory = f.scope.host + '/dispatch/perf-' + randomUUID();
+    const report = f.save(directory + '/private-report.json', {gap, measurementPassed, measurementKinds});
+    const measurement = issuedMeasurement ? issueFixtureMeasurement(f, directory, report, issuedReferences)
+      : f.save(directory + '/contact-qa-result.json', {name, report});
+    const selection = {measurement};
+    if (withTiming) selection.timing = f.save(directory + '/contact-timing-result.json', {measurement, timingPassed});
+    const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+    const measurementCoverage = measurementKinds.flatMap(kind => sampleTicks.map(tick => hash([kind, maximumGap, tick]))).sort();
+    const timingCoverage = withTiming ? timingTicks.map(tick => hash(['lip-tooth-contact', maximumGap, tick])).sort() : undefined;
+    const observationsFingerprint = hash({gap, measurementPassed, measurementKinds, measurementCoverage,
+      timingPassed:withTiming ? timingPassed : null, timingCoverage});
+    const evidence = {...selection, measurementPassed, measurementKinds, measurementCoverage, observationsFingerprint,
+      ...(withTiming && {timingPassed, timingCoverage})};
+    const runtime = f.save(f.scope.host + '/runtime-' + name + '.json', {...f.observations, contact:selection});
+    const entry = {selection, report, evidence, runtime};
+    cases.set(measurement.path, entry);
+    return entry;
+  }
+  const runNative = f.adapter.run;
+  f.adapter.preflightReleaseContact = (root, selected, selection) => {
+    assert.equal(root, f.root);
+    assert.deepEqual(selected, f.scope);
+    const entry = cases.get(selection.measurement.path);
+    assert.deepEqual(selection, entry.selection);
+    return reference => {
+      if (reference !== undefined) return;
+      for (const retained of [...Object.values(selection), entry.report]) identity(f.root, retained);
+    };
+  };
+  f.adapter.run = async (operation, options) => {
+    const native = await runNative(operation, options);
+    assert.equal(options.forPublication, true);
+    return {...native, verifyReleaseContact(selection) {
+      const entry = cases.get(selection.measurement.path);
+      assert.deepEqual(selection, entry.selection);
+      verified.push(selection);
+      function recheck() {
+        for (const reference of [...Object.values(selection), entry.report]) identity(f.root, reference);
+      }
+      recheck();
+      return {evidence:entry.evidence, recheck};
+    }};
+  };
+  return {...f, select, verifiedContacts:verified};
+}
+
+test('release reads unchanged contact sidecars and native results with their issued descriptors', async t => {
+  const f = contactReleaseFixture(t, { calibrated:false, issuedMeasurement:true });
+  const selected = f.select('descriptor', { withTiming:false });
+  f.adapter.preflightReleaseContact = createAdapter().preflightReleaseContact;
+  const receipt = selected.selection.measurement.path;
+  const sidecar = path.join(f.root, receipt + '.issuance.json');
+  const record = JSON.parse(fs.readFileSync(sidecar, 'utf8'));
+  const native = path.join(f.root, record.nativeResult.path);
+  const original = new Map([sidecar, native].map(file => [file, fs.statSync(file, { bigint:true })]));
+  const opened = new Map();
+  let checks;
+  const { openSync, closeSync, fstatSync, readSync } = fs;
+  t.mock.method(fs, 'openSync', (file, ...args) => {
+    const fd = openSync(file, ...args);
+    if (original.has(file)) opened.set(fd, { file, checked:false, read:false });
+    return fd;
+  });
+  t.mock.method(fs, 'closeSync', fd => { opened.delete(fd); return closeSync(fd); });
+  t.mock.method(fs, 'fstatSync', (fd, options) => {
+    const stat = fstatSync(fd, options), entry = opened.get(fd);
+    if (entry && options?.bigint) {
+      const expected = original.get(entry.file);
+      for (const field of ['dev','ino','birthtimeNs','ctimeNs','mtimeNs','nlink','size','mode']) assert.equal(stat[field], expected[field]);
+      entry.checked = true;
+    }
+    return stat;
+  });
+  t.mock.method(fs, 'readSync', (fd, ...args) => {
+    const entry = opened.get(fd);
+    if (entry && !entry.read) {
+      assert.ok(entry.checked, 'Each sidecar hash and JSON reader must check the opened descriptor before reading ' + entry.file);
+      entry.read = true;
+      checks.set(entry.file, (checks.get(entry.file) ?? 0) + 1);
+    }
+    return readSync(fd, ...args);
+  });
+  async function observed(action) {
+    checks = new Map();
+    const result = await action();
+    assert.ok(checks.get(sidecar) >= 2, 'Both the sidecar hash and JSON read ran.');
+    assert.ok(checks.get(native) >= 1, 'The native result JSON read ran.');
+    return result;
+  }
+  const review = await observed(() => f.review('descriptor-reviewer', 'pass', selected.runtime.path));
+  const { decision } = await observed(review.record);
+  const destination = 'assets/models/descriptor';
+  const grant = f.grantFor(destination, decision);
+  const authorization = path.join(f.root, grant.path);
+  const grantValue = JSON.parse(fs.readFileSync(authorization, 'utf8'));
+  fs.writeFileSync(authorization, JSON.stringify({ ...grantValue, evidence:f.rights,
+    audioDistribution:{ ...grantValue.audioDistribution, rights:f.rights } }));
+  const rights = path.join(f.root, f.rights.path);
+  original.set(rights, fs.statSync(rights, { bigint:true }));
+  const revalidate = f.adapter.revalidatePublication;
+  f.adapter.revalidatePublication = (root, ...args) => require('../commands/lib/performance-pipeline.cjs')
+    .withContactReadGuard(root, args[6], () => revalidate(root, ...args));
+  assert.equal((await observed(() => f.promote(destination, grant))).promoted, true);
+  assert.ok(checks.get(rights) >= 2, 'The shared rights attestation was guarded during grant admission and ledger checks.');
+});
+
+test('runtime review preserves selected VOICE descriptors through packet commitment and closes both locks without media reads', async t => {
+  const f = contactReleaseFixture(t, { calibrated:false, issuedMeasurement:true });
+  const voice = { task:'voice-test', domain:'VOICE', modality:'preset-speech', asset:'review', version:'v1' };
+  const header = f.save(mediaState.statePath(voice), { ...voice, schemaVersion:'hephaera-media-asset/v1',
+    policySha256:'e'.repeat(64), nativeRequestId:mediaState.nativeId(voice), stagingRoot:'.art-staging/voice-test' });
+  const event = f.save(path.posix.dirname(header.path) + '/events/000001.json', { schemaVersion:'hephaera-media-event/v1',
+    kind:'dispatch-failed', sequence:1, assetSha256:header.sha256, previousSha256:null, data:{} });
+  const selected = f.select('voice-descriptors', { withTiming:false, issuedReferences:[header, event] });
+  const preflight = createAdapter().preflightReleaseContact;
+  const files = new Map([header, event].map(ref => {
+    const file = path.join(f.root, ref.path);
+    return [file, fs.lstatSync(file, { bigint:true })];
+  }));
+  const reads = new Set();
+  const completed = new Set();
+  let selectedContact = false, completing = false, phase = 'preflight';
+  f.adapter.preflightReleaseContact = (...args) => {
+    selectedContact = true;
+    const guard = preflight(...args);
+    phase = 'verification';
+    return guard;
+  };
+  const json = runtimeFiles.jsonWithIdentity;
+  t.mock.method(runtimeFiles, 'jsonWithIdentity', (file, limit, options) => {
+    if (selectedContact && files.has(file)) {
+      assert.equal(completing, false, 'Closing a release lock must not read VOICE evidence.');
+      const expected = files.get(file);
+      for (const field of ['dev', 'ino', 'birthtimeNs', 'mtimeNs', 'ctimeNs', 'size', 'mode', 'nlink'])
+        assert.equal(options?.expectedFile?.[field], expected[field], 'Selected VOICE input lost its descriptor during ' + phase);
+      reads.add(phase + ':' + path.basename(file));
+    }
+    return json(file, limit, options);
+  });
+  const open = fs.openSync;
+  t.mock.method(fs, 'openSync', (file, flags, ...args) => {
+    if (typeof file === 'string' && file.includes('.done.json.') && flags === 'wx+') completing = true;
+    return open(file, flags, ...args);
+  });
+  const link = fs.linkSync;
+  t.mock.method(fs, 'linkSync', (from, to) => {
+    if (path.basename(path.dirname(to)) === 'runtime-review') phase = 'review packet';
+    if (to.endsWith('.done.json')) completed.add(path.dirname(to));
+    link(from, to);
+  });
+  await f.call('review', { 'runtime-evidence':selected.runtime.path }, f.adapter);
+  for (const stage of ['preflight', 'review packet'])
+    for (const file of files.keys()) assert.ok(reads.has(stage + ':' + path.basename(file)));
+  assert.equal(completed.size, 2);
+});
+
+test('failed contact verification durably releases both ownership claims', async t => {
+  const f = contactReleaseFixture(t, { calibrated:false });
+  const selected = f.select('lock-recheck', { withTiming:false });
+  t.mock.method(f.adapter, 'run', async () => ({ valid:false }));
+  await assert.rejects(f.call('review', { 'runtime-evidence':selected.runtime.path }, f.adapter), /Native verification must pass/);
+  for (const folder of [f.scope.host + '/release-lock', f.scope.taskRoot + '/performance-release-locks/' + f.scope.asset])
+    assert.deepEqual(fs.readdirSync(path.join(f.root, folder)).sort(), ['00000001.done.json', '00000001.json']);
+  await f.call('review', {}, f.native);
+});
+
+test('ordinary legacy release ignores an unselected stale contact diagnostic', async t => {
+  const f = contactReleaseFixture(t, { calibrated:false, issuedMeasurement:true });
+  const previous = (await f.review('ordinary-before')).exact;
+  const producer = require('../commands/lib/performance-inference.cjs').locations(f.scope.task);
+  const control = f.save(producer.host + '/dispatch/perf-' + randomUUID() + '/speech-result.json', { fixture:true });
+  const voiceAsset = { task:'voice-test', domain:'VOICE', modality:'preset-speech', asset:'unselected', version:'v1' };
+  const header = f.save(mediaState.statePath(voiceAsset), { ...voiceAsset, schemaVersion:'hephaera-media-asset/v1',
+    policySha256:'e'.repeat(64), nativeRequestId:mediaState.nativeId(voiceAsset), stagingRoot:'.art-staging/voice-test' });
+  const selected = f.select('issued-before-brief-save', { withTiming:false, issuedReferences:[control, header] });
+  f.adapter.preflightReleaseContact = createAdapter().preflightReleaseContact;
+  const { brief } = JSON.parse(fs.readFileSync(path.join(f.root, f.scope.host, 'state.json'), 'utf8'));
+  for (const { path:relative } of [brief, control, header]) {
+    const file = path.join(f.root, relative);
+    const bytes = fs.readFileSync(file);
+    fs.renameSync(file, file + '.fixture-original');
+    fs.writeFileSync(file, bytes, { flag:'wx' });
+  }
+  const after = (await f.review('ordinary-after')).exact;
+  assert.equal(after.subject, previous.subject);
+  assert.equal(after.observationsFingerprint, previous.observationsFingerprint);
+  await assert.rejects(f.review('stale-selected', 'pass', selected.runtime.path), /originally issued contact file physical identity changed/);
+  const bootstrap = path.join(f.root, selected.evidence.measurement.path + '.issuance');
+  const chunk = fs.readdirSync(bootstrap).find(name => /^\d+\./.test(name));
+  assert.ok(chunk);
+  fs.renameSync(path.join(bootstrap, chunk), bootstrap + '.fixture-held');
+  const missingChunk = await f.review('ordinary-corrupt-diagnostic');
+  assert.equal(missingChunk.exact.subject, previous.subject);
+  assert.equal((await missingChunk.record()).verdict, 'pass');
+  await assert.rejects(f.review('selected-corrupt-diagnostic', 'pass', selected.runtime.path), /missing its original publication/);
+});
+
+test('calibrated contact binds private observations through review, recording and portable publication', async t => {
+  const f = contactReleaseFixture(t);
+  const contact = f.select('measured');
+  const review = await f.review('contact-reviewer', 'pass', contact.runtime.path);
+  assert.equal(review.exact.observedChecksPassed, true);
+  const packet = JSON.parse(fs.readFileSync(path.join(f.root, review.exact.reviewedRuntimePath), 'utf8'));
+  assert.equal(review.exact.speechQuality, 'calibrated-contact');
+  assert.equal(packet.speechQuality, review.exact.speechQuality);
+  assert.deepEqual(review.exact.contact, contact.evidence);
+  assert.deepEqual(packet.contact, contact.evidence);
+  assert.deepEqual(packet.evidence, contact.runtime);
+  assert.equal(review.exact.subject, 'final-model/' + identity(f.root, review.exact.reviewedRuntimePath).sha256);
+  const reviews = f.verifiedContacts.length;
+  assert.ok(reviews > 0);
+  const decision = (await review.record()).decision;
+  const records = f.verifiedContacts.length;
+  assert.ok(records > reviews);
+  const destination = 'assets/models/smith';
+  const grant = f.grantFor(destination, decision);
+  const promoted = await f.promote(destination, grant);
+  assert.equal(promoted.promoted, true);
+  assert.ok(f.verifiedContacts.length > records);
+  assert.deepEqual(fs.readdirSync(path.join(f.root, destination)).sort(), ['bindings.json', 'package.json', 'performance.glb']);
+  for (const ref of [...Object.values(contact.selection), contact.report, contact.runtime])
+    assert.deepEqual(identity(f.root, ref), ref);
+  assert.deepEqual(await f.promote(destination, grant), promoted);
+});
+
+test('calibrated contact requires both successful checks and an articulation measurement', async t => {
+  for (const [name, options] of [['missing', null], ['geometry-only', {withTiming:false}],
+    ['geometry-failed', {measurementPassed:false}], ['timing-failed', {timingPassed:false}],
+    ['clearance-only', {measurementKinds:['tooth-clearance']}]]) {
+    await t.test(name, async t => {
+      const f = contactReleaseFixture(t);
+      const runtime = options ? f.select(name, options).runtime.path : undefined;
+      const approval = await f.review('contact-approval', 'pass', runtime);
+      assert.equal(approval.exact.observedChecksPassed, false);
+      await assert.rejects(approval.record(), /requires successful runtime checks/);
+      assert.equal(latest(f.root, f.scope, 'final-model'), undefined);
+      const revision = await f.review('contact-revision', 'revise', runtime);
+      assert.equal((await revision.record()).verdict, 'revise');
+    });
+  }
+});
+
+test('optional contact preserves existing voiced reviews and cannot hide a selected negative result', async t => {
+  const f = contactReleaseFixture(t, {calibrated:false});
+  const legacy = await f.review('legacy-observer');
+  assert.equal(legacy.exact.observedChecksPassed, true);
+  assert.equal(Object.hasOwn(legacy.exact, 'contact'), false);
+  assert.equal(Object.hasOwn(legacy.exact, 'speechQuality'), false);
+  assert.equal(f.verifiedContacts.length, 0);
+  const geometry = f.select('geometry', {withTiming:false, measurementKinds:['lip-contact']});
+  const positive = await f.review('geometry-reviewer', 'pass', geometry.runtime.path);
+  assert.equal(positive.exact.observedChecksPassed, true);
+  assert.notEqual(positive.exact.observationsFingerprint, legacy.exact.observationsFingerprint);
+  for (const [name, options] of [['geometry-failed', {withTiming:false, measurementPassed:false}],
+    ['timing-failed', {timingPassed:false}]]) {
+    const negative = await f.review(name, 'pass', f.select(name, options).runtime.path);
+    assert.equal(negative.exact.observedChecksPassed, false);
+    await assert.rejects(negative.record(), /requires successful runtime checks/);
+  }
+});
+
+test('a rejected optional contact check cannot be dropped from the same portable candidate', async t => {
+  const f = contactReleaseFixture(t, {calibrated:false});
+  const failed = f.select('failed-timing', {timingPassed:false});
+  const original = await f.review('contact-revision', 'revise', failed.runtime.path);
+  assert.equal((await original.record()).verdict, 'revise');
+  const geometry = f.select('drop-timing', {withTiming:false});
+  const clearance = f.select('drop-lip-contact', {measurementKinds:['tooth-clearance']});
+  const omittedSamples = f.select('drop-failed-samples', {sampleTicks:[0]});
+  const omittedEvents = f.select('drop-failed-timing', {timingTicks:[16000]});
+  const relaxed = f.select('relax-calibration', {maximumGap:.002});
+  for (const [name, runtime] of [['drop-all', undefined], ['drop-timing', geometry.runtime.path],
+    ['drop-lip-contact', clearance.runtime.path], ['drop-rejected-samples', omittedSamples.runtime.path],
+    ['drop-rejected-event', omittedEvents.runtime.path], ['relax-rejected-calibration', relaxed.runtime.path]]) {
+    const approval = await f.review(name, 'pass', runtime);
+    assert.equal(approval.exact.fingerprint, original.exact.fingerprint);
+    assert.equal(approval.exact.observedChecksPassed, true);
+    await assert.rejects(approval.record(), /same portable candidate must retain its selected contact evidence and measurement coverage/);
+  }
+  const corrected = f.select('complete-recheck', {gap:0.0001});
+  const approval = await f.review('corrected-timing', 'pass', corrected.runtime.path);
+  assert.equal((await approval.record()).verdict, 'pass');
+});
+
+test('runtime contact refuses dialogue aliases and requires verification of the exact selected receipts', async t => {
+  const f = contactReleaseFixture(t);
+  const selected = f.select('selected'), other = f.select('other');
+  const observe = (runtime, native = f.adapter) => f.call('review', {'runtime-evidence':runtime.path}, native);
+  for (const field of ['measurement', 'timing']) {
+    const contact = {...selected.selection, [field]:f.sourceAudio};
+    const runtime = f.save(f.scope.host + '/dialogue-as-' + field + '.json', {...f.observations, contact});
+    await assert.rejects(observe(runtime), /Dialogue bytes cannot serve as review or promotion metadata/);
+  }
+  assert.equal(f.verifiedContacts.length, 0);
+  await assert.rejects(observe(selected.runtime, {...f.adapter, async run(...args) {
+    const native = await f.adapter.run(...args);
+    return {...native, verifyReleaseContact:undefined};
+  }}), /cannot recheck retained contact evidence/);
+  for (const field of ['measurement', 'timing']) {
+    await assert.rejects(observe(selected.runtime, {...f.adapter, async run(...args) {
+      const native = await f.adapter.run(...args);
+      return {...native, verifyReleaseContact(selection) {
+        const verified = native.verifyReleaseContact(selection);
+        return {...verified, evidence:{...verified.evidence, [field]:other.selection[field]}};
+      }};
+    }}), /did not bind the selected receipts/);
+  }
+  assert.equal(fs.existsSync(path.join(f.root, f.scope.host, 'runtime-review')), false);
+});
+
+test('contact custody is checked before any package verification', async t => {
+  const f = contactReleaseFixture(t);
+  const {runtime} = f.select('before-package');
+  let packageChecks = 0;
+  const adapter = {...f.adapter,
+    preflightReleaseContact() { return () => { throw new Error('The original issued GLB physical identity changed.'); }; },
+    async run(...args) { packageChecks++; return f.adapter.run(...args); }
+  };
+  await assert.rejects(f.call('review', {'runtime-evidence':runtime.path}, adapter), /original issued GLB physical identity changed/);
+  assert.equal(packageChecks, 0);
+});
+
+test('runtime release checks the original brief before reading its body', async t => {
+  for (const operation of ['review', 'record', 'promote']) await t.test(operation, async t => {
+    const f = contactReleaseFixture(t);
+    const statePath = path.join(f.root, f.scope.host, 'state.json');
+    const state = JSON.parse(fs.readFileSync(statePath, 'utf8'));
+    fs.writeFileSync(statePath, JSON.stringify({ ...state, audioOutput:f.sourceAudio }));
+    const selected = f.select('brief-custody');
+    const approval = await f.review('brief-reader', 'pass', selected.runtime.path);
+    const destination = 'assets/models/brief-custody';
+    const grant = operation === 'promote' ? f.grantFor(destination, (await approval.record()).decision) : undefined;
+    const file = path.join(f.root, state.brief.path), held = file + '.held';
+    const original = fs.lstatSync(file, {bigint:true});
+    const bytes = fs.readFileSync(file);
+    const ordinaryPreflight = f.adapter.preflightReleaseContact;
+    t.mock.method(f.adapter, 'preflightReleaseContact', (...args) => {
+      const check = ordinaryPreflight(...args);
+      return reference => {
+        check(reference);
+        const name = typeof reference === 'string' ? reference : reference?.path;
+        if (reference === undefined || name === state.brief.path) {
+          const current = fs.lstatSync(file, {bigint:true});
+          if (current.dev !== original.dev || current.ino !== original.ino)
+            throw new Error('The originally issued contact brief physical identity changed.');
+          if (name) return original;
+        }
+      };
+    });
+    fs.renameSync(file, held);
+    try {
+      fs.writeFileSync(file, bytes, {flag:'wx'});
+      const replacement = fs.lstatSync(file, {bigint:true});
+      assert.notEqual(replacement.ino, original.ino);
+      let reads = 0;
+      monitorDescriptorReads(t, fd => {
+        const opened = fs.fstatSync(fd, {bigint:true});
+        if (opened.dev === replacement.dev && opened.ino === replacement.ino) reads++;
+      }, target => { if (target === file) reads++; });
+      const check = operation === 'review' ? () => f.call('review', {'runtime-evidence':selected.runtime.path}, f.adapter)
+        : operation === 'record' ? () => approval.record() : () => f.promote(destination, grant);
+      await assert.rejects(check, /originally issued contact brief physical identity changed/);
+      assert.equal(reads, 0);
+    } finally {
+      t.mock.restoreAll();
+      fs.rmSync(file);
+      fs.renameSync(held, file);
+    }
+  });
+});
+
+test('promotion opens the portable copy source with its original contact file identity', async t => {
+  const f = contactReleaseFixture(t);
+  const contact = f.select('issued-copy');
+  const approved = await f.review('issued-copy-reviewer', 'pass', contact.runtime.path);
+  const recorded = await approved.record();
+  const destination = 'assets/models/contact-copy';
+  const grant = f.grantFor(destination, recorded.decision);
+  const relative = path.posix.dirname(f.observations.package.path) + '/performance.glb';
+  const file = path.join(f.root, relative);
+  const original = fs.lstatSync(file, {bigint:true});
+  const held = file + '.original-fixture';
+  const preflight = f.adapter.preflightReleaseContact;
+  const regular = runtimeFiles.regularFile;
+  let swapped = false, replacementReads = 0;
+  monitorDescriptorReads(t, fd => {
+    if (!swapped) return;
+    const stat = fs.fstatSync(fd, {bigint:true});
+    const replacement = fs.lstatSync(file, {bigint:true});
+    if (stat.ino === replacement.ino && stat.dev === replacement.dev) replacementReads++;
+  });
+  t.mock.method(runtimeFiles, 'regularFile', (name, readFile, options) => {
+    if (name !== file || swapped) return regular(name, readFile, options);
+    assert.equal(options.expectedFile?.ino, original.ino);
+    fs.renameSync(file, held);
+    fs.writeFileSync(file, Buffer.alloc(Number(original.size), 0x56), {flag:'wx'});
+    swapped = true;
+    return regular(name, readFile, options);
+  });
+  try {
+    await assert.rejects(f.promote(destination, grant, {preflightReleaseContact(...args) {
+      const check = preflight(...args);
+      return ref => {
+        check(ref);
+        if (ref?.path === relative) return original;
+      };
+    }}), /retained file identity changed before reading/i);
+    assert.ok(swapped);
+    assert.equal(replacementReads, 0);
+    assert.equal(fs.existsSync(path.join(f.root, destination)), false);
+  } finally {
+    t.mock.restoreAll();
+    if (swapped) {
+      fs.unlinkSync(file);
+      fs.renameSync(held, file);
+    }
+  }
+});
+
+test('new contact receipt paths cannot turn unchanged rejected observations into a pass', async t => {
+  const f = contactReleaseFixture(t);
+  const first = f.select('original'), second = f.select('reissued');
+  assert.notEqual(first.selection.measurement.sha256, second.selection.measurement.sha256);
+  const rejected = await f.review('original-reviewer', 'revise', first.runtime.path);
+  await rejected.record();
+  const copied = await f.review('another-reviewer', 'pass', second.runtime.path);
+  assert.notEqual(copied.exact.subject, rejected.exact.subject);
+  assert.equal(copied.exact.observationsFingerprint, rejected.exact.observationsFingerprint);
+  await assert.rejects(copied.record(), /changed candidate bytes or runtime observations/);
+  const fresh = f.select('remeasured', {gap:0.0001});
+  const corrected = await f.review('updated-reviewer', 'pass', fresh.runtime.path);
+  assert.notEqual(corrected.exact.observationsFingerprint, rejected.exact.observationsFingerprint);
+  assert.equal((await corrected.record()).verdict, 'pass');
+});
+
+test('calibrated contact rechecks the exact timing receipt and private measurements when recording', async t => {
+  for (const boundary of ['after review', 'during decision commitment']) await t.test(boundary, async t => {
+    const f = contactReleaseFixture(t);
+    const contact = f.select('current');
+    const approval = await f.review('contact-reviewer', 'pass', contact.runtime.path);
+    const decision = path.join(f.root, f.scope.host, 'decisions/final-model/000001.json');
+    const changed = path.join(f.root, boundary === 'after review' ? contact.selection.timing.path : contact.report.path);
+    const mutate = () => fs.appendFileSync(changed, ' ');
+    if (boundary === 'after review') mutate();
+    else {
+      const link = fs.linkSync;
+      t.mock.method(fs, 'linkSync', (from, to) => {
+        link(from, to);
+        if (to === decision) mutate();
+      });
+    }
+    await assert.rejects(approval.record(), /Performance input changed|evidence changed/);
+    assert.equal(fs.existsSync(decision), false);
+    assert.equal(latest(f.root, f.scope, 'final-model'), undefined);
+  });
+});
+
+test('calibrated contact evidence loss after the publication move withdraws the owned destination', async t => {
+  const f = contactReleaseFixture(t);
+  const contact = f.select('current');
+  const review = await f.review('contact-reviewer', 'pass', contact.runtime.path);
+  const destination = 'assets/models/smith';
+  const grant = f.grantFor(destination, (await review.record()).decision);
+  const move = afterPublicationMove(t, f, () => fs.appendFileSync(path.join(f.root, contact.report.path), ' '));
+  await assert.rejects(f.promote(destination, grant), /Performance input changed|evidence changed/);
+  assert.deepEqual(move.mock.calls.map(call => call.arguments[2].action), ['publish', 'withdraw']);
+  assert.equal(fs.existsSync(path.join(f.root, destination)), false);
+  assert.ok(!fs.readdirSync(path.join(f.root, f.scope.host, 'promotion')).some(file => file.endsWith('-published.json')));
+});
 
 test('approved portable fixtures publish only the runtime inventory and preserve configured libraries', async t => {
   const f = releaseFixture(t);
@@ -1356,6 +1858,18 @@ test('nested runtime and publication metadata protect private producer and manag
       { fixture: 'private GNM worker track' });
   }
   const rejected = /Private GNM producer data cannot supply performance metadata/;
+  await t.test('initial runtime observation and reviewer receipt roles are checked before reading', async sub => {
+    const f = releaseFixture(sub), track = protectedTrack(f);
+    const worker = path.join(f.root, track.path);
+    const offered = f.scope.host + '/copied-worker-evidence.json';
+    const copy = path.join(f.root, offered);
+    fs.copyFileSync(worker, copy, fs.constants.COPYFILE_EXCL);
+    monitorPathReads(sub, file => {
+      assert.ok(file !== worker && file !== copy, 'private producer bytes remain unopened');
+    });
+    await assert.rejects(f.call('review', { 'runtime-evidence': offered }, f.adapter), rejected);
+    await assert.rejects(f.call('record', { kind:'final-model', reviewer:'fixture-reviewer', evidence:offered }, f.adapter), rejected);
+  });
   await t.test('silent runtime build and artifact roles', async sub => {
     const f = releaseFixture(sub), track = protectedTrack(f);
     const worker = path.join(f.root, track.path);
@@ -2130,6 +2644,7 @@ test('real native directory move binds the Node source identity and preserves co
   const f = fixture(t);
   fs.copyFileSync(path.join(__dirname, '..', 'STYLE.md'), path.join(f.root, 'STYLE.md'));
   generate(f.root, 'THREEJS', {inline:true});
+  fs.cpSync(path.join(__dirname, '..', '.engine'), path.join(f.root, '.hephaera', '.engine'), { recursive:true });
   const policy = collectPolicy(f.root, f.scope.task, {}, null, collect(f.root, new Map()));
   const grant = f.save(f.scope.host + '/fixture-move-authority.json', {fixtureOnly:true});
   const result = spawnSync(testDirectoryMover, ['capabilities', '--api-version', '2'], {encoding:'utf8'});
@@ -2170,6 +2685,7 @@ test('real promotion automatically reconciles an owned native move after STYLE c
   const f = releaseFixture(t);
   fs.copyFileSync(path.join(__dirname, '..', 'STYLE.md'), path.join(f.root, 'STYLE.md'));
   generate(f.root, 'THREEJS', {inline:true});
+  fs.cpSync(path.join(__dirname, '..', '.engine'), path.join(f.root, '.hephaera', '.engine'), { recursive:true });
   const result = spawnSync(testDirectoryMover, ['capabilities', '--api-version', '2'], {encoding:'utf8'});
   assert.equal(result.status, 0, result.stderr);
   const capability = JSON.parse(result.stdout);
@@ -3426,6 +3942,7 @@ test('the native publication launch rechecks authority, source rights and the cu
       const f = releaseFixture(t);
       fs.copyFileSync(path.join(__dirname, '..', 'STYLE.md'), path.join(f.root, 'STYLE.md'));
       generate(f.root, 'THREEJS', {inline:true});
+      fs.cpSync(path.join(__dirname, '..', '.engine'), path.join(f.root, '.hephaera', '.engine'), { recursive:true });
       const adapter = createAdapter({ metadata:{ verified:() => ({ capability, executable, pinned }) } });
       const policy = adapter.withdrawalPolicy(f.root, f.scope);
       const state = path.join(f.root, f.scope.host, 'state.json');
@@ -4324,6 +4841,33 @@ test('receipt acceptance rechecks an unchanged receipt registered as VOICE durin
   assert.ok(!fs.existsSync(receipt.replace(/-published\.json$/, '-complete.json')));
   const retained = fs.statSync(receipt, { bigint: true });
   for (const field of ['ino', 'size', 'mtimeNs', 'ctimeNs', 'nlink']) assert.equal(retained[field], snapshot[field]);
+});
+
+test('a failed post-link custody check retires the held release claim for a live-process retry', async t => {
+  for (const kind of ['asset', 'version']) for (const links of [2, 1]) {
+    await t.test(kind + ' claim with ' + links + ' links', async t => {
+      const f = fixture(t);
+      const folder = kind === 'version' ? f.scope.host + '/release-lock'
+        : f.scope.taskRoot + '/performance-release-locks/' + f.scope.asset;
+      const claim = folder + '/00000001.json';
+      const file = path.join(f.root, claim);
+      const guard = voiceHandoff.assertNoProtectedVoiceIdentity;
+      const fault = new Error('Fixture stopped the custody scan after linking the release claim.');
+      let failed = false;
+      t.mock.method(voiceHandoff, 'assertNoProtectedVoiceIdentity', (root, ref) => {
+        if (!failed && ref.path === claim && fs.lstatSync(file, {throwIfNoEntry:false})?.nlink === links) {
+          failed = true;
+          throw fault;
+        }
+        return guard(root, ref);
+      });
+      await assert.rejects(f.call('review'), fault);
+      assert.ok(failed);
+      const receipt = JSON.parse(fs.readFileSync(file.replace(/\.json$/, '.done.json'), 'utf8'));
+      assert.deepEqual(receipt, { owner:identity(f.root, claim) });
+      assert.equal((await f.call('review')).kind, 'rig');
+    });
+  }
 });
 
 test('release retries recover a killed lock writer and keep unrelated pending files', async t => {

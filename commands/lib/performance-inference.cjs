@@ -64,7 +64,7 @@ function requireConditioningCapability(capability) {
     fail('The verified runtime does not advertise the exact optional offline Audio2Emotion v2.2 conditioning capability.');
 }
 
-function admitConditioning(root, selected, input, candidate, face, add, rights, historicalContext) {
+function admitConditioning(root, selected, input, candidate, face, add, rights, historicalContext, { readOnly } = {}) {
   fields(candidate, ['profile', 'installation', 'terms'], [], 'offline Audio2Emotion selection');
   if (candidate.profile !== CONDITIONING_PROFILE) fail('Select the exact offline Audio2Emotion v2.2 profile.');
   fields(input.wav, ['path', 'sha256'], [], 'Audio2Emotion approved WAV identity');
@@ -74,7 +74,7 @@ function admitConditioning(root, selected, input, candidate, face, add, rights, 
   const options = { assertReadAuthority: rights.verify };
   for (const [ref, kind] of [[candidate.installation, 'input'], [candidate.terms, 'rights']]) {
     fields(ref, ['path', 'sha256'], [], 'Audio2Emotion ' + kind + ' reference');
-    protectProducerMetadata(root, ref, input.wav);
+    protectProducerMetadata(root, ref, input.wav, { readOnly });
     if (historicalContext) {
       const matches = historicalContext.references.filter(item => item?.path === ref.path);
       if (matches.length !== 1 || !equal(matches[0], { ...ref, kind }))
@@ -131,7 +131,7 @@ function admitConditioning(root, selected, input, candidate, face, add, rights, 
   } finally { directory.closeSync(); }
   for (const entry of model.files) rights.observe(entry);
   rights.verify();
-  protectProducerInventory(root, model.files, { dialogue: input.wav });
+  protectProducerInventory(root, model.files, { dialogue: input.wav, readOnly });
   rights.verify();
   for (const entry of model.files) {
     const limit = entry.path === model.model.path ? CONDITIONING_DESCRIPTOR_LIMIT : CONDITIONING_FILE_LIMIT;
@@ -502,7 +502,7 @@ function retainSpeech(write, root, data, prepared, launched, pinned, result) {
   });
 }
 
-function verifySpeechDispatch(root, receiptRef, track, value, readOriginal, observe) {
+function verifySpeechDispatch(root, receiptRef, track, value, readOriginal, observe, { readOnly } = {}) {
   const proof = fields(value,
     ['schemaVersion', 'requestId', 'request', 'context', 'pinned', 'result', 'evidence', 'track'], [], 'verified speech dispatch');
   const producer = locations(nativeReceiptPath.exec(receiptRef.path)[1]);
@@ -517,7 +517,7 @@ function verifySpeechDispatch(root, receiptRef, track, value, readOriginal, obse
       || !/^\/(?:host-context\.json|bubo-host\/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\/host-context\.json)$/.test(contextSuffix)
       || proof.result?.path !== dispatch + '/speech-result.json')
     fail('Native speech evidence points outside its verified dispatch.');
-  settleProducerControl(root, proof.result.path);
+  settleProducerControl(root, proof.result.path, { readOnly });
   for (const ref of [proof.request, proof.context, proof.result]) observe?.(ref);
   const request = readOriginal(proof.request, 'review');
   const protectedContext = readOriginal(proof.context, 'review');
@@ -547,13 +547,13 @@ function verifySpeechDispatch(root, receiptRef, track, value, readOriginal, obse
   return { producer, speech: request.speech, context: protectedContext };
 }
 
-function verifySpeechProducer(root, add, receiptRef, track, rights) {
+function verifySpeechProducer(root, add, receiptRef, track, rights, { readOnly } = {}) {
   const proofPath = nativeProofPath(receiptRef);
   const readOptions = { assertReadAuthority: rights.verify };
   function readOriginal(ref, kind, limit = JSON_LIMIT) {
     return read(root, add(ref, kind, limit, false, readOptions), limit, readOptions);
   }
-  settleProducerControl(root, proofPath);
+  settleProducerControl(root, proofPath, { readOnly });
   rights.observe(proofPath);
   let proofRef;
   try { proofRef = add(proofPath, 'review', JSON_LIMIT, true, readOptions); }
@@ -562,7 +562,7 @@ function verifySpeechProducer(root, add, receiptRef, track, rights) {
     fail('Native speech ancestry has no retained verified speech dispatch.');
   }
   const proof = read(root, proofRef, JSON_LIMIT, readOptions);
-  const { producer, speech, context } = verifySpeechDispatch(root, receiptRef, track, proof, readOriginal, rights.observe);
+  const { producer, speech, context } = verifySpeechDispatch(root, receiptRef, track, proof, readOriginal, rights.observe, { readOnly });
   const { wav, installation, authorization, terms, conditioning: choice } = speech;
   const backend = speech.backend ?? SPEECH_BACKEND;
   for (const ref of [authorization, terms, installation]) rights.observe(ref);
@@ -585,13 +585,13 @@ function verifySpeechProducer(root, add, receiptRef, track, rights) {
     fail('Current Audio2Face producer terms must cover the exact installed model.');
   if (backend === DIFFUSION_BACKEND && install.sdkRevision !== AUDIO2FACE_SDK)
     fail('Audio2Face diffusion requires the pinned SDK revision.');
-  const conditioning = choice === undefined ? undefined : admitConditioning(root, producer, speech, choice, install, add, rights, context);
+  const conditioning = choice === undefined ? undefined : admitConditioning(root, producer, speech, choice, install, add, rights, context, { readOnly });
   rights.verify();
   return { speech, install, conditioning };
 }
 
-function readVerifiedSpeechReceipt(root, add, receiptRef, track, rights) {
-  const { speech, install, conditioning } = verifySpeechProducer(root, add, receiptRef, track, rights);
+function readVerifiedSpeechReceipt(root, add, receiptRef, track, rights, options) {
+  const { speech, install, conditioning } = verifySpeechProducer(root, add, receiptRef, track, rights, options);
   const readOptions = { assertReadAuthority: rights.verify };
   rights.observe(receiptRef);
   const verified = add(receiptRef, 'review', JSON_LIMIT, false, readOptions);
@@ -611,7 +611,7 @@ function readVerifiedSpeechReceipt(root, add, receiptRef, track, rights) {
   return receipt;
 }
 
-function isNativeTrack(root, reference, metadata = false, role, allowedInstallation) {
+function isNativeTrack(root, reference, metadata = false, role, allowedInstallation, { readOnly } = {}) {
   let remainingEntries = 65536;
   function* entries(relative) {
     const folder = projectFile(root, relative);
@@ -672,7 +672,7 @@ function isNativeTrack(root, reference, metadata = false, role, allowedInstallat
       if (!entry.isDirectory() || !requestIdentity.test(entry.name)) continue;
       const outcomePath = dispatch + '/' + entry.name + '/speech-result.json';
       if (!fs.existsSync(projectFile(root, outcomePath))) continue;
-      settleProducerControl(root, outcomePath);
+      settleProducerControl(root, outcomePath, { readOnly });
       const outcome = read(root, outcomePath);
       if (hashes.has(outcome?.track?.sha256)) return true;
       const ref = outcome?.track;
@@ -709,7 +709,7 @@ function isNativeTrack(root, reference, metadata = false, role, allowedInstallat
       // The host dispatch identifies the reserved bytes without opening the
       // producer's private native receipt during unrelated file-role checks.
       const hostReceipt = verified + '/' + id + '.json';
-      settleProducerControl(root, hostReceipt);
+      settleProducerControl(root, hostReceipt, { readOnly });
       const proof = fs.existsSync(projectFile(root, hostReceipt)) ? read(root, hostReceipt) : undefined;
       if (proof?.track?.path === trackPath && hashes.has(proof.track.sha256)) return true;
       const physical = fs.lstatSync(projectFile(root, trackPath), { bigint: true, throwIfNoEntry: false });
@@ -726,7 +726,7 @@ function isNativeTrack(root, reference, metadata = false, role, allowedInstallat
       if (candidateDigests.size === 1 && candidateDigests.has(proof?.track?.sha256)
           && proof?.track?.path === trackPath && proof?.evidence?.path === receiptPath) {
         try {
-          ({ speech } = verifySpeechDispatch(root, proof.evidence, proof.track, proof, ref => read(root, ref)));
+          ({ speech } = verifySpeechDispatch(root, proof.evidence, proof.track, proof, ref => read(root, ref), undefined, { readOnly }));
         } catch {
           // An absent, altered, or unlinked host record cannot clear equal-size private bytes.
         }
@@ -736,7 +736,8 @@ function isNativeTrack(root, reference, metadata = false, role, allowedInstallat
         const { outcomePath, ...linked } = retained;
         try {
           const result = evidenceIdentity(root, outcomePath, JSON_LIMIT, true);
-          const verifiedDispatch = verifySpeechDispatch(root, linked.evidence, linked.track, { ...linked, result }, ref => read(root, ref));
+          const verifiedDispatch = verifySpeechDispatch(root, linked.evidence, linked.track, { ...linked, result },
+            ref => read(root, ref), undefined, { readOnly });
           speech = verifiedDispatch.speech;
         } catch {
           // Incomplete dispatches keep their unresolved track scope.
@@ -755,13 +756,13 @@ function isNativeTrack(root, reference, metadata = false, role, allowedInstallat
   return false;
 }
 
-function rejectPrivateProducerMetadata(root, reference, role) {
+function rejectPrivateProducerMetadata(root, reference, role, options) {
   const file = typeof reference === 'string' ? { path: reference } : reference;
-  if (isNativeTrack(root, file, true, role)) fail('A private native track cannot serve as performance metadata. Native producer artifacts require their declared role.');
+  if (isNativeTrack(root, file, true, role, undefined, options)) fail('A private native track cannot serve as performance metadata. Native producer artifacts require their declared role.');
 }
 
-function rejectPrivateProducerInventory(root, refs, allowedInstallation) {
-  if (isNativeTrack(root, refs, true, undefined, allowedInstallation))
+function rejectPrivateProducerInventory(root, refs, allowedInstallation, options) {
+  if (isNativeTrack(root, refs, true, undefined, allowedInstallation, options))
     fail('A private native Audio2Face artifact cannot serve as a provider inventory file.');
 }
 

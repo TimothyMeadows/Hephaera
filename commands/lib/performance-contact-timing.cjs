@@ -3,8 +3,8 @@
 const crypto = require('node:crypto');
 const path = require('node:path');
 const contactQa = require('./performance-contact-qa.cjs');
-const { LIP_TOOTH, timingTick, physicalPoint, lipToothBand, matchesSignedBand } = contactQa;
-const { JSON_LIMIT, equal, fail, fields, readEvidence, write } = require('./performance-pipeline.cjs');
+const { LIP_TOOTH, timingTick, physicalPoint, lipToothBand, matchesSignedBand, readContact } = contactQa;
+const { JSON_LIMIT, equal, fail, fields } = require('./performance-pipeline.cjs');
 
 const OPERATION = 'contact-timing';
 const ANNOTATIONS = 'bubo-performance-contact-timing-annotations/v1';
@@ -17,6 +17,9 @@ const UUID = '[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}';
 const REQUEST_ID = new RegExp('^perf-' + UUID + '$');
 const CONTEXT_SUFFIX = new RegExp('^/bubo-host/' + UUID + '/host-context\\.json$');
 const EVENT_ID = /^[a-z][a-z0-9]*(?:[-._][a-z0-9]+)*(?![\s\S])/;
+const HOST_IDENTITY = ['schemaVersion', 'requestId', 'pinned', 'request', 'context', 'issuanceDigest'];
+const HOST_MEASUREMENT = [...HOST_IDENTITY, 'calibration', 'passCount'];
+const HOST_TIMING = [...HOST_IDENTITY, 'runtimeBuildSha256', 'measurement'];
 
 function timingEntries(entries, limit) {
   if (!Array.isArray(entries) || entries.length < 1 || entries.length > limit)
@@ -52,14 +55,17 @@ function timingWindows(plan, spec, lastTick) {
     if (start >= end || end > lastTick || step < 1n || step > lastTick || earliest < start || latest < earliest || latest > end)
       fail('Contact timing annotations must remain inside their measured window.');
     const signed = kind === LIP_TOOTH ? lipToothBand(probe) : undefined;
-    const pair = signed ? [signed.point, signed.surface] : [physicalPoint(probe.first), physicalPoint(probe.second)].sort();
-    const search = JSON.stringify([kind, event.transition, pair]);
-    const previous = searches.get(search) ?? [];
-    if (previous.some(interval => interval.start < end && start < interval.end))
-      fail(signed ? 'Search windows for the same contact transition and physical lip-tooth probe must not overlap.'
-        : 'Search windows for the same contact transition and physical probe pair must not overlap.');
-    previous.push({ start, end });
-    searches.set(search, previous);
+    for (const evaluated of [false, true]) {
+      const first = physicalPoint(probe.first, evaluated);
+      const pair = signed ? [first, signed.surface] : [first, physicalPoint(probe.second, evaluated)].sort();
+      const search = JSON.stringify([kind, event.transition, evaluated, pair]);
+      const previous = searches.get(search) ?? [];
+      if (previous.some(interval => interval.start < end && start < interval.end))
+        fail(signed ? 'Search windows for the same contact transition and physical lip-tooth probe must not overlap.'
+          : 'Search windows for the same contact transition and physical probe pair must not overlap.');
+      previous.push({ start, end });
+      searches.set(search, previous);
+    }
     return { event, start, end, step, earliest, latest, kind, minimum: signed?.minimum ?? 0, gap };
   });
 }
@@ -121,32 +127,67 @@ function verifyTimingRanges(metrics, events, rate, limits) {
     && maximum[rank] * 1000n <= BigInt(limits.p95LimitMs) * BigInt(rate);
 }
 
-function admit(root, selected, mode, candidate, options, add, info, pinned, expectedContext, protectMetadata) {
-  protectMetadata(options.measurement);
-  protectMetadata(options.annotations);
+function receiptLocation(selected, value, leaf, description) {
   const prefix = selected.host + '/dispatch/';
-  const name = options.measurement;
-  if (!name?.startsWith(prefix) || path.posix.basename(name) !== 'contact-qa-result.json')
-    fail('Select a retained contact measurement from this exact performance version.');
+  const name = typeof value === 'string' ? value : value?.path;
+  if (typeof name !== 'string' || !name.startsWith(prefix) || path.posix.basename(name) !== leaf)
+    fail('Select a retained ' + description + ' from this exact performance version.');
   const requestId = path.posix.dirname(name).slice(prefix.length);
-  if (!REQUEST_ID.test(requestId)) fail('The contact measurement escaped its private dispatch path.');
-  const retained = add(name, 'input', JSON_LIMIT, true, { protectedEvidence: true });
-  const measurement = fields(readEvidence(root, retained), ['schemaVersion', 'requestId', 'pinned', 'request', 'context', 'calibration',
-    'mode', 'stage', 'manifest', 'bakeReceipt', 'package', 'glb', 'probes', 'evidence', 'passed', 'failureCount', 'passCount'], [],
-  'retained contact measurement');
-  if (measurement.schemaVersion !== MEASUREMENT || measurement.requestId !== requestId || !equal(measurement.pinned, pinned)
-      || !equal(measurement.manifest, candidate.manifest) || !equal(measurement.bakeReceipt, candidate.bakeReceipt)
-      || !equal(measurement.package, candidate.baked.package))
-    fail('The contact measurement differs from the current pin, manifest or bake package.');
-  const build = crypto.createHash('sha256').update(JSON.stringify(info.capability.build)).digest('hex');
-  if (readEvidence(root, candidate.manifest).runtimeBuildSha256 !== build)
-    fail('The contact measurement manifest belongs to a different verified Bubo build.');
+  if (!REQUEST_ID.test(requestId)) fail('The ' + description + ' escaped its private dispatch path.');
+  return { requestId, dispatch: prefix + requestId };
+}
 
-  const dispatch = prefix + requestId;
-  const contextPath = measurement.context?.path;
-  if (measurement.request?.path !== dispatch + '/request.json' || typeof contextPath !== 'string'
-      || !contextPath.startsWith(dispatch) || !CONTEXT_SUFFIX.test(contextPath.slice(dispatch.length)))
-    fail('The retained contact measurement names another protected dispatch.');
+function dispatchContext(contextPath, dispatch) {
+  return typeof contextPath === 'string' && contextPath.startsWith(dispatch) && CONTEXT_SUFFIX.test(contextPath.slice(dispatch.length));
+}
+
+function primeSelection(selected, selection, prime, allowLegacy = false) {
+  receiptLocation(selected, selection.measurement, 'contact-qa-result.json', 'contact measurement');
+  if (selection.timing) receiptLocation(selected, selection.timing, 'contact-timing-result.json', 'contact timing');
+  prime(selection.measurement, allowLegacy);
+  if (selection.timing) prime(selection.timing);
+}
+
+function preflight(root, selected, selection, { open, protect, prime }, { allowLegacy = false } = {}) {
+  function select(value, operation, leaf, description, schema, legacy = false) {
+    const { requestId, dispatch } = receiptLocation(selected, value, leaf, description);
+    const receipt = open(value, legacy);
+    const data = receipt.value;
+    if (data?.request?.path !== dispatch + '/request.json' || !dispatchContext(data?.context?.path, dispatch))
+      fail('The retained ' + description + ' names another protected dispatch.');
+    if (data.schemaVersion !== schema || data.requestId !== requestId || data.manifest?.path !== selected.manifest
+        || data.bakeReceipt?.path !== selected.output + '/bake-receipt.json'
+        || typeof data.package?.path !== 'string' || !data.package.path.startsWith(selected.staging + '/')
+        || !/^bake-[a-f0-9]{32}\/portable\/package\.json$/.test(data.package.path.slice(selected.staging.length + 1))
+        || data.glb?.path !== path.posix.dirname(data.package.path) + '/performance.glb')
+      fail('The retained ' + description + ' does not identify this exact performance candidate.');
+    if (receipt.nativeResult) {
+      for (const reference of [data.glb, data.package, data.evidence]) protect(reference);
+      exactNativeResult(root, receipt.nativeResult, operation, data, operation === 'contact-qa' ? HOST_MEASUREMENT : HOST_TIMING, protect);
+    }
+    return receipt;
+  }
+  const measurement = value => select(value, 'contact-qa', 'contact-qa-result.json', 'contact measurement', MEASUREMENT, allowLegacy);
+  if (prime) primeSelection(selected, selection, prime, allowLegacy);
+  const primary = measurement(selection.measurement);
+  if (selection.timing) {
+    const timing = select(selection.timing, OPERATION, 'contact-timing-result.json', 'contact timing', RECEIPT);
+    measurement(timing.value.measurement);
+  }
+  return primary;
+}
+
+function retainedReceipt(selected, value, leaf, description, add, protectMetadata, issuance) {
+  const { requestId, dispatch } = receiptLocation(selected, value, leaf, description);
+  const nativeResult = issuance?.(value);
+  protectMetadata(value);
+  return { requestId, dispatch, retained: add(value, 'input', JSON_LIMIT, typeof value === 'string', { protectedEvidence: true }), nativeResult };
+}
+
+function retainedDispatch(root, receipt, dispatch, description, add, expectedContext, protectMetadata, readGuard) {
+  const contextPath = receipt.context?.path;
+  if (receipt.request?.path !== dispatch + '/request.json' || !dispatchContext(contextPath, dispatch))
+    fail('The retained ' + description + ' names another protected dispatch.');
   const { references: expectedReferences, ...expectedBindings } = expectedContext;
   const contactReferences = new Map(expectedReferences.map(ref => [ref.path, ref]));
   function addContactReference(value, kind = 'input', ...options) {
@@ -155,13 +196,47 @@ function admit(root, selected, mode, candidate, options, add, info, pinned, expe
     contactReferences.set(ref.path, { ...ref, kind });
     return ref;
   }
-  const originalRequest = addContactReference(measurement.request, 'input', JSON_LIMIT, false, { protectedEvidence: true });
-  protectMetadata(measurement.context);
-  const originalContext = add(measurement.context, 'input', JSON_LIMIT, false, { protectedEvidence: true });
-  const request = fields(readEvidence(root, originalRequest), ['schemaVersion', 'requestId', 'operation', 'manifest', 'bakeReceipt', 'contactProbes'],
-    [], 'original contact measurement request');
-  const context = readEvidence(root, originalContext);
-  const { references, ...bindings } = context;
+  const originalRequest = addContactReference(receipt.request, 'input', JSON_LIMIT, false, { protectedEvidence: true });
+  protectMetadata(receipt.context);
+  const originalContext = add(receipt.context, 'input', JSON_LIMIT, false, { protectedEvidence: true });
+  const request = readContact(root, originalRequest, undefined, readGuard);
+  const { references, ...bindings } = readContact(root, originalContext, undefined, readGuard);
+  function exactReferences() {
+    const ordered = items => [...items].sort((left, right) => String(left?.path).localeCompare(String(right?.path)));
+    if (!equal(ordered(references), ordered(contactReferences.values())))
+      fail('The original ' + description + ' context does not bind the complete measurement references.');
+  }
+  return { originalRequest, request, references, bindings, expectedBindings, expectedReferences, addContactReference, exactReferences };
+}
+
+function exactNativeResult(root, nativeResult, operation, result, hostFields, protectMetadata) {
+  const { requestId, request, context } = result;
+  fields(nativeResult, ['path', 'sha256'], [], 'issued native contact result');
+  if (typeof context?.path !== 'string' || nativeResult.path !== path.posix.dirname(context.path) + '/result.json')
+    fail('The issued native contact result names another protected dispatch.');
+  const data = Object.fromEntries(Object.entries(result).filter(([key]) => !hostFields.includes(key)));
+  contactQa.verifyNativeResult(root, nativeResult, operation, requestId, request, context, data, protectMetadata);
+}
+
+function retainedMeasurement(root, selected, mode, candidate, value, add, info, pinned, expectedContext, protectMetadata, readGuard, issuance) {
+  const { retained, requestId, dispatch, nativeResult } = retainedReceipt(selected, value, 'contact-qa-result.json', 'contact measurement', add,
+    protectMetadata, issuance);
+  const measurement = fields(readContact(root, retained, undefined, readGuard), ['schemaVersion', 'requestId', 'pinned', 'request', 'context', 'calibration',
+    'mode', 'stage', 'manifest', 'bakeReceipt', 'package', 'glb', 'probes', 'evidence', 'passed', 'failureCount', 'passCount'], ['issuanceDigest'],
+  'retained contact measurement');
+  if (measurement.issuanceDigest !== undefined && !nativeResult)
+    fail('The issued contact measurement is missing its original publication. Rerun contact measurement.');
+  if (measurement.schemaVersion !== MEASUREMENT || measurement.requestId !== requestId || !equal(measurement.pinned, pinned)
+      || !equal(measurement.manifest, candidate.manifest) || !equal(measurement.bakeReceipt, candidate.bakeReceipt)
+      || !equal(measurement.package, candidate.baked.package))
+    fail('The contact measurement differs from the current pin, manifest or bake package.');
+  const build = crypto.createHash('sha256').update(JSON.stringify(info.capability.build)).digest('hex');
+  if (readContact(root, candidate.manifest, undefined, readGuard).runtimeBuildSha256 !== build)
+    fail('The contact measurement manifest belongs to a different verified Bubo build.');
+
+  const proof = retainedDispatch(root, measurement, dispatch, 'contact', add, expectedContext, protectMetadata, readGuard);
+  const { originalRequest, request, references, bindings, expectedBindings, expectedReferences, addContactReference } = proof;
+  fields(request, ['schemaVersion', 'requestId', 'operation', 'manifest', 'bakeReceipt', 'contactProbes'], [], 'original contact measurement request');
   fields(measurement.probes, ['path', 'sha256'], [], 'retained contact probes');
   const exactInputs = [originalRequest, candidate.manifest, candidate.bakeReceipt, measurement.probes];
   if (request.schemaVersion !== 'bubo-performance-request/v1' || request.operation !== 'contact-qa' || request.requestId !== requestId
@@ -173,33 +248,45 @@ function admit(root, selected, mode, candidate, options, add, info, pinned, expe
     .sort((left, right) => String(left.path).localeCompare(String(right.path)));
   if (!equal(authorities(references), authorities(expectedReferences)))
     fail('The original contact context does not bind the exact measurement rights and consent.');
+  if (issuance) exactNativeResult(root, nativeResult, 'contact-qa', measurement, HOST_MEASUREMENT, protectMetadata);
 
-  const admitted = contactQa.admit(root, selected, mode, candidate, measurement.probes, addContactReference, info.capability.performance);
-  const ordered = items => [...items].sort((left, right) => String(left?.path).localeCompare(String(right?.path)));
-  if (!equal(ordered(references), ordered(contactReferences.values())))
-    fail('The original contact context does not bind the complete measurement references.');
+  const admitted = contactQa.admit(root, selected, mode, candidate, measurement.probes, addContactReference, info.capability.performance, readGuard);
+  proof.exactReferences();
   if (!equal(measurement.calibration, admitted.calibration)) fail('The contact measurement used a different calibrated rig or review.');
+  let report;
   protectMetadata(measurement.evidence);
-  const checked = contactQa.checkedResult(root, selected, admitted, measurement);
+  const checked = contactQa.checkedResult(root, selected, admitted, measurement, undefined, value => { report = value; });
   if (measurement.passCount !== checked.passCount) fail('The retained contact measurement counts differ from the raw observations.');
   const contactReport = add(checked.evidence, 'input', REPORT_LIMIT, false, { protectedEvidence: true });
-  const annotations = add(options.annotations, 'input', TIMING_LIMIT, true, { protectedEvidence: true });
-  const plan = fields(readEvidence(root, annotations, TIMING_LIMIT), ['schemaVersion', 'package', 'probes', 'clip', 'clock', 'events'],
+  return { ...admitted, retained, contactReport, report, build, measurementPassed: checked.passed };
+}
+
+function admit(root, selected, mode, candidate, options, add, info, pinned, expectedContext, protectMetadata, readGuard = protectMetadata,
+  issuance, measurement = { add, protectMetadata, readGuard }) {
+  protectMetadata(options.annotations);
+  const admitted = retainedMeasurement(root, selected, mode, candidate, options.measurement, measurement.add, info, pinned, expectedContext,
+    measurement.protectMetadata, measurement.readGuard, issuance);
+  const annotations = add(options.annotations, 'input', TIMING_LIMIT, typeof options.annotations === 'string', { protectedEvidence: true });
+  const plan = fields(readContact(root, annotations, TIMING_LIMIT, readGuard), ['schemaVersion', 'package', 'probes', 'clip', 'clock', 'events'],
     [], 'contact timing annotations');
   if (plan.schemaVersion !== ANNOTATIONS || plan.clip !== 'PerformanceFace' || !equal(plan.package, admitted.package)
       || !equal(plan.probes, admitted.probes) || !equal(plan.clock, admitted.clock)
       || !Array.isArray(plan.events) || plan.events.length < 1 || plan.events.length > 48)
     fail('Timing annotations must bind the exact package, probes, clip and master clock.');
-  const windows = timingWindows(plan, readEvidence(root, admitted.probes), timingTick(admitted.clock.length));
+  const windows = timingWindows(plan, admitted.spec, timingTick(admitted.clock.length));
   const signed = windows.filter(window => window.kind === LIP_TOOTH);
-  if (signed.length) {
-    const report = readEvidence(root, contactReport, REPORT_LIMIT, { assertReadAuthority: () => protectMetadata(contactReport) });
-    for (const window of signed) measureEvent(window, report.metrics.observations);
+  for (const window of signed) measureEvent(window, admitted.report.metrics.observations);
+  function guard(reference, retainedGuard, currentGuard) {
+    const name = typeof reference === 'string' ? reference : reference?.path;
+    if (name === admitted.contactReport.path || name === admitted.probes.path) retainedGuard(reference);
+    else currentGuard(reference);
   }
-  return { ...admitted, retained, contactReport, annotations, plan, build, protectMetadata };
+  return { ...admitted, annotations, plan, windows,
+    protectMetadata: reference => guard(reference, measurement.protectMetadata, protectMetadata),
+    readGuard: reference => guard(reference, measurement.readGuard, readGuard) };
 }
 
-function checkedResult(root, selected, admitted, data, observe) {
+function checkedResult(root, selected, admitted, data, observe, observeReport) {
   const identities = ['manifest', 'bakeReceipt', 'package', 'glb', 'contactReport', 'probes', 'annotations'];
   if (data.stage !== 'contact-timing-scored' || data.mode !== admitted.mode || identities.some(key => !equal(data[key], admitted[key])))
     fail('Native contact timing does not bind the exact admitted performance and annotations.');
@@ -209,15 +296,15 @@ function checkedResult(root, selected, admitted, data, observe) {
     fail('Native contact timing evidence escaped its allocated private path.');
   for (const ref of [data.evidence, admitted.contactReport, admitted.probes]) admitted.protectMetadata?.(ref);
   observe?.(data.evidence);
-  const report = fields(readEvidence(root, data.evidence, TIMING_LIMIT), ['schemaVersion', ...identities, 'clip', 'clock', 'limits', 'metrics'],
+  const report = fields(readContact(root, data.evidence, TIMING_LIMIT, admitted.readGuard), ['schemaVersion', ...identities, 'clip', 'clock', 'limits', 'metrics'],
     [], 'native contact timing report');
   if (report.schemaVersion !== REPORT || report.clip !== 'PerformanceFace' || !equal(report.clock, admitted.clock)
       || identities.some(key => !equal(report[key], admitted[key]))) fail('Native contact timing report binds a different candidate or raw evidence.');
   const metrics = report.metrics;
   const events = metrics?.events;
   const outcomes = ['early', 'late', 'within', 'uncertain', 'missed', 'ambiguous'];
-  const observations = readEvidence(root, admitted.contactReport, REPORT_LIMIT).metrics?.observations;
-  const probes = readEvidence(root, admitted.probes);
+  const observations = readContact(root, admitted.contactReport, REPORT_LIMIT, admitted.readGuard).metrics?.observations;
+  const probes = readContact(root, admitted.probes, undefined, admitted.readGuard);
   if (!Array.isArray(observations) || observations.length < 1 || observations.length > 1024)
     fail('Contact timing requires bounded retained probe measurements.');
   const windows = timingWindows(admitted.plan, probes, timingTick(admitted.clock.length));
@@ -233,17 +320,69 @@ function checkedResult(root, selected, admitted, data, observe) {
       || data.ambiguousEvents !== counts.ambiguousEvents || typeof metrics.passed !== 'boolean' || data.passed !== metrics.passed
       || metrics.passed !== withinLimits)
     fail('Native contact timing verdict or outcome counts differ from the measurements.');
+  observeReport?.(report, windows);
   return { mode: admitted.mode, stage: data.stage, ...Object.fromEntries(identities.map(key => [key, admitted[key]])),
     evidence: data.evidence, passed: metrics.passed, matchedEvents, missedEvents: counts.missedEvents, ambiguousEvents: counts.ambiguousEvents };
 }
 
-function retain(root, prepared, launched, pinned, data) {
-  const timing = prepared.timing;
-  const context = { path: launched.contextFile, sha256: launched.hostContextSha256 };
-  return write(root, prepared.stateRoot + '/contact-timing-result.json', {
-    schemaVersion: RECEIPT, requestId: prepared.requestId, pinned, runtimeBuildSha256: timing.build,
-    request: prepared.requestRef, context, measurement: timing.retained, ...data
-  }, contactQa.measurementCommitCheck(prepared));
+function verifyReleaseContact(root, selected, mode, candidate, selection, add, info, pinned, expectedContext, protectMetadata, issuance) {
+  const measurement = retainedMeasurement(root, selected, mode, candidate, selection.measurement, add, info, pinned,
+    expectedContext, protectMetadata, protectMetadata, issuance);
+  const sample = contactQa.releaseObservations(measurement.spec, measurement.report.metrics.observations);
+  const evidence = { measurement: measurement.retained, measurementReport: measurement.contactReport,
+    measurementPassed: measurement.measurementPassed, measurementKinds: sample.kinds, measurementCoverage: sample.coverage };
+  let timingSemantic;
+  if (selection.timing) {
+    const { retained, requestId, dispatch, nativeResult } = retainedReceipt(selected, selection.timing, 'contact-timing-result.json', 'contact timing', add,
+      protectMetadata, issuance);
+    const result = fields(readContact(root, retained, undefined, protectMetadata), ['schemaVersion', 'requestId', 'pinned', 'runtimeBuildSha256',
+      'request', 'context', 'measurement', 'mode', 'stage', 'manifest', 'bakeReceipt', 'package', 'glb', 'contactReport', 'probes',
+      'annotations', 'evidence', 'passed', 'matchedEvents', 'missedEvents', 'ambiguousEvents', 'issuanceDigest'], [], 'retained contact timing');
+    if (result.schemaVersion !== RECEIPT || result.requestId !== requestId || !equal(result.pinned, pinned)
+        || result.runtimeBuildSha256 !== measurement.build)
+      fail('The contact timing receipt differs from the current pin or verified Bubo build.');
+    const proof = retainedDispatch(root, result, dispatch, 'contact timing', add, expectedContext, protectMetadata, protectMetadata);
+    exactNativeResult(root, nativeResult, OPERATION, result, HOST_TIMING, protectMetadata);
+    const nested = admit(root, selected, mode, candidate, { measurement: result.measurement, annotations: result.annotations },
+      proof.addContactReference, info, pinned, expectedContext, protectMetadata, protectMetadata, issuance);
+    const expectedRequest = { schemaVersion: 'bubo-performance-request/v1', requestId, operation: OPERATION,
+      manifest: candidate.manifest, bakeReceipt: candidate.bakeReceipt,
+      contactTiming: { report: nested.contactReport, probes: nested.probes, annotations: nested.annotations } };
+    if (!equal(proof.request, expectedRequest) || !equal(proof.bindings, proof.expectedBindings) || !Array.isArray(proof.references))
+      fail('The original contact timing request and context do not bind the exact admitted evidence.');
+    proof.exactReferences();
+    const search = contactQa.releaseObservations(nested.spec, nested.report.metrics.observations);
+    let events, timingCoverage;
+    const checked = checkedResult(root, selected, nested, result, ref => add(ref, 'input', TIMING_LIMIT), report => {
+      const calibrations = new Map(nested.spec.probes.map(probe => [probe.id, contactQa.probeCalibration(probe)]));
+      const windows = new Map(nested.spec.windows.map(window => [window.id, window]));
+      const coverage = new Set(search.coverage);
+      events = report.metrics.events.map(event => {
+        const ticks = nested.report.metrics.observations.filter(sample => sample.window === event.window && sample.probe === event.probe)
+          .map(sample => sample.tick).sort();
+        const { startTick, endTick } = windows.get(event.window);
+        const searchKey = [calibrations.get(event.probe), event.transition, event.earliestTick, event.latestTick, startTick, endTick];
+        for (const tick of ticks) coverage.add(crypto.createHash('sha256').update(JSON.stringify([...searchKey, tick])).digest('hex'));
+        return JSON.stringify([searchKey, ticks, event.outcome, event.crossings, event.bracket ?? null,
+          event.minimumSignedError, event.maximumSignedError]);
+      }).sort();
+      timingCoverage = [...coverage].sort();
+    });
+    timingSemantic = [search.semantic, events];
+    Object.assign(evidence, { timing: retained, timingReport: checked.evidence, timingPassed: checked.passed, timingCoverage,
+      matchedEvents: checked.matchedEvents, missedEvents: checked.missedEvents, ambiguousEvents: checked.ambiguousEvents });
+  }
+  evidence.observationsFingerprint = crypto.createHash('sha256').update(JSON.stringify([sample.semantic, timingSemantic ?? null])).digest('hex');
+  return evidence;
 }
 
-module.exports = { OPERATION, ANNOTATIONS, REPORT, admit, checkedResult, retain };
+function retain(root, prepared, launched, pinned, data, envelope, requirePersistedResult) {
+  const timing = prepared.timing;
+  const context = { path: launched.contextFile, sha256: launched.hostContextSha256 };
+  return contactQa.retainIssued(root, prepared.stateRoot + '/contact-timing-result.json', {
+    schemaVersion: RECEIPT, requestId: prepared.requestId, pinned, runtimeBuildSha256: timing.build,
+    request: prepared.requestRef, context, measurement: timing.retained, ...data
+  }, prepared, envelope, requirePersistedResult);
+}
+
+module.exports = { OPERATION, ANNOTATIONS, REPORT, admit, checkedResult, retain, verifyReleaseContact, preflight, primeSelection };
