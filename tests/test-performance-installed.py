@@ -229,22 +229,51 @@ import os
 import runpy
 import sys
 
+child_events = {'subprocess.Popen', 'os.system', 'os.exec', 'os.posix_spawn', 'os.spawn', 'os.fork',
+                'os.forkpty', 'os.startfile', 'os.startfile/2', '_winapi.CreateProcess'}
+refused = 'The synthetic timed-viseme compiler attempted to launch a child process.'
+
 def record(operation):
     with open(os.environ['FIXTURE_BUBO_TRACE'], 'a', encoding='utf-8') as trace:
         trace.write(json.dumps({'phase': os.environ['FIXTURE_BUBO_PHASE'],
                                 'operation': operation, 'pid': os.getpid()}) + '\\n')
 
-def observe_child(event, args):
-    if event in ('subprocess.Popen', 'os.system', 'os.exec', 'os.posix_spawn', 'os.spawn', 'os.fork', 'os.forkpty'):
+def observe_child(event, _arguments):
+    if event in child_events:
         record(event)
-        raise RuntimeError('The synthetic timed-viseme compiler attempted to launch a child process.')
+        raise RuntimeError(refused)
+
+def require_refusal(operation):
+    try:
+        operation()
+    except RuntimeError as error:
+        assert str(error) == refused
+    else:
+        raise AssertionError('The compiler child-process observer let the control launch through.')
 
 script = sys.argv.pop(1)
-record('compiler')
 sys.addaudithook(observe_child)
-runpy.run_path(script, run_name='__main__')
+if script == '--launch-control':
+    import subprocess
+
+    require_refusal(lambda: subprocess.run([sys.executable, '-I', '-c', 'pass'], check=True, timeout=10))
+    if os.name == 'nt':
+        import _winapi
+
+        missing = os.path.abspath('missing-compiler-audit-control.exe')
+        assert not os.path.exists(missing)
+        require_refusal(lambda: os.startfile(missing))
+        require_refusal(lambda: sys.audit('os.startfile/2', missing, None, None, None, None))
+        require_refusal(lambda: _winapi.CreateProcess(missing, missing, None, None, False, 0, None, None,
+                                                     subprocess.STARTUPINFO()))
+else:
+    record('compiler')
+    runpy.run_path(script, run_name='__main__')
 '''
-    compiled = subprocess.run([sys.executable, "-I", "-B", "-c", audit_compiler, compiler], cwd=host,
+    audited_python = [sys.executable, "-I", "-B", "-c", audit_compiler]
+    subprocess.run([*audited_python, "--launch-control"], cwd=host,
+                   env={**os.environ, **launch_env("compiler-launch-control")}, check=True, timeout=20)
+    compiled = subprocess.run([*audited_python, compiler], cwd=host,
                               env={**os.environ, **launch_env("timed-viseme-compile")},
                               input=(host / cue_sheet["path"]).read_bytes(), capture_output=True, check=True, timeout=20)
     with (host / folder / "speech.json").open("xb") as file:
@@ -272,7 +301,8 @@ runpy.run_path(script, run_name='__main__')
     subject = subprocess.run(["node", "-e", "const {importedSpeechSubject} = require(process.argv[1]); "
                               "process.stdout.write(importedSpeechSubject(JSON.parse(process.argv[2])));",
                               str(base / "commands/lib/performance-pipeline.cjs"), json.dumps(ancestry)],
-                             cwd=host, capture_output=True, text=True, check=True, timeout=20).stdout
+                             cwd=host, env={**os.environ, **launch_env("review-subject")},
+                             capture_output=True, text=True, check=True, timeout=20).stdout
     review = acceptance(brief["model"])["modelReview"]
     review.update(subject=subject, reviewer={**review["reviewer"], "id": "fixture-speech-reviewer"})
     ancestry_ref = put("speech-ancestry.json", {**ancestry, "reviewer": review["reviewer"]["id"], "modelReview": review})
@@ -338,8 +368,12 @@ runpy.run_path(script, run_name='__main__')
         assert value(curves, "jaw", 12000) == .25
         results["smileResidual"] = bounded
         phases.append("smile-residual")
-    launch_evidence = verify_launches(phases, {"compiler-resource": [], "timed-viseme-compile": ["compiler"],
-                                             "original-dialogue-admit": [], "changed-recording": []})
+    tested_launches = ["subprocess.Popen"]
+    if os.name == "nt":
+        tested_launches.extend(["os.startfile", "os.startfile/2", "_winapi.CreateProcess"])
+    launch_evidence = verify_launches(phases, {"compiler-resource": [], "compiler-launch-control": tested_launches,
+                                             "timed-viseme-compile": ["compiler"], "original-dialogue-admit": [],
+                                             "review-subject": [], "changed-recording": []})
     results["inferenceDispatches"] = launch_evidence["providerDispatchCount"]
     results["inferenceLaunchEvidence"] = launch_evidence
     return results
