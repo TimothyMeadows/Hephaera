@@ -1,0 +1,217 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { test } = require('node:test');
+const { generate } = require('../commands/lib/engine-contract.cjs');
+const { CACHE, identity, projectFile } = require('../commands/lib/performance-pipeline.cjs');
+const { admit, locations, checkedResult } = require('../commands/lib/performance-bundle-provision.cjs');
+const { monitorPathReads } = require('./lib/path-read-monitor.cjs');
+
+const task = 'bundle-test', selected = locations(task), expiresAt = '2099-01-01T00:00:00Z';
+const mode = 'materialize-local-bundle';
+const profile = { operation: 'provision', mode, canInstall: true, canDownload: false, permitsInference: false };
+const budgets = { timeoutSeconds: 60, maxLogBytes: 16384 };
+const store = CACHE + '/tools/model-to-performance';
+const media = '# MEDIA.md\nGenerated from Hephaera media pipeline templates:\n- CLOUD\n- LOCAL\n---\n'
+  + ['Pipeline Availability', 'Capability Matrix', 'Destinations And Budgets', 'Rights, Consent, And Provenance', 'Review And Promotion']
+    .map(heading => '## ' + heading + '\n').join('\n')
+  + 'Image, music, sound-effect SFX and voice are separately declared. Require the user to choose a provider. Never switch or fall back between providers silently.\n';
+
+function fixture(t) {
+  const temporary = fs.realpathSync.native(os.tmpdir());
+  const root = fs.mkdtempSync(path.join(temporary, 'performance-bundle-'));
+  t.after(() => {
+    assert.equal(path.dirname(root), temporary);
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  function save(name, value) {
+    const file = projectFile(root, name);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, typeof value === 'string' ? value : JSON.stringify(value));
+    return identity(root, name);
+  }
+  generate(root, 'THREEJS', { inline: true });
+  const style = save('STYLE.md', fs.readFileSync(path.join(__dirname, '..', 'STYLE.md'), 'utf8'));
+  save('MEDIA.md', media);
+  save(selected.taskRoot + '/TASK.md', '# Detached synthetic bundle');
+  const localSelection = save(selected.taskRoot + '/local.json', { schemaVersion: 1, pipeline: 'LOCAL', fallbackPolicy: 'stop',
+    styleContract: 'STYLE.md', styleSha256: style.sha256, selectionSource: 'prompt' });
+  const manifest = { schemaVersion: 'bubo-performance-provider-bundle/v1', backend: 'gnm-head', target: 'win-x64',
+    version: 'v1.2-test', sourceRevision: 'c665e65c75c016c48e118fa160d2d3db5fcf3de4', modelRevision: 'fixture-v1',
+    modelId: 'fixture', sourceRoot: 'offline/inventory',
+    environment: { abi: 'fixture ABI', toolchain: 'fixture tools', dependencies: [{ id: 'example', version: '0.1' }],
+      buildSettings: ['offline'], cacheLayout: 'isolated' },
+    notices: ['docs/NOTICE.txt'], files: [
+      { path: 'docs/NOTICE.txt', bytes: 11, sha256: '1'.repeat(64) },
+      { path: 'bin/tool', bytes: 7, sha256: '2'.repeat(64), executable: false }
+    ] };
+  const bundle = save('inputs/bundle.json', manifest);
+  const destination = store + '/gnm-head/win-x64/v1.2-test';
+  const terms = { schemaVersion: 'bubo-performance-provider-bundle-terms/v1', task, bundle, accepted: true, expiresAt,
+    notices: [{ path: 'docs/NOTICE.txt', sha256: '1'.repeat(64) }] };
+  const grant = { schemaVersion: 'bubo-performance-provider-bundle-authorization/v1', task, purpose: mode,
+    bundle, destination, authorized: true, expiresAt, terms: save('inputs/terms.json', terms),
+    evidence: save('inputs/evidence.txt', 'Synthetic offline installation only.') };
+  const authorization = save('inputs/grant.json', grant);
+  const selection = { schemaVersion: 'hephaera-performance-bundle-provision-selection/v1', bundle, budgets, localSelection };
+  const choose = changes => save('inputs/selection.json', { ...selection, ...changes }).path;
+  function check(changes, execute = false, roots = [], capability = profile) {
+    return admit(root, selected, choose(changes), { providerBundleProvision: capability }, execute, roots);
+  }
+  const plan = changes => check({ bundle: save('inputs/bundle.json', { ...manifest, ...changes }) });
+  return { root, save, manifest, bundle, terms, grant, authorization, destination, choose, check, plan };
+}
+
+test('planning binds the complete declaration without a payload, grant or installation', t => {
+  const f = fixture(t);
+  const { sourceRoot, files, schemaVersion, ...metadata } = f.manifest;
+  const result = f.check();
+  assert.deepEqual(result.expected, { bundle: f.bundle, ...metadata, destination: f.destination,
+    toolRoot: f.destination + '/payload', fileCount: 2, installBytes: 18, downloadBytes: 0 });
+  assert.equal(result.policy.pipeline, 'LOCAL');
+  assert.equal(result.toolsRoot, store);
+  assert.deepEqual(result.inputs, []);
+  assert.deepEqual(result.request, { bundle: f.bundle });
+  assert.ok(!fs.existsSync(projectFile(f.root, sourceRoot)) && !fs.existsSync(projectFile(f.root, store)));
+  for (const backend of ['audio2face-3d-regression', 'audio2face-3d-diffusion']) {
+    const audio = f.plan({ backend, target: 'linux-x64', sourceRevision: '1ca0f02535ed774f5dbcd724a31cd486368dc783',
+      files: [files[0], { ...files[1], executable: true }] });
+    assert.equal(audio.toolRoot, store + '/' + backend + '/linux-x64/v1.2-test/payload');
+  }
+  assert.equal(f.plan({ backend: 'gnm-prediction' }).expected.backend, 'gnm-prediction');
+});
+
+test('only an authorized execution exposes the input root, never the payload bytes, to host admission', t => {
+  const f = fixture(t);
+  const source = f.manifest.sourceRoot;
+  for (const file of f.manifest.files) f.save(source + '/' + file.path, 'Payload hash verification belongs to Bubo.');
+  const opened = [];
+  monitorPathReads(t, file => { if (file.startsWith(path.join(f.root, source) + path.sep)) opened.push(file); });
+  const plan = f.check({ authorization: f.authorization });
+  const result = f.check({ authorization: f.authorization }, true);
+  assert.deepEqual(plan.inputs, []);
+  assert.deepEqual(result.inputs, [source]);
+  assert.deepEqual(result.expected, plan.expected);
+  assert.deepEqual(result.request, { bundle: f.bundle, authorization: f.authorization });
+  for (const item of [f.grant.evidence, f.grant.terms, f.authorization])
+    assert.equal(result.scope.get(item.path).kind, 'rights');
+  assert.deepEqual(opened, []);
+  assert.ok(![...result.scope.values()].some(ref => ref.path.startsWith(source + '/')));
+  assert.ok(!fs.existsSync(projectFile(f.root, store)));
+  result.revalidateRights();
+  f.save(f.grant.evidence.path, 'Replaced after dispatch');
+  assert.throws(result.revalidateRights, /authorization changed/);
+});
+
+test('reject undeclared capabilities, extra fields, stale metadata and missing execution authority', t => {
+  const f = fixture(t);
+  for (const changes of [{ canInstall: false }, { canDownload: true }, { permitsInference: true }, { mode: 'verify-existing-local' }])
+    assert.throws(() => f.check({}, false, [], { ...profile, ...changes }), /does not advertise/);
+  assert.throws(() => f.check({}, true), /requires separate/);
+  assert.throws(() => f.check({ authorization: false }), /unsupported/);
+  assert.throws(() => f.check({ execute: true }), /selection fields/);
+  assert.throws(() => f.check({ bundle: { ...f.bundle, sha256: '0'.repeat(64) } }), /input changed/);
+  assert.throws(() => f.check({ budgets: { ...budgets, timeoutSeconds: 0 } }), /finite/);
+  assert.throws(() => f.check({ localSelection: undefined }), /LOCAL/);
+  assert.throws(() => f.plan({ url: 'unused' }), /bundle fields/);
+  assert.throws(() => f.plan({ environment: { ...f.manifest.environment, command: 'unused' } }), /environment fields/);
+  assert.throws(() => f.plan({ files: [{ ...f.manifest.files[0], executable: null }] }), /executable/);
+});
+
+test('require current exact bundle, destination, notices, terms and separate authority evidence', t => {
+  const f = fixture(t), expired = '2000-01-01T00:00:00Z';
+  const auth = changes => f.save('inputs/other-grant.json', { ...f.grant, ...changes });
+  for (const changes of [{ expiresAt: expired }, { task: 'foreign' }, { purpose: 'verify-existing-local' },
+    { authorized: false }, { destination: f.destination + '/payload' }, { bundle: f.grant.terms }])
+    assert.throws(() => f.check({ authorization: auth(changes) }, true), /Current setup authority/);
+  for (const changes of [{ accepted: false }, { task: 'foreign' }, { expiresAt: expired }, { bundle: f.grant.terms },
+    { notices: [] }, { notices: [{ ...f.terms.notices[0], sha256: '0'.repeat(64) }] }]) {
+    const terms = f.save('inputs/other-terms.json', { ...f.terms, ...changes });
+    assert.throws(() => f.check({ authorization: auth({ terms }) }, true), /Current accepted/);
+  }
+  assert.throws(() => f.check({ authorization: auth({ evidence: f.grant.terms }) }, true), /distinct evidence/);
+  assert.throws(() => f.check({ authorization: auth({ expiresAt: expired }) }), /Current setup/);
+  const admitted = f.check({ authorization: f.authorization }, true);
+  t.mock.method(Date, 'now', () => Date.parse(expiresAt));
+  assert.throws(admitted.revalidateRights, /expired/);
+});
+
+test('reject source overlap, private metadata and source-root aliases before dispatch', t => {
+  const f = fixture(t), runtime = '.hephaera/runtime/bubo';
+  assert.throws(() => f.check({}, false, ['offline']), /disjoint/);
+  for (const sourceRoot of ['inputs', 'INPUTS', CACHE + '/tasks/other', CACHE + '/local-media/shared-state', store + '/old',
+    '../outside', 'a//b', 'a/.git/objects', 'F:/outside', 'a\\b', 'a/com0.dat', 'a/dot.'])
+    assert.throws(() => f.plan({ sourceRoot }), /disjoint|portable/);
+  const bundle = f.save('inputs/bundle.json', { ...f.manifest, sourceRoot: runtime + '/artifacts' });
+  assert.throws(() => f.check({ bundle }, false, [runtime]), /disjoint/);
+  const authorization = f.save(f.manifest.sourceRoot + '/authorization.json', f.grant);
+  f.save(f.bundle.path, f.manifest);
+  assert.throws(() => f.check({ authorization }, true), /overlaps/);
+});
+
+test('inventory rejects portable aliases, size overflow, ambiguous provenance and missing notices', t => {
+  const f = fixture(t), [notice, file] = f.manifest.files;
+  for (const name of ['DOCS/extra', 'docs/notice.txt', 'docs', 'docs/NOTICE.txt/deeper', 'bin/../../a',
+    'bin//tool', 'bin/.GiT/config', 'bin/COM9.txt', 'bin/tool ', 'bin/dir.', 'foo\\bar'])
+    assert.throws(() => f.plan({ files: [notice, { ...file, path: name }] }), /portable|conflicting/);
+  for (const version of ['V1', '1-', '1+foo', 'aux.txt', 'x'.repeat(81)])
+    assert.throws(() => f.plan({ version }), /portable|version/);
+  for (const changes of [{ backend: 'other' }, { sourceRevision: '0'.repeat(40) }, { target: 'linux-x64' },
+    { modelRevision: ' ' }]) assert.throws(() => f.plan(changes), /backend/);
+  assert.throws(() => f.plan({ notices: ['docs/notice.txt'] }), /notices/);
+  assert.throws(() => f.plan({ files: [{ ...notice, bytes: 0 }] }), /notices/);
+  for (const bytes of [-1, 0.25, 8 * 1024 ** 3 + 1])
+    assert.throws(() => f.plan({ files: [notice, { ...file, bytes }] }), /size/);
+  const large = Array.from({ length: 4 }, (_, i) => ({ ...file, path: 'file' + i, bytes: 8 * 1024 ** 3 }));
+  assert.throws(() => f.plan({ files: [notice, ...large] }), /byte limit/);
+  const duplicate = [{ id: 'Jax', version: '1' }, { id: 'jax', version: '2' }];
+  assert.throws(() => f.plan({ environment: { ...f.manifest.environment, dependencies: duplicate } }), /duplicate/);
+});
+
+test('configured read-only asset libraries cannot supply a bundle payload', t => {
+  const f = fixture(t);
+  const policy = fs.readFileSync(projectFile(f.root, 'STYLE.md'), 'utf8')
+    + '\n## External Asset Libraries\n- external: `' + path.join(f.root, 'offline') + '`'
+    + '\nExternal libraries are read-only. Check external libraries before creating or downloading assets.'
+    + ' Copy to assets/models/external before loading.\n';
+  const style = f.save('STYLE.md', policy);
+  const localSelection = f.save(selected.taskRoot + '/local.json', { schemaVersion: 1, pipeline: 'LOCAL', fallbackPolicy: 'stop',
+    styleContract: 'STYLE.md', styleSha256: style.sha256, selectionSource: 'prompt' });
+  assert.throws(() => f.check({ localSelection }), /asset library/);
+});
+
+test('accept an exact private receipt and deny stale identities or implied registration, inference and approval', t => {
+  const f = fixture(t);
+  const plan = f.check();
+  const dry = { operation: 'setup', stage: 'bundle-plan', mode, plan: plan.expected };
+  assert.equal(checkedResult(f.root, selected, dry, 'setup', plan), dry);
+  assert.throws(() => checkedResult(f.root, selected, { ...dry, receipt: f.bundle }, 'setup', plan), /result fields/);
+  const admitted = f.check({ authorization: f.authorization }, true);
+  const build = { cliSha256: 'a'.repeat(64), resourceCatalogSha256: 'b'.repeat(64), assemblies: { 'example.dll': 'c'.repeat(64) } };
+  const hostContextSha256 = 'd'.repeat(64);
+  const request = f.save(selected.host + '/dispatch/test/request.json', { provision: admitted.request });
+  const receipt = { schemaVersion: 'bubo-performance-provider-bundle-receipt/v1', mode, task, request, hostContextSha256,
+    runtimeBuildSha256: crypto.createHash('sha256').update(JSON.stringify(build)).digest('hex'),
+    authorization: f.authorization, terms: f.grant.terms, plan: admitted.expected, materialized: true,
+    registered: false, smokeTested: false, qualified: false, recordedAt: '2026-01-01T00:00:00Z' };
+  const result = changes => ({ operation: 'provision', stage: 'installation-materialized', mode, plan: admitted.expected,
+    receipt: f.save(f.destination + '/receipt.json', { ...receipt, ...changes }) });
+  const check = (data, observe) => checkedResult(f.root, selected, data, 'provision', admitted, request,
+    hostContextSha256, build, observe);
+  const exact = result();
+  const observed = [];
+  assert.equal(check(exact, ref => observed.push(ref)), exact);
+  assert.deepEqual(observed, [exact.receipt]);
+  assert.throws(() => check({ ...exact, receipt: f.bundle }), /destination/);
+  assert.throws(() => check({ ...exact, plan: { ...exact.plan, downloadBytes: 12 } }), /admitted plan/);
+  assert.throws(() => check({ ...exact, receipt: { ...exact.receipt, sha256: '0'.repeat(64) } }), /input changed/);
+  for (const changes of [{ task: 'other' }, { hostContextSha256: build.cliSha256 }, { request: f.bundle },
+    { runtimeBuildSha256: build.cliSha256 }, { terms: f.bundle }, { authorization: f.bundle }, { recordedAt: expiresAt }, { recordedAt: '2026' },
+    { plan: { ...exact.plan, installBytes: 0 } }, { materialized: false }, { registered: true }, { smokeTested: true },
+    { qualified: true }]) assert.throws(() => check(result(changes)), /does not bind/);
+  assert.throws(() => check(result(), () => f.save(f.grant.terms.path, { ...f.terms, accepted: false })), /authorization changed/);
+});
