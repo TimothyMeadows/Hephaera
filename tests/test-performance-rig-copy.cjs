@@ -23,7 +23,8 @@ const metrics = { maxRestError: 0, maxPoseError: 0.000000125, maxPoseTravel: 0.0
 const checksum = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
 
 function makeProject(t, value = {}) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'h-rig-copy-'));
+  const temporaryRoot = fs.realpathSync.native(os.tmpdir());
+  const root = fs.mkdtempSync(path.join(temporaryRoot, 'h-rig-copy-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   value.install?.(root);
   const file = name => path.join(root, name);
