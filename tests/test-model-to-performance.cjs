@@ -20,7 +20,7 @@ const contactQa = require('../commands/lib/performance-contact-qa.cjs');
 const contactTiming = require('../commands/lib/performance-contact-timing.cjs');
 const { generate } = require('../commands/lib/engine-contract.cjs');
 const { parse, run } = require('../commands/lib/model-to-performance-command.cjs');
-const { admitBrief, authoringSubject, collect, importedSpeechSubject, identity, locations, read,
+const { admitBrief, authoringSubject, collect, importedSpeechSubject, identity, locations, read, protectProducerInventory,
   settleProducerControl } = require('../commands/lib/performance-pipeline.cjs');
 const { run: runRelease, runReviewLoop } = require('../commands/lib/performance-release.cjs');
 const nativeOwnership = require('../commands/lib/performance-ownership.cjs');
@@ -3513,6 +3513,52 @@ test('native response substitution and unauthorized imported sources fail closed
   await assert.rejects(f.init(), /exact workflow, operation, request and context/);
   assert.equal(f.calls[0].context.references.find(ref => ref.path === authorization.path).kind, 'consent');
   assert.equal((await f.later('status')).stage, 'initialization-incomplete');
+});
+
+test('Audio2Face bundle custody shares verified dependencies and reserves original private roles', t => {
+  const f = fixture(t), producer = speechInference.locations('bundle-speech');
+  const attempt = producer.output + '/audio2face/attempts/' + 'b'.repeat(32);
+  const track = f.save(attempt + '/speech-track.json', { ...f.trackValue, kind: 'speech' });
+  const evidence = f.save(attempt + '/receipt.json', { schemaVersion: 'bubo-performance-speech/v1', track });
+  const requestId = 'perf-12345678-1234-1234-1234-123456789abc';
+  const dispatch = producer.host + '/dispatch/' + requestId, toolRoot = 'tools/face';
+  const wav = f.save('inputs/speech.wav', fixtureWav()), map = f.save('inputs/map.json', { fixtureMap: true });
+  const authorization = f.save('inputs/analysis.json', { syntheticGrant: true });
+  const terms = f.save('inputs/speech-terms.json', { syntheticTerms: true });
+  const worker = f.save(toolRoot + '/bubo-audio2face.exe', 'inert worker');
+  const model = f.save(toolRoot + '/model.json', { syntheticModel: true });
+  const library = f.save(toolRoot + '/library.dll', 'Synthetic shared SDK dependency');
+  const files = [worker, model, library, f.save(toolRoot + '/NOTICE', 'Synthetic notice')];
+  const descriptor = { schemaVersion: 'bubo-audio2face-installation/v1', profile: 'regression', modelId: 'fixture',
+    sdkRevision: '1ca0f02535ed774f5dbcd724a31cd486368dc783', target: 'win-x64', samplingRate: 16000, toolRoot, worker, model, files };
+  function retain(document) {
+    const installation = f.save('inputs/speech-installation.json', document);
+    const speech = { wav, installation, map, authorization, terms, clock, playableStart: '0', playableEnd: clock.length };
+    const request = f.save(dispatch + '/request.json', { schemaVersion: 'bubo-performance-request/v1', requestId,
+      operation: 'speech', speech });
+    const context = f.save(dispatch + '/host-context.json', { schemaVersion: 'bubo-host-context/v1', task: producer.task,
+      projectRoot: f.root, roots: { state: producer.output, mediaState: speechInference.MEDIA_STATE }, policy: { pipeline: 'LOCAL' },
+      references: [...[request, wav, installation, map].map(ref => ({ ...ref, kind: 'input' })),
+        ...[authorization, terms].map(ref => ({ ...ref, kind: 'rights' }))] });
+    f.save(dispatch + '/speech-result.json', { operation: 'speech', stage: 'inferred-track', requestId, track,
+      qualified: false, evidence, pinned: { apiVersion: 2, revision, resourceCatalogSha256 }, speechDispatch: { request, context } });
+  }
+  retain(descriptor);
+  const original = [library, wav, map, authorization, terms, track, evidence];
+  const copied = original.map((ref, index) => f.save('offline/copied-' + index, fs.readFileSync(f.file(ref.path))));
+  const watched = new Set([...original, ...copied].map(ref => f.file(ref.path))), opened = [];
+  monitorPathReads(t, file => { if (watched.has(file)) opened.push(file); });
+  const check = (entries, backend = 'audio2face-3d-diffusion') => protectProducerInventory(f.root, entries,
+    { readOnly: true, providerBundle: { backend, files: entries } });
+  const denied = /private native Audio2Face artifact/;
+  const [dependency, ...privateCopies] = copied;
+  assert.doesNotThrow(() => check([dependency]));
+  assert.throws(() => protectProducerInventory(f.root, [dependency]), denied);
+  assert.throws(() => check([dependency], 'gnm-head'), denied);
+  for (const ref of privateCopies) assert.throws(() => check([dependency, ref]), denied);
+  retain({ schemaVersion: descriptor.schemaVersion, files });
+  assert.throws(() => check([dependency]), denied, 'an incomplete historical inventory cannot establish the shared role');
+  assert.deepEqual(opened, []);
 });
 
 test('unrelated retained native speech tracks are identified without opening their bodies', t => {

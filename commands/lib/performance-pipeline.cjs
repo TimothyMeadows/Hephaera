@@ -709,13 +709,18 @@ function protectProducerMetadata(root, reference, dialogue, roles) {
   rejectPrivateProducerArtifact(root, reference, roles);
 }
 
-function protectProducerInventory(root, refs, { gnmInstallation, speechInstallation, dialogue, readOnly } = {}) {
+function protectProducerInventory(root, refs, { gnmInstallation, speechInstallation, dialogue, readOnly, providerBundle } = {}) {
   const voice = require('./performance-voice-handoff.cjs');
+  const speech = require('./performance-inference.cjs'), gnm = require('./performance-gnm-inference.cjs');
+  if (providerBundle !== undefined && (readOnly !== true || providerBundle?.files !== refs
+      || gnmInstallation || speechInstallation || dialogue
+      || !speech.isSpeechBackend(providerBundle.backend) && !Object.values(gnm.backends).includes(providerBundle.backend)))
+    fail('Provider bundle custody requires the exact declared inventory and one supported backend.');
   if (dialogue && refs.some(ref => runtime.samePath(ref.path, dialogue.path) || ref.sha256 === dialogue.sha256))
     fail('Dialogue audio cannot supply provider inventory files.');
   voice.assertNoManagedVoiceInventory(root, refs);
-  require('./performance-inference.cjs').rejectPrivateProducerInventory(root, refs, speechInstallation, { readOnly });
-  require('./performance-gnm-inference.cjs').rejectPrivateProducerInventory(root, refs, gnmInstallation, { readOnly });
+  speech.rejectPrivateProducerInventory(root, refs, speechInstallation, { readOnly, providerBundle });
+  gnm.rejectPrivateProducerInventory(root, refs, gnmInstallation, { readOnly, providerBundle });
 }
 
 function rejectPrivateProducerArtifact(root, reference, { gnmRole, speechRole, readOnly } = {}) {

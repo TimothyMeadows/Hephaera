@@ -192,8 +192,8 @@ function admit(root, selected, input, capability, execute = false, runtimeRoots 
     ? authorize(root, selected.task, supplied.authorization, bundle, destination, noticeRefs, add, rights) : {};
   rights.verify();
   if (execute) {
-    protectProducerInventory(root, files.map(file => ({ path: sourceRoot + '/' + file.path, sha256: file.sha256 })),
-      { readOnly: true });
+    const inventoryFiles = files.map(file => ({ path: sourceRoot + '/' + file.path, sha256: file.sha256 }));
+    protectProducerInventory(root, inventoryFiles, { readOnly: true, providerBundle: { backend, files: inventoryFiles } });
     rights.verify();
   }
   const expected = { bundle, backend, target, version, sourceRevision, modelRevision, modelId, environment, notices,

@@ -16,6 +16,8 @@ bash "$performance" provision --task forge-line --bundle --selection private/pro
 
 The verified version is staged at `.hephaera/.cache/tools/model-to-performance/<backend>/<target>/<version>`. Use its payload directory in the separate provider registration selection and retain the adjacent private receipt. Materialization verifies the copied inventory. Registration, provider launch, model terms and game-asset acceptance keep their own exact evidence.
 
+A later bundle can reuse inventoried dependencies from the same provider family. Include those files in its own manifest and authorization. Keep the take, source controls, generated tracks and original authorization evidence in their existing private locations.
+
 ## Register an existing offline provider
 
 With a compatible pinned Bubo revision, use `setup --task TASK --selection FILE` to check a local installation. Use `provision --task TASK --selection FILE --execute` to record the verified inventory. Omit `--execute` from `provision` to get the same read-only inventory verification as selected `setup`. `setup --brief FILE` continues to plan general prerequisites.
