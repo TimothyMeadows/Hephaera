@@ -13,8 +13,22 @@ const STORE = CACHE + '/tools/model-to-performance';
 const MANIFEST_LIMIT = 16 * 1024 * 1024;
 const GNM = 'c665e65c75c016c48e118fa160d2d3db5fcf3de4';
 const SDK = '1ca0f02535ed774f5dbcd724a31cd486368dc783';
+const bundleSchemas = {
+  providerBundle: 'bubo-performance-provider-bundle/v1',
+  providerBundleTerms: 'bubo-performance-provider-bundle-terms/v1',
+  providerBundleAuthorization: 'bubo-performance-provider-bundle-authorization/v1'
+};
 const identifier = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$/.test(value);
 const text = value => typeof value === 'string' && /^[\x20-\x7e]{1,256}$/.test(value) && value.trim() === value;
+
+function expiryTicks(value) {
+  if (!currentExpiry(value)) return null;
+  const fraction = value.match(/\.(\d+)/)?.[1] ?? '';
+  if (fraction.length > 16) return null;
+  // Date.parse preserves the offset and whole milliseconds. Bubo preserves seven fractional digits.
+  const remainingTicks = fraction.slice(3, 7).padEnd(4, '0');
+  return BigInt(Date.parse(value)) * 10000n + BigInt(remainingTicks);
+}
 
 function locations(task) {
   const taskRoot = CACHE + '/tasks/' + ident(task, 'task');
@@ -93,16 +107,16 @@ function authorize(root, task, ref, bundle, destination, notices, add, rights) {
   const authorization = add(ref, 'rights');
   const grant = fields(read(root, authorization), ['schemaVersion', 'task', 'purpose', 'bundle', 'terms',
     'destination', 'authorized', 'expiresAt', 'evidence'], [], 'provider bundle authorization');
-  if (grant.schemaVersion !== 'bubo-performance-provider-bundle-authorization/v1' || grant.task !== task
+  if (grant.schemaVersion !== bundleSchemas.providerBundleAuthorization || grant.task !== task
       || grant.purpose !== MODE || !equal(grant.bundle, bundle) || grant.destination !== destination
-      || grant.authorized !== true || !currentExpiry(grant.expiresAt))
+      || grant.authorized !== true || expiryTicks(grant.expiresAt) === null)
     fail('Current setup authority must bind this task, provider bundle and exact destination.');
   const terms = add(grant.terms, 'rights', MANIFEST_LIMIT);
   const accepted = fields(read(root, terms, MANIFEST_LIMIT), ['schemaVersion', 'task', 'bundle', 'notices', 'accepted', 'expiresAt'],
     [], 'provider bundle terms');
-  if (accepted.schemaVersion !== 'bubo-performance-provider-bundle-terms/v1' || accepted.task !== task
+  if (accepted.schemaVersion !== bundleSchemas.providerBundleTerms || accepted.task !== task
       || !equal(accepted.bundle, bundle) || !equal(accepted.notices, notices)
-      || accepted.accepted !== true || !currentExpiry(accepted.expiresAt))
+      || accepted.accepted !== true || expiryTicks(accepted.expiresAt) === null)
     fail('Current accepted provider terms must identify this exact bundle and its notices.');
   const evidence = add(grant.evidence, 'rights');
   const identities = [authorization, terms, bundle, evidence];
@@ -117,7 +131,8 @@ function authorize(root, task, ref, bundle, destination, notices, add, rights) {
 function admit(root, selected, input, capability, execute = false, runtimeRoots = []) {
   const profile = capability?.providerBundleProvision;
   if (typeof execute !== 'boolean' || profile?.operation !== 'provision' || profile.mode !== MODE
-      || profile.canDownload !== false || typeof profile.canInstall !== 'boolean' || profile.permitsInference !== false)
+      || profile.canDownload !== false || typeof profile.canInstall !== 'boolean' || profile.permitsInference !== false
+      || Object.entries(bundleSchemas).some(([key, value]) => capability.schemaVersions?.[key] !== value))
     fail('Pinned Bubo does not advertise isolated offline provider bundle provisioning.');
   if (execute && !profile.canInstall) fail('This Bubo platform cannot atomically install a provider bundle.');
   const scope = new Map(), collectReference = collect(root, scope), rights = observeAuthorizations(root);
@@ -148,7 +163,7 @@ function admit(root, selected, input, capability, execute = false, runtimeRoots 
     'sourceRevision', 'modelRevision', 'modelId', 'sourceRoot', 'environment', 'notices', 'files'], [], 'provider bundle');
   const { backend, target, version, sourceRevision, modelRevision, modelId, sourceRoot, environment, notices, files } = manifest;
   const speech = isSpeechBackend(backend);
-  if (manifest.schemaVersion !== 'bubo-performance-provider-bundle/v1'
+  if (manifest.schemaVersion !== bundleSchemas.providerBundle
       || !(speech ? ['win-x64', 'linux-x64'].includes(target) : Object.values(backends).includes(backend) && target === 'win-x64')
       || sourceRevision !== (speech ? SDK : GNM) || !text(modelRevision) || !identifier(modelId)
       || typeof version !== 'string' || !/^[a-z0-9](?:[a-z0-9._-]{0,78}[a-z0-9])?$/.test(version))
@@ -206,14 +221,17 @@ function checkedResult(root, selected, data, operation, admitted, request, hostC
   const receipt = fields(read(root, ref, MANIFEST_LIMIT), ['schemaVersion', 'mode', 'task', 'request',
     'hostContextSha256', 'runtimeBuildSha256', 'authorization', 'terms', 'plan', 'materialized',
     'registered', 'smokeTested', 'qualified', 'authorityExpiresAt'], [], 'provider bundle receipt');
-  const expires = Math.min(Date.parse(admitted.termsExpiresAt), Date.parse(admitted.authorizationExpiresAt));
+  const termsExpiry = expiryTicks(admitted.termsExpiresAt);
+  const grantExpiry = expiryTicks(admitted.authorizationExpiresAt);
+  const receiptExpiry = expiryTicks(receipt.authorityExpiresAt);
   const runtimeBuildSha256 = crypto.createHash('sha256').update(JSON.stringify(build)).digest('hex');
   if (receipt.schemaVersion !== 'bubo-performance-provider-bundle-receipt/v1' || receipt.mode !== MODE
       || receipt.task !== selected.task || !equal(receipt.request, request) || receipt.hostContextSha256 !== hostContextSha256
       || receipt.runtimeBuildSha256 !== runtimeBuildSha256 || !equal(receipt.authorization, admitted.authorization)
       || !equal(receipt.terms, admitted.terms) || !equal(receipt.plan, expected) || receipt.materialized !== true
       || receipt.registered !== false || receipt.smokeTested !== false || receipt.qualified !== false
-      || !currentExpiry(receipt.authorityExpiresAt) || Date.parse(receipt.authorityExpiresAt) !== expires)
+      || termsExpiry === null || grantExpiry === null
+      || receiptExpiry !== (termsExpiry < grantExpiry ? termsExpiry : grantExpiry))
     fail('Provider bundle receipt does not bind the exact request, authority, runtime, materialization and plan.');
   admitted.revalidateRights();
   return data;

@@ -18,6 +18,9 @@ const fixtureBytes = ['Test notice', 'fixture'];
 const digest = text => crypto.createHash('sha256').update(text).digest('hex');
 const task = 'bundle-test', selected = locations(task), expiresAt = '2099-01-01T00:00:00Z';
 const mode = 'materialize-local-bundle';
+const bundleSchema = 'bubo-performance-provider-bundle/v1';
+const bundleSchemas = { providerBundle: bundleSchema, providerBundleTerms: 'bubo-performance-provider-bundle-terms/v1',
+  providerBundleAuthorization: 'bubo-performance-provider-bundle-authorization/v1' };
 const profile = { operation: 'provision', mode, canInstall: true, canDownload: false, permitsInference: false };
 const budgets = { timeoutSeconds: 60, maxLogBytes: 16384 };
 const store = CACHE + '/tools/model-to-performance';
@@ -26,7 +29,7 @@ const media = '# MEDIA.md\nGenerated from Hephaera media pipeline templates:\n- 
     .map(heading => '## ' + heading + '\n').join('\n')
   + 'Image, music, sound-effect SFX and voice are separately declared. Require the user to choose a provider. Never switch or fall back between providers silently.\n';
 
-function fixture(t, grantExpiry = expiresAt) {
+function fixture(t, grantExpiry = expiresAt, termsExpiry = '2098-01-01T00:00:00Z') {
   const temporary = fs.realpathSync.native(os.tmpdir());
   const root = fs.mkdtempSync(path.join(temporary, 'performance-bundle-'));
   t.after(() => {
@@ -45,7 +48,7 @@ function fixture(t, grantExpiry = expiresAt) {
   save(selected.taskRoot + '/TASK.md', '# Detached synthetic bundle');
   const localSelection = save(selected.taskRoot + '/local.json', { schemaVersion: 1, pipeline: 'LOCAL', fallbackPolicy: 'stop',
     styleContract: 'STYLE.md', styleSha256: style.sha256, selectionSource: 'prompt' });
-  const manifest = { schemaVersion: 'bubo-performance-provider-bundle/v1', backend: 'gnm-head', target: 'win-x64',
+  const manifest = { schemaVersion: bundleSchema, backend: 'gnm-head', target: 'win-x64',
     version: 'v1.2-test', sourceRevision: 'c665e65c75c016c48e118fa160d2d3db5fcf3de4', modelRevision: 'fixture-v1',
     modelId: 'fixture', sourceRoot: 'offline/inventory',
     environment: { abi: 'fixture ABI', toolchain: 'fixture tools', dependencies: [{ id: 'example', version: '0.1' }],
@@ -57,7 +60,7 @@ function fixture(t, grantExpiry = expiresAt) {
   const bundle = save('inputs/bundle.json', manifest);
   const destination = store + '/gnm-head/win-x64/v1.2-test';
   const terms = { schemaVersion: 'bubo-performance-provider-bundle-terms/v1', task, bundle, accepted: true,
-    expiresAt: '2098-01-01T00:00:00Z',
+    expiresAt: termsExpiry,
     notices: [{ path: 'docs/NOTICE.txt', sha256: digest(fixtureBytes[0]) }] };
   const grant = { schemaVersion: 'bubo-performance-provider-bundle-authorization/v1', task, purpose: mode,
     bundle, destination, authorized: true, expiresAt: grantExpiry, terms: save('inputs/terms.json', terms),
@@ -65,8 +68,8 @@ function fixture(t, grantExpiry = expiresAt) {
   const authorization = save('inputs/grant.json', grant);
   const selection = { schemaVersion: 'hephaera-performance-bundle-provision-selection/v1', bundle, budgets, localSelection };
   const choose = changes => save('inputs/selection.json', { ...selection, ...changes }).path;
-  function check(changes, execute = false, roots = [], capability = profile) {
-    return admit(root, selected, choose(changes), { providerBundleProvision: capability }, execute, roots);
+  function check(changes, execute = false, roots = [], capability = profile, schemaVersions = bundleSchemas) {
+    return admit(root, selected, choose(changes), { schemaVersions, providerBundleProvision: capability }, execute, roots);
   }
   const plan = changes => check({ bundle: save('inputs/bundle.json', { ...manifest, ...changes }) });
   return { root, save, manifest, bundle, terms, grant, authorization, destination, choose, check, plan };
@@ -118,6 +121,9 @@ test('only an authorized execution exposes the input root, never the payload byt
 
 test('reject undeclared capabilities, extra fields, stale metadata and missing execution authority', t => {
   const f = fixture(t);
+  const staleSchemas = Object.entries(bundleSchemas).map(([key, value]) => ({ ...bundleSchemas, [key]: value.replace('/v1', '/v2') }));
+  for (const schemaVersions of [null, {}, ...staleSchemas])
+    assert.throws(() => f.check({}, false, [], profile, schemaVersions), /does not advertise/);
   for (const changes of [{ canInstall: 'no' }, { canDownload: true }, { permitsInference: true }, { mode: 'verify-existing-local' }])
     assert.throws(() => f.check({}, false, [], { ...profile, ...changes }), /does not advertise/);
   assert.throws(() => f.check({}, true), /requires separate/);
@@ -210,7 +216,7 @@ test('configured read-only asset libraries cannot supply a bundle payload', t =>
 });
 
 test('accept an exact private receipt and deny stale identities or implied registration, inference and approval', t => {
-  const f = fixture(t);
+  const f = fixture(t, '2098-01-01T01:00:00.1239999+01:00', '2098-01-01T00:00:00.1230001Z');
   const plan = f.check();
   const dry = { operation: 'setup', stage: 'bundle-plan', mode, plan: plan.expected };
   assert.equal(checkedResult(f.root, selected, dry, 'setup', plan), dry);
@@ -233,14 +239,15 @@ test('accept an exact private receipt and deny stale identities or implied regis
   assert.deepEqual(observed, [exact.receipt]);
   assert.throws(() => check(result({ recordedAt: '2026-01-01T00:00:00Z' })), /receipt fields/);
   assert.throws(() => check(result({ authorityExpiresAt: undefined })), /receipt fields/);
-  const sameInstant = result({ authorityExpiresAt: '2098-01-01T01:00:00+01:00' });
+  const sameInstant = result({ authorityExpiresAt: '2098-01-01T01:00:00.1230001+01:00' });
   assert.equal(check(sameInstant), sameInstant);
   assert.throws(() => check({ ...exact, receipt: f.bundle }), /destination/);
   assert.throws(() => check({ ...exact, plan: { ...exact.plan, downloadBytes: 12 } }), /admitted plan/);
   assert.throws(() => check({ ...exact, receipt: { ...exact.receipt, sha256: '0'.repeat(64) } }), /input changed/);
   for (const changes of [{ task: 'other' }, { hostContextSha256: build.cliSha256 }, { request: f.bundle },
     { runtimeBuildSha256: build.cliSha256 }, { terms: f.bundle }, { authorization: f.bundle },
-    { authorityExpiresAt: f.grant.expiresAt }, { authorityExpiresAt: '2097-12-31T23:59:59.999Z' },
+    { authorityExpiresAt: f.grant.expiresAt }, { authorityExpiresAt: '2098-01-01T00:00:00.1230002Z' },
+    { authorityExpiresAt: '2098-01-01T00:00:00.1230000Z' }, { authorityExpiresAt: '2097-12-31T23:59:59.999Z' },
     { authorityExpiresAt: 'invalid' }, { authorityExpiresAt: null },
     { plan: { ...exact.plan, installBytes: 0 } }, { materialized: false }, { registered: true }, { smokeTested: true },
     { qualified: true }]) assert.throws(() => check(result(changes)), /does not bind/);
@@ -293,7 +300,7 @@ test('public setup and provision dispatch isolate the bundle route and only reta
   const f = fixture(t, '2097-01-01T00:00:00Z');
   const build = { cliSha256: 'a'.repeat(64), resourceCatalogSha256: 'b'.repeat(64) };
   const pinned = { apiVersion: 2, revision: 'fixture-only', resourceCatalogSha256: build.resourceCatalogSha256 };
-  const capability = { apiVersions: [2], build, performance: { schemaVersions: { request: 'bubo-performance-request/v1' },
+  const capability = { apiVersions: [2], build, performance: { schemaVersions: { request: 'bubo-performance-request/v1', ...bundleSchemas },
     operations: ['setup', 'provision'], backends: [], providerBundleProvision: profile,
     providerRegistration: { ...profile, mode: 'verify-existing-local', canInstall: false } } };
   const runtimeInput = '.hephaera/runtime/bubo/artifacts/bubo';
@@ -355,10 +362,11 @@ test('opt-in local developer Bubo materializes only a synthetic bundle over the 
   assert.equal(response.status, 0, response.error?.message ?? response.stderr);
   const capability = JSON.parse(response.stdout);
   assert.deepEqual(capability.performance.providerBundleProvision, profile);
+  for (const [key, value] of Object.entries(bundleSchemas)) assert.equal(capability.performance.schemaVersions[key], value);
   // This fixture exercises the selected developer binary. It never claims the release lock admitted that binary.
   const pinned = { apiVersion: 2, revision: 'developer-fixture-unpinned', resourceCatalogSha256: capability.build.resourceCatalogSha256 };
   const adapter = createAdapter({ metadata: { verified: () => ({ pinned, capability, executable: developerApphost }) } });
-  const f = fixture(t);
+  const f = fixture(t, '2099-01-01T01:00:00.1239999+01:00', '2099-01-01T00:00:00.1230001Z');
   const plan = await bundleCommand(f, adapter, 'setup', {}, '--bundle');
   assert.equal(plan.stage, 'bundle-plan');
   assert.equal(plan.plan.installBytes, 18);
@@ -371,6 +379,7 @@ test('opt-in local developer Bubo materializes only a synthetic bundle over the 
   assert.deepEqual(result.plan, plan.plan);
   assert.equal(result.stage, 'installation-materialized');
   checkRetained(f, result, pinned);
+  assert.match(read(f.root, result.receipt).authorityExpiresAt, /^2099-01-01T00:00:00\.1230001(?:Z|\+00:00)$/);
   for (const item of f.manifest.files)
     assert.equal(identity(f.root, result.plan.toolRoot + '/' + item.path).sha256, item.sha256);
 });
