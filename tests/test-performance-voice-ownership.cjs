@@ -1338,6 +1338,9 @@ test('private clone admission rechecks separate license evidence and protects pr
 
 test('release commands bind production clone audio to its selected VOICE publication before reading playback', async t => {
   const f = fixture(t);
+  const publicUseExpiry = '2099-01-01T00:00:00Z';
+  const dialogueUseExpiry = '2099-02-01T00:00:00Z';
+  const promotionExpiry = '2099-03-01T00:00:00Z';
   f.save('STYLE.md', fs.readFileSync(path.join(__dirname, '..', 'STYLE.md')));
   const candidate = await f.makeCandidate('consented-cloning', 'published-clone', .375, { reviewable: true, siblingSample: .375 });
   await f.acceptPreset(candidate);
@@ -1411,11 +1414,11 @@ test('release commands bind production clone audio to its selected VOICE publica
     const kind = 'VOICE';
     const publicUse = f.save(scope.host + '/public-use.json', { schemaVersion:'hephaera-performance-clone-distribution/v1',
       task:performance, purpose:publicPurpose, take, publishedFile:published, allowed:true,
-      expiresAt:new Date(Date.now() + 900000).toISOString(), evidence:publicSource ??
+      expiresAt:publicUseExpiry, evidence:publicSource ??
         f.save(scope.host + '/public-use-evidence.txt', 'Synthetic separate authorization for public use of this clone output.') });
     const grant = f.save(scope.host + '/dialogue-use.json', { schemaVersion:'hephaera-performance-dialogue-use/v1',
       task: performance, purpose, take, allowed: true, evidence: f.evidence, publicUse, scope: 'cloned-output-facial-performance',
-      expiresAt: new Date(Date.now() + 1800000).toISOString() });
+      expiresAt: dialogueUseExpiry });
     const audio = { kind, ...take, authorization: grant };
     const manifest = f.save(scope.manifest, { mode:'generated' });
     f.save(scope.host + '/init-result.json', { manifest });
@@ -1608,7 +1611,7 @@ test('release commands bind production clone audio to its selected VOICE publica
   const destination = 'assets/models/clone';
   const releaseAuthorization = f.save(release.scope.host + '/publish.json', { schemaVersion:'hephaera-performance-promotion-authorization/v1',
     task:performance, manifest:release.manifest, package:release.packaged, decision:recorded.decision, destination,
-    authorized:true, expiresAt:new Date(Date.now() + 900000).toISOString(),
+    authorized:true, expiresAt:promotionExpiry,
     evidence:f.save(release.scope.host + '/performance-permission.txt', 'Synthetic performance publication authority.'),
     audioDistribution:{ assetId:'line', publishedFile:published, rights:release.publicUse } });
   const promote = () => release.call('promote', '--destination', destination, '--authorization', releaseAuthorization.path);
