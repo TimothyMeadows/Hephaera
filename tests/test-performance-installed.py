@@ -11,6 +11,7 @@ import re
 import shutil
 import struct
 import subprocess
+import sys
 import tempfile
 import wave
 
@@ -159,10 +160,13 @@ child.on('exit', (code, signal) => { process.exitCode = signal ? 1 : code; });
     assert observed("refused-controls") == list(operations)
     assert worker_witnesses() == baseline
 
-    def verify(phases):
-        dispatches = {phase: observed(phase) for phase in phases}
-        for phase, observed_operations in dispatches.items():
+    def verify(composition_phases, preparation_phases):
+        dispatches = {phase: observed(phase) for phase in (*composition_phases, *preparation_phases)}
+        for phase in composition_phases:
+            observed_operations = dispatches[phase]
             assert observed_operations.count("init") == observed_operations.count("compose") == 1, (phase, observed_operations)
+        for phase, expected in preparation_phases.items():
+            assert dispatches[phase] == expected, (phase, dispatches[phase])
         provider_dispatches = sum(op in operations for ops in dispatches.values() for op in ops)
         final = worker_witnesses()
         claim_delta = len(final["claims"].keys() - baseline["claims"].keys())
@@ -197,7 +201,9 @@ def imported_mode_fixtures(host, base, cli, run, task, *, residual_available=Fal
     def track(name, kind, track_clock, channels):
         source = put(name + ".json", {"schemaVersion": "bubo-face-track/v1", "kind": kind,
                                       "clock": track_clock, "channels": channels})
-        use = {"speech": "speech-animation", "capture": "capture-retarget"}.get(kind)
+        return scoped_track(name, source, {"capture": "capture-retarget"}.get(kind))
+
+    def scoped_track(name, source, use):
         if not use:
             return {"track": source}
         grant = put(name + "-rights.json", {"schemaVersion": "bubo-performance-input-authorization/v1", "task": task,
@@ -211,8 +217,68 @@ def imported_mode_fixtures(host, base, cli, run, task, *, residual_available=Fal
         for name, region in (("jaw", "articulation"), ("seal", "articulation"),
                              ("lid-left", "upper-face"), ("smile-left", "expression"))
     ]})
-    speech = track("speech", "speech", clock, [channel("jaw", [(0, 0), (12000, .25), (24000, 0)]),
-                                               channel("seal", [(0, 0), (11999, 1), (12000, 0), (24000, 0)])])
+    compiler = run(host, "node", base / "commands/lib/bubo-runtime.cjs", "resource",
+                   "model-to-performance/authoring/timed_visemes.py", extra_env=launch_env("compiler-resource")).strip()
+    cue_sheet = put("timed-visemes.json", {"schemaVersion": "bubo-performance-timed-visemes/v1", "clock": clock,
+        "neutral": {"jaw": 0, "seal": 0}, "visemes": {"rest": {}, "closed": {"seal": 1}, "open": {"jaw": .25}},
+        "cues": [{"sample": "11998", "viseme": "rest"}, {"sample": "11999", "viseme": "closed"},
+                 {"sample": "12000", "viseme": "open"}]})
+    audit_compiler = '''
+import json
+import os
+import runpy
+import sys
+
+child_events = {'subprocess.Popen', 'os.system', 'os.exec', 'os.posix_spawn', 'os.spawn', 'os.fork',
+                'os.forkpty', 'os.startfile', 'os.startfile/2', '_winapi.CreateProcess'}
+refused = 'The synthetic timed-viseme compiler attempted to launch a child process.'
+
+def record(operation):
+    with open(os.environ['FIXTURE_BUBO_TRACE'], 'a', encoding='utf-8') as trace:
+        trace.write(json.dumps({'phase': os.environ['FIXTURE_BUBO_PHASE'],
+                                'operation': operation, 'pid': os.getpid()}) + '\\n')
+
+def observe_child(event, _arguments):
+    if event in child_events:
+        record(event)
+        raise RuntimeError(refused)
+
+def require_refusal(operation):
+    try:
+        operation()
+    except RuntimeError as error:
+        assert str(error) == refused
+    else:
+        raise AssertionError('The compiler child-process observer let the control launch through.')
+
+script = sys.argv.pop(1)
+sys.addaudithook(observe_child)
+if script == '--launch-control':
+    import subprocess
+
+    require_refusal(lambda: subprocess.run([sys.executable, '-I', '-c', 'pass'], check=True, timeout=10))
+    if os.name == 'nt':
+        import _winapi
+
+        missing = os.path.abspath('missing-compiler-audit-control.exe')
+        assert not os.path.exists(missing)
+        require_refusal(lambda: os.startfile(missing))
+        require_refusal(lambda: sys.audit('os.startfile/2', missing, None, None, None, None))
+        require_refusal(lambda: _winapi.CreateProcess(missing, missing, None, None, False, 0, None, None,
+                                                     subprocess.STARTUPINFO()))
+else:
+    record('compiler')
+    runpy.run_path(script, run_name='__main__')
+'''
+    audited_python = [sys.executable, "-I", "-B", "-c", audit_compiler]
+    subprocess.run([*audited_python, "--launch-control"], cwd=host,
+                   env={**os.environ, **launch_env("compiler-launch-control")}, check=True, timeout=20)
+    compiled = subprocess.run([*audited_python, compiler], cwd=host,
+                              env={**os.environ, **launch_env("timed-viseme-compile")},
+                              input=(host / cue_sheet["path"]).read_bytes(), capture_output=True, check=True, timeout=20)
+    with (host / folder / "speech.json").open("xb") as file:
+        file.write(compiled.stdout)
+    speech = scoped_track("speech", ref("speech.json"), "speech-animation")
     capture = track("capture", "capture", original_clock, [channel(name, [(0, 0), (6000, value), (18000, 0)])
                     for name, value in (("jaw", .75), ("lid-left", .6), ("smile-left", .4))])
     smile = track("smile", "authored", clock, [channel("smile-left", [(12000, 0), (12400, None)])])
@@ -220,16 +286,23 @@ def imported_mode_fixtures(host, base, cli, run, task, *, residual_available=Fal
         output.setparams((1, 2, 24000, 0, "NONE", "not compressed"))
         output.writeframes(bytes(48000))
     (host / folder / "rights.txt").write_bytes(b"Original synthetic timing fixture. No recording of a performer.\n")
-    (host / folder / "timing-evidence.txt").write_bytes(b"Hand-authored sample positions for the synthetic silent WAV.\n")
+    timing_evidence = put("timing-evidence.json", {"scope": "Synthetic silent WAV fixture", "cueSheet": cue_sheet,
+                                                  "compilerSha256": digest(Path(compiler))})
     take = {"output": ref("synthetic.wav"), "playable": clock, "language": "english"}
     dialogue = put("dialogue-use.json", {"schemaVersion": "hephaera-performance-dialogue-use/v1", "task": task,
                                         "purpose": brief["purpose"], "allowed": True, "take": take, "evidence": ref("rights.txt")})
+    audio = {"kind": "recording", **take, "authorization": dialogue}
+    dialogue_selection = put("dialogue-selection.json", audio)
+    handoff = cli("admit-voice", "--task", task, "--purpose", brief["purpose"], "--selection", dialogue_selection["path"],
+                  extra_env=launch_env("original-dialogue-admit"))
+    assert handoff["output"] == take["output"] and handoff["playable"] == clock
     ancestry = {"schemaVersion": "hephaera-performance-speech-ancestry/v1", "track": speech["track"], "original": take["output"],
-                "clock": clock, "playableStart": "0", "playableEnd": clock["length"], "evidence": ref("timing-evidence.txt")}
+                "clock": clock, "playableStart": "0", "playableEnd": clock["length"], "evidence": timing_evidence}
     subject = subprocess.run(["node", "-e", "const {importedSpeechSubject} = require(process.argv[1]); "
                               "process.stdout.write(importedSpeechSubject(JSON.parse(process.argv[2])));",
                               str(base / "commands/lib/performance-pipeline.cjs"), json.dumps(ancestry)],
-                             cwd=host, capture_output=True, text=True, check=True, timeout=20).stdout
+                             cwd=host, env={**os.environ, **launch_env("review-subject")},
+                             capture_output=True, text=True, check=True, timeout=20).stdout
     review = acceptance(brief["model"])["modelReview"]
     review.update(subject=subject, reviewer={**review["reviewer"], "id": "fixture-speech-reviewer"})
     ancestry_ref = put("speech-ancestry.json", {**ancestry, "reviewer": review["reviewer"]["id"], "modelReview": review})
@@ -243,8 +316,7 @@ def imported_mode_fixtures(host, base, cli, run, task, *, residual_available=Fal
         if residual:
             recipe_value.update(schemaVersion="bubo-performance-recipe/v2", expressionResidual=residual)
         recipe = put(version + "-recipe.json", recipe_value)
-        voiced = {"audio": {"kind": "recording", **take, "authorization": dialogue},
-                  "speechAncestry": [ancestry_ref]} if mode != "captured" else {}
+        voiced = {"audio": audio, "speechAncestry": [ancestry_ref]} if mode != "captured" else {}
         source = put(version + "-brief.json", {**brief, "mode": mode, "recipe": recipe, **voiced})
         environment = launch_env(version)
         initialized = cli("init", "--task", task, "--asset", "smith", "--version", version, "--actor", "smith",
@@ -265,12 +337,26 @@ def imported_mode_fixtures(host, base, cli, run, task, *, residual_available=Fal
     hybrid, mix = compose("hybrid", "hybrid", [speech, dub])
     revision, revised = compose("hybrid", "smile-revision", [speech, dub, smile], parent=hybrid["manifest"])
     assert value(gen_curves, "jaw", 12000) == value(mix, "jaw", 12000) == .25
-    assert value(cap_curves, "jaw", 6000) == .75 and value(mix, "seal", 11999) == 1
+    assert value(cap_curves, "jaw", 6000) == .75
+    for curves in (gen_curves, mix):
+        assert [value(curves, "seal", tick) for tick in (11998, 11999, 12000)] == [0, 1, 0]
     assert value(cap_curves, "lid-left", 6000) == value(mix, "lid-left", 12000) == .6
     assert value(mix, "smile-left", 12000) == .4 and value(revised, "smile-left", 12000) == 0
     assert all(mix[name] == revised[name] for name in ("jaw", "seal", "lid-left"))
+    original_wav = (host / take["output"]["path"]).read_bytes()
+    (host / folder / "changed-recording.wav").write_bytes(original_wav[:-2] + b"\x01\x00")
+    changed_take = {**take, "output": ref("changed-recording.wav")}
+    changed_grant = put("changed-recording-rights.json", {
+        **json.loads((host / dialogue["path"]).read_bytes()), "take": changed_take})
+    generated_brief = json.loads((host / folder / "generated-brief.json").read_bytes())
+    changed_brief = put("changed-recording-brief.json", {**generated_brief,
+        "audio": {"kind": "recording", **changed_take, "authorization": changed_grant}})
+    cli("init", "--task", task, "--asset", "smith", "--version", "changed-recording", "--actor", "smith",
+        "--brief", changed_brief["path"], error="original WAV or playable interval differs",
+        extra_env=launch_env("changed-recording"))
     results = {"generated": generated, "captured": captured, "hybrid": hybrid, "smileRevision": revision,
-               "sourceExpressionTick": 6000, "dubExpressionTick": 12000}
+               "sourceExpressionTick": 6000, "dubExpressionTick": 12000,
+               "authoredSpeechTrack": speech["track"], "changedRecordingRejected": True}
     phases = ["generated", "captured", "hybrid", "smile-revision"]
     if residual_available:
         residual = {"schemaVersion": "bubo-performance-expression-residual/v1", "rules": [
@@ -282,7 +368,12 @@ def imported_mode_fixtures(host, base, cli, run, task, *, residual_available=Fal
         assert value(curves, "jaw", 12000) == .25
         results["smileResidual"] = bounded
         phases.append("smile-residual")
-    launch_evidence = verify_launches(phases)
+    tested_launches = ["subprocess.Popen"]
+    if os.name == "nt":
+        tested_launches.extend(["os.startfile", "os.startfile/2", "_winapi.CreateProcess"])
+    launch_evidence = verify_launches(phases, {"compiler-resource": [], "compiler-launch-control": tested_launches,
+                                             "timed-viseme-compile": ["compiler"], "original-dialogue-admit": [],
+                                             "review-subject": [], "changed-recording": []})
     results["inferenceDispatches"] = launch_evidence["providerDispatchCount"]
     results["inferenceLaunchEvidence"] = launch_evidence
     return results

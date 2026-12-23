@@ -97,6 +97,30 @@ When `doctor` reports `recipeExpressionResidual` as `bubo-performance-recipe/v2`
 
 Choose unsigned shape controls from the rig's expression and articulation regions and set the speech closure threshold at least 0.001 above its calibrated neutral. The replacement speech track owns the closure on the approved playable audio clock. A hybrid recipe can explicitly select `capture` for a named expression on its already authorized capture track. The separate track scopes and exact speech ancestry still apply. A `bubo-performance-recipe/v1` continues to use its original mixer and package format. An older pinned runtime reports the missing v2 capability before native dispatch.
 
+### Author speech with timed visemes
+
+Use authored timed visemes when you have exact sample cues and a reviewed control table for the target rig. Start with the approved recording’s decoded playable interval. Express each cue as a sample offset from that interval’s start. The cue sheet supplies calibrated channel neutrals, named viseme poses, and their strictly increasing sample positions. [Bubo cue-sheet example](https://github.com/TimothyMeadows/Bubo/blob/b1677386a23b9e36ba90071b6109638b3d96f074/resources/model-to-performance/README.md#author-speech-with-timed-visemes)
+
+From the game root, resolve the tool from the pinned, audited Bubo catalogue and write the track to a fresh file in approved private storage. The sample paths below represent your selected private authoring directory.
+
+```bash
+compiler=$(node ./.hephaera/commands/lib/bubo-runtime.cjs resource model-to-performance/authoring/timed_visemes.py) &&
+  (set -o noclobber; python3 -I -B "$compiler" < private/timed-visemes.json > private/authored-speech.track.json)
+```
+
+Register the output as an imported `speech` track. The imported-speech ancestry binds the exact track, the original approved WAV, its decoded clock and playable interval, and the independent review evidence. Include the cue sheet and control table in that evidence. Select `generated` for this speech on its own or `hybrid` when replacing articulation in an authorized capture. Run the usual contact, full-line listening and actual-engine checks on the new candidate. This route uses authored sample positions and needs no inference package.
+
+To check a real take, prepare a dialogue selection and receiving brief with the existing audio and track grants and the independent imported-speech review. These commands consume that evidence and retain the exact authorized identities. A successful `compose` verifies the workflow handoff and produces curves for the next bake and playback checks.
+
+```bash
+performance=./.hephaera/commands/model-to-performance.sh
+manifest=.hephaera/.cache/tasks/forge-line/model-to-performance/blacksmith/take-01/manifest.json
+bash "$performance" admit-voice --task forge-line --purpose model-to-performance --selection private/dialogue-selection.json
+bash "$performance" init --task forge-line --asset blacksmith --version take-01 --actor smith --brief private/brief.authored-speech.json
+bash "$performance" compose --manifest "$manifest"
+bash "$performance" validate --manifest "$manifest"
+```
+
 ## Local speech source
 
 Run `speech --task TASK --purpose PURPOSE --selection SPEECH_JSON` before `init` when the pinned runtime advertises the selected Audio2Face backend. `hephaera-performance-speech-selection/v1` names the approved `audio` selection, a `speech-analysis` `authorization` for the exact WAV, an exact local `installation`, its current SDK/model `terms`, a named `map`, and finite `budgets`. The optional `backend` defaults to `audio2face-3d-regression`. Bind the task-local `localSelection` when the project's primary pipeline differs from LOCAL. The host uses the existing LOCAL media policy and canonical shared media state. The native runtime verifies the bounded installation and reserves the source's attempt before running the worker. This route accepts a registered versioned local installation and leaves provider qualification pending until measured playback evidence exists.
@@ -256,6 +280,8 @@ For the [runtime evidence packet](#runtime-acceptance-and-promotion), use `inspe
 
 ## Engine qualification
 
+For Unity, the Editor qualification fixture can exercise two actors with the exact GLB, a selected offline importer and an installed Unity 6.0 Editor. Record Editor fixture results and target-player or device results separately. [Bubo Editor qualification fixture](https://github.com/TimothyMeadows/Bubo/blob/b1677386a23b9e36ba90071b6109638b3d96f074/tests/performance-unity/README.md)
+
 The verified Bubo `model-to-performance/engines` resources include the shared package reader, engine playback ports and the offline curve converter. The game owns its actual audio driver, playback clock, character lifetime and camera. Each test below used synthetic content.
 
 | Target | Evidence |
@@ -292,6 +318,8 @@ A `hephaera-performance-buffered-selection/v1` document binds the exact Bubo `op
 Start the command and connect a same-user local client to the endpoint named by the verified prefix (currently `bubo-face-`) followed by the lowercase, dash-free session UUID. Follow the [Bubo protocol](../runtime/bubo/docs/BUFFERED_FACE_PLAYBACK.md) to open, push, read and present audio, then flush and close or cancel. The command emits its final JSON after the session ends. Closure evidence lives in the task's private `performance-stream` directory. The game supplies its audio driver and handles interruptions and speaker reuse.
 
 ## Incremental local NPC playback
+
+The native speech qualification commands run against a disposable registered project with the compatible local worker and authorized take. The live harness measures the protected pipe with a controlled playback cursor. Measure actual audio-device synchronization and game load in the selected engine separately. [Bubo native speech qualification commands](https://github.com/TimothyMeadows/Bubo/blob/b1677386a23b9e36ba90071b6109638b3d96f074/README.md#opt-in-native-speech-qualification)
 
 When the pinned runtime advertises `performance.audio2FaceLive`, a compatible x64 Windows or Linux host can select the streaming-capable Audio2Face regression worker. Use the same rig and approved mono WAV that the project has authorized for the live dialogue purpose.
 
