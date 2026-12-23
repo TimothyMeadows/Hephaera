@@ -399,7 +399,10 @@ def provider_bundle_fixture(host, base, cli, run, bash, task, doctor, pin):
     profile = capability["providerBundleProvision"]
     assert profile["operation"] == "provision" and profile["mode"] == mode
     assert profile["canDownload"] is False and profile["permitsInference"] is False
-    assert capability["schemaVersions"]["providerBundle"] == "bubo-performance-provider-bundle/v1"
+    bundle_schemas = {"providerBundle": "bubo-performance-provider-bundle/v1",
+                      "providerBundleTerms": "bubo-performance-provider-bundle-terms/v1",
+                      "providerBundleAuthorization": "bubo-performance-provider-bundle-authorization/v1"}
+    assert {name: capability["schemaVersions"][name] for name in bundle_schemas} == bundle_schemas
     if profile["canInstall"] is False:
         return {"skipped": "This runtime lacks native no-replace provider bundle installation."}
     assert profile["canInstall"] is True
@@ -459,15 +462,16 @@ def provider_bundle_fixture(host, base, cli, run, bash, task, doctor, pin):
     assert preview["permissions"] == {"provisioning": False, "promotion": False}
     assert not any(item["kind"] == "rights" for item in preview["references"])
 
-    now = datetime.now(timezone.utc).replace(microsecond=0)
-    expiry = (now + timedelta(minutes=10)).isoformat()
+    deadline = (datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat(timespec="seconds")
+    expiry = deadline.replace("+00:00", ".1230001+00:00")
+    grant_expiry = deadline.replace("+00:00", ".1239999+00:00")
     notice = {key: files[0][key] for key in ("path", "sha256")}
     terms = put("terms", {"schemaVersion": "bubo-performance-provider-bundle-terms/v1", "task": task, "bundle": bundle,
                           "notices": [notice], "accepted": True, "expiresAt": expiry})
     evidence = put("evidence", {"purpose": "Synthetic fixture copy only. No provider, weights or third-party license."})
     grant = put("grant", {"schemaVersion": "bubo-performance-provider-bundle-authorization/v1", "task": task,
                           "purpose": mode, "bundle": bundle, "terms": terms, "destination": destination,
-                          "authorized": True, "expiresAt": (now + timedelta(minutes=15)).isoformat(), "evidence": evidence})
+                          "authorized": True, "expiresAt": grant_expiry, "evidence": evidence})
     authorized = put("install", {**selection, "authorization": grant})
     for name, data in contents.items():
         file = host / source / name
@@ -502,7 +506,7 @@ def provider_bundle_fixture(host, base, cli, run, bash, task, doctor, pin):
         "schemaVersion": "hephaera-performance-verified-bundle/v1", "pinned": pinned, "context": ref(context_file),
         "request": request, "authorization": grant, "receipt": receipt}
     sealed = json.loads((version / "receipt.json").read_bytes())
-    assert datetime.fromisoformat(sealed.pop("authorityExpiresAt")) == datetime.fromisoformat(expiry)
+    assert sealed.pop("authorityExpiresAt") == expiry
     assert sealed == {"schemaVersion": "bubo-performance-provider-bundle-receipt/v1", "mode": mode, "task": task,
                       "request": request, "hostContextSha256": digest(context_file), "runtimeBuildSha256": build_hash,
                       "authorization": grant, "terms": terms, "plan": plan, "materialized": True, "registered": False,
