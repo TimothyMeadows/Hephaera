@@ -299,6 +299,7 @@ function fixture(t, response = {}, capability = true, beforeNativeLaunch = () =>
     schemaVersions: { request: 'bubo-performance-request/v1', calibration: calibrationSchema,
       contactTimingAnnotations: contactTiming.ANNOTATIONS, contactTiming: contactTiming.REPORT },
     platformLimits: { contactTimingPublication: true },
+    contactProbeKinds: ['lip-contact', 'tooth-clearance', 'deformation', contactQa.LIP_TOOTH],
     operations: ['doctor', 'setup', 'init', 'inspect', 'compose', 'prepare-rig', 'calibrate', 'bake', 'export', 'validate', 'verify-package', 'contact-qa', contactTiming.OPERATION, 'stream', 'move-directory'],
     directoryMove: { operation: 'move-directory', mode: 'atomic-no-replace', scope: 'performance-publication', platformSupported: true },
     backends: [], bufferedPlayback: { transport: 'local-named-pipe', endpointPrefix: 'bubo-face-' }
@@ -390,8 +391,12 @@ function fixture(t, response = {}, capability = true, beforeNativeLaunch = () =>
             for (let tick = Number(window.startTick); tick < Number(window.endTick); tick += Number(window.stepTicks)) ticks.push(String(tick));
             ticks.push(window.endTick);
             return ticks.flatMap(tick => window.probes.map(id => {
-              const { maximumGap: maximum, kind } = spec.probes.find(probe => probe.id === id);
-              return { window: window.id, probe: id, tick, kind, minimum: 0, maximum, value, passed: value <= maximum };
+              const probe = spec.probes.find(item => item.id === id), { kind } = probe;
+              const maximum = kind === 'tooth-clearance' ? null : probe.maximumGap ?? probe.maximumDistance;
+              const minimum = probe.minimumClearance ?? probe.minimumDistance ?? 0;
+              return { window: window.id, probe: id, tick, kind, minimum, maximum, value,
+                error: Math.max(0, minimum - value, maximum === null ? 0 : value - maximum),
+                passed: minimum <= value && (maximum === null || value <= maximum) };
             }));
           });
           const failureCount = observations.filter(item => !item.passed).length, passed = failureCount === 0;
@@ -5326,6 +5331,77 @@ isolatedTest('bake', 'bake requires the exact independently reviewed rig and kee
   assert.deepEqual(timingReceipt.evidence, timed.evidence);
   assert.deepEqual(identity(f.root, measured.evidence), measured.evidence);
   assert.deepEqual(identity(f.root, baked.package), baked.package);
+  await t.test('lip-tooth contact dispatch binds the signed band and only requires its capability when selected', async () => {
+    const capabilities = f.info.capability.performance;
+    const originalKinds = capabilities.contactProbeKinds;
+    const signed = { id: 'labiodental', kind: contactQa.LIP_TOOTH, first: probeValue.probes[0].first,
+      teeth: { node: 2, name: 'Teeth' }, minimumClearance: -.001, maximumGap: .002 };
+    const signedValue = { ...probeValue, probes: [signed],
+      windows: probeValue.windows.map(window => ({ ...window, probes: [signed.id] })) };
+    const signedPlan = f.save(scope.taskRoot + '/probes/labiodental.json', signedValue);
+    const note = f.save(scope.taskRoot + '/probes/labiodental-timing.json', { ...annotationValue, probes: signedPlan,
+      events: annotationValue.events.map(event => ({ ...event, probe: signed.id })) });
+    try {
+      delete capabilities.contactProbeKinds;
+      let before = f.calls.length;
+      await assert.rejects(contact(signedPlan), /does not advertise the lip-tooth-contact probe/);
+      assert.equal(f.calls.length, before);
+      assert.equal((await contact(plan)).passed, true, 'A legacy pin still handles the two-lip spec.');
+      const legacyClearance = f.save(scope.taskRoot + '/probes/clearance.json', { ...signedValue,
+        probes: [{ id: signed.id, kind: 'tooth-clearance', first: signed.first, teeth: signed.teeth, minimumClearance: 0 }] });
+      assert.equal((await contact(legacyClearance)).passed, true, 'A legacy pin still handles lower-bound tooth clearance.');
+      capabilities.contactProbeKinds = originalKinds;
+      for (const [changes, reason] of [
+        [{ minimumClearance: -.01001 }, /calibrated signed thresholds/],
+        [{ minimumClearance: .0001 }, /calibrated signed thresholds/],
+        [{ maximumGap: -.0001 }, /calibrated signed thresholds/],
+        [{ maximumGap: 10.0001 }, /calibrated signed thresholds/],
+        [{ teeth: { node: signed.first.mesh.node, name: 'Teeth Alias' } }, /distinct tooth surface/],
+        [{ teeth: { node: 4096, name: 'Teeth' } }, /bounded GLB node index/],
+        [{ first: { ...signed.first, weights: [.5, .3, .3] } }, /normalized barycentric weights/]
+      ]) {
+        const invalid = f.save(scope.taskRoot + '/probes/invalid-labiodental.json', { ...signedValue, probes: [{ ...signed, ...changes }] });
+        before = f.calls.length;
+        await assert.rejects(contact(invalid), reason);
+        assert.equal(f.calls.length, before);
+      }
+      const accepted = await contact(signedPlan);
+      assert.equal(accepted.passed, true);
+      assert.deepEqual(read(f.root, accepted.evidence).metrics.observations.map(item => [item.kind, item.minimum, item.maximum, item.error]),
+        Array(2).fill([signed.kind, signed.minimumClearance, signed.maximumGap, 0]));
+      assert.equal((await time(accepted.receipt, note)).missedEvents, 1, 'An always-contact measurement has no new onset.');
+      capabilities.contactProbeKinds = originalKinds.filter(kind => kind !== signed.kind);
+      before = f.calls.length;
+      await assert.rejects(time(accepted.receipt, note), /does not advertise the lip-tooth-contact probe/);
+      assert.equal(f.calls.length, before);
+      capabilities.contactProbeKinds = originalKinds;
+
+      function rewriteObservation(data, changes, failObservation = false) {
+        const body = read(f.root, data.evidence), samples = body.metrics.observations;
+        Object.assign(samples[0], changes);
+        if (failObservation) Object.assign(body.metrics, { passed: false, failureCount: 1 });
+        return { ...data, passed: body.metrics.passed, failureCount: body.metrics.failureCount, evidence: f.save(data.evidence.path, body) };
+      }
+      for (const changes of [{ kind: 'tooth-clearance' }, { minimum: 0 }, { maximum: .003 }, { tick: '24000' },
+        { error: .001 }, { error: undefined }, { value: -.002, error: .001, passed: true }]) {
+        mutateContactResult = data => rewriteObservation(data, changes);
+        await assert.rejects(contact(signedPlan), /differ from the calibrated signed band or sample schedule/);
+        assert.equal(fs.existsSync(contactReceipt()), false);
+      }
+      mutateContactResult = data => rewriteObservation(data, { value: -.002, error: .001, passed: false }, true);
+      const penetrating = await contact(signedPlan);
+      assert.equal(penetrating.passed, false);
+      assert.equal(penetrating.failureCount, 1);
+      before = f.calls.length;
+      await assert.rejects(time(penetrating.receipt, note), /penetration below its calibrated minimum/);
+      assert.equal(f.calls.length, before);
+      mutateContactResult = data => data;
+      assert.equal((await contact(signedPlan)).passed, true);
+    } finally {
+      capabilities.contactProbeKinds = originalKinds;
+      mutateContactResult = data => data;
+    }
+  });
   await t.test('contact timing retains custody of authored bake bytes through its receipt link', async sub => {
     const original = f.file(baked.blend.path), copy = f.save('private/timing-bake-copy.txt', fs.readFileSync(original));
     const declare = cloneDeclarationFixture(f, copy);
@@ -5756,18 +5832,23 @@ test('timing reports derive percentiles from calibrated contact transitions', t 
     id: 'closure-' + index, beforeTick: String(200 * index), afterTick: String(200 * index + 40), probe: 'seal'
   }));
   const range = { minimumMilliseconds: 0, maximumMilliseconds: 40 };
-  function verify(measurements, calibrated, p95AbsoluteError = range) {
+  function verify(measurements, calibrated, p95AbsoluteError = range, editSamples = samples => samples) {
     const windows = measurements.map(({ id, beforeTick, afterTick, probe }) => ({ id, startTick: beforeTick, endTick: afterTick,
       stepTicks: '40', probes: [probe] }));
     const probes = f.save('timing/probes.json', { probes: calibrated, windows });
-    const observations = measurements.flatMap(({ id, beforeTick, afterTick, probe }) => {
-      const maximum = calibrated.find(item => item.id === probe).maximumGap;
-      return [beforeTick, afterTick].map((tick, index) => ({ window: id, probe, kind: 'lip-contact', tick, minimum: 0, maximum,
-        value: index === 0 ? maximum * 1.5 : maximum / 2, passed: index === 1 }));
+    const observations = measurements.flatMap(({ id, beforeTick, afterTick, probe, transition }) => {
+      const { kind, maximumGap: maximum, minimumClearance = 0 } = calibrated.find(item => item.id === probe);
+      const closes = transition !== 'open';
+      return [beforeTick, afterTick].map((tick, index) => {
+        const passed = index === Number(closes);
+        const value = passed ? (kind === contactQa.LIP_TOOTH ? minimumClearance / 2 : maximum / 2) : maximum * 1.5;
+        return { window: id, probe, kind, tick, minimum: minimumClearance, maximum, value, passed,
+          error: Math.max(0, minimumClearance - value, value - maximum) };
+      });
     });
-    const contactReport = f.save('timing/measured.json', { metrics: { observations } });
-    const events = measurements.map(({ id, eventId, beforeTick, probe }) => ({
-      id: eventId ?? id, window: id, probe, transition: 'close', earliestTick: beforeTick, latestTick: beforeTick
+    const contactReport = f.save('timing/measured.json', { metrics: { observations: editSamples(observations) } });
+    const events = measurements.map(({ id, eventId, beforeTick, probe, transition = 'close' }) => ({
+      id: eventId ?? id, window: id, probe, transition, earliestTick: beforeTick, latestTick: beforeTick
     }));
     const annotations = f.save('timing/annotations.json', { clock, events });
     const exact = { probes, contactReport, annotations, manifest: f.evidence, bakeReceipt: f.evidence, package: f.evidence, glb: f.evidence };
@@ -5823,6 +5904,25 @@ test('timing reports derive percentiles from calibrated contact transitions', t 
       : point(8 + index, 'OtherContact', [0, 1, 2], [.5, .5, 0])
   }));
   assert.equal(verify(sameCrossing, distinct).passed, true);
+
+  const labiodental = { id: 'seal', kind: contactQa.LIP_TOOTH, minimumClearance: -.001, maximumGap: .002,
+    first: upper, teeth: { node: 7, name: 'UpperTeeth' } };
+  const atBothTransitions = measured.map((item, index) => ({ ...item, transition: index % 2 === 0 ? 'close' : 'open' }));
+  assert.equal(verify(atBothTransitions, [labiodental]).passed, true);
+  for (const index of [0, 1, 2, 3]) {
+    assert.throws(() => verify(atBothTransitions, [labiodental], range, samples => samples.map((sample, offset) =>
+      index === offset ? { ...sample, value: -.002, error: .001, passed: false } : sample)), /penetration below its calibrated minimum/);
+  }
+  for (const changes of [{ kind: 'lip-contact' }, { minimum: 0 }, { maximum: .003 }, { tick: '1' },
+    { error: .0005 }, { error: undefined }, { value: -.002, error: .001, passed: true }]) {
+    assert.throws(() => verify(atBothTransitions, [labiodental], range, samples => [{ ...samples[0], ...changes }, ...samples.slice(1)]),
+      /measurements|complete calibrated sample schedule/);
+  }
+  const signedAliases = aliases.map(({ id, second }, index) => ({ ...labiodental, id, first: index ? second : upper,
+    teeth: { node: 7, name: 'TeethAlias' + index }, maximumGap: .002 + index / 10000 }));
+  assert.throws(() => verify(sameCrossing, signedAliases), /same contact transition and physical lip-tooth probe must not overlap/);
+  const distinctSurfaces = signedAliases.map((probe, index) => ({ ...probe, teeth: { node: 7 + index, name: probe.teeth.name } }));
+  assert.equal(verify(sameCrossing, distinctSurfaces).passed, true);
 });
 
 test('session review sends findings to the worker and records each fresh candidate verdict', async t => {

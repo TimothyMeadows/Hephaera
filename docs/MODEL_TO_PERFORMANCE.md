@@ -220,7 +220,9 @@ After baking, use a pin that advertises `contact-qa` to measure lip contact, too
 bash "$performance" contact-qa --manifest "$manifest" --probes "$calibrated_probes"
 ```
 
-The `bubo-performance-contact-probes/v1` JSON binds the exact portable GLB path and SHA-256, the `PerformanceFace` clip, its master clock and `meters` as the measurement unit. Calibrate the actual triangle indices and barycentric points on the imported mesh, set geometry-relative tolerances, and supply windows with exact decimal sample ticks. Use independently marked visual event windows for closures. The Bubo [contact measurement format](../runtime/bubo/resources/model-to-performance/README.md) defines each probe type.
+The `bubo-performance-contact-probes/v1` JSON binds the exact portable GLB path and SHA-256, the `PerformanceFace` clip, its master clock and `meters` as the measurement unit. Calibrate the actual triangle indices and barycentric points on the imported mesh, set geometry-relative tolerances, and supply windows with exact decimal sample ticks. Use independently marked visual event windows for closures. [Bubo contact measurement format](../runtime/bubo/resources/model-to-performance/README.md#geometry-contact-evidence)
+
+For F/V contact, use `lip-tooth-contact` when it appears in the runtime's `contactProbeKinds` capability. Set `first` to the lower-lip point, `teeth` to the separate closed upper-tooth surface, and `minimumClearance` and `maximumGap` to the calibrated signed contact limits. Samples above the band show a gap. Samples below it show penetration.
 
 The command reports `passed`, `failureCount` and `passCount`. A successful command with `passed: false` has measured threshold violations. An execution error means no usable result was retained. The private report includes per-window observations, and its host receipt links the exact manifest, bake receipt, candidate, probes and calibrated rig review. Share it with the independent reviewer as technical evidence. Creative acceptance and engine playback evidence remain separate.
 
@@ -242,9 +244,9 @@ bash "$performance" contact-timing --manifest "$manifest" --measurement "$measur
 
 Use a `bubo-performance-contact-timing-annotations/v1` document with exact `package` and `probes` path and SHA-256 references, `clip` set to `PerformanceFace`, the same master `clock`, and up to 48 `events`. Each event supplies a unique `id`, its measured `window` and `probe`, a `close` or `open` transition, and the independently marked `earliestTick` and `latestTick` as decimal sample strings. Mark the visible articulation interval against the approved audio, including any expected anticipatory motion.
 
-This stage uses the existing probe samples and preserves the raw measurement. A crossing is bounded by the previous and current observed samples. The private timing report distinguishes early, late, in-window, uncertain, missing and ambiguous events. It gives median and p95 absolute timing error ranges only after five and twenty matched events respectively. Pass requires complete unambiguous coverage and upper error bounds of 40 ms for the median and 80 ms for p95. The result is technical evidence for the reviewer.
+This stage uses the existing probe samples and preserves the raw measurement. A crossing is bounded by the previous and current observed samples. For a lip-tooth timing window, sampled penetration beyond the calibrated tolerance prevents scoring. The private report distinguishes early, late, in-window, uncertain, missing and ambiguous events. It gives median and p95 absolute timing error ranges only after five and twenty matched events respectively. Pass requires complete unambiguous coverage and upper error bounds of 40 ms for the median and 80 ms for p95. The result is technical evidence for the reviewer.
 
-When testing with a compatible pin, add `--contact-timing` to the installed contact fixture above. The synthetic closure lands between samples 23,700 and 23,800 in both disposable layouts.
+When testing with a compatible pin, add `--contact-timing` to the installed contact fixture above. It verifies the synthetic lip seal and, with the signed contact probe available, the separate lip-tooth onset, release, gap and penetration cases.
 
 ## Runtime acceptance and promotion
 

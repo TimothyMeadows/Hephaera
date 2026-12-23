@@ -3,6 +3,7 @@
 const crypto = require('node:crypto');
 const path = require('node:path');
 const contactQa = require('./performance-contact-qa.cjs');
+const { LIP_TOOTH, timingTick, physicalPoint, lipToothBand, matchesSignedBand } = contactQa;
 const { JSON_LIMIT, equal, fail, fields, readEvidence, write } = require('./performance-pipeline.cjs');
 
 const OPERATION = 'contact-timing';
@@ -15,64 +16,7 @@ const REPORT_LIMIT = 2 * JSON_LIMIT;
 const UUID = '[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}';
 const REQUEST_ID = new RegExp('^perf-' + UUID + '$');
 const CONTEXT_SUFFIX = new RegExp('^/bubo-host/' + UUID + '/host-context\\.json$');
-const TICK = /^(?:0|[1-9][0-9]{0,18})(?![\s\S])/;
 const EVENT_ID = /^[a-z][a-z0-9]*(?:[-._][a-z0-9]+)*(?![\s\S])/;
-
-function timingTick(position) {
-  if (typeof position !== 'string' || !TICK.test(position))
-    fail('Contact timing requires canonical sample ticks.');
-  const tick = BigInt(position);
-  if (tick > 9223372036854775807n) fail('Contact timing requires canonical sample ticks.');
-  return tick;
-}
-
-// Blender and Bubo interpret these weights as binary64. Express each stored
-// value in subnormal units, then compare the exact nonzero normalized ratios.
-function exactWeight(weight) {
-  const bytes = Buffer.alloc(8);
-  bytes.writeDoubleLE(weight);
-  const bits = bytes.readBigUInt64LE();
-  const leadingBit = 1n << 52n;
-  const exponent = (bits >> 52n) & 0x7ffn;
-  const fraction = bits & (leadingBit - 1n);
-  return exponent === 0n ? fraction : (fraction | leadingBit) << (exponent - 1n);
-}
-
-function roundedWeightSum(sum) {
-  const shift = BigInt(Math.max(0, sum.toString(2).length - 53));
-  let significand = sum >> shift;
-  if (shift > 0n) {
-    const remainder = sum - (significand << shift);
-    const halfway = 1n << (shift - 1n);
-    if (remainder > halfway || (remainder === halfway && significand % 2n !== 0n)) significand++;
-  }
-  return Number(significand) * 2 ** (Number(shift) - 1074);
-}
-
-function greatestCommonDivisor(left, right) {
-  while (right !== 0n) [left, right] = [right, left % right];
-  return left;
-}
-
-function physicalPoint(point) {
-  const node = point?.mesh?.node;
-  if (!Number.isInteger(node) || node < 0 || node >= 4096
-      || !Array.isArray(point.vertices) || point.vertices.length !== 3
-      || !Array.isArray(point.weights) || point.weights.length !== 3)
-    fail('A measured lip-contact point requires an exact mesh vertex basis.');
-  const terms = point.vertices.map((vertex, index) => {
-    const weight = point.weights[index];
-    if (!Number.isInteger(vertex) || vertex < 0 || vertex >= 100000 || !Number.isFinite(weight) || weight < 0 || weight > 1)
-      fail('A measured lip-contact point has an invalid vertex or barycentric weight.');
-    return [vertex, exactWeight(weight)];
-  }).sort(([left], [right]) => left - right);
-  const sum = terms.reduce((total, [, weight]) => total + weight, 0n);
-  if (terms[0][0] === terms[1][0] || terms[1][0] === terms[2][0] || Math.abs(roundedWeightSum(sum) - 1) > 1e-8)
-    fail('A measured lip-contact point needs distinct vertices and normalized barycentric weights.');
-  const divisor = terms.reduce((common, [, weight]) => greatestCommonDivisor(common, weight), 0n);
-  return JSON.stringify([node, terms.filter(([, weight]) => weight !== 0n)
-    .map(([vertex, weight]) => [vertex, String(weight / divisor)])]);
-}
 
 function timingEntries(entries, limit) {
   if (!Array.isArray(entries) || entries.length < 1 || entries.length > limit)
@@ -98,8 +42,8 @@ function timingWindows(plan, spec, lastTick) {
       fail('A contact timing event requires a unique id and a valid transition.');
     ids.add(event.id);
     const window = windows.get(event.window), probe = probes.get(event.probe);
-    const gap = probe?.maximumGap;
-    if (!window || probe?.kind !== 'lip-contact' || !Number.isFinite(gap) || gap < 0 || gap > 10
+    const kind = probe?.kind, gap = probe?.maximumGap;
+    if (!window || !['lip-contact', LIP_TOOTH].includes(kind) || !Number.isFinite(gap) || gap < 0 || gap > 10
         || !Array.isArray(window.probes) || window.probes.length < 1 || window.probes.length > 32
         || !window.probes.includes(event.probe))
       fail('Contact timing requires an exact calibrated lip-contact window.');
@@ -107,18 +51,20 @@ function timingWindows(plan, spec, lastTick) {
       event.earliestTick, event.latestTick].map(timingTick);
     if (start >= end || end > lastTick || step < 1n || step > lastTick || earliest < start || latest < earliest || latest > end)
       fail('Contact timing annotations must remain inside their measured window.');
-    const pair = [physicalPoint(probe.first), physicalPoint(probe.second)].sort();
-    const search = JSON.stringify([event.transition, pair]);
+    const signed = kind === LIP_TOOTH ? lipToothBand(probe) : undefined;
+    const pair = signed ? [signed.point, signed.surface] : [physicalPoint(probe.first), physicalPoint(probe.second)].sort();
+    const search = JSON.stringify([kind, event.transition, pair]);
     const previous = searches.get(search) ?? [];
     if (previous.some(interval => interval.start < end && start < interval.end))
-      fail('Search windows for the same contact transition and physical probe pair must not overlap.');
+      fail(signed ? 'Search windows for the same contact transition and physical lip-tooth probe must not overlap.'
+        : 'Search windows for the same contact transition and physical probe pair must not overlap.');
     previous.push({ start, end });
     searches.set(search, previous);
-    return { event, start, end, step, earliest, latest, gap };
+    return { event, start, end, step, earliest, latest, kind, minimum: signed?.minimum ?? 0, gap };
   });
 }
 
-function measureEvent({ event, start, end, step, earliest, latest, gap }, observations) {
+function measureEvent({ event, start, end, step, earliest, latest, kind, minimum, gap }, observations) {
   const samples = observations.filter(item => item.window === event.window && item.probe === event.probe)
     .map(item => ({ ...item, position: timingTick(item.tick) })).sort((left, right) => left.position < right.position ? -1 : 1);
   const count = (end - start + step - 1n) / step + 1n;
@@ -126,9 +72,14 @@ function measureEvent({ event, start, end, step, earliest, latest, gap }, observ
   const brackets = [];
   for (const [index, sample] of samples.entries()) {
     const position = index === samples.length - 1 ? end : start + BigInt(index) * step;
-    if (sample.position !== position || sample.kind !== 'lip-contact' || sample.minimum !== 0 || sample.maximum !== gap
-        || !Number.isFinite(sample.value) || sample.value < 0 || sample.passed !== (sample.value <= gap))
+    const matches = kind === LIP_TOOTH ? matchesSignedBand(sample, minimum, gap)
+      : sample.kind === kind && sample.minimum === minimum && sample.maximum === gap
+        && Number.isFinite(sample.value) && sample.passed === (minimum <= sample.value && sample.value <= gap);
+    if (sample.position !== position || !matches)
       fail('Contact timing samples differ from the retained lip-contact measurements.');
+    if (sample.value < minimum)
+      fail(kind === LIP_TOOTH ? 'The selected lip-tooth timing window contains penetration below its calibrated minimum.'
+        : 'Contact timing samples differ from the retained lip-contact measurements.');
     const target = event.transition === 'close';
     const previous = samples[index - 1];
     if (previous && previous.passed !== target && sample.passed === target)
@@ -223,7 +174,7 @@ function admit(root, selected, mode, candidate, options, add, info, pinned, expe
   if (!equal(authorities(references), authorities(expectedReferences)))
     fail('The original contact context does not bind the exact measurement rights and consent.');
 
-  const admitted = contactQa.admit(root, selected, mode, candidate, measurement.probes, addContactReference);
+  const admitted = contactQa.admit(root, selected, mode, candidate, measurement.probes, addContactReference, info.capability.performance);
   const ordered = items => [...items].sort((left, right) => String(left?.path).localeCompare(String(right?.path)));
   if (!equal(ordered(references), ordered(contactReferences.values())))
     fail('The original contact context does not bind the complete measurement references.');
@@ -239,7 +190,12 @@ function admit(root, selected, mode, candidate, options, add, info, pinned, expe
       || !equal(plan.probes, admitted.probes) || !equal(plan.clock, admitted.clock)
       || !Array.isArray(plan.events) || plan.events.length < 1 || plan.events.length > 48)
     fail('Timing annotations must bind the exact package, probes, clip and master clock.');
-  timingWindows(plan, readEvidence(root, admitted.probes), timingTick(admitted.clock.length));
+  const windows = timingWindows(plan, readEvidence(root, admitted.probes), timingTick(admitted.clock.length));
+  const signed = windows.filter(window => window.kind === LIP_TOOTH);
+  if (signed.length) {
+    const report = readEvidence(root, contactReport, REPORT_LIMIT, { assertReadAuthority: () => protectMetadata(contactReport) });
+    for (const window of signed) measureEvent(window, report.metrics.observations);
+  }
   return { ...admitted, retained, contactReport, annotations, plan, build, protectMetadata };
 }
 

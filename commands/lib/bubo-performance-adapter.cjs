@@ -446,7 +446,8 @@ function nativeAuthoring(root, selected, operation, admitted, options, add, requ
     requireRigDecision(root, selected, review, inspection.sha256);
   } : undefined;
   const candidate = { baked, rig, inspection, review, manifest: request.manifest, bakeReceipt: request.bakeReceipt };
-  const contact = operation === 'contact-qa' ? contactQa.admit(root, selected, admitted.brief.mode, candidate, options.probes, add) : undefined;
+  const contact = operation === 'contact-qa' ? contactQa.admit(root, selected, admitted.brief.mode,
+    candidate, options.probes, add, info.capability.performance) : undefined;
   if (contact) request.contactProbes = contact.probes;
   const timing = operation === contactTiming.OPERATION ? contactTiming.admit(root, selected, admitted.brief.mode,
     candidate, options, add, info, diagnosticIdentity(info), performanceContext(root, selected, admitted, info, scope, tool),
