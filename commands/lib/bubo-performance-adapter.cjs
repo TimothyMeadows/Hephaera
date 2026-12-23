@@ -880,7 +880,8 @@ function checkedResult(prepared, selected, operation, result, launched) {
     return data;
   }
   if (prepared.stream)
-    return bufferedPlayback.checkedResult(root, selected, result.data, prepared.stream, requestRef, launched.hostContextSha256);
+    return bufferedPlayback.checkedResult(root, selected, result.data, prepared.stream, requestRef,
+      launched.hostContextSha256, prepared.runtimeBuildSha256);
   if (prepared.capturePreparation) {
     const admitted = prepared.capturePreparation;
     const collectOutput = pipeline.collect(root, new Map());
@@ -1147,6 +1148,9 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
       transition.assertProductionAllowed(root, WORKFLOW + ' ' + operation);
       const info = metadata.verified();
       const capability = requireCapability(info, operation);
+      const build = info.capability.build;
+      if (!build) fail('Performance streaming requires an exact verified Bubo build.');
+      const runtimeBuildSha256 = crypto.createHash('sha256').update(JSON.stringify(build)).digest('hex');
       if (options.profile !== undefined && options.profile !== inferredLive.PROFILE) fail('Select a declared performance stream profile.');
       const nativeProvider = options.profile === inferredLive.PROFILE;
       const inputs = info.folder && runtime.within(root, info.folder)
@@ -1165,7 +1169,7 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
         budgets: admitted.bounds, permissions: { provisioning: false, promotion: false } };
       const nativeOptions = new Map([['root', root], ['request', requestRef.path]]);
       const prepared = { root, task: selected.task, stateRoot, context, options: nativeOptions, scope,
-        requestRef, requestId, stream: admitted, tool: admitted.tool, runtimeBuildSha256: info.capability.build?.cliSha256,
+        requestRef, requestId, stream: admitted, tool: admitted.tool, runtimeBuildSha256,
         revalidateAdmission: nativeProvider ? verifyAdmission(admitted) : admitted.revalidateVoice };
       const { data } = await dispatch(root, selected, operation, prepared, info);
       if (nativeProvider) {

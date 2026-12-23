@@ -112,7 +112,7 @@ function admit(root, selected, selection, profile) {
     request: { optIn: true, open, endpoint: profile.endpointPrefix + ticket.session.replaceAll('-', '') } };
 }
 
-function checkedResult(root, selected, data, stream, requestRef, contextSha256) {
+function checkedResult(root, selected, data, stream, requestRef, contextSha256, buildSha256) {
   fields(data, ['stage', 'profile', 'terminal', 'evidence'], ['ticket', 'progress'], 'buffered playback result');
   const evidencePath = data.evidence?.path;
   const folder = typeof evidencePath === 'string' ? path.posix.dirname(evidencePath) : '';
@@ -141,8 +141,9 @@ function checkedResult(root, selected, data, stream, requestRef, contextSha256) 
       || outcome.outcome?.terminal !== data.terminal || !equal(outcome.outcome.ticket, data.ticket)
       || !equal(outcome.outcome.progress, data.progress)
       || intent.schemaVersion !== 'bubo-buffered-live-attempt/v1' || !equal(intent.request, requestRef)
-      || !equal(intent.open, stream.request.open) || !equal(intent.ticket, stream.ticket) || intent.hostContextSha256 !== contextSha256)
-    fail('Buffered playback closure does not bind the exact request, admitted take and protected context.');
+      || !equal(intent.open, stream.request.open) || !equal(intent.ticket, stream.ticket)
+      || intent.hostContextSha256 !== contextSha256 || intent.runtimeBuildSha256 !== buildSha256)
+    fail('Buffered playback closure does not bind the exact request, admitted take, protected context and runtime build.');
   return data;
 }
 

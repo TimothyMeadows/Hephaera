@@ -19,7 +19,12 @@ const task = 'inferred-live-fixture', scope = locations(task);
 const profile = 'audio2face-3d-regression', purpose = 'model-to-performance-audio2face-live';
 const endpointPrefix = 'bubo-face-', session = '5d415294-c8ce-460e-8aa5-4994d83065af';
 const ticket = { session, generation: 4 };
-const build = { cliSha256: 'b'.repeat(64), resourceCatalogSha256: 'c'.repeat(64) };
+const build = { cliSha256: 'b'.repeat(64), resourceCatalogSha256: 'c'.repeat(64),
+  launch: { 'bubo.runtimeconfig.json': 'a'.repeat(64) } };
+const runtimeBuildSha256 = createHash('sha256').update(JSON.stringify(build)).digest('hex');
+const alteredLaunchBuildSha256 = createHash('sha256').update(JSON.stringify({
+  ...build, launch: { 'bubo.runtimeconfig.json': 'f'.repeat(64) }
+})).digest('hex');
 const pinned = { apiVersion: 2, revision: 'd'.repeat(40), resourceCatalogSha256: build.resourceCatalogSha256 };
 const platform = process.platform, realArch = process.arch;
 const fixtureUnavailable = !['win32', 'linux'].includes(platform);
@@ -98,8 +103,8 @@ function fixture(t) {
       open, speechSelection });
     return { select, open, admission, speech, speechSelection, audio, output, clock };
   }
-  function adapter({ oldPin, terminalClaim = true, terminal = 'closed', opened = true, charged = true, played = charged,
-    nativeSupported = realArch === 'x64' && !fixtureUnavailable,
+  function adapter({ oldPin, terminalClaim = true, cooperativeStopEvidence = true, terminal = 'closed', opened = true,
+    charged = true, played = charged, nativeSupported = realArch === 'x64' && !fixtureUnavailable,
     beforeLaunch, afterReply, editResult, editStarted, editOutcome, editClaim, runtimeFolder } = {}) {
     const capability = { apiVersions: [2], build, performance: {
       schemaVersions: { request: 'bubo-performance-request/v1', audio2FaceLiveOpen: 'bubo-audio2face-live-open/v1',
@@ -107,7 +112,8 @@ function fixture(t) {
       operations: ['stream'], backends: [], bufferedPlayback: { transport: 'local-named-pipe', endpointPrefix },
       ...(!oldPin && { audio2FaceLive: { operation: 'stream', profile, transport: 'local-named-pipe', endpointPrefix,
         input: 'authorized-completed-mono-wav', platformSupported: nativeSupported, supportedTargets: ['win-x64', 'linux-x64'],
-        ...(terminalClaim && { terminalClaim: true }), requiresStreamingWorkerBuild: true, liveSynthesis: false, qualified: false } })
+        ...(terminalClaim && { terminalClaim: true }), ...(cooperativeStopEvidence && { cooperativeStopEvidence: true }),
+        requiresStreamingWorkerBuild: true, liveSynthesis: false, qualified: false } })
     } };
     return createAdapter({ metadata: { verified: () => ({ pinned, capability, folder: runtimeFolder }) }, lease: (_root, work) => work(),
       execute: async (workflow, operation, options, prepared, _info, emit, hooks) => {
@@ -123,12 +129,12 @@ function fixture(t) {
         const progress = { queued: position, handedToPlayback: position, presented: position };
         const folder = prepared.context.roots.state + '/audio2face/live/' + '1'.repeat(32);
         const startedData = { schemaVersion: 'bubo-audio2face-live-attempt/v1', request: prepared.requestRef, open: request.stream.open,
-          ticket: open.ticket, hostContextSha256: context.sha256, runtimeBuildSha256: build.cliSha256, startedAt: '2040-01-01T00:00:00Z' };
+          ticket: open.ticket, hostContextSha256: context.sha256, runtimeBuildSha256, startedAt: '2040-01-01T00:00:00Z' };
         const started = save(folder + '/started.json', editStarted?.(startedData) ?? startedData);
         const attemptId = request.requestId.slice('perf-'.length).replaceAll('-', '');
         const workerAttempt = opened ? scope.output + '/audio2face/attempts/' + attemptId : undefined;
         const claimData = { task, attempt: workerAttempt, requestId: request.requestId, wav: open.speech.wav,
-          installation: open.speech.installation, terms: open.speech.terms, runtimeBuildSha256: build.cliSha256,
+          installation: open.speech.installation, terms: open.speech.terms, runtimeBuildSha256,
           reservedAt: '2040-01-01T00:00:00Z' };
         const claim = terminalClaim && opened && charged ? save(MEDIA_STATE + '/model-to-performance/audio2face/' + open.speech.wav.sha256
           + '/claim-' + attemptId + '.json', editClaim?.(claimData) ?? claimData) : undefined;
@@ -292,7 +298,7 @@ test('incremental stream reuses an exact reviewed local VOICE take through prote
   assert.deepEqual(start.request, call.requestRef);
   assert.deepEqual(start.open, selected.open);
   assert.equal(start.hostContextSha256, call.contextRef.sha256);
-  assert.equal(start.runtimeBuildSha256, build.cliSha256);
+  assert.equal(start.runtimeBuildSha256, runtimeBuildSha256);
   assert.deepEqual(voice.status(), originalVoice);
   assert.deepEqual(fs.readFileSync(f.file(voice.output.path)), originalOutput);
 
@@ -539,7 +545,8 @@ test('native stream closures reject substitutions without fallback or successful
       progress: { ...envelope.data.progress, handedToPlayback: '999999' } } }) }, /invalid sample progress/],
     [{ editOutcome: outcome => ({ ...outcome, workerAttempt: 'private/foreign-worker' }) }, /exact authorized session and worker attempt/],
     [{ editStarted: started => ({ ...started, request: { ...started.request, sha256: wrong } }) }, /exact protected request and runtime build/],
-    [{ editStarted: started => ({ ...started, runtimeBuildSha256: wrong }) }, /exact protected request and runtime build/]
+    [{ editStarted: started => ({ ...started, runtimeBuildSha256: build.cliSha256 }) }, /exact protected request and runtime build/],
+    [{ editStarted: started => ({ ...started, runtimeBuildSha256: alteredLaunchBuildSha256 }) }, /exact protected request and runtime build/]
   ];
   for (const [changes, expected] of cases) await assert.rejects(f.invoke(selected.select, { nativeSupported: true, ...changes }), expected);
   assert.equal(f.calls.length, cases.length);
@@ -555,9 +562,15 @@ test('inferred closure requires a current advertised reservation and preserves t
   assert.equal(current.terminal, 'closed');
   assert.equal(Object.hasOwn(current, 'claim'), false);
   assert.deepEqual(read(f.root, evidence.evidence).claim, evidence.claim);
+  assert.equal(read(f.root, evidence.claim).runtimeBuildSha256, runtimeBuildSha256);
   assert.equal((await invoke({ terminalClaim: false })).terminal, 'closed');
   await assert.rejects(invoke({ editOutcome: outcome => ({ ...outcome, claim: undefined }) }), /requires its original reservation/);
   await assert.rejects(invoke({ editClaim: value => ({ ...value, requestId: 'different' }) }), /differs from the protected attempt/);
+  await assert.rejects(invoke({ editClaim: value => ({ ...value, runtimeBuildSha256: alteredLaunchBuildSha256 }) }),
+    /differs from the protected attempt/);
+  await assert.rejects(invoke({ editClaim: value => ({ ...value, conditioning: {
+    profile: 'audio2emotion-v2.2', installation: value.installation, terms: value.terms
+  } }) }), /differs from the protected attempt/);
   await assert.rejects(invoke({ editClaim: value => ({ ...value, wav: { ...value.wav, sha256: 'e'.repeat(64) } }) }),
     /differs from the protected attempt/);
   await assert.rejects(invoke({ afterReply: ({ claim }) => fs.appendFileSync(f.file(claim.path), '\n') }),
@@ -576,6 +589,29 @@ test('inferred cancellation preserves the claimless early outcome and verifies a
   await assert.rejects(invoke({ afterReply: ({ claim }) => fs.appendFileSync(f.file(claim.path), '\n') }),
     /reservation changed after native closure/);
   assert.equal((await invoke({ terminalClaim: false })).terminal, 'canceled');
+});
+
+test('inferred live accepts native stop evidence only for an advertised charged cancellation', { skip: fixtureUnavailable }, async t => {
+  asSyntheticX64(t);
+  const f = fixture(t), selected = f.selection();
+  const stop = { guardianJobId: '9'.repeat(32), disposition: 'cooperative' };
+  const invoke = (nativeStop, options = {}) => f.invoke(selected.select, {
+    nativeSupported: true, terminal: 'canceled', editOutcome: outcome => ({ ...outcome, nativeStop }), ...options
+  });
+  for (const disposition of ['cooperative', 'forced-retirement']) {
+    const nativeStop = { ...stop, disposition };
+    const result = await invoke(nativeStop);
+    assert.equal(result.terminal, 'canceled');
+    assert.equal(result.qualified, false);
+    assert.deepEqual(read(f.root, result.evidence).nativeStop, nativeStop);
+  }
+  for (const [nativeStop, options] of [
+    [stop, { terminal: 'closed' }],
+    [stop, { charged: false }],
+    [stop, { cooperativeStopEvidence: false }],
+    [{ ...stop, guardianJobId: 'foreign-job' }, {}],
+    [{ ...stop, disposition: 'completed' }, {}]
+  ]) await assert.rejects(invoke(nativeStop, options), /native stop does not bind an eligible charged cancellation/);
 });
 
 test('inferred disconnection verifies an issued claim even if no PCM was played', { skip: fixtureUnavailable }, async t => {
@@ -602,7 +638,7 @@ test('inferred disconnection verifies an issued claim even if no PCM was played'
   assert.equal((await invoke({ terminalClaim: false })).terminal, 'disconnected');
 });
 
-test('an uncharged pre-worker disconnect distinguishes a new reservation for a concurrent request', { skip: fixtureUnavailable }, async t => {
+test('an uncharged pre-worker disconnect preserves a concurrent offline conditioned reservation', { skip: fixtureUnavailable }, async t => {
   asSyntheticX64(t);
   const f = fixture(t), selected = f.selection();
   const otherId = '4'.repeat(32), otherRequest = 'perf-54d41529-4c8c-4460-a88a-54d830650004';
@@ -612,7 +648,8 @@ test('an uncharged pre-worker disconnect distinguishes a new reservation for a c
       const { wav, installation, terms } = selected.speech;
       concurrent = f.save(MEDIA_STATE + '/model-to-performance/audio2face/' + wav.sha256 + '/claim-' + otherId + '.json', {
         task, attempt: scope.output + '/audio2face/attempts/' + otherId, requestId: otherRequest,
-        wav, installation, terms, runtimeBuildSha256: build.cliSha256, reservedAt: '2040-01-01T00:00:00Z'
+        wav, installation, terms, runtimeBuildSha256, reservedAt: '2040-01-01T00:00:00Z',
+        conditioning: { profile: 'audio2emotion-v2.2', installation, terms }
       });
     } });
   assert.equal(result.terminal, 'disconnected');
@@ -629,7 +666,7 @@ test('claimless live closure checks a rewritten or completed prior claim without
     const ledger = MEDIA_STATE + '/model-to-performance/audio2face/' + output.sha256;
     const oldRequest = 'perf-18415d29-4c8c-4460-a88a-54d830650009';
     const claim = (id, requestId) => ({ task, attempt: scope.output + '/audio2face/attempts/' + id, requestId,
-      wav: output, installation, terms, runtimeBuildSha256: build.cliSha256, reservedAt: '2040-01-01T00:00:00Z' });
+      wav: output, installation, terms, runtimeBuildSha256, reservedAt: '2040-01-01T00:00:00Z' });
     const rewrite = 'b'.repeat(32);
     let stable;
     assert.equal((await f.invoke(selected.select, { nativeSupported: true,
@@ -692,7 +729,7 @@ test('a claim for the exact worker attempt cannot be omitted even when it names 
       const id = path.posix.basename(workerAttempt);
       const conflicting = f.save(MEDIA_STATE + '/model-to-performance/audio2face/' + output.sha256 + '/claim-' + id + '.json', {
         task, attempt: workerAttempt, requestId: 'perf-54d41529-4c8c-4460-a88a-54d830650004', wav: output,
-        installation, terms, runtimeBuildSha256: build.cliSha256, reservedAt: '2040-01-01T00:00:00Z'
+        installation, terms, runtimeBuildSha256, reservedAt: '2040-01-01T00:00:00Z'
       });
       claimPath = f.file(conflicting.path);
     } }), /disconnection requires its original reservation/);
@@ -718,7 +755,7 @@ test('Windows resolves an exact worker reservation independently of the director
       const folder = MEDIA_STATE + '/model-to-performance/audio2face/' + output.sha256;
       const variant = f.save(folder + '/CLAIM-' + id.toUpperCase() + '.JSON', {
         task, attempt: workerAttempt, requestId: 'another-request', wav: output, installation, terms,
-        runtimeBuildSha256: build.cliSha256, reservedAt: '2040-01-01T00:00:00Z'
+        runtimeBuildSha256, reservedAt: '2040-01-01T00:00:00Z'
       });
       const canonical = f.file(folder + '/claim-' + id + '.json');
       const actual = fs.lstatSync(canonical, { bigint: true });
@@ -749,7 +786,7 @@ test('request-only live closure checks a case-equivalent reservation on the actu
       const folder = MEDIA_STATE + '/model-to-performance/audio2face/' + output.sha256;
       const ref = f.save(folder + '/CLAIM-' + id.toUpperCase() + '.JSON', {
         task, attempt: scope.output + '/audio2face/attempts/' + id, requestId, wav: output,
-        installation, terms, runtimeBuildSha256: build.cliSha256, reservedAt: '2040-01-01T00:00:00Z'
+        installation, terms, runtimeBuildSha256, reservedAt: '2040-01-01T00:00:00Z'
       });
       variant = f.file(ref.path);
       canonical = f.file(folder + '/claim-' + id + '.json');
@@ -787,7 +824,7 @@ test('a distinct alternate claim in a case-sensitive ledger stays visible', { sk
       const { wav: output, installation, terms } = selected.speech;
       const folder = MEDIA_STATE + '/model-to-performance/audio2face/' + output.sha256;
       const value = { task, attempt: scope.output + '/audio2face/attempts/' + id, wav: output,
-        installation, terms, runtimeBuildSha256: build.cliSha256, reservedAt: '2040-01-01T00:00:00Z' };
+        installation, terms, runtimeBuildSha256, reservedAt: '2040-01-01T00:00:00Z' };
       const predecessor = f.save(folder + '/claim-' + id + '.json', { ...value, requestId: otherRequest });
       alternate = f.file(f.save(folder + '/CLAIM-' + id.toUpperCase() + '.JSON', { ...value, requestId }).path);
       assert.notEqual(fs.statSync(alternate).ino, fs.statSync(f.file(predecessor.path)).ino);
@@ -832,7 +869,7 @@ test('claimless closure excludes a physical copy of unmanaged dialogue before re
     const { wav: output, installation, terms } = selected.speech;
     f.save(claim, { task, attempt: scope.output + '/audio2face/attempts/' + id,
       requestId: 'perf-54d41529-4c8c-4460-a88a-54d830650004', wav: output, installation, terms,
-      runtimeBuildSha256: build.cliSha256, reservedAt: '2040-01-01T00:00:00Z' });
+      runtimeBuildSha256, reservedAt: '2040-01-01T00:00:00Z' });
     watched = fs.lstatSync(destination, { bigint: true });
   })).terminal, 'disconnected');
   assert.ok(pathReads > 0 && descriptorReads > 0, 'the monitor detects an ordinary discovered claim read');
