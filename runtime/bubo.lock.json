@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "repository": "https://github.com/TimothyMeadows/Bubo.git",
   "path": "runtime/bubo",
-  "revision": "d98da778bf694d003487d03ae20db55116555095",
+  "revision": "e5822d32ee358bd0f69c3d914444cf7b7c3554ad",
   "apiVersion": 2,
   "resourceCatalogSha256": "e5783becacb4a66c6bbf6b6b804d3b218045d5b835863e4985fe227e65ce3142",
   "buildReceipt": "artifacts/bubo/build-info.json",
@@ -220,6 +220,12 @@
         "reviewedHead": "937ae6309ad36485ff10b5f7be7091aec5aabb79",
         "mergedRevision": "d98da778bf694d003487d03ae20db55116555095",
         "requiredCi": 51276371148
+      },
+      "evaluatedContactTiming": {
+        "pullRequest": "https://github.com/TimothyMeadows/Bubo/pull/87",
+        "reviewedHead": "10ac7ee653d11a3295374773b4348beb97543be0",
+        "mergedRevision": "e5822d32ee358bd0f69c3d914444cf7b7c3554ad",
+        "requiredCi": 51310095989
       }
     }
   }
