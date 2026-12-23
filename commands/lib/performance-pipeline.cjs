@@ -924,7 +924,11 @@ function admitBrief(root, name, selected, operation, observe, checkRecipeCapabil
     verifyDiscovery();
     return verifyDiscovery;
   } : undefined;
-  return { briefRef, brief, recipe, recipeSchema: data.schemaVersion, provider, budgets: budgets(brief.budgets), references,
+  const reviewInputs = { mode:brief.mode, model, body, rig, direction:brief.direction, clock:data.clock, frameRate:data.frameRate,
+    tracks:sources.map(({ kind, ref }, index) => ({ kind, track:ref, timeMap:data.sources[index].timeMap })),
+    expressionResidual:data.expressionResidual,
+    dialogue:audio?.output, editable:authoring?.source, bodyClip:authoring?.bodyClip };
+  return { briefRef, brief, recipe, recipeSchema: data.schemaVersion, reviewInputs, provider, budgets: budgets(brief.budgets), references,
     policy, authoring, revalidateVoice, revalidateRights: rights.verify, revalidatePolicy };
 }
 

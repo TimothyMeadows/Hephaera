@@ -11,6 +11,7 @@ const path = require('node:path');
 const { fileURLToPath } = require('node:url');
 const { test: nodeTest } = require('node:test');
 const { monitorPathReads, monitorDescriptorReads } = require('./lib/path-read-monitor.cjs');
+const { modelReceipt } = require('./lib/model-review-fixture.cjs');
 const { setTimeout: delay } = require('node:timers/promises');
 const { createAdapter } = require('../commands/lib/bubo-performance-adapter.cjs');
 const { execute: executePerformanceNative } = require('../commands/lib/bubo-host-adapter.cjs');
@@ -481,7 +482,7 @@ function fixture(t, response = {}, capability = true, beforeNativeLaunch = () =>
           schemaVersion: 'bubo-performance-manifest/v1', recipe: request.recipe, parentManifest: request.parentManifest, runtimeBuildSha256
         }) };
       } else {
-        data = { manifest: request.manifest, stage: 'initialized' };
+        data = { manifest: request.manifest, stage: 'initialized', ...(operation === 'validate' && { valid:true }) };
         const output = path.posix.dirname(request.manifest.path);
         if (operation === 'compose') {
           data.stage = 'composed';
@@ -585,6 +586,17 @@ function fixture(t, response = {}, capability = true, beforeNativeLaunch = () =>
   const init = (changes = {}) => native.run('init', { root, task, asset, version, actor: 'smith', brief: brief.path, ...changes });
   const later = (operation, manifest = scope.manifest) => native.run(operation, { root, manifest });
   return { root, file, save, evidence, scope, clock, trackValue, recipeValue, briefValue, brief, native, calls, init, later, info };
+}
+
+async function approveCandidateFixtures(f, cli) {
+  for (const kind of ['inputs', 'performance']) {
+    const review = await cli('review', '--kind', kind);
+    const reviewer = 'fixture-' + kind + '-reviewer';
+    const evidence = f.save(scope.taskRoot + '/' + kind + '-' + review.fingerprint + '.json',
+      { kind, human:false, reviewer, fingerprint:review.fingerprint, decision:'approved',
+        reason:'Synthetic stage review.', modelReview:modelReceipt(review.subject, reviewer, true) });
+    await cli('record', '--kind', kind, '--reviewer', reviewer, '--evidence', evidence.path);
+  }
 }
 
 test('public wrapper admits separate operation arguments and keeps native context protected', async () => {
@@ -3916,6 +3928,7 @@ isolatedTest('publication', 'publication verifies the staged candidate, source d
         pause: true, seek: true, interrupt: true, cleanup: true, twoActors: true, audioSync: false },
       timing: { maxDriftSamples: 0, displayFramesPerSecond: 60, observedFrames: 240 }, artifacts
     });
+    await approveCandidateFixtures(f, cli);
     const review = await cli('review', '--runtime-evidence', observation.path);
     const decision = approval('runtime-qa', 'final-model', review.fingerprint, review.subject, review.reviewedRuntimePath);
     const accepted = await cli('record', '--kind', 'final-model', '--reviewer', 'runtime-qa', '--evidence', decision.path);
@@ -4109,6 +4122,7 @@ isolatedTest('publication', 'silent review commitments retain authority and the 
             pause:true, seek:true, interrupt:true, cleanup:true, twoActors:true, audioSync:false },
           timing:{ maxDriftSamples:0, displayFramesPerSecond:60, observedFrames:240 } });
         const review = () => cli('review', '--runtime-evidence', evidence.path);
+        await approveCandidateFixtures(f, cli);
         const current = operation === 'record' && await review();
         const decision = current && acceptance('final-model', current.fingerprint, current.subject, current.reviewedRuntimePath);
         const folder = f.file(scope.host + (operation === 'review' ? '/runtime-review' : '/decisions/final-model'));
@@ -4227,6 +4241,7 @@ isolatedTest('publication', 'the real host routes keep voiced runtime evidence g
         timing:{ maxDriftSamples:0, displayFramesPerSecond:60, observedFrames:240 } });
       const destination = 'assets/models/voiced-release', target = f.file(destination);
       const review = () => cli('review', '--runtime-evidence', observation.path);
+      await approveCandidateFixtures(f, cli);
       let grant;
       if (boundary === 'publication revalidation' || boundary === 'current grant') {
         const accepted = await review();
@@ -5781,6 +5796,7 @@ isolatedTest('bake', 'bake requires the exact independently reviewed rig and kee
   await assert.rejects(cli('promote', '--destination', 'assets/models/smith', '--authorization', 'unused.json'), /production engine evidence/);
   assert.equal(fs.existsSync(f.file('assets/models/smith')), false);
   await t.test('publication commitment rechecks the reserved recipe and selected rig decisions', async sub => {
+    await approveCandidateFixtures(f, cli);
     const productionObservation = f.save(evidenceRoot + 'production-protocol.json', {
       ...read(f.root, runtimeEvidence), qualification: 'production'
     });
@@ -6099,6 +6115,143 @@ test('timing reports derive percentiles from calibrated contact transitions', t 
   assert.throws(() => verify(sameCrossing, signedAliases), /same contact transition and physical lip-tooth probe must not overlap/);
   const distinctSurfaces = signedAliases.map((probe, index) => ({ ...probe, teeth: { node: 7 + index, name: probe.teeth.name } }));
   assert.equal(verify(sameCrossing, distinctSurfaces).passed, true);
+});
+
+test('candidate review stages bind assembled inputs and baked motion to independent invocations', async t => {
+  const f = fixture(t);
+  const source = f.save('models/input-review.blend', 'Synthetic authored rig');
+  const tool = f.save('tools/input-review-blender', 'Synthetic executable identity');
+  const authorization = f.save('models/input-review-rights.json', { schemaVersion:'bubo-performance-input-authorization/v1',
+    task, purpose:'model-to-performance', scope:'rig-authoring', source, expiresAt:'2099-01-01T00:00:00Z', authorized:true });
+  const authoring = { source, authorization, blender:{ path:f.file(tool.path), sha256:tool.sha256 },
+    correspondence:fixtureCorrespondence(f, source) };
+  const workers = [{ id:'fixture-author', model:'fixture', effort:'medium' }];
+  async function prepare(version, prior, value) {
+    const track = f.save('inputs/' + version + '-track.json', { ...f.trackValue, channels:[
+      { ...f.trackValue.channels[0], keys:[{ tick:'24000', value }] }] });
+    const recipe = f.save('inputs/' + version + '-recipe.json', { ...f.recipeValue, sources:[{ track }] });
+    const brief = f.save('inputs/' + version + '-brief.json', { ...f.briefValue, authoring, recipe });
+    const { manifest } = await f.init({ version, brief:brief.path, 'parent-manifest':prior });
+    return { manifest:manifest.path, workers, kind:'inputs' };
+  }
+  const first = await prepare('stage-one', undefined, 1);
+  const cli = (input, operation, ...args) => run([operation, '--root', f.root, '--manifest', input.manifest, ...args], f.native);
+  const stage = (input, kind) => cli(input, 'review', '--kind', kind);
+  const firstSubject = await stage(first, 'inputs');
+  const record = (input, packet, reviewer, approved) => {
+    const decision = f.save(scope.taskRoot + '/' + reviewer + '-' + packet.kind + '.json',
+      { kind:packet.kind, fingerprint:packet.fingerprint, reviewer, decision:approved ? 'approved' : 'rejected',
+        human:false, reason:'Synthetic stage decision.', modelReview:modelReceipt(packet.subject, reviewer, approved, ['fixture-author']) });
+    return cli(input, 'record', '--kind', packet.kind, '--reviewer', reviewer, '--evidence', decision.path);
+  };
+  await assert.rejects(record(first, firstSubject, 'fixture-author', true), /independent adversarial reviewer/);
+  await assert.rejects(cli(first, 'review', '--kind', 'inputs', '--runtime-evidence', 'other.json'), /Select one/);
+  const originalLink = fs.linkSync;
+  let changed = false;
+  const replace = t.mock.method(fs, 'linkSync', (from, to) => {
+    originalLink(from, to);
+    if (to.endsWith(path.join('decisions','inputs','000001.json'))) {
+      fs.appendFileSync(f.file(scope.taskRoot + '/replaced-inputs.json'), ' ');
+      changed = true;
+    }
+  });
+  try {
+    await assert.rejects(record(first, firstSubject, 'replaced', true), /Candidate review evidence changed/);
+    assert.equal(changed, true);
+  } finally { replace.mock.restore(); }
+  async function replaceRetainedReview(version, folder, commit) {
+    const previous = read(f.root, locations(task, asset, version).host + '/decisions/inputs/000001.json');
+    const evidenceFile = f.file(previous.evidence.path), bytes = fs.readFileSync(evidenceFile);
+    let linked;
+    const hook = t.mock.method(fs, 'linkSync', (from, to) => {
+      originalLink(from, to);
+      if (path.basename(path.dirname(to)) === folder) {
+        linked = to;
+        fs.appendFileSync(evidenceFile, ' ');
+      }
+    });
+    try {
+      await assert.rejects(commit(), /review evidence changed during commitment/);
+      assert.ok(linked, 'the target was linked before the retained receipt changed');
+      assert.equal(fs.existsSync(linked), false, 'the stale approval must be withdrawn');
+    } finally {
+      hook.mock.restore();
+      fs.writeFileSync(evidenceFile, bytes);
+    }
+  }
+  let corrected;
+  const seen = [];
+  const session = {
+    availableReviewers:() => [{ mode:'adversarial', model:'reviewer', effort:'medium' }],
+    review(candidate, profile) {
+      seen.push(candidate.subject);
+      assert.equal(candidate.candidate.manifest.path, candidate.manifest);
+      assert.equal(candidate.candidate.inputs.material.tracks[0].kind, 'authored');
+      return { subject:candidate.subject, reviewer:{ ...profile, id:'stage-reviewer-' + seen.length },
+        verdict:seen.length === 1 ? 'revise' : 'pass', summary:'Inspected exact synthetic take.',
+        findings:seen.length === 1 ? ['Reduce the left blink.'] : [] };
+    },
+    async revise(candidate) {
+      const unchanged = await prepare('stage-copy', candidate.manifest, 1);
+      await assert.rejects(record(unchanged, await stage(unchanged, 'inputs'), 'renamed', true), /changed candidate bytes/);
+      corrected = await prepare('stage-two', candidate.manifest, .5);
+      const replacement = await stage(corrected, 'inputs');
+      await replaceRetainedReview('stage-one', 'inputs', () => record(corrected, replacement, 'changed-parent', true));
+      return corrected;
+    }
+  };
+  const repeat = await prepare('stage-repeat', undefined, .75);
+  let repeatInvocations = 0;
+  await assert.rejects(runReviewLoop(f.root, repeat, f.native, {
+    ...session,
+    review(candidate, profile) {
+      repeatInvocations++;
+      return { subject:candidate.subject, reviewer:{ ...profile, id:'repeat-reviewer-' + repeatInvocations },
+        verdict:'revise', summary:'The blink still needs adjustment.', findings:['Reduce the left blink.'] };
+    },
+    revise:candidate => prepare('stage-repeat-copy', candidate.manifest, .75)
+  }), /changed candidate bytes/);
+  assert.equal(repeatInvocations, 1, 'renaming identical material must stop before another model invocation');
+  await runReviewLoop(f.root, first, f.native, session);
+  assert.equal(seen.length, 2);
+  assert.notEqual(seen[0], seen[1]);
+  assert.equal((await f.later('status', first.manifest)).reviews.inputs.recordedVerdict, 'revise');
+  const rig = await cli(corrected, 'prepare-rig');
+  const rigDecision = f.save(scope.taskRoot + '/stage-rig.json', { kind:'rig', fingerprint:rig.inspection.sha256,
+    reviewer:'stage-rig', decision:'approved', human:false, reason:'Synthetic rig approval.',
+    modelReview:modelReceipt(rig.review.subject, 'stage-rig', true) });
+  const baked = await cli(corrected, 'bake', '--rig-review', rigDecision.path);
+  const motion = await stage(corrected, 'performance');
+  assert.deepEqual(motion.candidate.bakeReceipt, baked.bakeReceipt);
+  assert.deepEqual(motion.candidate.package, baked.package);
+  const { effectiveEngine:id, contractSha256, definitionSha256, registrySha256 } =
+    read(f.root, locations(task, asset, 'stage-two').host + '/state.json').policy.engine;
+  const evidence = f.save(scope.taskRoot + '/stage-runtime.json', {
+    schemaVersion:'hephaera-performance-runtime/v1', qualification:'production', manifest:motion.candidate.manifest,
+    package:baked.package, clip:'PerformanceFace', clock, engine:{ id, contractSha256, definitionSha256, registrySha256 },
+    build:f.save(scope.taskRoot + '/stage-build.json', { fixture:true }), device:'Synthetic stage protocol',
+    artifacts:Object.fromEntries(['closeUp','gameplay','playbackLog','profile'].map(name =>
+      [name,f.save(scope.taskRoot + '/stage-' + name + '.json', { name })])),
+    checks:{ actualEngine:true, normalSpeed:true, closeUp:true, gameplayCamera:true, bodyOwnership:true,
+      pause:true, seek:true, interrupt:true, cleanup:true, twoActors:true, audioSync:false },
+    timing:{ maxDriftSamples:0, displayFramesPerSecond:60, observedFrames:240 } });
+  const runtimeReview = () => cli(corrected, 'review', '--runtime-evidence', evidence.path);
+  await assert.rejects(runtimeReview(), /independent performance review must pass/);
+  await assert.rejects(record(corrected, motion, 'fixture-author', true), /independent adversarial reviewer/);
+  await replaceRetainedReview('stage-repeat', 'performance', () => record(corrected, motion, 'changed-sibling', true));
+  await runReviewLoop(f.root, { ...corrected, kind:'performance' }, f.native, session);
+  assert.equal((await f.later('status', corrected.manifest)).reviews.performance.recordedVerdict, 'pass');
+  await replaceRetainedReview('stage-one', 'runtime-review', runtimeReview);
+  const packet = read(f.root, (await runtimeReview()).reviewedRuntimePath);
+  assert.deepEqual(packet.approvals.inputs, motion.candidate.inputsDecision);
+  assert.equal(read(f.root, packet.approvals.performance).subject, motion.subject);
+  await record(corrected, await stage(corrected, 'inputs'), 'new-input-review', true);
+  await assert.rejects(runtimeReview(), /independent performance review must pass/);
+  const current = await stage(corrected, 'performance');
+  assert.notEqual(current.subject, motion.subject);
+  await assert.rejects(record(corrected, motion, 'old-motion', true), /current independent model review subject/);
+  await record(corrected, current, 'revise-motion', false);
+  await assert.rejects(record(corrected, current, 'retry-motion', true), /changed exact subject/);
 });
 
 test('session review sends findings to the worker and records each fresh candidate verdict', async t => {

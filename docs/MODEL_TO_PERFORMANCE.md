@@ -189,18 +189,24 @@ For an installed runtime that advertises Blender authoring, add `authoring` to t
 When the approved model and editable source are separate files, or the brief names a body clip, set `authoring.correspondence` to an exact `hephaera-performance-authoring-correspondence/v1` receipt. This applies to clips embedded in the approved editable model as well as clips received from a reviewed body action. The receipt binds the approved `model`, editable `source`, calibrated `rig`, optional `body` and selected `bodyClip`. The independent reviewer checks topology, bind pose and the clip binding on those exact inputs. Use `authoringSubject` from `performance-pipeline.cjs` to form the model-review subject for that input set.
 
 ```bash
+bash "$performance" review --manifest "$manifest" --kind inputs
+bash "$performance" record --manifest "$manifest" --kind inputs --reviewer "$inputs_reviewer" --evidence "$inputs_decision"
 bash "$performance" prepare-rig --manifest "$manifest"
 bash "$performance" review --manifest "$manifest"
 bash "$performance" record --manifest "$manifest" --kind rig --reviewer "$rig_reviewer" --evidence "$rig_decision"
 bash "$performance" compose --manifest "$manifest"
 bash "$performance" bake --manifest "$manifest"
+bash "$performance" review --manifest "$manifest" --kind performance
+bash "$performance" record --manifest "$manifest" --kind performance --reviewer "$motion_reviewer" --evidence "$motion_decision"
 bash "$performance" export --manifest "$manifest"
 bash "$performance" verify-package --manifest "$manifest"
 ```
 
+For `inputs`, inspect the validated model, body action, rig, selected dialogue, source tracks, timing and direction together. For `performance`, inspect the composed curves and verified baked motion with the approved inputs and rig. Each command returns a task-local `reviewedCandidatePath`, `fingerprint` and exact model-review `subject`. The performance packet binds the current input decision. A replacement input decision requires another motion review.
+
 Set the reviewer and decisions from the actual review invocation. Choose the available adversarial model or an independent reviewer at a strictly higher reasoning effort than the worker. Preserve the technical result and the full model verdict. A request for revision goes back to the worker and requires a changed subject and fresh model invocation before acceptance.
 
-A session that exposes model and worker invocations can use `runReviewLoop` in `commands/lib/performance-release.cjs`. Its session adapter reports available reviewer profiles, invokes the selected reviewer and sends findings to the worker. It only records receipts returned by real model invocations and requires a corrected version to identify its exact parent manifest. The shell command accepts these receipts through `record` when the session dispatches review separately.
+A session that exposes model and worker invocations can use `runReviewLoop` in `commands/lib/performance-release.cjs`. Pass the manifest and worker identities with `kind` set to `inputs`, `rig` or `performance`. Supply `runtimeEvidence` for the final runtime review. Its session adapter reports available reviewer profiles, invokes the selected reviewer and sends findings to the worker. It only records receipts returned by real model invocations and requires a corrected version to identify its exact parent manifest. The shell command accepts these receipts through `record` when the session dispatches review separately.
 
 Pass `--parent-manifest` with a new `--version` to retain the old candidate and immutable ancestry. Reuse unchanged authorized imported tracks when adjusting an authored expression. A changed audio take needs new articulation and review. Review the actual export with final audio at both close-up and gameplay distances when the installed toolchain supports the round trip.
 
@@ -258,6 +264,8 @@ When testing with a compatible pin, add `--contact-timing` to the installed cont
 
 ## Runtime acceptance and promotion
 
+Production runtime review binds the current passing input and performance decisions to the exact runtime packet. Older receipts remain available for inspection. Complete any missing reviews and obtain a fresh runtime decision before a new release. Private technical baking, package verification and fixture playback remain available to prepare review evidence.
+
 Store runtime evidence inside the active task. A `hephaera-performance-runtime/v1` document records `qualification` as `production` or `fixture`, exact manifest and package references, `clip`, `clock`, and the engine receipt identity. The `engine` object uses `id`, `contractSha256`, `definitionSha256` and `registrySha256`. Include the hashed game `build` evidence, observations for the actual `device`, and the exact runtime `audio` interval and hashed `audioFile` for voiced performances.
 
 Record boolean observations in `checks` for `actualEngine`, `normalSpeed`, `closeUp`, `gameplayCamera`, `bodyOwnership`, `pause`, `seek`, `interrupt`, `cleanup`, `twoActors` and `audioSync`. Capture timing under `timing` with `maxDriftSamples`, `displayFramesPerSecond` and `observedFrames`. Supply distinct hash-bound `closeUp`, `gameplay`, `playbackLog` and `profile` artifacts. Production acceptance requires the measured drift to stay within one displayed frame. The audio check applies to voiced performances.
@@ -285,6 +293,8 @@ node .hephaera/commands/lib/bubo-runtime.cjs resource model-to-performance/engin
 After `verify-package`, call the module's `openThreePerformanceReview` from a private review scene. Supply the exact package digest, inventory and bounded local reader, plus the project's locked Three.js build identity, installed `GLTFLoader` and a callback that uses the host renderer. Call `present()` from your review render loop. Supply camera objects for `selectView('close-up')`, `selectView('three-quarter')` and `selectView('gameplay')`. Use the actual host gameplay camera for the gameplay view.
 
 For a voiced take, use the [separately authorized dialogue take](#preparing-inputs) and supply its local bytes through `localAudio: { approval, bytes }`. The approval identifies the exact file digest, audio asset ID, playable sample interval, sample rate and decoded frame count. Use that sample rate for the review AudioContext and resume it from the reviewer's play gesture. The portable package refers to the dialogue by asset ID and interval. Keep the audio bytes, approval and private notes in authorized storage.
+
+For an authorized captured or hybrid comparison, supply the optional `localSource` port described in the pinned Bubo engine guide. Check that the existing private grant explicitly covers the reviewer, the intended local preview and the exact capture bytes. Keep the original video's hash and the grant's hash scoped to the task. Build the source anchors from the same capture clock and reviewed retime used for composition. The preview checks authorization before opening the local source and again before presenting a frame. It renders the source muted against the candidate's master clock and omits it from the audio-only pass. The sealed package and runtime packet carry no private source footage or grant.
 
 The preview opens paused at sample zero. Use `play()`, `pause()`, `seek(sample)` and `step(1)` or `step(-1)` to inspect beats. Select normal speed with `setSpeed(1)` or half speed with `setSpeed(0.5)`. The `picture-and-audio`, `muted-motion` and `audio-only` passes let you check combined playback, posing and dialogue separately. Audio-only requires a voiced take. Call `dispose()` when the review closes.
 
