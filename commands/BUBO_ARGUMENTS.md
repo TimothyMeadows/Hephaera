@@ -64,6 +64,8 @@ Action resources live under `.hephaera/runtime/bubo/resources/model-to-action/`.
 
 Use `model-to-performance.sh --help` for operation-specific arguments. `doctor` reports the pinned runtime capability and `setup` plans prerequisites. Start a new version with `init --task TASK --asset ASSET --version VERSION --actor ACTOR --brief FILE`. All subsequent stages take the task-local `--manifest FILE`. The wrapper builds the protected execution context and binds the operation, request, selected engine and exact references to the runtime result. See the [facial performance guide](../docs/MODEL_TO_PERFORMANCE.md) for the directed fixture and provider requirements.
 
+Use `setup --task TASK --bundle --selection FILE` to plan copying a complete local provider bundle. `provision --task TASK --bundle --selection FILE --execute` copies and verifies it after checking the exact bundle authorization. Both commands require a pin that advertises bundle support. Register the installed payload before running the provider. [Offline bundle setup](../docs/MODEL_TO_PERFORMANCE.md#plan-and-install-a-local-provider-bundle)
+
 Use `setup --task TASK --selection FILE` for offline inventory verification. `provision --task TASK --selection FILE --execute` records the exact verified local installation with separate setup authorization. [Provider registration](../docs/MODEL_TO_PERFORMANCE.md#register-an-existing-offline-provider)
 
 Use `speech --task TASK --purpose PURPOSE --selection FILE` to produce a private articulation track. The selection defaults to Audio2Face regression. Select `audio2face-3d-diffusion` explicitly for offline diffusion when the pinned runtime advertises it. [Local speech source](../docs/MODEL_TO_PERFORMANCE.md#local-speech-source)
