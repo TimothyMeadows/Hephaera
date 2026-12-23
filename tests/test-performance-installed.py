@@ -472,7 +472,7 @@ def prepared_capture_fixture(host, ffmpeg, decoder_sha256, cli, pin):
             "frames": frames, "decoderSha256": decoder_sha256, "result": result}
 
 
-def native_fixture(host, base, blender, cli, task, *, contact=False, calibration=False, timing=False):
+def native_fixture(host, base, blender, cli, task, *, contact=False, calibration=False, timing=False, lip_tooth=False):
     asset = "contact-rig" if contact else "fixture-rig"
     inputs = host / ("contact-inputs" if contact else "native-inputs")
     inputs.mkdir()
@@ -493,19 +493,27 @@ def native_fixture(host, base, blender, cli, task, *, contact=False, calibration
         save(file, value)
         return ref(file)
 
-    launch("fixtures/rigs/create_contact_actor.py" if contact else "fixtures/rigs/create_actor.py", "--output", source)
+    launch("fixtures/rigs/create_contact_actor.py" if contact else "fixtures/rigs/create_actor.py", "--output", source,
+           *(["--labiodental"] if lip_tooth else []))
     source_ref = ref(source)
     job = put("calibration.json", {"schemaVersion": "bubo-performance-blender-job/v1", "operation": "inspect",
                                   "root": str(host), "input": source_ref, "outputDir": inputs.name + "/calibration"})
     launch("blender/performance.py", "--job", host / job["path"])
     inspected = json.loads((inputs / "calibration/inspection.json").read_bytes())
     if contact:
+        targets = [("lip.seal", "Seal"), ("lip.intrude", "Intrude")]
+        if lip_tooth:
+            targets.append(("lip.tooth", "Labiodental"))
         rig_channels = [{"id": key, "region": "articulation", "neutral": 0, "minimum": 0, "maximum": 1,
                          "target": {"kind": "shapeKeyWeight", "object": "LowerLip", "name": label}}
-                        for key, label in (("lip.seal", "Seal"), ("lip.intrude", "Intrude"))]
+                        for key, label in targets]
         # Place the closure and intrusion boundaries on the 100-tick output grid.
         keys = [("lip.seal", ((0, 0), (23600, 0), (23800, 1), (32000, 1), (32200, 0), (48000, 0))),
                 ("lip.intrude", ((0, 0), (29800, 0), (30000, 1), (31000, 1), (31200, 0), (48000, 0)))]
+        if lip_tooth:
+            keys[1] = ("lip.intrude", (*keys[1][1][:-1], (39800, 0), (40000, 1), (40400, 1), (40600, 0), (48000, 0)))
+            keys.append(("lip.tooth", ((0, 0), (15800, 0), (16000, 1), (16400, 1), (16600, 0),
+                                      (39800, 0), (40000, 1), (40400, 1), (40600, 0), (48000, 0))))
     else:
         eyes = [("blink.left", "BlinkLeft", 0.075, 0.75), ("blink.right", "BlinkRight", 0, 0.16)]
         rig_channels = [{"id": identifier, "region": "upper-face", "neutral": neutral, "minimum": 0, "maximum": 1,
@@ -589,7 +597,8 @@ def native_fixture(host, base, blender, cli, task, *, contact=False, calibration
     if calibrated is not None:
         result["calibration"] = calibrated
     if contact:
-        result["measurements"] = contact_measurements(host, cli, baked, initialized["manifest"], prepared, evidence, ref, task, timing=timing)
+        result["measurements"] = contact_measurements(host, cli, baked, initialized["manifest"], prepared, evidence, ref, task,
+                                                      timing=timing, lip_tooth=lip_tooth)
         assert ref(source) == source_ref
     return result
 
@@ -624,7 +633,7 @@ def calibration_checks(host, cli, manifest, prepared, ref, task):
     return result
 
 
-def contact_measurements(host, cli, bake, manifest, prepared, review, ref, task, *, timing=False):
+def contact_measurements(host, cli, bake, manifest, prepared, review, ref, task, *, timing=False, lip_tooth=False):
     package_path = host / bake["package"]["path"]
     package = json.loads(package_path.read_bytes())
     candidate = package_path.with_name(package["glb"]["path"])
@@ -677,6 +686,11 @@ def contact_measurements(host, cli, bake, manifest, prepared, review, ref, task,
     assert set(failed) == {"lost-contact", "penetration"} and failed["lost-contact"] > .015 and failed["penetration"] < -.005
     assert ref(candidate) == candidate_ref and ref(package_path) == bake["package"]
     results = {"passed": good, "thresholdFailures": bad, "failedDistancesMeters": failed}
+    if lip_tooth:
+        probe = {"id": "lip-tooth", "kind": "lip-tooth-contact", "first": lower, "teeth": mesh("UpperTooth"),
+                 "minimumClearance": -.0001, "maximumGap": .001}
+        results["lipTooth"] = labiodental_measurements(host, cli, bake, manifest, package, ref, directory,
+                                                       {**plan, "probes": [probe]}, measure, timing)
     if not timing:
         return results
 
@@ -704,6 +718,50 @@ def contact_measurements(host, cli, bake, manifest, prepared, review, ref, task,
     assert timing_receipt["measurement"] == measurement["receipt"] and timing_receipt["contactReport"] == measurement["evidence"]
     assert ref(host / measurement["evidence"]["path"]) == measurement["evidence"]
     return {**results, "timing": scored, "measuredTimingBracket": event["bracket"]}
+
+
+def labiodental_measurements(host, cli, bake, manifest, package, ref, directory, plan, measure, timing):
+    def window(identifier, start, end):
+        return {"id": identifier, "startTick": str(start), "endTick": str(end), "stepTicks": "100", "probes": ["lip-tooth"]}
+
+    def observations(result):
+        evidence = host / result["evidence"]["path"]
+        assert ref(evidence) == result["evidence"]
+        return json.loads(evidence.read_bytes())["metrics"]["observations"]
+
+    band = measure("tooth-band", {**plan, "windows": [window("contact", 16000, 16300), window("gap", 15500, 15500),
+                                                       window("penetration", 40100, 40100)]})
+    seen = observations(band)
+    assert band["failureCount"] == 2 and all(row["kind"] == "lip-tooth-contact" for row in seen)
+    assert all(abs(row["value"]) <= .0001 and row["passed"] for row in seen if row["window"] == "contact")
+    failures = {row["window"]: row["value"] for row in seen if not row["passed"]}
+    assert failures["gap"] > .02 and failures["penetration"] < -.001
+    if not timing:
+        return {"measurement": band, "failedDistancesMeters": failures}
+
+    def score(name, search, events, error=None):
+        measurement = measure(name, {**plan, "windows": search})
+        probes = directory / (name + ".json")
+        annotations = directory / (name + "-annotations.json")
+        save(annotations, {"schemaVersion": "bubo-performance-contact-timing-annotations/v1", "package": bake["package"],
+                           "probes": ref(probes), "clip": package["clip"], "clock": package["clock"], "events": events})
+        return cli("contact-timing", "--manifest", manifest["path"], "--measurement", measurement["receipt"]["path"],
+                   "--annotations", ref(annotations)["path"], error=error)
+
+    def annotation(identifier, transition, before, after):
+        return {"id": identifier, "window": identifier, "probe": "lip-tooth", "transition": transition,
+                "earliestTick": str(before), "latestTick": str(after)}
+
+    events = [annotation("labiodental-onset", "close", 15900, 16000), annotation("labiodental-release", "open", 16400, 16500)]
+    scored = score("tooth-timing", [window("labiodental-onset", 15700, 16200), window("labiodental-release", 16300, 16700)], events)
+    result = json.loads((host / scored["evidence"]["path"]).read_bytes())
+    assert scored["matchedEvents"] == 2 and not scored["passed"] and "p95AbsoluteError" not in result["metrics"]
+    brackets = [item["bracket"] for item in result["metrics"]["events"]]
+    assert all(item["outcome"] == "within" for item in result["metrics"]["events"])
+    assert brackets == [{"beforeTick": row["earliestTick"], "afterTick": row["latestTick"]} for row in events]
+    score("tooth-intrusion-timing", [window("intrusion", 39700, 40200)],
+          [annotation("intrusion", "close", 39900, 40000)], error="penetration")
+    return {"measurement": band, "failedDistancesMeters": failures, "timing": scored, "brackets": brackets}
 
 
 def main():
@@ -838,7 +896,9 @@ def main():
         if options.calibrate:
             print(f"PASS: {form}, private inspected-rig calibration before independent review", flush=True)
         if options.contact_qa:
-            results[form]["contact"] = native_fixture(host, base, blender, cli, task, contact=True, timing=options.contact_timing)
+            lip_tooth = "lip-tooth-contact" in doctor["capability"].get("contactProbeKinds", [])
+            results[form]["contact"] = native_fixture(host, base, blender, cli, task, contact=True,
+                                                       timing=options.contact_timing, lip_tooth=lip_tooth)
             print(f"PASS: {form}, installed contact measurement, detected threshold failures and stale probe rejection", flush=True)
             if options.contact_timing:
                 print(f"PASS: {form}, exact retained contact samples score the independently marked visual transition", flush=True)
