@@ -25,7 +25,7 @@ const grammar = new Map([
   ['calibrate', { required: ['root', 'manifest', 'calibration'] }],
   ['contact-qa', { required: ['root', 'manifest', 'probes'] }],
   ['contact-timing', { required: ['root', 'manifest', 'measurement', 'annotations'] }],
-  ['review', { required: ['root', 'manifest'], optional: ['runtime-evidence'] }],
+  ['review', { required: ['root', 'manifest'], optional: ['kind', 'runtime-evidence'] }],
   ['provision', { required: ['root', 'task', 'selection'], optional: ['execute'] }],
   ['record', { required: ['root', 'manifest', 'kind', 'reviewer', 'evidence'] }],
   ['promote', { required: ['root', 'manifest', 'destination', 'authorization'] }],
@@ -51,7 +51,7 @@ function help() {
     'bake --root ROOT --manifest MANIFEST [--rig-review REVIEW]',
     'contact-qa --root ROOT --manifest MANIFEST --probes CALIBRATED_JSON (private measurement)',
     'contact-timing --root ROOT --manifest MANIFEST --measurement CONTACT_QA_RESULT --annotations VISUAL_EVENTS_JSON',
-    'review --root ROOT --manifest MANIFEST [--runtime-evidence RUNTIME_JSON]',
+    'review --root ROOT --manifest MANIFEST [--kind inputs|rig|performance | --runtime-evidence RUNTIME_JSON]',
     'admit-voice --root ROOT --task ID --purpose PURPOSE --selection AUDIO_SELECTION_JSON (read-only)',
     'provision --root ROOT --task ID --selection REGISTRATION_JSON [--execute] (record an authorized local registration)',
     'record --root ROOT --manifest MANIFEST --kind KIND --reviewer ID --evidence FILE',
@@ -78,6 +78,8 @@ function parse(values) {
   }
   for (const key of contract.required) if (!Object.hasOwn(options, key)) pipeline.fail('Explicit --' + key + ' is required.');
   if (options.brief && options.manifest) pipeline.fail('Select a brief or manifest for diagnostics.');
+  if (operation === 'review' && options.kind && (!['inputs', 'rig', 'performance'].includes(options.kind)
+      || options['runtime-evidence'])) pipeline.fail('Select one input, rig, performance or runtime review.');
   if (operation === 'setup' && (Boolean(options.task) !== Boolean(options.selection) || options.brief && options.selection))
     pipeline.fail('Choose a brief or use --task and --selection together for offline registration.');
   return { operation, options };

@@ -585,6 +585,25 @@ def native_fixture(host, base, blender, cli, task, *, contact=False, calibration
     evidence = ref(rig_review)
     assert cli("record", "--manifest", manifest, "--kind", "rig", "--reviewer", "fixture-independent",
                "--evidence", evidence["path"])["verdict"] == "pass"
+
+    def candidate_review(kind):
+        current = cli("review", "--manifest", manifest, "--kind", kind)
+        packet = host / current["reviewedCandidatePath"]
+        assert current["kind"] == kind and current["fingerprint"] == digest(packet)
+        assert current["candidate"] == json.loads(packet.read_bytes())
+        assert current["candidate"]["manifest"] == initialized["manifest"]
+        receipt = acceptance(source_ref)["modelReview"]
+        reviewer = "fixture-independent-" + kind
+        receipt.update(subject=current["subject"], reviewer={**receipt["reviewer"], "id": reviewer})
+        fixture_decision = host / f".hephaera/.cache/tasks/{task}/{asset}-{kind}-review.json"
+        save(fixture_decision, {"kind": kind, "human": False, "decision": "approved", "reviewer": reviewer,
+             "fingerprint": current["fingerprint"], "reason": "Synthetic review protocol fixture.", "modelReview": receipt})
+        approved = cli("record", "--manifest", manifest, "--kind", kind, "--reviewer", reviewer,
+                       "--evidence", ref(fixture_decision)["path"])
+        assert approved["verdict"] == "pass" and approved["subject"] == current["subject"]
+        return {"packet": ref(packet), "decision": approved["decision"], "candidate": current["candidate"]}
+
+    inputs_review = candidate_review("inputs")
     assert cli("compose", "--manifest", manifest)["stage"] == "composed"
     baked = cli("bake", "--manifest", manifest)
     assert baked["stage"] == "baked" and baked["valid"] and ref(source) == source_ref
@@ -593,7 +612,12 @@ def native_fixture(host, base, blender, cli, task, *, contact=False, calibration
     assert exported["package"] == baked["package"] == validation["package"]
     assert cli("validate", "--manifest", manifest)["bakeReceipt"] == baked["bakeReceipt"]
     assert cli("status", "--manifest", manifest)["stage"] == "baked"
+    performance_review = candidate_review("performance")
+    assert performance_review["candidate"]["inputsDecision"] == inputs_review["decision"]
+    assert performance_review["candidate"]["package"] == baked["package"]
     result = {entry: baked[entry] for entry in ("blend", "package", "verification")}
+    result["candidateReviews"] = {kind: {"packet": review["packet"], "decision": review["decision"]}
+                                  for kind, review in (("inputs", inputs_review), ("performance", performance_review))}
     if calibrated is not None:
         result["calibration"] = calibrated
     if contact:

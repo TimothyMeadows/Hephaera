@@ -14,7 +14,8 @@ const { BINARY_LIMIT, CALIBRATED_CONTACT, JSON_LIMIT, SHA, currentExpiry, equal,
   projectFile, read, rootDirectory, write, writeReleaseClaim, finishReleaseClaim, observeFiles, protectProducerMetadata, withContactReadGuard } = require('./performance-pipeline.cjs');
 
 const portableNames = ['bindings.json', 'package.json', 'performance.glb'];
-const reviewKinds = ['rig', 'final-model'];
+const candidateKinds = ['inputs', 'performance'];
+const reviewKinds = ['rig', ...candidateKinds, 'final-model'];
 const checkNames = ['actualEngine', 'normalSpeed', 'closeUp', 'gameplayCamera', 'bodyOwnership', 'pause', 'seek',
   'interrupt', 'cleanup', 'twoActors', 'audioSync'];
 const artifactNames = ['closeUp', 'gameplay', 'playbackLog', 'profile'];
@@ -359,7 +360,10 @@ async function runtimeSubject(root, selected, nativeAdapter, evidence, { require
         || brief.audio && !equal(brief.authoring?.audio, candidate.packet.audio))
       fail('The exported audio binding differs from the exact approved dialogue interval.');
     const observed = observedRuntime(root, selected, observation, candidate, native, state, brief, playbackCustody);
+    const approvals = observation.value.qualification === 'production' && (native.reviewInputs || state.schemaVersion === 'hephaera-performance-host/v1')
+      ? approvedCandidates(root, selected, native, files) : undefined;
     const packet = { schemaVersion: 'hephaera-performance-runtime-review/v1', manifest, package: candidate.ref,
+      ...(approvals && { approvals }),
       verification, evidence: observed.ref, qualification: observed.value.qualification, observedChecksPassed: observed.passed,
       ...(brief.speechQuality && { speechQuality: brief.speechQuality }), ...(observed.contact && { contact: observed.contact }) };
     function recheck() {
@@ -375,14 +379,95 @@ async function runtimeSubject(root, selected, nativeAdapter, evidence, { require
   });
 }
 
-function putPacket(root, selected, packet, recheck) {
+function packetReference(selected, packet, folder) {
   const sha256 = crypto.createHash('sha256').update(JSON.stringify(packet, null, 2) + '\n').digest('hex');
-  const name = selected.host + '/runtime-review/' + sha256 + '.json';
+  return { path:selected.host + '/' + folder + '/' + sha256 + '.json', sha256 };
+}
+
+function putPacket(root, selected, packet, recheck, folder = 'runtime-review') {
+  const { path:name, sha256 } = packetReference(selected, packet, folder);
+  if (folder === 'candidate-review') guardTaskFile(root, selected, { path:name, sha256 });
   recheck();
   if (!fs.existsSync(projectFile(root, name))) return write(root, name, packet, () => recheck);
   const retained = retainedTaskFile(root, selected, { path: name, sha256 });
   recheck();
   return retained;
+}
+
+// Version-specific packets seal all exact identities. Revision checks separately
+// compare the underlying take or motion, so a new manifest alone cannot clear findings.
+function candidateFingerprint(packet) {
+  const content = packet.kind === 'inputs' ? packet.inputs.material
+    : { curves:packet.composition.curves.sha256, package:packet.package.sha256 };
+  return crypto.createHash('sha256').update(JSON.stringify(runtime.canonical(content),
+    (_key, value) => value?.path && SHA.test(value.sha256 ?? '') ? value.sha256 : value)).digest('hex');
+}
+
+function candidatePacket(root, selected, kind, digest) {
+  const ref = { path:selected.host + '/candidate-review/' + digest + '.json', sha256:digest };
+  const { value } = readReviewInput(root, selected, ref);
+  if (value.schemaVersion !== 'hephaera-performance-candidate-review/v1' || value.kind !== kind
+      || value.manifest?.path !== selected.manifest) fail('The reviewed candidate belongs to another version or stage.');
+  return value;
+}
+
+function candidateSubject(root, selected, native, kind, files) {
+  if (!native.reviewInputs?.material || native.manifest?.path !== selected.manifest || native.valid !== true)
+    fail('Candidate review requires the exact validated performance inputs.');
+  const packet = { schemaVersion:'hephaera-performance-candidate-review/v1', kind, manifest:native.manifest,
+    inputs:native.reviewInputs };
+  if (kind === 'performance') {
+    if (!native.composition?.curves || !native.bakedRig?.review || !native.bakeReceipt || !native.package
+        || !native.blend || !native.verification) fail('Performance review requires the verified composition and baked package.');
+    Object.assign(packet, { inputsDecision:approvedCandidate(root, selected, native, 'inputs', files).ref,
+      composition:native.composition, bakedRig:native.bakedRig, bakeReceipt:native.bakeReceipt,
+      blend:native.blend, package:native.package, verification:native.verification });
+  }
+  return packet;
+}
+
+function approvedCandidate(root, selected, native, kind, files) {
+  const packet = candidateSubject(root, selected, native, kind, files);
+  const ref = packetReference(selected, packet, 'candidate-review');
+  const folder = selected.host + '/decisions/' + kind;
+  for (const name of [folder, folder + '-bindings', ref]) files.observe(name);
+  const history = decisions(root, selected, kind, undefined, undefined, files.observe);
+  const current = history.at(-1);
+  if (history.some(item => item.pending) || current?.value.verdict !== 'pass'
+      || current.value.subject !== kind + '/' + ref.sha256)
+    fail('A current independent ' + kind + ' review must pass for this exact candidate.');
+  requireRevisedContent(root, selected, current.subject, history, undefined, files.observe);
+  files.verify();
+  return { ref:current.ref, packet };
+}
+
+function approvedCandidates(root, selected, native, files) {
+  const { ref, packet } = approvedCandidate(root, selected, native, 'performance', files);
+  return { performance:ref, inputs:packet.inputsDecision };
+}
+
+async function reviewCandidate(root, selected, kind, adapter, decisionEvidence) {
+  const files = observeFiles(root, 'Candidate review evidence changed during commitment:');
+  if (decisionEvidence) {
+    guardTaskFile(root, selected, decisionEvidence);
+    files.observe(decisionEvidence);
+  }
+  const manifest = initializedManifest(root, selected, undefined, files.observe);
+  const verified = kind === 'inputs'
+    ? await adapter.run('validate', { root, manifest:selected.manifest, forInputReview:true })
+    : await adapter.run('verify-package', { root, manifest:selected.manifest, forPublication:true });
+  if (!equal(verified.manifest, manifest) || typeof verified.revalidateSource !== 'function')
+    fail('Candidate review requires verification of the exact initialized version.');
+  const packet = candidateSubject(root, selected, verified, kind, files);
+  function recheck() {
+    verified.revalidateSource();
+    files.verify();
+  }
+  const ref = putPacket(root, selected, packet, recheck, 'candidate-review');
+  files.observe(ref);
+  return { subject:{ kind, fingerprint:ref.sha256, subject:kind + '/' + ref.sha256,
+    reviewedCandidatePath:ref.path, observationsFingerprint:candidateFingerprint(packet), candidate:packet },
+    recheck, observe:files.observe };
 }
 
 function runtimeReviewPacket(root, selected, reviewedRuntimePath, discoveryCheck) {
@@ -515,7 +600,7 @@ function retireDecisions(recovery, recheck) {
   for (const record of recovery.values()) record.retire(recheck);
 }
 
-function decisions(root, selected, kind, recovery, discoveryCheck) {
+function decisions(root, selected, kind, recovery, discoveryCheck, observe) {
   const folder = selected.host + '/decisions/' + kind;
   const directory = projectFile(root, folder);
   const entries = fs.existsSync(directory) ? fs.readdirSync(directory).sort() : [];
@@ -528,7 +613,13 @@ function decisions(root, selected, kind, recovery, discoveryCheck) {
     if (!slot.isDirectory() || !/^[0-9]{6}$/.test(slot.name) || Number(slot.name) < 1
         || Number(slot.name) > Math.min(names.length + 1, 512)) fail('Performance review history has a gap or unknown decision binding.');
     const name = slot.name + '.json';
-    if (!names.includes(name)) decisionBinding(root, folder, name)?.assertUncommitted();
+    if (!names.includes(name)) {
+      const directory = folder + '-bindings/' + slot.name;
+      if (!recovery) observe?.(directory);
+      const binding = decisionBinding(root, folder, name);
+      if (binding && !recovery) observe?.(directory + '/' + binding.sha256);
+      binding?.assertUncommitted();
+    }
   }
   const pending = new Map();
   for (const name of entries) {
@@ -541,7 +632,12 @@ function decisions(root, selected, kind, recovery, discoveryCheck) {
   let previous = null;
   return names.map((item, index) => {
     if (item !== String(index + 1).padStart(6, '0') + '.json') fail('Performance review history has a gap or unknown entry.');
+    // Retiring an interrupted writer removes its hard link under the writer's
+    // own identity checks. All other decision files must remain unchanged.
+    if (!recovery || !pending.has(item)) observe?.(folder + '/' + item);
+    observe?.(folder + '-bindings/' + item.slice(0, -5));
     const binding = decisionBinding(root, folder, item);
+    if (binding) observe?.(folder + '-bindings/' + item.slice(0, -5) + '/' + binding.sha256);
     const recordPath = folder + '/' + item;
     const recordDiscovery = discoveryCheck && (reference => {
       const name = typeof reference === 'string' ? reference : reference?.path;
@@ -557,7 +653,12 @@ function decisions(root, selected, kind, recovery, discoveryCheck) {
     const reviewedRuntimePath = kind === 'final-model' ? selected.host + '/runtime-review/' + digest + '.json' : undefined;
     const packet = reviewedRuntimePath ? runtimeReviewPacket(root, selected, reviewedRuntimePath, discoveryCheck).packet : undefined;
     const subject = { kind, subject: value.subject, fingerprint: packet?.package?.sha256 ?? digest, reviewedRuntimePath, contact: packet?.contact };
+    if (candidateKinds.includes(kind)) {
+      observe?.(selected.host + '/candidate-review/' + digest + '.json');
+      subject.observationsFingerprint = candidateFingerprint(candidatePacket(root, selected, kind, digest));
+    }
     fields(value.evidence, ['path', 'sha256'], [], 'retained performance evidence identity');
+    if (observe) observe(taskEvidencePath(selected, value.evidence));
     const { value: recorded } = decision(root, selected, { reviewer: value.reviewer, evidence: value.evidence }, subject, discoveryCheck);
     verifyRetainedDecision({ value }, subject, recorded);
     // An older digest-only rejection still constrains revisions. Only a fresh
@@ -572,14 +673,16 @@ function decisions(root, selected, kind, recovery, discoveryCheck) {
   });
 }
 
-function initializedManifest(root, selected, checkContactIssuance) {
+function initializedManifest(root, selected, checkContactIssuance, observe) {
+  observe?.(selected.host + '/init-result.json');
+  observe?.(selected.manifest);
   const { value: { manifest } } = readSettledInitialization(root, selected);
   if (manifest?.path !== selected.manifest) fail('Retained performance initialization refers to another version.');
   return retainedTaskFile(root, selected, manifest, undefined, checkContactIssuance);
 }
 
-function* reviewAncestors(root, selected, checkContactIssuance) {
-  let child = initializedManifest(root, selected, checkContactIssuance);
+function* reviewAncestors(root, selected, checkContactIssuance, observe) {
+  let child = initializedManifest(root, selected, checkContactIssuance, observe);
   const visited = new Set([child.path]);
   while (true) {
     const parent = read(root, child, undefined, issuedRead(checkContactIssuance, child)).parentManifest;
@@ -588,7 +691,7 @@ function* reviewAncestors(root, selected, checkContactIssuance) {
     if (scope.task !== selected.task || scope.asset !== selected.asset || visited.has(scope.manifest))
       fail('Performance review ancestry changed or escaped the original task and asset.');
     if (visited.size >= 512) fail('This performance version exceeded its retained ancestry bound.');
-    child = initializedManifest(root, scope);
+    child = initializedManifest(root, scope, undefined, observe);
     if (!equal(child, parent)) fail('Retained performance parent manifest identity changed.');
     visited.add(child.path);
     yield scope;
@@ -606,35 +709,43 @@ function requireContactRevision(previous, current) {
     fail('A revision of the same portable candidate must retain its selected contact evidence and measurement coverage.');
 }
 
-function requireRevisedContent(root, selected, subject, history, checkContactIssuance) {
+function requireRevisedContent(root, selected, subject, history, checkContactIssuance, observe) {
   function requireChange(scope, entries) {
     for (const item of entries) {
       if (item.value.verdict !== 'revise') continue;
       if (item.value.subject === subject.subject) fail('An independent revision verdict requires review of a changed exact subject.');
       requireContactRevision(item.subject, subject);
-      const prior = item.packet ? priorObservationFingerprint(root, scope, item.packet)
-        : rigObservationFingerprint(root, scope, item.subject.fingerprint);
+      const prior = item.subject.observationsFingerprint ?? (item.packet ? priorObservationFingerprint(root, scope, item.packet)
+        : rigObservationFingerprint(root, scope, item.subject.fingerprint));
       if (prior === subject.observationsFingerprint)
         fail('An independent revision verdict requires changed candidate bytes or runtime observations.');
     }
   }
+  function checkVersion(scope, sibling) {
+    const folder = scope.host + '/decisions/' + subject.kind;
+    // Absence matters too. An unreviewed sibling must not acquire a conflicting
+    // verdict between the history scan and the link publishing this approval.
+    observe?.(folder);
+    observe?.(folder + '-bindings');
+    if (sibling) {
+      if (!fs.existsSync(projectFile(root, folder)) && !fs.existsSync(projectFile(root, folder + '-bindings'))) return;
+      initializedManifest(root, scope, undefined, observe);
+    }
+    requireChange(scope, decisions(root, scope, subject.kind, undefined, undefined, observe));
+  }
   requireChange(selected, history);
   const checked = new Set([selected.version]);
-  for (const scope of reviewAncestors(root, selected, checkContactIssuance)) {
-    requireChange(scope, decisions(root, scope, subject.kind));
+  const versions = path.posix.dirname(selected.host);
+  observe?.(versions);
+  for (const scope of reviewAncestors(root, selected, checkContactIssuance, observe)) {
+    checkVersion(scope, false);
     checked.add(scope.version);
   }
-  const siblings = fs.readdirSync(projectFile(root, path.posix.dirname(selected.host)), { withFileTypes: true });
+  const siblings = fs.readdirSync(projectFile(root, versions), { withFileTypes: true });
   for (const entry of siblings) {
     if (!entry.isDirectory() || checked.has(entry.name)) continue;
     const scope = locationFromManifest(path.posix.dirname(selected.output) + '/' + entry.name + '/manifest.json');
-    const decisionsPath = projectFile(root, scope.host + '/decisions/' + subject.kind);
-    if (fs.existsSync(decisionsPath) || fs.existsSync(projectFile(root, scope.host + '/decisions/' + subject.kind + '-bindings'))) {
-      const { value: { manifest } } = readSettledInitialization(root, scope);
-      const initialized = retainedTaskFile(root, scope, manifest);
-      if (initialized.path !== scope.manifest) fail('A reviewed performance version lost its exact initialization.');
-      requireChange(scope, decisions(root, scope, subject.kind));
-    }
+    checkVersion(scope, true);
   }
 }
 
@@ -815,14 +926,17 @@ async function runtimeReview(root, selected, evidence, native) {
 }
 
 async function review(root, selected, options, native) {
+  if (candidateKinds.includes(options.kind)) return (await reviewCandidate(root, selected, options.kind, native)).subject;
   if (!options['runtime-evidence']) return (await rigReview(root, selected, native)).subject;
   return (await runtimeReview(root, selected, options['runtime-evidence'], native)).subject;
 }
 
 async function record(root, selected, options, native) {
-  if (!reviewKinds.includes(options.kind)) fail('Record the rig or final-model review kind.');
-  let subject, recheck, checkContactIssuance;
+  if (!reviewKinds.includes(options.kind)) fail('Record the inputs, rig, performance or final-model review kind.');
+  let subject, recheck, checkContactIssuance, observe;
   if (options.kind === 'rig') ({ subject, recheck } = await rigReview(root, selected, native, options.evidence));
+  else if (candidateKinds.includes(options.kind))
+    ({ subject, recheck, observe } = await reviewCandidate(root, selected, options.kind, native, options.evidence));
   else {
     requireSettledStage(root, selected, 'bake');
     const files = observeFiles(root, 'Final performance decision evidence changed during commitment:');
@@ -848,8 +962,8 @@ async function record(root, selected, options, native) {
     if (options.kind === 'final-model' && value.decision === 'approved' && !subject.observedChecksPassed)
       fail('A final pass requires successful runtime checks and any declared speech quality evidence.');
     const recovery = new Map();
-    const history = decisions(root, selected, options.kind, recovery);
-    if (value.decision === 'approved') requireRevisedContent(root, selected, subject, history, checkContactIssuance);
+    const history = decisions(root, selected, options.kind, recovery, undefined, observe);
+    if (value.decision === 'approved') requireRevisedContent(root, selected, subject, history, checkContactIssuance, observe);
     const retained = history.find(item => equal(item.value.evidence, evidence));
     if (recovery.size && (recovery.size !== 1 || !retained || !recovery.has(retained.ref.path)
         || !equal(history.at(-1)?.ref, retained.ref))) fail('Retry the exact interrupted performance decision before recording another review.');
@@ -860,9 +974,9 @@ async function record(root, selected, options, native) {
         const current = decision(root, selected, options, subject);
         if (!equal(current.evidence, evidence)) fail('The interrupted performance decision evidence changed.');
         verifyRetainedDecision(retained, subject, current.value);
-        const reread = decisions(root, selected, options.kind);
+        const reread = decisions(root, selected, options.kind, undefined, undefined, observe);
         if (!equal(reread.map(item => item.ref), history.map(item => item.ref))) fail('Performance review history changed.');
-        if (value.decision === 'approved') requireRevisedContent(root, selected, subject, reread, checkContactIssuance);
+        if (value.decision === 'approved') requireRevisedContent(root, selected, subject, reread, checkContactIssuance, observe);
         recheck?.();
       });
       return { decision: retained.ref, subject: subject.subject, verdict: value.modelReview.verdict };
@@ -2194,8 +2308,8 @@ function latestRetainedDecision(root, selected, kind, checkContactIssuance) {
   const last = history.at(-1);
   if (last?.value.verdict === 'pass') {
     if (history.some(item => item.pending)) fail('Retry the exact interrupted performance decision before using a passing review.');
-    const observationsFingerprint = last.packet ? priorObservationFingerprint(root, selected, last.packet)
-      : rigObservationFingerprint(root, selected, last.subject.fingerprint);
+    const observationsFingerprint = last.subject.observationsFingerprint ?? (last.packet ? priorObservationFingerprint(root, selected, last.packet)
+      : rigObservationFingerprint(root, selected, last.subject.fingerprint));
     requireRevisedContent(root, selected, { ...last.subject, observationsFingerprint }, history, checkContactIssuance);
   }
   return last && { ref: last.ref, value: last.value };
@@ -2219,7 +2333,10 @@ async function runReviewLoop(rootValue, initial, native, session) {
     const selected = locationFromManifest(input.manifest);
     if (selected.task !== initialScope.task || selected.asset !== initialScope.asset)
       fail('A performance review loop must stay with its original task and asset.');
-    const packet = await run('review', { root, manifest: input.manifest, 'runtime-evidence': input.runtimeEvidence }, native);
+    const kind = input.kind ?? initial.kind;
+    if (kind && (!reviewKinds.includes(kind) || (kind === 'final-model') !== Boolean(input.runtimeEvidence)))
+      fail('Select exactly one performance review stage with its applicable evidence.');
+    const packet = await run('review', { root, manifest: input.manifest, kind, 'runtime-evidence': input.runtimeEvidence }, native);
     return { ...input, ...packet, selected };
   }
   let current = await load(initial);
@@ -2247,7 +2364,8 @@ async function runReviewLoop(rootValue, initial, native, session) {
       const next = await load(corrected);
       if (next.kind !== current.kind) fail('A revision cannot switch which quality decision it is resolving.');
       requireContactRevision(current, next);
-      if (next.kind === 'final-model' && next.observationsFingerprint === current.observationsFingerprint)
+      if ((next.kind === 'final-model' || candidateKinds.includes(next.kind))
+          && next.observationsFingerprint === current.observationsFingerprint)
         fail('An independent revision verdict requires changed candidate bytes or runtime observations.');
       current = next;
       return current;

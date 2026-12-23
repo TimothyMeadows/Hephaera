@@ -146,7 +146,7 @@ function stateDetail(root, selected) {
       status.stage = 'baked';
     }
     const { latest } = require('./performance-release.cjs');
-    for (const kind of ['rig', 'final-model']) {
+    for (const kind of ['inputs', 'rig', 'performance', 'final-model']) {
       const decision = latest(root, selected, kind);
       if (decision) (status.reviews ??= {})[kind] = { decision: decision.ref, recordedVerdict: decision.value.verdict,
         subject: decision.value.subject, status: 'historical' };
@@ -1571,7 +1571,8 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
         : undefined;
       const stage = nativeOwnership.stageName(operation);
       const forPublication = operation === 'verify-package' && options.forPublication === true;
-      const stageEvidence = stage || forPublication
+      const forInputReview = operation === 'validate' && options.forInputReview === true;
+      const stageEvidence = stage || forPublication || forInputReview
         ? pipeline.observeFiles(root, 'Performance stage evidence changed during receipt commitment:')
         : undefined;
       let timingState;
@@ -1731,7 +1732,11 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
           const permission = prepared.revalidateAdmission?.();
           prepared.recheckRetainedBake?.(permission);
         }
-        if (forPublication) {
+        if (forInputReview || forPublication) {
+          const reviewInputs = { brief:admitted.briefRef, recipe:admitted.recipe, nativeRecipe:admitted.nativeRecipe,
+            material:admitted.reviewInputs };
+          if (forInputReview)
+            return { ...data, reviewInputs, revalidateSource:stageCommitCheck(prepared, admitted)() };
           const output = admitted.brief.audio?.output;
           const reference = output && [...prepared.scope.values()].find(ref => ref.path === output.path);
           if (output && (reference?.sha256 !== output.sha256 || typeof reference.assertReadAuthority !== 'function'))
@@ -1739,8 +1744,10 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
           const voiceState = admitted.brief.audio?.kind === 'VOICE' ? admitted.brief.audio.state : undefined;
           const dialogueRead = output && { output, assertReadAuthority: reference.assertReadAuthority,
             ...(voiceState && { voiceState }) };
-           return { ...data, rigApproval: { ...prepared.rigApproval, bakeReceipt: prepared.bakeReceipt }, dialogueRead,
-             verifyReleaseContact: prepared.verifyReleaseContact,
+          const { inspection, receipt, review } = prepared.rigApproval;
+          return { ...data, reviewInputs, composition:prepared.retainedComposition, bakedRig:{ inspection, receipt, review },
+            rigApproval: { ...prepared.rigApproval, bakeReceipt: prepared.bakeReceipt }, dialogueRead,
+            verifyReleaseContact: prepared.verifyReleaseContact,
             revalidateSource: stageCommitCheck(prepared, admitted)(), rebindMovedRuntimeFile: stageEvidence.rebindMovedFile };
         }
         return forRigReview(data, prepared);
