@@ -160,10 +160,13 @@ child.on('exit', (code, signal) => { process.exitCode = signal ? 1 : code; });
     assert observed("refused-controls") == list(operations)
     assert worker_witnesses() == baseline
 
-    def verify(phases):
-        dispatches = {phase: observed(phase) for phase in phases}
-        for phase, observed_operations in dispatches.items():
+    def verify(composition_phases, preparation_phases):
+        dispatches = {phase: observed(phase) for phase in (*composition_phases, *preparation_phases)}
+        for phase in composition_phases:
+            observed_operations = dispatches[phase]
             assert observed_operations.count("init") == observed_operations.count("compose") == 1, (phase, observed_operations)
+        for phase, expected in preparation_phases.items():
+            assert dispatches[phase] == expected, (phase, dispatches[phase])
         provider_dispatches = sum(op in operations for ops in dispatches.values() for op in ops)
         final = worker_witnesses()
         claim_delta = len(final["claims"].keys() - baseline["claims"].keys())
@@ -215,12 +218,34 @@ def imported_mode_fixtures(host, base, cli, run, task, *, residual_available=Fal
                              ("lid-left", "upper-face"), ("smile-left", "expression"))
     ]})
     compiler = run(host, "node", base / "commands/lib/bubo-runtime.cjs", "resource",
-                   "model-to-performance/authoring/timed_visemes.py").strip()
+                   "model-to-performance/authoring/timed_visemes.py", extra_env=launch_env("compiler-resource")).strip()
     cue_sheet = put("timed-visemes.json", {"schemaVersion": "bubo-performance-timed-visemes/v1", "clock": clock,
         "neutral": {"jaw": 0, "seal": 0}, "visemes": {"rest": {}, "closed": {"seal": 1}, "open": {"jaw": .25}},
         "cues": [{"sample": "11998", "viseme": "rest"}, {"sample": "11999", "viseme": "closed"},
                  {"sample": "12000", "viseme": "open"}]})
-    compiled = subprocess.run([sys.executable, "-I", "-B", compiler], cwd=host,
+    audit_compiler = '''
+import json
+import os
+import runpy
+import sys
+
+def record(operation):
+    with open(os.environ['FIXTURE_BUBO_TRACE'], 'a', encoding='utf-8') as trace:
+        trace.write(json.dumps({'phase': os.environ['FIXTURE_BUBO_PHASE'],
+                                'operation': operation, 'pid': os.getpid()}) + '\\n')
+
+def observe_child(event, args):
+    if event in ('subprocess.Popen', 'os.system', 'os.exec', 'os.posix_spawn', 'os.spawn', 'os.fork', 'os.forkpty'):
+        record(event)
+        raise RuntimeError('The synthetic timed-viseme compiler attempted to launch a child process.')
+
+script = sys.argv.pop(1)
+record('compiler')
+sys.addaudithook(observe_child)
+runpy.run_path(script, run_name='__main__')
+'''
+    compiled = subprocess.run([sys.executable, "-I", "-B", "-c", audit_compiler, compiler], cwd=host,
+                              env={**os.environ, **launch_env("timed-viseme-compile")},
                               input=(host / cue_sheet["path"]).read_bytes(), capture_output=True, check=True, timeout=20)
     with (host / folder / "speech.json").open("xb") as file:
         file.write(compiled.stdout)
@@ -239,7 +264,8 @@ def imported_mode_fixtures(host, base, cli, run, task, *, residual_available=Fal
                                         "purpose": brief["purpose"], "allowed": True, "take": take, "evidence": ref("rights.txt")})
     audio = {"kind": "recording", **take, "authorization": dialogue}
     dialogue_selection = put("dialogue-selection.json", audio)
-    handoff = cli("admit-voice", "--task", task, "--purpose", brief["purpose"], "--selection", dialogue_selection["path"])
+    handoff = cli("admit-voice", "--task", task, "--purpose", brief["purpose"], "--selection", dialogue_selection["path"],
+                  extra_env=launch_env("original-dialogue-admit"))
     assert handoff["output"] == take["output"] and handoff["playable"] == clock
     ancestry = {"schemaVersion": "hephaera-performance-speech-ancestry/v1", "track": speech["track"], "original": take["output"],
                 "clock": clock, "playableStart": "0", "playableEnd": clock["length"], "evidence": timing_evidence}
@@ -281,7 +307,9 @@ def imported_mode_fixtures(host, base, cli, run, task, *, residual_available=Fal
     hybrid, mix = compose("hybrid", "hybrid", [speech, dub])
     revision, revised = compose("hybrid", "smile-revision", [speech, dub, smile], parent=hybrid["manifest"])
     assert value(gen_curves, "jaw", 12000) == value(mix, "jaw", 12000) == .25
-    assert value(cap_curves, "jaw", 6000) == .75 and value(mix, "seal", 11999) == 1
+    assert value(cap_curves, "jaw", 6000) == .75
+    for curves in (gen_curves, mix):
+        assert [value(curves, "seal", tick) for tick in (11998, 11999, 12000)] == [0, 1, 0]
     assert value(cap_curves, "lid-left", 6000) == value(mix, "lid-left", 12000) == .6
     assert value(mix, "smile-left", 12000) == .4 and value(revised, "smile-left", 12000) == 0
     assert all(mix[name] == revised[name] for name in ("jaw", "seal", "lid-left"))
@@ -294,7 +322,8 @@ def imported_mode_fixtures(host, base, cli, run, task, *, residual_available=Fal
     changed_brief = put("changed-recording-brief.json", {**generated_brief,
         "audio": {"kind": "recording", **changed_take, "authorization": changed_grant}})
     cli("init", "--task", task, "--asset", "smith", "--version", "changed-recording", "--actor", "smith",
-        "--brief", changed_brief["path"], error="original WAV or playable interval differs")
+        "--brief", changed_brief["path"], error="original WAV or playable interval differs",
+        extra_env=launch_env("changed-recording"))
     results = {"generated": generated, "captured": captured, "hybrid": hybrid, "smileRevision": revision,
                "sourceExpressionTick": 6000, "dubExpressionTick": 12000,
                "authoredSpeechTrack": speech["track"], "changedRecordingRejected": True}
@@ -309,7 +338,8 @@ def imported_mode_fixtures(host, base, cli, run, task, *, residual_available=Fal
         assert value(curves, "jaw", 12000) == .25
         results["smileResidual"] = bounded
         phases.append("smile-residual")
-    launch_evidence = verify_launches(phases)
+    launch_evidence = verify_launches(phases, {"compiler-resource": [], "timed-viseme-compile": ["compiler"],
+                                             "original-dialogue-admit": [], "changed-recording": []})
     results["inferenceDispatches"] = launch_evidence["providerDispatchCount"]
     results["inferenceLaunchEvidence"] = launch_evidence
     return results
