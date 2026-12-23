@@ -71,6 +71,7 @@ jobs:
           HEPHAERA_TEST_BUFFERED_BUBO="$performance_runtime" node tests/test-model-to-performance.cjs
           HEPHAERA_TEST_REGISTRATION_BUBO="$performance_runtime" node tests/test-bubo-performance-context.cjs
           node tests/test-performance-gnm-host.cjs
+          node --test tests/test-performance-bundle-provision.cjs
           node --test tests/test-performance-inferred-live.cjs
           node tests/test-performance-rig-copy.cjs
           HEPHAERA_TEST_DIRECTORY_MOVER="$performance_runtime" node tests/test-performance-release.cjs

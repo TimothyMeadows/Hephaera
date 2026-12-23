@@ -12,6 +12,7 @@ const initialization = require('./performance-init.cjs');
 const localInference = require('./performance-inference.cjs');
 const gnmInference = require('./performance-gnm-inference.cjs');
 const providerRegistration = require('./performance-registration.cjs');
+const providerBundle = require('./performance-bundle-provision.cjs');
 const bufferedPlayback = require('./performance-stream.cjs');
 const inferredLive = require('./performance-inferred-live.cjs');
 const { assertNoProtectedVoiceReference, assertNoProtectedVoiceDigest, assertDialogueMetadata } = require('./performance-voice-handoff.cjs');
@@ -871,7 +872,7 @@ function checkedResult(prepared, selected, operation, result, launched) {
     { request: requestRef, context: { path: launched.contextFile, sha256: launched.hostContextSha256 },
       resourceCatalogSha256: prepared.rigCopy.catalog, runtimeBuildSha256: prepared.rigCopy.build }, observe);
   if (prepared.registration)
-    return providerRegistration.checkedResult(root, selected, result.data, operation, prepared.registration,
+    return prepared.registrationHandler.checkedResult(root, selected, result.data, operation, prepared.registration,
       requestRef, launched.hostContextSha256, prepared.build, prepared.observeRegistrationReceipt);
   if (prepared.stream?.request.profile === inferredLive.PROFILE) {
     const { data, commitReservation } = inferredLive.checkedResult(root, selected, result.data, prepared.stream, requestRef, launched.hostContextSha256,
@@ -1236,47 +1237,56 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
   }
 
   async function registerProvider(root, operation, options) {
-    const selected = providerRegistration.locations(ident(options.task, 'task'));
-    if (options.manifest || options.brief || !options.selection || options.execute !== undefined && (options.execute !== true || operation !== 'provision'))
-      fail('Provider registration needs an exact task and selection. Execute is valid on provision only.');
+    const bundle = options.bundle === true;
+    const handler = bundle ? providerBundle : providerRegistration;
+    const selected = handler.locations(ident(options.task, 'task'));
+    if (options.manifest || options.brief || !options.selection || options.bundle !== undefined && !bundle
+        || options.execute !== undefined && (options.execute !== true || operation !== 'provision'))
+      fail('Provider setup needs an exact task and selection. Execute is valid on provision only.');
     return lease(root, async () => {
       transition.assertProductionAllowed(root, WORKFLOW + ' ' + operation);
       const info = metadata.verified(), capability = requireCapability(info, operation);
-      if (!info.capability.build) fail('Provider registration requires the exact verified Bubo build.');
+      if (!info.capability.build) fail('Provider setup requires the exact verified Bubo build.');
       const executeRegistration = options.execute === true;
-      const admit = () => providerRegistration.admit(root, selected, options.selection, capability, executeRegistration);
+      const runtimeRoots = info.folder && runtime.within(root, info.folder)
+        ? [path.relative(root, info.folder).split(path.sep).join('/')] : [];
+      const admit = () => handler.admit(root, selected, options.selection, capability, executeRegistration, runtimeRoots);
       const admitted = admit();
       const { tool, toolRoot } = admitted, scope = new Map(admitted.scope);
       const requestId = 'perf-' + crypto.randomUUID(), stateRoot = selected.host + '/dispatch/' + requestId;
-      const inputs = info.folder && runtime.within(root, info.folder)
-        ? [path.relative(root, info.folder).split(path.sep).join('/')] : [];
-      if (inputs.some(folder => [selected.output, selected.staging, selected.host, toolRoot, localInference.MEDIA_STATE]
-          .some(name => localInference.overlaps(root, folder, name)))) fail('Provider registration overlaps the verified Bubo dependency.');
-      const requestRef = write(root, stateRoot + '/request.json', { schemaVersion: REQUEST, requestId, operation, registration: admitted.request });
+      const inputs = [...runtimeRoots, ...(admitted.inputs ?? [])];
+      if (runtimeRoots.some(folder => [selected.output, selected.staging, selected.host, toolRoot, localInference.MEDIA_STATE]
+          .some(name => localInference.overlaps(root, folder, name)))) fail('Provider setup overlaps the verified Bubo dependency.');
+      const requestRef = write(root, stateRoot + '/request.json', { schemaVersion: REQUEST, requestId, operation,
+        ...(bundle ? { bundleProvision: admitted.request } : { registration: admitted.request }) });
       pipeline.collect(root, scope)(requestRef);
       const context = { schemaVersion: 'bubo-host-context/v1', projectRoot: root, task: selected.task,
-        roots: { state: selected.output, staging: selected.staging, tools: [toolRoot], inputs, outputs: [], mediaState: localInference.MEDIA_STATE },
-        policy: admitted.policy, references: [...scope.values()].map(({ path, sha256, kind }) => ({ path, sha256, kind })), tools: [tool],
+        roots: { state: selected.output, staging: selected.staging, tools: [admitted.toolsRoot ?? toolRoot],
+          inputs, outputs: [], mediaState: localInference.MEDIA_STATE },
+        policy: admitted.policy, references: [...scope.values()].map(({ path, sha256, kind }) => ({ path, sha256, kind })),
+        tools: tool ? [tool] : [],
         budgets: admitted.bounds, permissions: { provisioning: executeRegistration, promotion: false } };
       const flags = new Map([['root', root], ['request', requestRef.path]]);
       if (executeRegistration) flags.set('execute', 'true');
       const resultEvidence = pipeline.observeFiles(root, 'Provider registration dispatch, installation or receipt changed during host commitment:');
       const inventory = pipeline.observeFiles(root, 'Provider registration inventory changed during host commitment:');
       resultEvidence.observe(requestRef);
-      if (executeRegistration) {
+      if (executeRegistration && !bundle) {
         resultEvidence.observe(admitted.request.installation);
         for (const file of admitted.inventoryFiles) inventory.observe(file);
       }
       const prepared = { root, task: selected.task, stateRoot, context, options: flags, scope, requestRef, requestId,
-        tool, registration: admitted, build: info.capability.build, observeRegistrationReceipt: resultEvidence.observe,
+        tool, registration: admitted, registrationHandler: handler, build: info.capability.build,
+        observeRegistrationReceipt: resultEvidence.observe,
         auditLaunch({ context: dispatched }) { resultEvidence.observe(dispatched); },
         revalidateAdmission: verifyAdmission(admitted) };
       const { data, launched } = await dispatch(root, selected, operation, prepared, info);
       const fresh = admit();
       if (!equal(fresh, admitted) || !equal([...fresh.scope.values()], [...admitted.scope.values()]))
-        fail('Provider registration authority or selected installation changed during inventory verification.');
-      if (executeRegistration) write(root, stateRoot + '/registration-result.json', {
-        schemaVersion: 'hephaera-performance-verified-registration/v1', request: requestRef,
+        fail('Provider setup authority or selection changed during inventory verification.');
+      if (executeRegistration) write(root, stateRoot + (bundle ? '/bundle-result.json' : '/registration-result.json'), {
+        schemaVersion: bundle ? 'hephaera-performance-verified-bundle/v1' : 'hephaera-performance-verified-registration/v1',
+        request: requestRef,
         context: { path: launched.contextFile, sha256: launched.hostContextSha256 }, pinned: diagnosticIdentity(info),
         authorization: admitted.authorization, receipt: data.receipt
       }, () => {
