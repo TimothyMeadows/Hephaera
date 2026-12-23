@@ -2,17 +2,21 @@
 
 import argparse
 import ast
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import runpy
 import shutil
 import struct
 import subprocess
 import sys
 import tempfile
+import time
+import uuid
 import wave
 
 
@@ -376,6 +380,140 @@ else:
                                              "review-subject": [], "changed-recording": []})
     results["inferenceDispatches"] = launch_evidence["providerDispatchCount"]
     results["inferenceLaunchEvidence"] = launch_evidence
+    return results
+
+
+def prepared_stream_fixture(host, base, cli, task):
+    """Exercise installed host admission and private closure without a device or inference."""
+    # Use the checked-out Bubo test client's bounded wire reader. Only the public host command starts Bubo.
+    pipe = runpy.run_path(str(base / "runtime/bubo/tests/test-performance-live-qualification.py"))
+    build = json.loads((base / "runtime/bubo/artifacts/bubo/build-info.json").read_bytes())["capabilities"]["build"]
+    build_sha256 = hashlib.sha256(json.dumps(build, separators=(",", ":")).encode()).hexdigest()
+    folder = host / "inputs/stream"
+    folder.mkdir()
+    purpose = "model-to-performance-buffered-live"
+
+    def ref(file):
+        return {"path": file.relative_to(host).as_posix(), "sha256": digest(file)}
+
+    def put(name, value):
+        save(folder / name, value)
+        return ref(folder / name)
+
+    # Sentinels outside the admitted [2, 14) interval make an offset or padding error visible.
+    pcm = [2048 * n for n in range(-8, 8)]
+    with wave.open(str(folder / "tone.wav"), "wb") as wav:
+        wav.setparams((1, 2, 24000, 0, "NONE", "not compressed"))
+        wav.writeframes(struct.pack("<16h", *pcm))
+    take = {"output": ref(folder / "tone.wav"), "language": "en", "playable": {"rate": 24000, "length": "16"}}
+    dialogue = put("dialogue.json", {"schemaVersion": "hephaera-performance-dialogue-use/v1", "task": task,
+                                     "purpose": purpose, "allowed": True, "take": take, "evidence": ref(host / "inputs/rights.txt")})
+    clock = {"rate": 24000, "length": "12"}
+    rig = "3" * 64  # Synthetic jaw-only rig, independent of the directed actor.
+    face = put("face.json", {"schemaVersion": "bubo-buffered-face-take/v1", "rigFingerprint": rig, "clock": clock,
+                             "channels": ["jaw-open"], "neutral": [0],
+                             "frames": [{"at": str(t), "values": [.5 if t == 4 else 0]} for t in range(0, 13, 2)]})
+    source = {"wav": take["output"], "face": face, "playableStart": "2", "playableEnd": "14"}
+    grant = put("session.json", {"schemaVersion": "bubo-buffered-live-admission/v1", "task": task, "purpose": purpose,
+                                 "authorized": True, "expiresAt": (datetime.now(timezone.utc) + timedelta(minutes=5)).isoformat(),
+                                 **source})
+    limits = {"rate": 24000, "audioChannels": 1, "capacity": 8, "maximumBlock": 4, "facialCapacity": 4,
+              "minimumFaceInterval": 2, "lookAhead": 2, "hold": 1, "release": 2, "maximumFrames": 12,
+              "lifetime": "00:00:20", "underrun": 0}
+    results = {}
+    for terminal in ("closed", "canceled"):
+        ticket = {"session": str(uuid.uuid4()), "generation": 2}
+        endpoint = "bubo-face-" + ticket["session"].replace("-", "")
+        opened = put(terminal + "-open.json", {"schemaVersion": "bubo-buffered-live-open/v1", "optIn": True,
+                                               "ticket": ticket, **source, "admission": grant, "limits": limits})
+        selection = put(terminal + "-selection.json", {"schemaVersion": "hephaera-performance-buffered-selection/v1",
+                        "open": opened, "audio": {"kind": "recording", **take, "authorization": dialogue},
+                        "budgets": {"timeoutSeconds": 30, "maxLogBytes": 32768}})
+        deadline = time.monotonic() + 45
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            session = pool.submit(cli, "stream", "--task", task, "--selection", selection["path"])
+            with pipe["local_pipe"](endpoint, deadline) as (stream, reader, connection):
+                def send(operation, status="accepted", **fields):
+                    if operation != "open":
+                        fields.setdefault("ticket", ticket)
+                    reply = pipe["exchange"](stream, reader, deadline, operation, connection=connection, **fields)
+                    assert reply["status"] == status, reply
+                    data = reply["data"]
+                    if operation != "open":
+                        assert data["ticket"] == fields["ticket"]
+                    return data
+
+                def push(index):
+                    ack = send("push-audio", sequence=index, position=str(index * 4), frames=4)
+                    assert (ack["nextSequence"], ack["nextStart"], ack["acceptedFrames"]) == (index + 1, str((index + 1) * 4), 4)
+
+                def consume(offset):
+                    data = send("read-audio", frames=4)
+                    assert data["frames"] == 4 and data["samples"] == [n / 32768 for n in pcm[offset + 2:offset + 6]]
+
+                handshake = send("open", request=opened)
+                info = handshake["info"]
+                assert info["ticket"] == ticket and info["clock"] == clock and info["rigFingerprint"] == rig
+                assert info["channels"] == ["jaw-open"] and info["audioChannels"] == 1 and handshake["maximumWireFrames"] == 4
+                push(0)
+                push(1)
+                stale = {**ticket, "generation": 1}
+                stale_read = send("read-audio", "stale", ticket=stale, frames=4)
+                assert stale_read == {"ticket": stale}
+                consume(0)
+                pose = send("present", position="3")
+                assert pose["pose"] == "Applied" and pose["values"] == [.25]
+                send("cancel", "stale", ticket=stale)
+                if terminal == "closed":
+                    push(2)
+                    flushed = send("flush")
+                    assert flushed["end"] == "12"
+                    consume(4)
+                    consume(8)
+                    end = send("present", position="12")
+                    assert end["pose"] == "Ended" and end["values"] == [0]
+                    send("close")
+                    progress = dict.fromkeys(("queued", "handedToPlayback", "presented"), "12")
+                else:
+                    send("cancel")
+                    progress = {"queued": "8", "handedToPlayback": "4", "presented": "3"}
+            result = session.result()
+        expected = {"ticket": ticket, "terminal": terminal, "progress": progress}
+        assert result == {"stage": "buffered-session-ended", "profile": "prepared-mono-pcm",
+                          "evidence": result["evidence"], **expected}
+        private = host / ".hephaera/.cache/tasks" / task
+        outcome_file = host / result["evidence"]["path"]
+        assert outcome_file.parent.parent == private / "performance-stream/buffered-live"
+        assert re.fullmatch("[0-9a-f]{32}", outcome_file.parent.name)
+        assert outcome_file.name == "outcome.json" and ref(outcome_file) == result["evidence"]
+        outcome = json.loads(outcome_file.read_bytes())
+        assert outcome["schemaVersion"] == "bubo-buffered-live-outcome/v1"
+        assert outcome["terminal"] == terminal and outcome["outcome"] == expected
+        started_file = outcome_file.with_name("started.json")
+        assert ref(started_file) == outcome["started"]
+        started = json.loads(started_file.read_bytes())
+        assert started["schemaVersion"] == "bubo-buffered-live-attempt/v1" and started["runtimeBuildSha256"] == build_sha256
+        assert started["ticket"] == ticket and started["open"] == opened
+        request_file = host / started["request"]["path"]
+        assert request_file.parent.parent == private / "performance-stream-host/dispatch"
+        assert request_file.name == "request.json" and ref(request_file) == started["request"]
+        request = json.loads(request_file.read_bytes())
+        assert request["operation"] == "stream" and request["stream"] == {"endpoint": endpoint, "open": opened, "optIn": True}
+        context_file, = request_file.parent.glob("bubo-host/*/host-context.json")
+        assert digest(context_file) == started["hostContextSha256"]
+        context = json.loads(context_file.read_bytes())
+        assert context["task"] == task and context["roots"]["state"] == (private / "performance-stream").relative_to(host).as_posix()
+        assert "mediaState" not in context["roots"]
+        assert context["permissions"] == {"promotion": False, "provisioning": False} and not context["tools"]
+        identities = {item["path"]: item["sha256"] for item in context["references"]}
+        for identity in (selection, opened, grant, dialogue, face, take["output"], started["request"]):
+            assert identities[identity["path"]] == identity["sha256"] == digest(host / identity["path"])
+        envelope = json.loads(context_file.with_name("result.json").read_bytes())
+        assert envelope["workflow"] == "model-to-performance" and envelope["operation"] == "stream"
+        assert envelope["requestId"] == request["requestId"] == request_file.parent.name
+        assert envelope["hostContextSha256"] == started["hostContextSha256"] and envelope["data"] == result
+        assert envelope["requestSha256"] == started["request"]["sha256"] and envelope["status"] == "succeeded"
+        results[terminal] = result
     return results
 
 
@@ -959,6 +1097,9 @@ def main():
                               and schemas.get("expressionResidual") == "bubo-performance-expression-residual/v1")
         results[form]["importedModes"] = imported_mode_fixtures(host, base, cli, run, task, residual_available=residual_available)
         print(f"PASS: {form}, real CLI generated, captured, hybrid and smile revision from synthetic imported tracks", flush=True)
+        if not blender:
+            results[form]["preparedStream"] = prepared_stream_fixture(host, base, cli, task)
+            print(f"PASS: {form}, installed prepared PCM stream drained and canceled with private closure", flush=True)
         if ffmpeg:
             assert "prepare-capture" in doctor["capability"]["operations"], "The verified Bubo pin must advertise prepare-capture."
             results[form]["preparedCapture"] = prepared_capture_fixture(host, ffmpeg, decoder_sha256, cli, pin)
