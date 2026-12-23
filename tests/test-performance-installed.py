@@ -103,10 +103,10 @@ def fixture(host):
     return task
 
 
-def observe_inference_launches(host, base, run, task):
+def observe_inference_launches(host, base, run, task, *, bundle=False):
     operations = ("speech", "poses", "capture")
     claim_scopes = ("audio2face", "gnm/gnm-head", "gnm/gnm-prediction")
-    directory = host / ".hephaera/.cache/tasks" / task / "installed-launch-evidence"
+    directory = host / ".hephaera/.cache/tasks" / task / ("bundle-launch-evidence" if bundle else "installed-launch-evidence")
     directory.mkdir()
     hook = directory / "observe.cjs"
     trace = directory / "bubo-dispatch.jsonl"
@@ -154,14 +154,16 @@ cp.spawn = function (file, args, ...options) {
 
     baseline = worker_witnesses()
     # A real refused pinned CLI child exercises the observer without authorizing a provider or reading an input.
-    for operation in operations:
+    # Bundle tests already require observed setup and provision children as positive controls.
+    for operation in (() if bundle else operations):
         run(host, "node", "-e", '''
 const cp = require('node:child_process');
 const child = cp.spawn(process.env.FIXTURE_BUBO_EXE,
   ['model-to-performance', process.argv[1], '--api-version', '2', '--root', process.cwd()], {stdio: 'inherit'});
 child.on('exit', (code, signal) => { process.exitCode = signal ? 1 : code; });
 ''', operation, error="Explicit --host-context required", extra_env=environment("refused-controls"))
-    assert observed("refused-controls") == list(operations)
+    if not bundle:
+        assert observed("refused-controls") == list(operations)
     assert worker_witnesses() == baseline
 
     def verify(composition_phases, preparation_phases):
@@ -381,6 +383,153 @@ else:
     results["inferenceDispatches"] = launch_evidence["providerDispatchCount"]
     results["inferenceLaunchEvidence"] = launch_evidence
     return results
+
+
+def provider_bundle_fixture(host, base, cli, run, bash, task, doctor, pin):
+    """Exercise offline copy through the installed shell without registering or running a provider."""
+    capability = doctor["capability"]
+    mode = "materialize-local-bundle"
+    runtime = base / pin["path"]
+    build_info = json.loads((runtime / pin["buildReceipt"]).read_bytes())
+    assert build_info["sourceRevision"] == pin["revision"] and build_info["sourceDirty"] is False
+    assert capability.get("providerBundleProvision") == build_info["capabilities"]["performance"].get("providerBundleProvision")
+    if "providerBundleProvision" not in capability:
+        assert "providerBundle" not in capability["schemaVersions"], "Incomplete provider bundle capability."
+        return {"skipped": "Pinned Bubo predates provider bundle provisioning."}
+    profile = capability["providerBundleProvision"]
+    assert profile["operation"] == "provision" and profile["mode"] == mode
+    assert profile["canDownload"] is False and profile["permitsInference"] is False
+    assert capability["schemaVersions"]["providerBundle"] == "bubo-performance-provider-bundle/v1"
+    if profile["canInstall"] is False:
+        return {"skipped": "This runtime lacks native no-replace provider bundle installation."}
+    assert profile["canInstall"] is True
+    pinned = {key: pin[key] for key in ("apiVersion", "revision", "resourceCatalogSha256")}
+    assert doctor["dependency"] == pinned
+    build = build_info["capabilities"]["build"]
+    assert build["resourceCatalogSha256"] == pinned["resourceCatalogSha256"]
+    build_hash = hashlib.sha256(json.dumps(build, separators=(",", ":")).encode()).hexdigest()
+    scope = f".hephaera/.cache/tasks/{task}"
+    state = scope + "/performance-bundle-provision"
+    dispatch = host / (state + "-host/dispatch")
+    store = ".hephaera/.cache/tools/model-to-performance"
+    source = "offline/synthetic"
+    destination = store + "/gnm-head/win-x64/v1-fixture"
+    version = host / destination
+
+    def ref(file):
+        return {"path": file.relative_to(host).as_posix(), "sha256": digest(file)}
+
+    def put(name, value):
+        file = host / "inputs/bundle" / (name + ".json")
+        save(file, value)
+        return ref(file)
+
+    local = scope + "/bundle-local.json"
+    run(host, bash, base / "commands/generate-media-contract.sh", "CLOUD", "LOCAL")
+    run(host, bash, base / "commands/resolve-art-pipeline.sh", "--override", "LOCAL", "--json", "--evidence", local)
+    policy = [ref(host / name) for name in ("STYLE.md", "ENGINE.md", "MEDIA.md", local, scope + "/TASK.md")]
+    contents = {"notices/fixture.txt": b"Original synthetic test notice. No vendor terms.\n",
+                "bin/fixture.dat": b"Inert synthetic payload, never executed.\n"}
+    files = [{"path": name, "sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data)}
+             for name, data in contents.items()]
+    metadata = {"backend": "gnm-head", "target": "win-x64", "version": "v1-fixture",
+                "sourceRevision": "c665e65c75c016c48e118fa160d2d3db5fcf3de4", "modelId": "fixture", "modelRevision": "fixture-v1",
+                "environment": {"abi": "synthetic", "toolchain": "inert", "dependencies": [], "buildSettings": [],
+                                "cacheLayout": "offline"}, "notices": [files[0]["path"]]}
+    bundle = put("manifest", {"schemaVersion": "bubo-performance-provider-bundle/v1", "sourceRoot": source,
+                              "files": files, **metadata})
+    plan = {"bundle": bundle, **metadata, "destination": destination, "toolRoot": destination + "/payload",
+            "fileCount": len(files), "installBytes": sum(map(len, contents.values())), "downloadBytes": 0}
+    selection = {"schemaVersion": "hephaera-performance-bundle-provision-selection/v1", "bundle": bundle,
+                 "localSelection": ref(host / local), "budgets": {"timeoutSeconds": 30, "maxLogBytes": 32768}}
+    unsigned = put("plan", selection)
+    launch_env, verify_launches = observe_inference_launches(host, base, run, task, bundle=True)
+    flags = ("--task", task, "--bundle", "--selection")
+    assert not (host / source).exists() and not version.exists()
+    result = cli("setup", *flags, unsigned["path"], extra_env=launch_env("plan"))
+    assert result == {"operation": "setup", "mode": mode, "stage": "bundle-plan", "plan": plan}
+    cli("provision", *flags, unsigned["path"], "--execute", extra_env=launch_env("unsigned"),
+        error="requires separate current provider bundle authority")
+    assert not (host / source).exists() and not version.exists()
+    planned, = dispatch.iterdir()
+    assert not (planned / "bundle-result.json").exists()
+    plan_context, = planned.glob("bubo-host/*/host-context.json")
+    preview = json.loads(plan_context.read_bytes())
+    assert source not in preview["roots"]["inputs"] and not preview["tools"]
+    assert preview["permissions"] == {"provisioning": False, "promotion": False}
+    assert not any(item["kind"] == "rights" for item in preview["references"])
+
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    expiry = (now + timedelta(minutes=10)).isoformat()
+    notice = {key: files[0][key] for key in ("path", "sha256")}
+    terms = put("terms", {"schemaVersion": "bubo-performance-provider-bundle-terms/v1", "task": task, "bundle": bundle,
+                          "notices": [notice], "accepted": True, "expiresAt": expiry})
+    evidence = put("evidence", {"purpose": "Synthetic fixture copy only. No provider, weights or third-party license."})
+    grant = put("grant", {"schemaVersion": "bubo-performance-provider-bundle-authorization/v1", "task": task,
+                          "purpose": mode, "bundle": bundle, "terms": terms, "destination": destination,
+                          "authorized": True, "expiresAt": (now + timedelta(minutes=15)).isoformat(), "evidence": evidence})
+    authorized = put("install", {**selection, "authorization": grant})
+    for name, data in contents.items():
+        file = host / source / name
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_bytes(data)
+    result = cli("provision", *flags, authorized["path"], "--execute", extra_env=launch_env("install"))
+    receipt = ref(version / "receipt.json")
+    assert result == {"operation": "provision", "mode": mode, "stage": "installation-materialized", "plan": plan,
+                      "receipt": receipt}
+    installed, = set(dispatch.iterdir()) - {planned}
+    request = ref(installed / "request.json")
+    assert json.loads((host / request["path"]).read_bytes()) == {
+        "schemaVersion": "bubo-performance-request/v1", "requestId": installed.name, "operation": "provision",
+        "bundleProvision": {"bundle": bundle, "authorization": grant}}
+    context_file, = installed.glob("bubo-host/*/host-context.json")
+    context = json.loads(context_file.read_bytes())
+    assert context["task"] == task and context["policy"]["pipeline"] == "LOCAL"
+    assert context["permissions"] == {"provisioning": True, "promotion": False} and context["tools"] == []
+    assert context["roots"] == {"state": state, "staging": state + "-staging", "tools": [store], "outputs": [],
+                                "inputs": [(runtime / "artifacts/bubo").relative_to(host).as_posix(), source],
+                                "mediaState": ".hephaera/.cache/local-media/shared-state"}
+    for item in context["references"]:
+        assert digest(host / item["path"]) == item["sha256"] and not item["path"].startswith(source + "/")
+    for kind, identities in (("input", [request, bundle, authorized]), ("rights", [grant, terms, evidence]), ("policy", policy)):
+        assert all({**identity, "kind": kind} in context["references"] for identity in identities)
+    envelope = json.loads(context_file.with_name("result.json").read_bytes())
+    assert envelope["status"] == "succeeded" and envelope["operation"] == "provision" and envelope["data"] == result
+    assert envelope["workflow"] == "model-to-performance" and envelope["requestId"] == installed.name
+    assert envelope["requestSha256"] == request["sha256"] and envelope["hostContextSha256"] == digest(context_file)
+    retained = installed / "bundle-result.json"
+    assert json.loads(retained.read_bytes()) == {
+        "schemaVersion": "hephaera-performance-verified-bundle/v1", "pinned": pinned, "context": ref(context_file),
+        "request": request, "authorization": grant, "receipt": receipt}
+    sealed = json.loads((version / "receipt.json").read_bytes())
+    assert datetime.fromisoformat(sealed.pop("authorityExpiresAt")) == datetime.fromisoformat(expiry)
+    assert sealed == {"schemaVersion": "bubo-performance-provider-bundle-receipt/v1", "mode": mode, "task": task,
+                      "request": request, "hostContextSha256": digest(context_file), "runtimeBuildSha256": build_hash,
+                      "authorization": grant, "terms": terms, "plan": plan, "materialized": True, "registered": False,
+                      "smokeTested": False, "qualified": False}
+
+    def inventory():
+        assert {file.relative_to(version).as_posix() for file in version.rglob("*")} == {
+            "receipt.json", "payload", "payload/bin", "payload/notices", *("payload/" + name for name in contents)}
+        observed = [retained, version / "receipt.json"]
+        for name, data in contents.items():
+            file = version / "payload" / name
+            assert file.read_bytes() == (host / source / name).read_bytes() == data
+            assert not file.is_symlink() and file.stat().st_nlink == 1 and not file.samefile(host / source / name)
+            if sys.platform == "linux":
+                assert file.stat().st_mode & 0o7777 == 0o600
+            observed.append(file)
+        return [(path.stat().st_ino, digest(path)) for path in observed]
+
+    before = inventory()
+    # A new public invocation has a distinct protected dispatch and cannot claim this version.
+    cli("provision", *flags, authorized["path"], "--execute", extra_env=launch_env("collision"),
+        error="different installation receipt")
+    assert before == inventory() and list(dispatch.glob("*/bundle-result.json")) == [retained]
+    launches = verify_launches([], {"plan": ["setup"], "unsigned": [], "install": ["provision"], "collision": ["provision"]})
+    return {"stage": result["stage"], "plan": plan, "receipt": receipt, "verified": ref(retained),
+            "runtimeBuildSha256": build_hash, "missingAuthorityRejected": True, "existingVersionPreserved": True,
+            "launches": launches}
 
 
 def prepared_stream_fixture(host, base, cli, task):
@@ -1100,6 +1249,12 @@ def main():
         if not blender:
             results[form]["preparedStream"] = prepared_stream_fixture(host, base, cli, task)
             print(f"PASS: {form}, installed prepared PCM stream drained and canceled with private closure", flush=True)
+            bundle = provider_bundle_fixture(host, base, cli, run, bash, task, doctor, pin)
+            results[form]["providerBundle"] = bundle
+            if "skipped" in bundle:
+                print(f"SKIP: {form}, {bundle['skipped']}", flush=True)
+            else:
+                print(f"PASS: {form}, installed offline bundle plan, authority refusal, exact copy and collision rejection", flush=True)
         if ffmpeg:
             assert "prepare-capture" in doctor["capability"]["operations"], "The verified Bubo pin must advertise prepare-capture."
             results[form]["preparedCapture"] = prepared_capture_fixture(host, ffmpeg, decoder_sha256, cli, pin)
