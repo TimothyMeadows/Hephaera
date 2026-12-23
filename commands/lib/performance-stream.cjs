@@ -113,6 +113,8 @@ function admit(root, selected, selection, profile) {
 }
 
 function checkedResult(root, selected, data, stream, requestRef, contextSha256, buildSha256) {
+  if (typeof buildSha256 !== 'string' || !SHA.test(buildSha256))
+    fail('Buffered playback requires the exact verified runtime build identity.');
   fields(data, ['stage', 'profile', 'terminal', 'evidence'], ['ticket', 'progress'], 'buffered playback result');
   const evidencePath = data.evidence?.path;
   const folder = typeof evidencePath === 'string' ? path.posix.dirname(evidencePath) : '';
