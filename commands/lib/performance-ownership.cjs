@@ -391,7 +391,7 @@ function historicalInitialization(root, selected, name, optional) {
   const reference = evidenceIdentity(root, name, JSON_LIMIT, true);
   const value = read(root, reference);
   if (!value || typeof value !== 'object' || Array.isArray(value)) invalid();
-  if (['reservation', 'recoveredFrom', 'recoveredContext'].some(key => Object.hasOwn(value, key))
+  if (['reservation', 'audioOutput', 'recoveredFrom', 'recoveredContext'].some(key => Object.hasOwn(value, key))
       || fs.lstatSync(reservation, { throwIfNoEntry: false })) incompleteInitialization();
   return { name, reference, value };
 }

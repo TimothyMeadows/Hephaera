@@ -36,7 +36,7 @@ function readReservation(root, selected, name) {
   return validateReservation(selected, readEvidence(root, name));
 }
 
-function boundRecipe(root, selected, originalRecipe, expected, manifest, observe) {
+function boundRecipe(root, selected, originalRecipe, expected, manifest, observe, manifestReadOptions) {
   const name = selected.host + '/init-reservation.json';
   observe?.(name);
   let exact = originalRecipe;
@@ -50,7 +50,7 @@ function boundRecipe(root, selected, originalRecipe, expected, manifest, observe
     exact = evidenceIdentity(root, reservation.nativeRecipe, RECIPE_LIMIT);
   }
   if (manifest?.path !== selected.manifest) fail('Native performance manifest ownership changed.');
-  const native = readEvidence(root, manifest, MANIFEST_LIMIT);
+  const native = readEvidence(root, manifest, MANIFEST_LIMIT, manifestReadOptions);
   if (native.schemaVersion !== MANIFEST || !equal(native.recipe, exact))
     fail('The native performance manifest does not bind the exact admitted recipe.');
   return exact;
@@ -206,7 +206,7 @@ function validateManifest(root, selected, manifest, mode, parentManifest, reserv
 function recoverResult(root, selected, state, recipe, binding, owner, revalidateAdmission, admittedInputs, revalidatePolicy, contextForRequest) {
   const witness = owner.previousInitPublication();
   const result = fields(witness.result, ['manifest', 'requestId', 'reservation'],
-    ['recoveredFrom', 'recoveredContext'], 'interrupted initialization result');
+    ['audioOutput', 'recoveredFrom', 'recoveredContext'], 'interrupted initialization result');
   const invalid = () => fail('The interrupted result differs from the exact reserved initialization.');
   if (result.manifest?.path !== selected.manifest || !equal(result.reservation, witness.reservation)
       || result.reservation?.path !== selected.host + '/init-reservation.json'

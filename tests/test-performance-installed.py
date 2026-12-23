@@ -764,6 +764,52 @@ def labiodental_measurements(host, cli, bake, manifest, package, ref, directory,
     return {"measurement": band, "failedDistancesMeters": failures, "timing": scored, "brackets": brackets}
 
 
+def contact_review_fixture(host, cli, bake, manifest, package, task, measurements):
+    # Use real Blender receipts and synthetic playback checks to isolate contact's effect on eligibility.
+    task_root = host / f".hephaera/.cache/tasks/{task}"
+    state = task_root / "performance-host/contact-rig/v1/state.json"
+    engine = json.loads(state.read_bytes())["policy"]["engine"]
+    review_dir = task_root / "contact-review"
+
+    def fixture_file(name):
+        file = review_dir / (name + ".json")
+        save(file, {"fixture": name, "runtimePlaybackRun": False, "syntheticPlaybackChecks": True})
+        return {"path": file.relative_to(host).as_posix(), "sha256": digest(file)}
+
+    signed = measurements.get("lipTooth")
+    timing = signed["timing"] if signed else measurements["timing"]
+    selection = {"measurement": measurements["passed"]["receipt"], "timing": timing["receipt"]}
+    runtime = {"schemaVersion": "hephaera-performance-runtime/v1", "qualification": "fixture", "manifest": manifest,
+                  "package": bake["package"], "clip": package["clip"], "clock": package["clock"],
+                  "engine": {"id": engine["effectiveEngine"], **{name: engine[name] for name in
+                            ("contractSha256", "definitionSha256", "registrySha256")}},
+                  "build": fixture_file("build"), "device": "Synthetic playback check fixture",
+                  "checks": dict.fromkeys(("actualEngine", "normalSpeed", "closeUp", "gameplayCamera", "bodyOwnership", "pause", "seek",
+                                           "interrupt", "cleanup", "twoActors", "audioSync"), True),
+                  "timing": {"maxDriftSamples": 0, "displayFramesPerSecond": 60, "observedFrames": 1},
+                  "artifacts": {name: fixture_file(name) for name in ("closeUp", "gameplay", "playbackLog", "profile")}}
+    geometry_report = review_dir / "geometry-only.json"
+    save(geometry_report, {**runtime, "contact": {"measurement": selection["measurement"]}})
+    geometry = cli("review", "--manifest", manifest["path"], "--runtime-evidence", geometry_report.relative_to(host).as_posix())
+    assert geometry["qualification"] == "fixture" and geometry["observedChecksPassed"] is True
+    report = review_dir / "runtime.json"
+    save(report, {**runtime, "contact": selection})
+    reviewed = cli("review", "--manifest", manifest["path"], "--runtime-evidence", report.relative_to(host).as_posix())
+    packet = host / reviewed["reviewedRuntimePath"]
+    assert reviewed["subject"] == "final-model/" + digest(packet)
+    retained = json.loads(packet.read_bytes())
+    contact = retained["contact"]
+    assert reviewed["contact"] == contact
+    assert contact["measurement"] == selection["measurement"] and contact["measurementPassed"] is True
+    assert contact["measurementReport"] == measurements["passed"]["evidence"] and "lip-contact" in contact["measurementKinds"]
+    assert contact["timing"] == selection["timing"] and contact["timingReport"] == timing["evidence"]
+    assert contact["timingPassed"] is False and contact["matchedEvents"] == (2 if signed else 1)
+    assert retained["observedChecksPassed"] is False
+    assert digest(host / bake["package"]["path"]) == bake["package"]["sha256"]
+    return {"subject": reviewed["subject"], "reviewedRuntimePath": reviewed["reviewedRuntimePath"], "contact": contact,
+            "geometryOnlySubject": geometry["subject"], "syntheticPlaybackChecks": True}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--evidence", type=Path, required=True)
@@ -771,6 +817,7 @@ def main():
     parser.add_argument("--blender", type=Path, help="Exact Blender 4.5 LTS executable for the optional native fixture")
     parser.add_argument("--contact-qa", action="store_true", help="Also measure the synthetic contact actor in fresh Blender")
     parser.add_argument("--contact-timing", action="store_true", help="Score independent visual markers on the retained synthetic contact measurements")
+    parser.add_argument("--release-contact", action="store_true", help="Bind the actual retained contact measurements to the private runtime review packet")
     parser.add_argument("--calibrate", action="store_true", help="Also verify the private rig calibration diagnostic")
     parser.add_argument("--capture-ffmpeg", type=Path, help="Exact existing FFmpeg executable for the native synthetic capture fixture")
     options = parser.parse_args()
@@ -780,6 +827,8 @@ def main():
         parser.error("--contact-qa requires an explicit --blender executable.")
     if options.contact_timing and not options.contact_qa:
         parser.error("--contact-timing requires --contact-qa.")
+    if options.release_contact and not options.contact_timing:
+        parser.error("--release-contact requires --contact-timing.")
     if options.calibrate and options.blender is None:
         parser.error("--calibrate requires an explicit --blender executable.")
     blender = options.blender.resolve() if options.blender else None
@@ -902,9 +951,17 @@ def main():
             print(f"PASS: {form}, installed contact measurement, detected threshold failures and stale probe rejection", flush=True)
             if options.contact_timing:
                 print(f"PASS: {form}, exact retained contact samples score the independently marked visual transition", flush=True)
+            if options.release_contact:
+                contact = results[form]["contact"]
+                measurements = contact["measurements"]
+                manifest = measurements["passed"]["manifest"]
+                package = json.loads((host / contact["package"]["path"]).read_bytes())
+                contact["review"] = contact_review_fixture(host, cli, contact, manifest, package, task, measurements)
+                print(f"PASS: {form}, retained Blender contact and timing bound to the runtime review packet", flush=True)
     scope = "Prepared synthetic quickstart projects" if options.prepare_only else "Pinned CLI and synthetic fixtures"
     save(evidence / "summary.json", {"scope": scope, "blenderExecutableSha256": digest(blender) if blender else None,
                                       "contactQaRequested": options.contact_qa, "contactTimingRequested": options.contact_timing,
+                                      "releaseContactRequested": options.release_contact,
                                       "calibrationRequested": options.calibrate, "results": results})
 
 

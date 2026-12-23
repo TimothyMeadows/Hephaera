@@ -163,7 +163,7 @@ jobs:
       - name: Require Blender calibration, contact and timing checks in both install layouts
         if: runner.os == 'Windows'
         shell: pwsh
-        run: python tests/test-performance-installed.py --evidence .local/fnative --blender $env:HEPHAERA_PERFORMANCE_TEST_BLENDER --calibrate --contact-qa --contact-timing
+        run: python tests/test-performance-installed.py --evidence .local/fnative --blender $env:HEPHAERA_PERFORMANCE_TEST_BLENDER --calibrate --contact-qa --contact-timing --release-contact
       - name: Require Blender rig-copy checks in both install layouts
         if: runner.os == 'Windows'
         shell: pwsh

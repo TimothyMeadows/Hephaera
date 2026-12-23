@@ -149,15 +149,16 @@ async function runOwned(spec,values) {
     const {value:briefValue,sha256:briefDigest}=runtime.jsonWithIdentity(briefFile,1048576);
     if(!briefValue || typeof briefValue!=='object' || Array.isArray(briefValue))fail('Expected a JSON object.');
     const briefRef={path:path.relative(root,briefFile).split(path.sep).join('/'),sha256:briefDigest};
-    let cloningConsentSources;
-    const brief=spec.validateBrief(briefValue,{root,task,recordCloningConsentSources:sources=>{cloningConsentSources=sources;}});
+    let cloningConsentSources, cloningUse;
+    const brief=spec.validateBrief(briefValue,{root,task,recordCloningConsentSources:sources=>{cloningConsentSources=sources;},
+      recordCloningUse:use=>{cloningUse=use;}});
     if(!spec.modalities.includes(brief.kind))fail('Brief kind is unsupported by this domain.');
     const workspace=options.workspace || '.hephaera/.cache/bubo-media';
     const stagingRoot=options['staging-root'] || (options.workspace?workspace+'/staging/'+spec.domain.toLowerCase():prior?.asset.stagingRoot)
       || (brief.provider==='LOCAL'?workspace+'/staging/'+spec.domain.toLowerCase():'.art-staging/media/'+spec.domain.toLowerCase());
     const result=lifecycle.init({root,task,asset,version:options.version,domain:spec.domain,modality:brief.kind,brief:briefRef,stagingRoot,
       contract:options.contract || prior?.asset.selection?.contract,media:options.media || prior?.asset.selection?.media,
-      referenceMapper:referenceMapper(spec,root,brief,'brief'),cloningConsentSources,
+      referenceMapper:referenceMapper(spec,root,brief,'brief'),cloningConsentSources,cloningUse,
       ...(prior?{parent:lifecycle.identity(root,prior.stateFile)}:{})});
     return {schemaVersion:1,domain:spec.domain,stateFile:result.stateFile,status:lifecycle.status({root,stateFile:result.stateFile}),generation:false};
   }

@@ -237,7 +237,7 @@ async function execute(workflow, operation, options, prepared, info, emit = true
   // Trusted compiled callers may persist ownership. Hooks are never accepted
   // through recipe JSON, CLI options or the native execution contract.
   if (lifecycle !== undefined && (!lifecycle || typeof lifecycle !== 'object' || Array.isArray(lifecycle)
-      || Object.keys(lifecycle).some(key => !['beforeLaunch', 'spawned', 'closed'].includes(key) || typeof lifecycle[key] !== 'function')))
+      || Object.keys(lifecycle).some(key => !['beforeLaunch', 'spawned', 'closed', 'resultWritten'].includes(key) || typeof lifecycle[key] !== 'function')))
     fail('Native lifecycle hooks require a fixed compiled caller.');
   return require('./installation-maintenance.cjs').run(prepared.root, () => executeOwned(workflow, operation, options, prepared, info, emit, lifecycle));
 }
@@ -340,7 +340,17 @@ async function executeOwned(workflow, operation, options, prepared, info, emit =
   }
   if (overflow) fail('Bubo result exceeded the bounded host buffer.');
   let result; try { result = bakeEnvelope ?? JSON.parse(text); } catch { fail('Bubo did not return one valid machine-readable result.'); }
-  fs.writeFileSync(path.join(folder, 'result.json'), JSON.stringify(result, null, 2) + '\n', { flag: 'wx' });
+  const resultFile = path.join(folder, 'result.json'), resultBytes = JSON.stringify(result, null, 2) + '\n';
+  if (lifecycle?.resultWritten) {
+    const fd = fs.openSync(resultFile, 'wx');
+    let resultPhysical;
+    try {
+      fs.writeFileSync(fd, resultBytes);
+      fs.fsyncSync(fd);
+      resultPhysical = fs.fstatSync(fd, { bigint: true });
+    } finally { fs.closeSync(fd); }
+    notify('resultWritten', { resultFile: ownership.folder + '/result.json', resultPhysical });
+  } else fs.writeFileSync(resultFile, resultBytes, { flag: 'wx' });
   fs.writeFileSync(path.join(folder, 'timing.json'), JSON.stringify({ schemaVersion: 1, workflow, operation, hostPid: process.pid,
     ...(prepared.timings || {}), runtimeProcessMilliseconds: performance.now() - executionStarted,
     modelLoadingMilliseconds: null, inferenceMilliseconds: null,

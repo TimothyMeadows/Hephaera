@@ -68,7 +68,7 @@ function reserveCloningSources(brief,{root}){
   for(const item of brief.request.items)
     for(const ref of Object.values(item.voice.reference))requireCloneSource(ref,brief.historicalRoot);
 }
-function cloningAuthority(brief,{root,task,requireGeneration=false,recordCloningConsentSources}={}){
+function cloningAuthority(brief,{root,task,requireGeneration=false,recordCloningConsentSources,recordCloningUse}={}){
   if(brief.kind!=='consented-cloning'){if(brief.localUse!==undefined)fail('Preset speech does not accept cloning local-use evidence.');return;}
   if(!root)return;
   const original=ref=>originalIdentity(root,ref,brief.historicalRoot),referenceTask=requireGeneration?task:undefined;
@@ -103,6 +103,9 @@ function cloningAuthority(brief,{root,task,requireGeneration=false,recordCloning
   for(const item of brief.request.items)for(const ref of Object.values(item.voice.reference))distinct([brief.localUse,assertion.sourceEvidence,original(ref)]);
   readIdentity(root,assertion.sourceEvidence);
   recordCloningConsentSources?.(consentSources);
+  recordCloningUse?.({task:observedTask,purpose:brief.purpose,scope,sourceEvidence:assertion.sourceEvidence,
+    references:[brief.localUse,assertion.sourceEvidence,...consentSources.map(source=>source.sourceEvidence),
+      ...brief.request.items.flatMap(item=>Object.values(item.voice.reference).map(original))]});
 }
 function nativeItem(item){
   const value=evidence.normalizeNativeItem(item,['steps','guidance','seconds','width','height','music']);
@@ -164,7 +167,7 @@ function inspectBatch(native,result,source,env){
 }
 function validateObserved(actual,requested,env){
   if(actual.actual?.seed!==requested.seed||actual.actual.scheduler!=='autoregressive-sampling'||(actual.actual.steps!==null&&actual.actual.steps!==undefined)||(actual.actual.guidance!==null&&actual.actual.guidance!==undefined))fail('Actual voice sampling differs from its explicit autoregressive request.');
-  const identity=originalIdentity(env.root,actual.actual.nativeMetadata,env.brief.historicalRoot),m=read(env.root,identity).value;env.reference(identity);
+  const identity=originalIdentity(env.root,actual.actual.nativeMetadata,env.brief.historicalRoot),m=env.read(env.root,identity).value;env.reference(identity);
   const v=requested.voice,backend=backendFor(env.brief.kind),t=object(m.termination,'voice termination');
   if(m.protocol!=='bubo-voice-settings/v1'||m.backend!==backend||!/^([a-f0-9]{40}|[a-f0-9]{64})$/.test(m.sourceRevision||'')||m.text!==requested.prompt||m.language!==v.language||m.preset!==v.preset||m.expression!==v.expression||m.nonStreamingMode!==true||m.normalization!==false||m.attention!=='sdpa'||m.actualOutputCount!==1||m.humanReview!=='pending'||m.promotion!==false)fail('Actual voice text/control/raw-output metadata differs.');
   same(m.sampling,v.sampling,'Actual voice sampler');same(m.upstreamSampling,Object.fromEntries(samplingKeys.map((key,index)=>[upstreamKeys[index],v.sampling[key]])),'Actual upstream voice sampler');
@@ -184,37 +187,41 @@ function validateObserved(actual,requested,env){
   }else if(m.reference!==null||m.referencePrefixRemoval!==null)fail('Preset speech cannot inherit cloning metadata.');
   return {actualSampling:{seed:requested.seed,scheduler:'autoregressive-sampling',sampling:v.sampling},nativeMetadata:identity,voice:{language:v.language,preset:v.preset,expression:v.expression,sourceRevision:m.sourceRevision,identities:m.identities,termination:t,intrinsicDecoderClamp:m.intrinsicDecoderClamp,reference:m.reference,referencePrefixRemoval:m.referencePrefixRemoval}};
 }
-function bindObservedIdentities(report,context){
+function bindObservedIdentities(report,context,retained){
   // Compare retained evidence, never host-maintained copies of native model pins.
   const candidate=candidateData(context.candidate),byMetadata=new Map();
+  const readEvidence=retained?.readEvidence??read;
   for(const identity of candidate.manifests||[candidate.manifest]){
-    const p=read(context.root,identity).value.generation.parameters;if(!p.modelCatalog)fail('Voice requires retained native model/source catalogue identity.');
-    const source=read(context.root,p.sourceRequest).value,native=read(context.root,p.nativeManifest).value,host=read(context.root,p.hostContext).value;
+    const p=readEvidence(context.root,identity).value.generation.parameters;if(!p.modelCatalog)fail('Voice requires retained native model/source catalogue identity.');
+    const source=readEvidence(context.root,p.sourceRequest).value,native=readEvidence(context.root,p.nativeManifest).value,host=readEvidence(context.root,p.hostContext).value;
     if(context.brief.kind==='consented-cloning'){
-      const localUse=read(context.root,context.brief.localUse).value,record=context.state?.asset||context.state;
+      const localUse=retained?.cloningUse??read(context.root,context.brief.localUse).value,record=context.state?.asset||context.state;
       if(source.task!==localUse.task)fail('Original cloning request must bind its actual local-use task.');
       if(source.task!==record?.task&&!['historical-import','external-import'].includes(candidate.origin))fail('Original-task cloning consent is read-only import authority, never a new dispatch claim.');
     }
     const recordedAcceptance=source.acceptance==null?undefined:{...source.acceptance,approval:originalIdentity(context.root,source.acceptance.approval,context.brief.historicalRoot)};
     same(recordedAcceptance,context.brief.request.acceptance,'Retained original voice acceptance attempt');
     if(recordedAcceptance){
-      const approval=read(context.root,recordedAcceptance.approval).value;
+      const approval=readEvidence(context.root,recordedAcceptance.approval).value;
       if(host.roots?.mediaState!==approval.sharedStateRoot||native.acceptanceClaim!==approval.sharedStateRoot+'/acceptance/'+recordedAcceptance.case+'/'+recordedAcceptance.kind+'.json')fail('Voice original acceptance claim differs from its explicitly shared native allowance.');
-      const claimPath=originalIdentity(context.root,{path:native.acceptanceClaim,sha256:'0'.repeat(64)},context.brief.historicalRoot).path,claimIdentity={path:claimPath,sha256:runtime.hash(runtime.projectPath(context.root,claimPath))},claim=read(context.root,claimIdentity).value;
+      const claimPath=originalIdentity(context.root,{path:native.acceptanceClaim,sha256:'0'.repeat(64)},context.brief.historicalRoot).path;
+      const claimIdentity=retained ? retained.claimReference(claimPath) : {path:claimPath,
+        sha256:runtime.hash(runtime.projectPath(context.root,claimPath),evidence.evidenceReadOptions(context.root,claimPath))};
+      const claim=readEvidence(context.root,claimIdentity).value;
       const claimKeys=['schemaVersion','case','kind','requestId','requestSha256','budgetApprovalSha256','hostContextSha256','candidateClaimSha256','claimedAt'];fields(claim,claimKeys,claimKeys,'original native voice allowance claim');
       if(claim.schemaVersion!=='bubo-media-acceptance-claim/v1'||claim.case!==recordedAcceptance.case||claim.kind!==recordedAcceptance.kind||claim.requestId!==source.requestId||claim.requestSha256!==p.sourceRequest.sha256||claim.budgetApprovalSha256!==recordedAcceptance.approval.sha256||claim.hostContextSha256!==p.hostContext.sha256||!Number.isFinite(Date.parse(claim.claimedAt))||Date.parse(claim.claimedAt)>Date.parse(native.completedAt))fail('Original voice acceptance claim is missing exact request/approval/context ancestry.');
       if(claim.kind==='candidate'){if(claim.candidateClaimSha256!==null)fail('Candidate voice allowance cannot inherit a prior candidate claim.');}
       else{
-        const priorPath=originalIdentity(context.root,{path:approval.sharedStateRoot+'/acceptance/'+claim.case+'/candidate.json',sha256:claim.candidateClaimSha256},context.brief.historicalRoot),prior=read(context.root,priorPath).value;
+        const priorPath=originalIdentity(context.root,{path:approval.sharedStateRoot+'/acceptance/'+claim.case+'/candidate.json',sha256:claim.candidateClaimSha256},context.brief.historicalRoot),prior=readEvidence(context.root,priorPath).value;
         if(prior.schemaVersion!=='bubo-media-acceptance-claim/v1'||prior.case!==claim.case||prior.kind!=='candidate'||prior.budgetApprovalSha256!==recordedAcceptance.approval.sha256||prior.requestId===source.requestId)fail('Voice revision must retain its actual original candidate allowance ancestry.');report.references.push(priorPath);
       }
       report.references.push(recordedAcceptance.approval,claimIdentity);
     }else if(native.acceptanceClaim!==undefined&&native.acceptanceClaim!==null)fail('Voice native claim cannot be detached from the original acceptance request.');
-    const catalog=read(context.root,p.modelCatalog).value,definition=catalog.backends?.find(row=>row.id===backendFor(context.brief.kind));if(!definition?.source)fail('Voice native catalogue source closure is missing.');
+    const catalog=readEvidence(context.root,p.modelCatalog).value,definition=catalog.backends?.find(row=>row.id===backendFor(context.brief.kind));if(!definition?.source)fail('Voice native catalogue source closure is missing.');
     byMetadata.set(p.actual.nativeMetadata.path,{p,definition});
   }
   for(const measurement of report.measurements){
-    const binding=byMetadata.get(measurement.nativeMetadata.path);if(!binding)fail('Voice settings lack exact catalogue/runtime ancestry.');const {p,definition}=binding,m=read(context.root,measurement.nativeMetadata).value,i=object(m.identities,'observed model identities'),files=definition.files;
+    const binding=byMetadata.get(measurement.nativeMetadata.path);if(!binding)fail('Voice settings lack exact catalogue/runtime ancestry.');const {p,definition}=binding,m=readEvidence(context.root,measurement.nativeMetadata).value,i=object(m.identities,'observed model identities'),files=definition.files;
     const selected=name=>{const hits=files.filter(file=>file.path===name);if(hits.length!==1)fail('Voice catalogue model identity missing or duplicated.');return hits[0];};
     for(const [key,name] of [['configSha256','config.json'],['weightsSha256','model.safetensors'],['speechTokenizerWeightsSha256','speech_tokenizer/model.safetensors']])same(i[key],selected(name).sha256,'Observed voice '+key);
     same(i.revision,selected('model.safetensors').revision,'Observed voice model revision');same(i.revision,p.execution.modelVersion,'Actual native voice model version');same(m.sourceRevision,definition.source.revision,'Observed voice source revision');same(i.sourceRevision,m.sourceRevision,'Voice identity source revision');same(p.execution.linkedLibraryCommit,m.sourceRevision,'Actual native linked voice source');same(i.sourceFiles,definition.source.runtimeSourceFiles,'Observed voice runtime source closure');
@@ -222,30 +229,52 @@ function bindObservedIdentities(report,context){
     if(i.modelType!==(context.brief.kind==='preset-speech'?'custom_voice':'base')||i.modelSize!=='1b7')fail('Observed voice model type/size differs.');
   }
 }
-function technical(context){const kind=context.brief?.kind,report=evidence.technical({domain,backend:backendFor(kind),nativeModality:'voice',sampleRate:24000,channels:1,validateBrief,normalizeItem:nativeItem,validateObserved,inspectBatch,formatDescription:'Native24000Hz mono FLOAT WAV, raw output and intrinsic decoder clamp remain unchanged.'},context);if(context.brief.provider==='LOCAL')bindObservedIdentities(report,context);return report;}
+function technicalReport(context,retained){const kind=context.brief?.kind,report=evidence.technical({domain,backend:backendFor(kind),nativeModality:'voice',sampleRate:24000,channels:1,
+  validateBrief:retained ? brief=>validateBrief(brief) : validateBrief,readEvidence:retained?.readEvidence,retainedCloneOutput:Boolean(retained),
+  normalizeItem:nativeItem,validateObserved,inspectBatch,formatDescription:'Native24000Hz mono FLOAT WAV, raw output and intrinsic decoder clamp remain unchanged.'},context);if(context.brief.provider==='LOCAL')bindObservedIdentities(report,context,retained);return report;}
+function technical(context){return technicalReport(context);}
 function validateTechnicalReport(report,context){const expected=technical(context);same(report,expected,'Current VOICE technical report');if(expected.status!=='passed')fail('Current authoritative VOICE technical acceptance is unavailable or failed.');return report;}
-function reviewBase(review,context,kind){
-  object(review,'VOICE review');const record=context.state?.asset||context.state;validateBrief(context.brief,{root:context.root,task:record?.task});
+function reviewBase(review,context,kind,retained){
+  object(review,'VOICE review');const record=context.state?.asset||context.state;validateBrief(context.brief,retained ? {} : {root:context.root,task:record?.task});
   if(!['hephaera-media-review/v1','hephaera-media-review/v2'].includes(review.schemaVersion)||review.kind!==kind||!['accepted','rejected'].includes(review.verdict))fail('Explicit matching VOICE review schema/kind/verdict required.');
   if(context.status?.assetSha256&&review.assetSha256!==context.status.assetSha256)fail('VOICE review names another current asset fingerprint.');if(context.candidate)same(review.outputs,candidateData(context.candidate).outputs,'VOICE reviewed output set');
-  text(review.reviewer,'VOICE reviewer',160);text(review.reason,'VOICE review reason',4096);typed(review.sourceEvidence,'review source');if(context.root)readIdentity(context.root,review.sourceEvidence);
+  text(review.reviewer,'VOICE reviewer',160);text(review.reason,'VOICE review reason',4096);typed(review.sourceEvidence,'review source');if(context.root)(retained?.readEvidence??readIdentity)(context.root,review.sourceEvidence);
   if(review.verdict==='accepted'){const required=kind==='content'?['listenedEntireOutput','spokenTextReviewed','pronunciationReviewed','artifactsAcceptable','presetOrReferenceMatchReviewed']:['targetPlaybackReviewed','loadDisposeReviewed','spatializationReviewed'];fields(review.criteria,required,required,'VOICE review criteria');if(required.some(key=>review.criteria[key]!==true))fail('Accepted VOICE review requires complete spoken-content/match or runtime criteria.');}return review;
 }
-function validateReview(review,context){const keys=['schemaVersion','assetSha256','outputs','kind','verdict','reviewer','reason','sourceEvidence','criteria'];fields(review,keys,keys,'VOICE content review');return reviewBase(review,context,'content');}
-function validateRuntimeReview(review,context){
-  const keys=['schemaVersion','assetSha256','outputs','kind','verdict','reviewer','reason','sourceEvidence','criteria','engine','target','rightsEvidence','targetEvidence','disclosureEvidence'];fields(review,keys,keys.slice(0,11),'VOICE runtime review');reviewBase(review,context,'runtime');if(review.verdict!=='accepted')return review;
+function contentReview(review,context,retained){const keys=['schemaVersion','assetSha256','outputs','kind','verdict','reviewer','reason','sourceEvidence','criteria'];fields(review,keys,keys,'VOICE content review');return reviewBase(review,context,'content',retained);}
+function validateReview(review,context){return contentReview(review,context);}
+function validateRetainedCloneOutput(report,review,context,retained){
+  if(context.brief.kind!=='consented-cloning'||!context.selectedVoiceOutput||retained.cloningUse!==context.state.asset.cloningUse
+      ||typeof retained.readEvidence!=='function'||typeof retained.claimReference!=='function'
+      ||typeof retained.readRightsEvidence!=='function'||typeof retained.readRightsSource!=='function')fail('Verified VOICE clone output context is required.');
+  evidence.requireRights(backendFor(context.brief.kind),context.brief,{root:context.root,
+    readEvidence:retained.readRightsEvidence,readReference:retained.readRightsSource});
+  const expected=technicalReport(context,retained);same(report,expected,'Current VOICE technical report');
+  if(expected.status!=='passed'||review.verdict!=='accepted')fail('Current authoritative VOICE output acceptance is unavailable or failed.');
+  return contentReview(review,context,retained);
+}
+function runtimeReview(review,context,retained){
+  const keys=['schemaVersion','assetSha256','outputs','kind','verdict','reviewer','reason','sourceEvidence','criteria','engine','target','rightsEvidence','targetEvidence','disclosureEvidence'];fields(review,keys,keys.slice(0,11),'VOICE runtime review');reviewBase(review,context,'runtime',retained);if(review.verdict!=='accepted')return review;
   const root=context.root,record=context.state?.asset||context.state,brief=context.brief;
+  const readEvidence=retained?.readEvidence??read,readSupporting=retained?.readSupporting??readIdentity;
   if(review.target?.spatialization!==brief.spatialization||review.target?.loopIntent!==false)fail('VOICE runtime target must retain explicit spatialization and nonloop intent.');
-  const permission=read(root,review.rightsEvidence).value,permissionKeys=['schemaVersion','task','purpose','rightsConfirmed','publicDisclosureConfirmed','sourceEvidence'];fields(permission,permissionKeys,permissionKeys,'VOICE distribution rights');
-  if(permission.schemaVersion!=='hephaera-voice-distribution/v1'||permission.task!==record.task||permission.purpose!==brief.purpose||permission.rightsConfirmed!==true||permission.publicDisclosureConfirmed!==true)fail('Separate current VOICE distribution and public disclosure rights are required.');readIdentity(root,permission.sourceEvidence);nested(root,permission);
-  const target=read(root,review.targetEvidence).value,targetKeys=['schemaVersion','task','engine','outputs','spatialization','loopIntent','playbackReviewed','loadDisposeReviewed','sourceEvidence'];fields(target,targetKeys,targetKeys,'VOICE target evidence');
-  if(target.schemaVersion!=='hephaera-voice-runtime-evidence/v1'||target.task!==record.task||target.spatialization!==brief.spatialization||target.loopIntent!==false||target.playbackReviewed!==true||target.loadDisposeReviewed!==true)fail('Actual current VOICE target playback/load/dispose evidence is required.');same(target.engine,review.engine,'VOICE target engine');same(target.outputs,review.outputs,'VOICE target output set');readIdentity(root,target.sourceEvidence);nested(root,target);
+  const permission=readEvidence(root,review.rightsEvidence).value,permissionKeys=['schemaVersion','task','purpose','rightsConfirmed','publicDisclosureConfirmed','sourceEvidence'];fields(permission,permissionKeys,permissionKeys,'VOICE distribution rights');
+  if(permission.schemaVersion!=='hephaera-voice-distribution/v1'||permission.task!==record.task||permission.purpose!==brief.purpose||permission.rightsConfirmed!==true||permission.publicDisclosureConfirmed!==true)fail('Separate current VOICE distribution and public disclosure rights are required.');readSupporting(root,permission.sourceEvidence);if(!retained)nested(root,permission);
+  const target=readEvidence(root,review.targetEvidence).value,targetKeys=['schemaVersion','task','engine','outputs','spatialization','loopIntent','playbackReviewed','loadDisposeReviewed','sourceEvidence'];fields(target,targetKeys,targetKeys,'VOICE target evidence');
+  if(target.schemaVersion!=='hephaera-voice-runtime-evidence/v1'||target.task!==record.task||target.spatialization!==brief.spatialization||target.loopIntent!==false||target.playbackReviewed!==true||target.loadDisposeReviewed!==true)fail('Actual current VOICE target playback/load/dispose evidence is required.');same(target.engine,review.engine,'VOICE target engine');same(target.outputs,review.outputs,'VOICE target output set');readSupporting(root,target.sourceEvidence);if(!retained)nested(root,target);
   if(brief.kind==='consented-cloning'){
-    const disclosure=read(root,review.disclosureEvidence).value,disclosureKeys=['schemaVersion','task','purpose','outputs','references','disclosureAllowed','sourceEvidence'];fields(disclosure,disclosureKeys,disclosureKeys,'cloned-output disclosure');
+    const disclosure=readEvidence(root,review.disclosureEvidence).value,disclosureKeys=['schemaVersion','task','purpose','outputs','references','disclosureAllowed','sourceEvidence'];fields(disclosure,disclosureKeys,disclosureKeys,'cloned-output disclosure');
     if(disclosure.schemaVersion!=='hephaera-voice-disclosure/v1'||disclosure.task!==record.task||disclosure.purpose!==brief.purpose||disclosure.disclosureAllowed!==true)fail('Separate explicit current cloned-output disclosure grant is required.');same(disclosure.outputs,review.outputs,'Disclosed voice output set');same(disclosure.references,referenceSet(brief),'Disclosed ordered voice references');
-    localIdentity(disclosure.sourceEvidence,'cloned-output disclosure human source');distinct([review.disclosureEvidence,disclosure.sourceEvidence]);readIdentity(root,disclosure.sourceEvidence);
-    for(const output of disclosure.outputs){distinct([review.disclosureEvidence,disclosure.sourceEvidence,output]);readIdentity(root,output);}
-    for(const reference of disclosure.references)for(const key of referenceKeys){const ref=originalIdentity(root,reference[key],brief.historicalRoot);distinct([review.disclosureEvidence,disclosure.sourceEvidence,ref]);readIdentity(root,ref);}
+    localIdentity(disclosure.sourceEvidence,'cloned-output disclosure human source');distinct([review.disclosureEvidence,disclosure.sourceEvidence]);readSupporting(root,disclosure.sourceEvidence);
+    for(const output of disclosure.outputs){distinct([review.disclosureEvidence,disclosure.sourceEvidence,output]);if(!retained)readIdentity(root,output);}
+    for(const reference of disclosure.references)for(const key of referenceKeys){const ref=originalIdentity(root,reference[key],brief.historicalRoot);distinct([review.disclosureEvidence,disclosure.sourceEvidence,ref]);if(!retained)readIdentity(root,ref);}
   }else if(review.disclosureEvidence!==undefined)fail('Preset speech does not accept cloned-output disclosure evidence.');return review;
 }
-module.exports={domain,modalities,backends,validateBrief,request,generationReferences,mapReference,technical,validateTechnicalReport,validateReview,validateRuntimeReview};
+function validateRuntimeReview(review,context){return runtimeReview(review,context);}
+function validateRetainedCloneRuntimeReview(review,context,retained){
+  if(context.brief.kind!=='consented-cloning'||review.verdict!=='accepted'||typeof retained.readEvidence!=='function'
+      ||typeof retained.readSupporting!=='function')fail('Verified VOICE clone runtime context is required.');
+  same(review.engine,retained.currentEngine,'Current VOICE runtime engine');
+  return runtimeReview(review,context,retained);
+}
+module.exports={domain,modalities,backends,validateBrief,request,generationReferences,mapReference,technical,validateTechnicalReport,validateReview,validateRetainedCloneOutput,validateRuntimeReview,validateRetainedCloneRuntimeReview};

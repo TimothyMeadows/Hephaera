@@ -2,20 +2,23 @@
 
 const voice = require('./voice-pipeline.cjs');
 const media = require('./media-pipeline-state.cjs');
+const engines = require('./engine-contract.cjs');
 const modelReview = require('./model-review.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
 const runtime = require('./bubo-runtime.cjs');
-const { originalIdentity } = require('./media-audio-evidence.cjs');
+const { boundedBytes } = require('./bubo-splat-adapter.cjs');
+const { originalIdentity, readIdentity:readMediaIdentity, withEvidenceReadOptions } = require('./media-audio-evidence.cjs');
 const { fields, persistedRead, persistedIdentity, equal, fail, JSON_LIMIT, BINARY_LIMIT, ident, projectFile, currentExpiry,
-  observeFiles } = require('./performance-pipeline.cjs');
+  observeFiles, physicalReadOptions, dialogueMetadataGuard, protectProducerInventory } = require('./performance-pipeline.cjs');
 
 const TASKS = '.hephaera/.cache/tasks';
 const SHA256 = /^[a-f0-9]{64}$/;
 const ID = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}$/;
 const VOICE_STATE = /^\.hephaera\/\.cache\/tasks\/[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}\/media\/voice\/[a-f0-9]{64}\/[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}\/asset\.json$/;
 const singleLink = { singleLink: true };
+const playbackOwners = new WeakMap();
 const voiceMetadataError = () => fail('Cannot establish VOICE ownership from malformed or incomplete managed state.');
 const managedRecording = () => fail('VOICE-managed input requires the exact VOICE asset and current VOICE decisions. Select the VOICE route for reviewed speech output.');
 const physicalKey = name => process.platform === 'win32' ? name.toLowerCase() : name;
@@ -48,12 +51,15 @@ function identityIndex() {
 
 function matchesWavFile(expected, current) {
   return current.isFile() && current.nlink === 1n && current.dev === expected.dev && current.ino === expected.ino
+    && current.birthtimeNs === expected.birthtimeNs && current.mode === expected.mode
     && current.size === expected.size && current.mtimeNs === expected.mtimeNs && current.ctimeNs === expected.ctimeNs;
 }
 
 function readWavDescriptor(root, name, maximumBytes, read, assertReadAuthority) {
   const file = projectFile(root, name);
-  const expected = fs.lstatSync(file, { bigint: true });
+  const options = physicalReadOptions(root, name, { assertReadAuthority });
+  assertReadAuthority = options.assertReadAuthority;
+  const expected = options.expectedFile ?? fs.lstatSync(file, { bigint: true });
   if (!expected.isFile() || expected.nlink !== 1n)
     fail('VOICE WAV requires a regular single-link file to exclude private aliases.');
   if (expected.size < 1n || expected.size > BigInt(maximumBytes)) fail('VOICE WAV exceeds its byte bound or is empty.');
@@ -97,7 +103,8 @@ function voiceOwnership(root, recording, observe, { assertReadAuthority, scanAud
   const managed = identityIndex(), protectedInputs = identityIndex(), declaredCloneInputs = identityIndex();
   const protectedFiles = new Map();
   const directories = new Set(), privateDirectories = new Set(), states = new Map(), stateRefs = [], cloneStates = [], currentOutputs = new Map();
-  const publishedOutputs = new Map();
+  const publishedOutputs = new Map(), clonedOutputs = new Map();
+  const clonedStates = new Set();
   const indexedConsent = new Map(), unindexedConsent = new Set();
   const pendingRoots = new Set();
   let entries = 0;
@@ -147,7 +154,7 @@ function voiceOwnership(root, recording, observe, { assertReadAuthority, scanAud
       for (const version of children(assetFolder, false)) {
         if (!version.isDirectory() || !ID.test(version.name)) voiceMetadataError();
         const stateFile = assetFolder + '/' + version.name + '/asset.json';
-        const header = media.loadHeader({ root, stateFile, singleLink: true, guardMetadata: admitScanMetadata });
+        const header = media.loadHeader({ root, stateFile, singleLink: true, scopeReadOptions: physicalReadOptions, guardMetadata: admitScanMetadata });
         if (header.asset.domain !== 'VOICE' || !voice.modalities.includes(header.asset.modality)) voiceMetadataError();
         stateRefs.push(header.identity);
         if (header.asset.modality === 'consented-cloning') {
@@ -222,6 +229,7 @@ function voiceOwnership(root, recording, observe, { assertReadAuthority, scanAud
       keepProtected(source.sourceEvidence);
     }
     keepProtected(brief.localUse);
+    if (asset.cloningUse) keepProtected(asset.cloningUse.sourceEvidence);
   }
   const unresolvedConsent = [...unindexedConsent].some(key => !indexedConsent.has(key));
   // An exact declared protected digest can reject an offered recording before
@@ -238,8 +246,10 @@ function voiceOwnership(root, recording, observe, { assertReadAuthority, scanAud
   // the full protected set before opening any event in any state.
   for (const stateFile of stateRefs) {
     observe?.(path.posix.dirname(stateFile.path) + '/events');
-    const state = media.load({ root, stateFile, singleLink: true, guardMetadata: admitScanMetadata });
+    const state = media.load({ root, stateFile, singleLink: true, scopeReadOptions: physicalReadOptions, guardMetadata: admitScanMetadata });
     states.set(state.stateFile, state.identity.sha256);
+    if (state.asset.modality === 'consented-cloning') clonedStates.add(state.stateFile);
+    const runtimeReview = state.events.findLast(event => event.kind === 'review' && event.data.kind === 'runtime')?.data;
     const staging = storedPath(state.asset.stagingRoot);
     directories.add(staging);
     privateDirectories.add(staging);
@@ -254,7 +264,14 @@ function voiceOwnership(root, recording, observe, { assertReadAuthority, scanAud
       pendingRoots.add(output);
     }
     for (const { kind, data, recordedAt } of state.events) {
-      if (kind === 'candidate') keepFiles(data?.outputs, ref => keepOutput(ref, recordedAt));
+      if (kind === 'candidate') keepFiles(data?.outputs, ref => {
+        keepOutput(ref, recordedAt);
+        if (state.asset.modality === 'consented-cloning') {
+          const key = `${ref.path}:${ref.sha256}`, owners = clonedOutputs.get(key) ?? [];
+          owners.push({ identity: state.identity, asset: state.asset, runtimeReview });
+          clonedOutputs.set(key, owners);
+        }
+      });
       if (!kind.startsWith('promotion-')) continue;
       keepTarget(data?.target);
       keepFiles(data?.outputs, managed.add);
@@ -268,7 +285,7 @@ function voiceOwnership(root, recording, observe, { assertReadAuthority, scanAud
         keepFiles(data.runtimeOutputs, ref => {
           keepOutput(ref, recordedAt);
           if (storedPath(path.posix.dirname(ref.path)) === storedPath(data.runtimeDirectory))
-            publishedOutputs.set(storedPath(ref.path), { ref, time: Date.parse(recordedAt) });
+            publishedOutputs.set(storedPath(ref.path), { ref, time: Date.parse(recordedAt), owner: state.stateFile, promotion: data });
         });
       }
     }
@@ -322,7 +339,7 @@ function voiceOwnership(root, recording, observe, { assertReadAuthority, scanAud
     if (!claimEntry.isFile() || !/^[a-f0-9]{64}\.json$/.test(claimEntry.name)) voiceMetadataError();
     const name = claims + '/' + claimEntry.name;
     admitScanMetadata(name);
-    const claim = runtime.json(projectFile(root, name), JSON_LIMIT, singleLink);
+    const claim = runtime.json(projectFile(root, name), JSON_LIMIT, physicalReadOptions(root, name, singleLink));
     const owner = storedReference(claim?.state);
     if (claim.schemaVersion !== 'hephaera-media-target-claim/v1'
         || !/^\.hephaera\/\.cache\/tasks\/[^/]+\/media\/(audio|music|voice)\/[^/]+\/[^/]+\/asset\.json$/.test(owner)) voiceMetadataError();
@@ -391,7 +408,116 @@ function voiceOwnership(root, recording, observe, { assertReadAuthority, scanAud
     const recorded = BigInt(published.time + 1) * 1_000_000n;
     if (!stat.isFile() || stat.mtimeNs >= recorded || stat.ctimeNs >= recorded) managedRecording();
   }
-  return { assertNoProtected, assertNoProtectedDigest, assertMetadata, assertUnmanaged, assertPlaybackFile };
+
+  function assertClonePlayback(original, playback, voiceState, requirePublication, dialogue) {
+    const owners = clonedOutputs.get(`${original.path}:${original.sha256}`);
+    if (voiceState && states.get(voiceState.path) !== voiceState.sha256)
+      fail('The selected VOICE take state changed during runtime playback admission.');
+    if (voiceState && !clonedStates.has(voiceState.path)) return;
+    if (!owners && !clonedStates.has(voiceState?.path)) return;
+    const owner = owners?.find(({ identity }) => equal(identity, voiceState));
+    if (!owner) fail('Clone playback requires the exact selected VOICE state and staged take.');
+    if (!requirePublication && equal(original, playback)) return;
+    const publication = publishedOutputs.get(storedPath(playback.path));
+    const review = owner.runtimeReview;
+    const outputs = publication?.promotion.outputs;
+    const entries = outputs && require('./media-pipeline-promotion.cjs').filesFor(publication.promotion);
+    const index = entries?.findIndex(entry => equal(entry.source, original));
+    if (!publication || publication.owner !== owner.identity.path || !equal(publication.ref, playback)
+        || playback.sha256 !== original.sha256 || index === undefined || index < 0
+        || entries[index].destination !== playback.path || !equal(publication.promotion.runtimeOutputs?.[index], playback)
+        || review?.verdict !== 'accepted' || review.assetSha256 !== publication.promotion.assetSha256)
+      fail('Publishing an animated clone requires the exact published VOICE output and a current VOICE runtime disclosure review.');
+    assertPlaybackFile(original, playback);
+    observe?.(playback);
+    const guardProducerRole = dialogueMetadataGuard(root, original, { readOnly: true });
+    const metadata = new Map();
+    function admitMetadata(ref) {
+      assertDialogueMetadata(ref, original);
+      assertMetadata(ref);
+      guardProducerRole(ref);
+      observe?.(ref);
+      if (typeof ref !== 'string') metadata.set(ref.path, ref);
+    }
+    function readMetadata(ref) {
+      admitMetadata(ref);
+      return persistedRead(root, ref, JSON_LIMIT, { ...singleLink, assertReadAuthority });
+    }
+    function readSupporting(ref) {
+      admitMetadata(ref);
+      return readMediaIdentity(root, ref, physicalReadOptions(root, ref, { ...singleLink, assertReadAuthority }));
+    }
+    const { selection, task, purpose } = dialogue ?? {};
+    if (selection?.kind !== 'VOICE' || !equal(selection.state, voiceState) || !equal(selection.output, original)
+        || !task || !purpose) fail('Published clone playback requires the exact receiving task, purpose and VOICE take.');
+    const { references:privateUse, publicUse, requireCurrentGrant, verifyDeadline:verifyPrivateDeadline } =
+      grantFor(root, task, purpose, selection, admitMetadata, assertReadAuthority, true);
+    if (!publicUse?.path?.startsWith(TASKS + '/' + task + '/'))
+      fail('Published clone playback requires a separate public-use authorization inside the active performance task.');
+    const publicGrant = fields(readMetadata(publicUse), ['schemaVersion', 'task', 'purpose', 'take', 'publishedFile', 'allowed',
+      'expiresAt', 'evidence'], [], 'clone public-use authorization');
+    if (publicGrant.schemaVersion !== 'hephaera-performance-clone-distribution/v1' || publicGrant.task !== task
+        || publicGrant.purpose !== purpose || !equal(publicGrant.take, { state:voiceState, output:original })
+        || !equal(publicGrant.publishedFile, playback) || publicGrant.allowed !== true || !currentExpiry(publicGrant.expiresAt)
+        || publicGrant.evidence?.path === publicUse.path
+        || privateUse.some(({ file }) => runtime.samePath(file.path, publicGrant.evidence?.path || '')
+          || file.sha256 === publicGrant.evidence?.sha256))
+      fail('Clone public-use authorization must cover the exact receiving task, purpose, VOICE take and published WAV.');
+    readSupporting(publicGrant.evidence);
+    const brief = voice.validateBrief(readMetadata(owner.asset.brief));
+    const projection = cloneProjection(root, owner.asset, brief);
+    projection.verify();
+    const evidence = readMetadata(review.evidence);
+    if (evidence.kind !== 'runtime' || evidence.verdict !== 'accepted' || evidence.assetSha256 !== review.assetSha256
+        || !equal(evidence.sourceEvidence, review.sourceEvidence) || !equal(evidence.outputs, outputs)
+        || !equal(evidence.target, publication.promotion.target)
+        || ![evidence.rightsEvidence, evidence.targetEvidence, evidence.disclosureEvidence]
+          .every(expected => review.references?.some(ref => equal(ref, expected))))
+      fail('The retained VOICE runtime decision no longer binds this clone publication.');
+    modelReview.requirePass(readMetadata(review.sourceEvidence), media.mediaReviewSubject('VOICE', evidence), undefined, evidence.reviewer);
+    const release = fields(readMetadata(publication.promotion.authorization),
+      ['schemaVersion', 'authorized', 'assetSha256', 'outputs', 'target', 'authorizedBy', 'reason', 'sourceEvidence'], [],
+      'VOICE clone promotion authorization');
+    if (release.schemaVersion !== 'hephaera-media-promotion/v1' || release.authorized !== true
+        || release.assetSha256 !== review.assetSha256 || !equal(release.outputs, outputs)
+        || !equal(release.target, evidence.target) || !equal(release.sourceEvidence, publication.promotion.sourceEvidence))
+      fail('The current VOICE promotion authorization no longer authorizes this clone publication.');
+    readSupporting(release.sourceEvidence);
+    observe?.('ENGINE.md');
+    const discoveries = [];
+    const engineSelection = engines.resolveForReceiving(root, file => {
+      const name = path.relative(root, file).split(path.sep).join('/');
+      admitMetadata(name);
+      const expectedFile = fs.lstatSync(projectFile(root, name), { bigint:true });
+      const bytes = boundedBytes(file, JSON_LIMIT, undefined,
+        physicalReadOptions(root, name, { ...singleLink, assertReadAuthority, expectedFile }));
+      metadata.set(name, { path:name, sha256:createHash('sha256').update(bytes).digest('hex') });
+      return bytes;
+    }, read => {
+      const original = read();
+      discoveries.push({ read, original });
+      return original;
+    });
+    const currentEngine = media.engineIdentityForSelection(engineSelection);
+    voice.validateRetainedCloneRuntimeReview(evidence, { root, state:{ asset:owner.asset }, brief, candidate:{ outputs },
+      status:{ assetSha256:review.assetSha256 } }, { currentEngine, readEvidence:(_root, ref) => ({ value:readMetadata(ref) }),
+      readSupporting:(_root, ref) => readSupporting(ref) });
+    function verify() {
+      requireCurrentGrant();
+      projection.verify();
+      protectProducerInventory(root, [...metadata.values()], { dialogue:original, readOnly:true });
+    }
+    function verifyDiscovery() {
+      for (const { read, original } of discoveries)
+        if (!equal(read(), original)) fail('VOICE engine discovery changed during playback admission.');
+    }
+    function verifyDeadlines() {
+      verifyPrivateDeadline();
+      if (!currentExpiry(publicGrant.expiresAt)) fail('Clone public-use authorization expired during playback admission.');
+    }
+    return { verify, verifyDiscovery, verifyDeadlines, engineSelection, distribution:publicUse };
+  }
+  return { assertNoProtected, assertNoProtectedDigest, assertMetadata, assertUnmanaged, assertPlaybackFile, assertClonePlayback };
 }
 
 function assertNoProtectedVoiceIdentity(root, ref) {
@@ -431,13 +557,41 @@ function observeVoiceCustody(root, refs) {
   return evidence.verify;
 }
 
-function observePlaybackVoiceCustody(root, original, playback) {
+function observePlaybackVoiceCustody(root, original, playback, { voiceState, requirePublication = false, dialogue } = {}) {
   const evidence = observeFiles(root, 'VOICE playback custody changed during runtime observation:');
   evidence.observe(playback);
-  const { assertPlaybackFile } = voiceOwnership(root, undefined, evidence.observe);
+  const { assertPlaybackFile, assertClonePlayback } = voiceOwnership(root, undefined, evidence.observe,
+    { assertReadAuthority: evidence.verify });
+  const clone = assertClonePlayback(original, playback, voiceState, requirePublication, dialogue);
   assertPlaybackFile(original, playback);
-  evidence.verify();
-  return evidence.verify;
+  let verifyDiscovery = clone?.verifyDiscovery;
+  function recheck() {
+    clone?.verifyDeadlines();
+    evidence.verify();
+    if (clone) {
+      clone.verify();
+      verifyDiscovery();
+      evidence.verify();
+      clone.verifyDeadlines();
+    }
+  }
+  recheck();
+  if (clone) {
+    recheck.cloneDistribution = clone.distribution;
+    recheck.engineSelection = clone.engineSelection;
+    const owner = { root, original, playback, voiceState, task:dialogue.task, purpose:dialogue.purpose,
+      distribution:clone.distribution, engine:clone.engineSelection };
+    playbackOwners.set(recheck, owner);
+    recheck.followEngineDiscovery = fresh => {
+      if (fresh === recheck || !equal(playbackOwners.get(fresh), owner))
+        fail('The guarded VOICE playback or engine selection changed during publication.');
+      fresh();
+      // Publication has verified its exact new layout. Keep the original file
+      // custody and roles while also checking the freshly admitted discovery.
+      verifyDiscovery = fresh;
+    };
+  }
+  return recheck;
 }
 
 function assertNoProtectedVoiceDigest(root, digest) {
@@ -460,9 +614,9 @@ function guardPresetReferences(assertNoProtected, value, historicalRoot) {
   visit(value);
 }
 
-function guardPresetValidation(root, assertNoProtected, guardMetadata, guardInventory, brief, candidate, readOptions) {
+function guardPresetValidation(root, assertNoProtected, guardMetadata, guardInventory, brief, candidate, readOptions, declaration = () => false) {
   const { historicalRoot } = brief;
-  const check = value => guardPresetReferences(guardMetadata, value, historicalRoot);
+  const check = value => guardPresetReferences(ref => { if (!declaration(ref)) guardMetadata(ref); }, value, historicalRoot);
   function guardedMetadata(ref, maximum = JSON_LIMIT, providerManifest = false) {
     guardMetadata(ref);
     const value = persistedRead(root, ref, maximum, readOptions);
@@ -501,7 +655,7 @@ function guardPresetValidation(root, assertNoProtected, guardMetadata, guardInve
   }
 }
 
-function grantFor(root, task, purpose, audio, unmanaged, assertReadAuthority) {
+function grantFor(root, task, purpose, audio, unmanaged, assertReadAuthority, isClone = false) {
   const observation = observeFiles(root, 'Dialogue-use authorization or supporting evidence changed during handoff.');
   assertDialogueMetadata(audio.authorization, audio.output);
   unmanaged(audio.authorization);
@@ -509,25 +663,30 @@ function grantFor(root, task, purpose, audio, unmanaged, assertReadAuthority) {
   const readOptions = { ...singleLink, assertReadAuthority };
   const ref = persistedIdentity(root, audio.authorization, JSON_LIMIT, readOptions);
   const grant = fields(persistedRead(root, ref, JSON_LIMIT, readOptions), ['schemaVersion', 'task', 'purpose', 'take', 'allowed', 'evidence'],
-    ['expiresAt'], 'speech-use grant');
+    isClone ? ['expiresAt', 'scope', 'publicUse'] : ['expiresAt'], 'speech-use grant');
   const expected = audio.kind === 'VOICE'
     ? { state: audio.state, output: audio.output }
     : { output: audio.output, playable: audio.playable, language: audio.language };
   if (grant.schemaVersion !== 'hephaera-performance-dialogue-use/v1' || grant.task !== task || grant.purpose !== purpose
       || grant.allowed !== true || !equal(grant.take, expected) || grant.evidence?.path === ref.path
+      || isClone && (grant.scope !== 'cloned-output-facial-performance' || grant.expiresAt === undefined)
       || grant.expiresAt !== undefined && !currentExpiry(grant.expiresAt)) {
-    fail('Dialogue-use grant must be current and name the exact performance task, purpose and take.');
+    fail(isClone ? 'Dialogue-use grant must be current and explicitly authorize this exact cloned output for facial performance.'
+      : 'Dialogue-use grant must be current and name the exact performance task, purpose and take.');
   }
   assertDialogueMetadata(grant.evidence, audio.output);
   unmanaged(grant.evidence);
   observation.observe(grant.evidence);
   const references = [ref, persistedIdentity(root, grant.evidence, JSON_LIMIT, readOptions)]
     .map(file => ({ file, kind: 'rights', limit: JSON_LIMIT }));
-  function requireCurrentGrant() {
-    observation.verify();
+  function verifyDeadline() {
     if (grant.expiresAt !== undefined && !currentExpiry(grant.expiresAt)) fail('Dialogue-use grant expired during handoff.');
   }
-  return { references, requireCurrentGrant };
+  function requireCurrentGrant() {
+    observation.verify();
+    verifyDeadline();
+  }
+  return { references, requireCurrentGrant, verifyDeadline, publicUse:grant.publicUse };
 }
 
 function assertDialogueMetadata(ref, output) {
@@ -635,7 +794,55 @@ function recorded(root, task, purpose, audio, maximumBytes, verifyScope, guardMe
   return { handoff, eventHeadSha256: null, verify: assertReadAuthority, assertReadAuthority };
 }
 
-function preset(root, task, purpose, audio, maximumBytes, verifyScope, guardMetadata, verifyClock, verifyReferences) {
+function cloneProjection(root, asset, brief) {
+  if (asset.cloningUse === undefined)
+    fail('This legacy VOICE take lacks a retained clone consent projection. Use an authorized VOICE revision and reimport the exact rendered candidate.');
+  const value = fields(asset.cloningUse, ['task', 'purpose', 'scope', 'sourceEvidence', 'files'], [], 'retained VOICE clone use');
+  if (value.scope !== 'local-voice-cloning' || value.purpose !== brief.purpose || !ID.test(value.task)
+      || !Array.isArray(value.files) || !Array.isArray(asset.cloningConsentSources)
+      || asset.cloningConsentSources.length !== brief.request.items.length)
+    fail('VOICE clone output requires its retained production consent projection.');
+  const expected = new Map(), historical = new Map();
+  const declare = ref => {
+    const previous = expected.get(ref.path);
+    if (previous && !equal(previous, ref)) voiceMetadataError();
+    expected.set(ref.path, ref);
+  };
+  declare(brief.localUse);
+  declare(value.sourceEvidence);
+  for (const [index, item] of brief.request.items.entries()) {
+    const source = asset.cloningConsentSources[index];
+    if (source.itemId !== item.id || !equal(source.consent, originalIdentity(root, item.voice.reference.consent, brief.historicalRoot)))
+      voiceMetadataError();
+    declare(source.sourceEvidence);
+    for (const ref of Object.values(item.voice.reference)) {
+      const mapped = originalIdentity(root, ref, brief.historicalRoot);
+      declare(mapped);
+      historical.set(ref.path, ref);
+    }
+  }
+  if (value.files.length !== expected.size) voiceMetadataError();
+  const facts = new Map();
+  for (const fact of value.files) {
+    const { path: name, sha256, stamp } = fields(fact, ['path', 'sha256', 'stamp'], [], 'retained VOICE clone authority identity');
+    const ref = { path: name, sha256 };
+    if (facts.has(name) || !equal(ref, expected.get(name)) || !asset.references.some(item => equal(item, ref))
+        || !Array.isArray(stamp) || stamp.length !== 8 || stamp.some(part => typeof part !== 'string' || !/^\d+$/.test(part)))
+      voiceMetadataError();
+    facts.set(name, stamp);
+  }
+  function verify() {
+    for (const [name, stamp] of facts) {
+      const stat = fs.lstatSync(projectFile(root, name), { bigint: true, throwIfNoEntry: false });
+      if (!stat?.isFile() || !equal(media.referenceStamp(stat), stamp))
+        fail('The retained VOICE clone authority changed or was withdrawn.');
+    }
+  }
+  const admits = ref => Boolean(ref && equal(expected.get(ref.path), ref));
+  return { verify, admits, declaration: ref => admits(ref) || Boolean(ref && equal(historical.get(ref.path), ref)), value };
+}
+
+function voiceOutput(root, task, purpose, audio, maximumBytes, verifyScope, guardMetadata, verifyClock, verifyReferences) {
   fields(audio, ['kind', 'state', 'output', 'authorization'], [], 'VOICE take selection');
   if (!VOICE_STATE.test(audio.state?.path || '')) fail('Select the exact task-owned VOICE asset state.');
   const { assertNoProtected: denyDeclared, assertMetadata: denyManagedMetadata } = voiceOwnership(root);
@@ -651,10 +858,10 @@ function preset(root, task, purpose, audio, maximumBytes, verifyScope, guardMeta
     guardOutputMetadata(ref);
     approval.observe(ref);
   }
-  function selectedMetadata(ref) {
+  function selectedMetadata(ref, maximum = JSON_LIMIT) {
     if (typeof ref === 'string') fail('The selected VOICE take has stale evidence.');
     observeApproval(ref);
-    return persistedRead(root, ref, JSON_LIMIT, readOptions);
+    return persistedRead(root, ref, maximum, readOptions);
   }
   assertNoProtected(audio.state);
   const stateRef = persistedIdentity(root, audio.state, JSON_LIMIT, { ...singleLink, assertReadAuthority: verifyScope });
@@ -662,7 +869,7 @@ function preset(root, task, purpose, audio, maximumBytes, verifyScope, guardMeta
   const snapshot = observeFiles(root, 'The VOICE lifecycle changed during handoff.');
   const eventFolder = path.posix.dirname(stateRef.path) + '/events';
   snapshot.observe(eventFolder);
-  const lifecycle = { root, stateFile: stateRef, singleLink: true, bindEventHead: true,
+  const lifecycle = { root, stateFile: stateRef, singleLink: true, bindEventHead: true, scopeReadOptions: physicalReadOptions,
     guardMetadata(ref) {
       assertNoProtected(ref);
       snapshot.observe(ref);
@@ -686,32 +893,43 @@ function preset(root, task, purpose, audio, maximumBytes, verifyScope, guardMeta
   }
   const nextEvent = eventFolder + '/' + String(state.events.length + 1).padStart(6, '0') + '.json';
   if (state.asset.domain !== 'VOICE') fail('The selected state is not a VOICE asset.');
-  // Existing validators traverse cloning reference files. Keep those bytes
-  // private until a narrow cloned-output admission is available.
-  if (state.asset.modality !== 'preset-speech') fail('This receiving profile admits reviewed preset speech. Clone-source references were not opened.');
+  if (!voice.modalities.includes(state.asset.modality)) fail('The selected state is not a supported VOICE asset.');
+  let clone;
+  if (state.asset.modality === 'consented-cloning') {
+    const { references, requireCurrentGrant } = grantFor(root, task, purpose, audio, guardOutputMetadata, verifyScope, true);
+    // The brief already belongs to guarded VOICE state. Read declarations only.
+    guardOutputMetadata(state.asset.brief);
+    snapshot.observe(state.asset.brief);
+    const cloneBrief = voice.validateBrief(persistedRead(root, state.asset.brief, JSON_LIMIT, { ...singleLink,
+      assertReadAuthority() { requireCurrentGrant(); verifyScope?.(); snapshot.verify(); } }));
+    if (cloneBrief.kind !== state.asset.modality) voiceMetadataError();
+    clone = { ...cloneProjection(root, state.asset, cloneBrief), references, requireCurrentGrant };
+    clone.verify();
+  }
   guardOutputInventory(audio.output);
   for (const ref of [state.asset.brief, state.asset.selection?.contract ?? 'VOICE.md',
     state.asset.selection?.media ?? 'MEDIA.md']) guardOutputMetadata(ref);
-  guardPresetReferences(guardOutputMetadata, state.asset);
+  const guardDeclaration = ref => { if (!clone?.declaration(ref)) guardOutputMetadata(ref); };
+  guardPresetReferences(guardDeclaration, state.asset);
   for (const event of state.events) {
     if (event.kind === 'candidate') {
       const { outputs, ...metadata } = event.data;
       guardPresetReferences(guardOutputInventory, outputs);
-      guardPresetReferences(guardOutputMetadata, metadata);
+      guardPresetReferences(guardDeclaration, metadata);
     } else if (event.kind.startsWith('promotion-')) {
       const { outputs, runtimeOutputs, ...metadata } = event.data;
       guardPresetReferences(guardOutputInventory, outputs);
       guardPresetReferences(guardOutputInventory, runtimeOutputs);
-      guardPresetReferences(guardOutputMetadata, metadata);
+      guardPresetReferences(guardDeclaration, metadata);
     } else if (event.kind === 'technical' || event.kind === 'review') {
       const { references, ...metadata } = event.data;
-      guardPresetReferences(guardOutputMetadata, metadata);
+      guardPresetReferences(guardDeclaration, metadata);
       // This flat lifecycle index retains identities from both report roles.
       // The typed report checks below still distinguish the output arrays.
-      for (const ref of references ?? []) (declaredOutput(ref) ? guardOutputInventory : guardOutputMetadata)(ref);
-    } else guardPresetReferences(guardOutputMetadata, event);
+      for (const ref of references ?? []) (declaredOutput(ref) ? guardOutputInventory : guardDeclaration)(ref);
+    } else guardPresetReferences(guardDeclaration, event);
   }
-  const { references, requireCurrentGrant } = grantFor(root, task, purpose, audio, guardOutputMetadata, verifyScope);
+  const { references, requireCurrentGrant } = clone ?? grantFor(root, task, purpose, audio, guardOutputMetadata, verifyScope);
   const selectedVoiceMaximumBytes = maximumBytes;
   const extent = fs.lstatSync(projectFile(root, audio.output.path), { bigint: true });
   if (!extent.isFile() || extent.size < 1n || extent.size > BigInt(selectedVoiceMaximumBytes))
@@ -719,6 +937,7 @@ function preset(root, task, purpose, audio, maximumBytes, verifyScope, guardMeta
   snapshot.observe(audio.output);
   function assertReadAuthority() {
     requireCurrentGrant();
+    clone?.verify();
     approval.verify();
     snapshot.verify();
     if (fs.existsSync(projectFile(root, nextEvent))) changed();
@@ -741,12 +960,12 @@ function preset(root, task, purpose, audio, maximumBytes, verifyScope, guardMeta
   const content = selectedMetadata(contentEvent.evidence);
   const { measurements, outputs: technicalOutputs, ...technicalMetadata } = technical;
   const { outputs: reviewedOutputs, ...contentMetadata } = content;
-  guardPresetReferences(guardOutputInventory, measurements, brief.historicalRoot);
+  guardPresetReferences(ref => { if (!clone?.declaration(ref)) guardOutputInventory(ref); }, measurements, brief.historicalRoot);
   guardPresetReferences(guardOutputInventory, technicalOutputs, brief.historicalRoot);
   guardPresetReferences(guardOutputInventory, reviewedOutputs, brief.historicalRoot);
-  guardPresetReferences(guardOutputMetadata, technicalMetadata, brief.historicalRoot);
+  guardPresetReferences(guardDeclaration, technicalMetadata, brief.historicalRoot);
   guardPresetReferences(guardOutputMetadata, contentMetadata, brief.historicalRoot);
-  guardPresetValidation(root, assertNoProtected, guardOutputMetadata, guardOutputInventory, brief, candidate, readOptions);
+  guardPresetValidation(root, assertNoProtected, guardOutputMetadata, guardOutputInventory, brief, candidate, readOptions, clone?.declaration);
   // The current technical validator verifies and compares this exact reference
   // list, including the native timing evidence used to derive the samples.
   if (!Array.isArray(technical.references)) voiceMetadataError();
@@ -769,14 +988,41 @@ function preset(root, task, purpose, audio, maximumBytes, verifyScope, guardMeta
   assertReadAuthority();
   const selectedVoiceOutput = audio.output;
   const status = media.statusFromState(state, { ...lifecycle, assertReadAuthority, selectedVoiceOutput, selectedVoiceMaximumBytes,
+    retainedCloneReferences: clone?.admits,
     guardReference: (ref, inventory) => (inventory ? guardOutputInventory : guardOutputMetadata)(ref) });
   assertReadAuthority();
   if (status.stale.length) fail('The selected VOICE take has stale evidence: ' + status.stale.join(', ') + '.');
   if (technicalEvent.assetSha256 !== status.assetSha256 || contentEvent.assetSha256 !== status.assetSha256)
     fail('Current VOICE technical and independent content decisions are required.');
   const context = { root, state, status, candidate, brief, readOptions, selectedVoiceOutput, selectedVoiceMaximumBytes };
-  voice.validateTechnicalReport(technical, context);
-  voice.validateReview(content, context);
+  withEvidenceReadOptions(root, physicalReadOptions, () => {
+    if (clone) {
+      const admitted = [content.sourceEvidence, ...technical.references];
+      const guardProducerRole = dialogueMetadataGuard(root, audio.output, { readOnly:true });
+      voice.validateRetainedCloneOutput(technical, content, context, { cloningUse: clone.value,
+        readEvidence(_root, ref, maximum) {
+          if (!admitted.some(reference => equal(reference, ref))) fail('Unknown retained VOICE evidence identity.');
+          return { value: selectedMetadata(ref, maximum) };
+        },
+        readRightsEvidence(_root, ref, maximum) {
+          guardProducerRole(ref);
+          return { value:selectedMetadata(ref, maximum) };
+        },
+        readRightsSource(_root, ref) {
+          guardProducerRole(ref);
+          observeApproval(ref);
+          return readMediaIdentity(root, ref, physicalReadOptions(root, ref, readOptions));
+        },
+        claimReference(name) {
+          const matches = admitted.filter(ref => ref.path === name);
+          if (matches.length !== 1) fail('Missing retained VOICE acceptance claim identity.');
+          return matches[0];
+        } });
+    } else {
+      voice.validateTechnicalReport(technical, context);
+      voice.validateReview(content, context);
+    }
+  });
   const { measurement, clock } = admissionMeasurement ?? reviewedMeasurement();
   const output = verifyWavClock(root, audio.output, clock, maximumBytes, assertReadAuthority);
   function verify() {
@@ -796,7 +1042,7 @@ function admitSnapshot(root, task, purpose, audio, maximumBytes = BINARY_LIMIT, 
   verifyScope?.();
   if (audio?.kind === 'recording')
     return recorded(root, task, purpose, audio, maximumBytes, verifyScope, guardMetadata, verifyClock, verifyReferences);
-  if (audio?.kind === 'VOICE') return preset(root, task, purpose, audio, maximumBytes, verifyScope, guardMetadata, verifyClock, verifyReferences);
+  if (audio?.kind === 'VOICE') return voiceOutput(root, task, purpose, audio, maximumBytes, verifyScope, guardMetadata, verifyClock, verifyReferences);
   fail('Select an explicitly approved recording or an exact reviewed VOICE output.');
 }
 

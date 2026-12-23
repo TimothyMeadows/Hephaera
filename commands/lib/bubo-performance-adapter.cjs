@@ -73,19 +73,36 @@ function diagnosticIdentity(info) {
     resourceCatalogSha256: info.pinned.resourceCatalogSha256 };
 }
 
-function admittedInitialization(root, selected, recipe, expectedManifest, expectedResult, observe, options) {
+function contactReadOptions(reference, checkContactIssuance, priorAuthority) {
+  if (!checkContactIssuance) return { assertReadAuthority: priorAuthority };
+  const expectedFile = checkContactIssuance(reference);
+  function assertReadAuthority() {
+    checkContactIssuance(reference);
+    priorAuthority?.();
+    checkContactIssuance(reference);
+  }
+  return { expectedFile, assertReadAuthority };
+}
+
+function activeReadOptions(checkContactIssuance) {
+  return checkContactIssuance && ((reference, priorAuthority) => contactReadOptions(reference, checkContactIssuance, priorAuthority));
+}
+
+function admittedInitialization(root, selected, recipe, expectedManifest, expectedResult, observe,
+  { reconcileFinished, checkContactIssuance } = {}) {
   const resultPath = selected.host + '/init-result.json';
   observe?.(resultPath);
   if (expectedResult !== undefined && expectedResult?.path !== resultPath)
     fail('The exact performance initialization result did not bind this version.');
-  const { reference: result, value: pin } = nativeOwnership.readSettledInitialization(root, selected, options);
+  const { reference: result, value: pin } = nativeOwnership.readSettledInitialization(root, selected, { reconcileFinished });
   if (expectedResult !== undefined && !equal(expectedResult, result)) fail('Performance input changed: ' + resultPath);
   if (pin.manifest?.path !== selected.manifest) fail('Native performance manifest ownership changed.');
   if (expectedManifest !== undefined && !equal(pin.manifest, expectedManifest))
     fail('The exact verified performance manifest changed before receipt commitment.');
   observe?.(pin.manifest);
-  const manifest = evidenceIdentity(root, pin.manifest, JSON_LIMIT);
-  const nativeRecipe = initialization.boundRecipe(root, selected, recipe, pin.reservation, manifest, observe);
+  const readOptions = contactReadOptions(pin.manifest, checkContactIssuance);
+  const manifest = evidenceIdentity(root, pin.manifest, JSON_LIMIT, false, readOptions);
+  const nativeRecipe = initialization.boundRecipe(root, selected, recipe, pin.reservation, manifest, observe, readOptions);
   return { result, manifest, nativeRecipe };
 }
 
@@ -138,21 +155,44 @@ function stateDetail(root, selected) {
   return status;
 }
 
-function nextState(root, selected, info, operation, observe) {
+function retainedState(root, selected, info, observe, initialization) {
   const statePath = selected.host + '/state.json';
   observe?.(statePath);
-  const record = read(root, statePath);
+  let stateRef = statePath;
+  if (initialization?.reservation) {
+    if (initialization.reservation.path !== selected.host + '/init-reservation.json')
+      fail('The initialized performance reservation belongs to another version.');
+    const reservation = read(root, initialization.reservation);
+    if (reservation.hostState?.path !== statePath) fail('The initialized performance state belongs to another version.');
+    stateRef = reservation.hostState;
+  }
+  const record = read(root, stateRef);
   if (record.schemaVersion !== HOST || record.task !== selected.task || record.asset !== selected.asset || record.version !== selected.version)
     fail('Performance manifest and host version ownership differ.');
   if (!equal(record.pinned, diagnosticIdentity(info))) fail('This performance version was admitted against another Bubo revision. Retain historical ancestry.');
+  if (initialization) {
+    // The settled result seals this projection. A mutable or historical raw state cannot supply it.
+    const { audioOutput, ...state } = record;
+    return Object.hasOwn(initialization, 'audioOutput') ? { ...state, audioOutput: initialization.audioOutput } : state;
+  }
+  return record;
+}
+
+function nextState(root, selected, info, operation, observe, options, record = retainedState(root, selected, info, observe)) {
+  const checkContactIssuance = options.contactTimingAdmission?.custody.check ?? options.checkContactIssuance;
   const admitted = admitBrief(root, record.brief, selected, operation, observe,
-    schema => requireRecipeCapability(info.capability?.performance, schema));
+    schema => requireRecipeCapability(info.capability?.performance, schema), activeReadOptions(checkContactIssuance), options.checkPlayback);
   if (!equal(record.policy, admitted.policy)) fail('Performance style or engine policy changed. Initialize a new version.');
+  if (options.contactTimingAdmission) {
+    const { custody } = options.contactTimingAdmission;
+    custody.bindAuthority(admitted.brief.audio?.output, admitted.revalidateRights);
+    custody.recheck();
+  }
   const resultPath = selected.host + '/init-result.json';
   if (!fs.existsSync(projectFile(root, resultPath)))
     fail('Performance initialization is incomplete. Retry init with the exact retained brief, actor and parent.');
   const { manifest, nativeRecipe } = admittedInitialization(root, selected, admitted.recipe, undefined, undefined, observe,
-    { reconcileFinished: true });
+    { reconcileFinished: true, checkContactIssuance });
   admitted.nativeRecipe = nativeRecipe;
   return { admitted, manifest };
 }
@@ -173,24 +213,25 @@ function rigEvidence(root, selected, { inspection, receipt }, bind = ref => evid
   return { inspection: bind(inspection), receipt: bind(receipt) };
 }
 
-function compositionEvidence(root, selected, { curves, composition }, observe) {
+function compositionEvidence(root, selected, { curves, composition }, observe, checkContactIssuance) {
   if (curves?.path !== selected.output + '/composition/curves.json'
       || composition?.path !== selected.output + '/composition/receipt.json')
     fail('Native composition files escaped their allocated output.');
   observe?.(curves, TRACK_LIMIT);
   observe?.(composition, JSON_LIMIT);
-  return { curves: evidenceIdentity(root, curves, TRACK_LIMIT), composition: evidenceIdentity(root, composition) };
+  return { curves: evidenceIdentity(root, curves, TRACK_LIMIT, false, contactReadOptions(curves, checkContactIssuance)),
+    composition: evidenceIdentity(root, composition, JSON_LIMIT, false, contactReadOptions(composition, checkContactIssuance)) };
 }
 
-function bakedInventory(root, selected, baked, observe, expectedRig) {
+function bakedInventory(root, selected, baked, observe, expectedRig, checkContactIssuance) {
   if (baked.receipt?.path !== selected.output + '/bake-receipt.json')
     fail('The bake receipt escaped its allocated version.');
   function bind(reference, limit) {
     observe?.(reference, limit);
-    return evidenceIdentity(root, reference, limit);
+    return evidenceIdentity(root, reference, limit, false, contactReadOptions(reference, checkContactIssuance));
   }
   const receipt = bind(baked.receipt);
-  const value = read(root, receipt);
+  const value = read(root, receipt, JSON_LIMIT, contactReadOptions(receipt, checkContactIssuance));
   if (value.schemaVersion !== 'bubo-performance-bake-receipt/v1' || value.manifest?.path !== selected.manifest
       || !equal(value.blend, baked.blend) || !equal(value.package, baked.package)
       || baked.verification && !equal(value.verification, baked.verification))
@@ -209,13 +250,13 @@ function bakedInventory(root, selected, baked, observe, expectedRig) {
   }
   bind(value.manifest);
   for (const [artifact, limit] of artifacts) bind(artifact, limit);
-  const candidate = require('./performance-release.cjs').portable(root, selected, baked);
+  const candidate = require('./performance-release.cjs').portable(root, selected, baked, checkContactIssuance);
   return { receipt, package: candidate.ref, blend: value.blend, verification: value.verification,
     manifest: value.manifest, curves: value.curves,
     items: candidate.items, recheck: candidate.recheck };
 }
 
-function admitBakeComposition(root, selected, manifest, observe, expected, required) {
+function admitBakeComposition(root, selected, manifest, observe, expected, required, checkContactIssuance) {
   const directory = selected.output + '/composition', compositionPath = directory + '/receipt.json';
   if (expected) {
     pipeline.fields(expected, ['receipt', 'curves', 'host'], [], 'retained bake composition witness');
@@ -237,25 +278,26 @@ function admitBakeComposition(root, selected, manifest, observe, expected, requi
   }
   if (!composed && !expected && !required && !hasComposition) return;
   if (!equal(inventory.sort(), ['curves.json', 'receipt.json'])) fail('The native composition inventory is incomplete or unexpected.');
-  const hosted = composed && compositionEvidence(root, selected, composed, observe);
+  const hosted = composed && compositionEvidence(root, selected, composed, observe, checkContactIssuance);
   if (expected && !equal(host, expected.host)) fail('The exact host composition receipt changed before baking.');
   const reference = expected?.receipt ?? hosted?.composition;
   if (reference && reference.path !== compositionPath || hosted && !equal(reference, hosted.composition))
     fail('The bake differs from its exact host composition evidence.');
   observe?.(compositionPath);
-  const receipt = reference ? evidenceIdentity(root, reference, COMPOSITION_LIMIT)
-    : evidenceIdentity(root, compositionPath, COMPOSITION_LIMIT, true);
+  const receipt = evidenceIdentity(root, reference ?? compositionPath, COMPOSITION_LIMIT, !reference,
+    contactReadOptions(reference ?? compositionPath, checkContactIssuance));
   observe?.(receipt, COMPOSITION_LIMIT);
-  const value = readEvidence(root, receipt, COMPOSITION_LIMIT);
+  const value = readEvidence(root, receipt, COMPOSITION_LIMIT, contactReadOptions(receipt, checkContactIssuance));
   if (value.schemaVersion !== 'bubo-performance-composition/v1' || !equal(value.manifest, manifest)
       || value.curves?.path !== selected.output + '/composition/curves.json'
       || hosted && !equal(value.curves, hosted.curves) || expected?.curves && !equal(value.curves, expected.curves))
     fail('The composition receipt differs from the exact bake manifest or curves.');
   observe?.(value.curves, TRACK_LIMIT);
-  return { receipt, curves: evidenceIdentity(root, value.curves, TRACK_LIMIT), host };
+  return { receipt, curves: evidenceIdentity(root, value.curves, TRACK_LIMIT, false,
+    contactReadOptions(value.curves, checkContactIssuance)), host };
 }
 
-function verifyRetainedBake(root, selected, baked, approval, retained, observe, expectedComposition) {
+function verifyRetainedBake(root, selected, baked, approval, retained, observe, expectedComposition, checkContactIssuance) {
   const custody = pipeline.observeReceiptEvidence(root, 'Retained bake evidence changed during native verification:');
   const files = new Map();
   function retainFile(ref, maximumBytes = JSON_LIMIT) {
@@ -288,20 +330,21 @@ function verifyRetainedBake(root, selected, baked, approval, retained, observe, 
   if (latest) {
     retainFile(latest.ref);
     retainFile(latest.value.evidence);
-    if (!equal(latest.value.evidence, approval.review)) evidenceIdentity(root, latest.value.evidence);
+    if (!equal(latest.value.evidence, approval.review)) evidenceIdentity(root, latest.value.evidence, JSON_LIMIT, false,
+      contactReadOptions(latest.value.evidence, checkContactIssuance));
   }
   rigEvidence(root, selected, approval, ref => {
     retainFile(ref);
-    return evidenceIdentity(root, ref);
+    return evidenceIdentity(root, ref, JSON_LIMIT, false, contactReadOptions(ref, checkContactIssuance));
   });
   retainFile(approval.review);
   requireRigDecision(root, selected, approval.review, approval.inspection.sha256);
-  const inventory = bakedInventory(root, selected, baked, retainFile, approval);
+  const inventory = bakedInventory(root, selected, baked, retainFile, approval, checkContactIssuance);
   custody.observe(selected.output + '/composition');
   const composition = admitBakeComposition(root, selected, inventory.manifest, (reference, limit) => {
     retainFile(reference, limit);
     observe?.(reference, limit);
-  }, expectedComposition, true);
+  }, expectedComposition, true, checkContactIssuance);
   if (!equal(composition.curves, inventory.curves)) fail('The composition differs from the exact baked curves.');
   for (const item of inventory.items) retainFile(item, item.path === inventory.package.path ? JSON_LIMIT : pipeline.BINARY_LIMIT);
   function recheck() {
@@ -319,9 +362,13 @@ function verifyRetainedBake(root, selected, baked, approval, retained, observe, 
     recheck();
     for (const { ref, physical, maximumBytes } of files.values()) {
       if (!ref) continue;
-      const assertReadAuthority = () => assertNoProtectedVoiceReference(root, ref);
+      const assertReadAuthority = () => {
+        checkContactIssuance?.(ref);
+        assertNoProtectedVoiceReference(root, ref);
+        checkContactIssuance?.(ref);
+      };
       const observed = runtime.hash(projectFile(root, ref.path), {
-        singleLink: true, maximumBytes, expectedFile: physical, assertReadAuthority
+        singleLink: true, maximumBytes, expectedFile: checkContactIssuance?.(ref) ?? physical, assertReadAuthority
       });
       if (observed !== ref.sha256) fail('Retained bake input changed: ' + ref.path);
     }
@@ -331,7 +378,7 @@ function verifyRetainedBake(root, selected, baked, approval, retained, observe, 
   return { composition, recheck, rehash };
 }
 
-function verifyBlender(root, selection, dialogue, assertReadAuthority) {
+function verifyBlender(root, selection, dialogue, assertReadAuthority, { readOnly } = {}) {
   const executable = path.resolve(runtime.native(selection.path));
   runtime.syntax(executable);
   runtime.components(executable);
@@ -341,7 +388,7 @@ function verifyBlender(root, selection, dialogue, assertReadAuthority) {
     const relative = path.relative(root, executable).split(path.sep).join('/');
     const reference = { path: relative, sha256: selection.sha256 };
     assertNoProtectedVoiceReference(root, reference);
-    pipeline.protectProducerMetadata(root, reference, dialogue);
+    pipeline.protectProducerMetadata(root, reference, dialogue, { readOnly });
   } else {
     if (fs.lstatSync(executable).nlink !== 1) fail('Expected a single-link file before reading.');
     assertNoProtectedVoiceDigest(root, selection.sha256);
@@ -351,8 +398,8 @@ function verifyBlender(root, selection, dialogue, assertReadAuthority) {
   return { path: executable, sha256: selection.sha256, kind: 'blender' };
 }
 
-function verifyProtectedTool(root, selected, { tool, inference, registration, stream, rigCopy, protectedDialogue }) {
-  if (tool?.kind === 'blender') verifyBlender(root, tool, protectedDialogue, rigCopy?.admitted.revalidateReadAuthority);
+function verifyProtectedTool(root, selected, { tool, inference, registration, stream, rigCopy, protectedDialogue, readOnly }) {
+  if (tool?.kind === 'blender') verifyBlender(root, tool, protectedDialogue, rigCopy?.admitted.revalidateReadAuthority, { readOnly });
   if (tool?.kind === 'audio2face' || tool?.kind === 'python')
     localInference.verifyInferenceTool(root, tool, inference?.inventoryFiles ?? registration?.inventoryFiles ?? stream?.inventoryFiles);
   if (tool?.kind === 'ffmpeg') capturePreparation.verifyTool(root, selected, tool);
@@ -403,7 +450,8 @@ function nativeAuthoring(root, selected, operation, admitted, options, add, requ
   if (!authoringOperations.has(operation) && !(operation === 'validate' && (rig || baked))) return {};
   if (!admitted.authoring) fail('The immutable brief must name an authorized editable source and Blender executable.');
   const { source, blender, authorization, bodyClip, audio } = admitted.authoring;
-  const tool = verifyBlender(root, blender, admitted.brief.audio?.output);
+  const tool = verifyBlender(root, blender, admitted.brief.audio?.output, undefined,
+    { readOnly: pipeline.readOnlyProducerOperation(operation) });
   if (operation === 'calibrate') {
     const diagnostic = calibration.admit(root, selected, admitted, request.manifest, rig, tool,
       options.calibration, add, info.pinned.resourceCatalogSha256);
@@ -424,8 +472,9 @@ function nativeAuthoring(root, selected, operation, admitted, options, add, requ
   if (operation === 'bake') Object.assign(request, { rigReview: review, bodyClip, audio });
   const retainedBake = request.bakeReceipt && baked;
   if (retainedBake) admitted.revalidateRights();
+  const contactReadGuard = options.contactTimingAdmission?.custody.check ?? options.checkContactIssuance;
   const retained = retainedBake
-    ? verifyRetainedBake(root, selected, retainedBake, rigApproval, !recoveredBake, observe, expectedComposition)
+    ? verifyRetainedBake(root, selected, retainedBake, rigApproval, !recoveredBake, observe, expectedComposition, contactReadGuard)
     : undefined;
   let retainedComposition = retained?.composition ?? expectedComposition;
   const revalidateRetainedBake = retained ? () => {
@@ -449,24 +498,212 @@ function nativeAuthoring(root, selected, operation, admitted, options, add, requ
   const contact = operation === 'contact-qa' ? contactQa.admit(root, selected, admitted.brief.mode,
     candidate, options.probes, add, info.capability.performance) : undefined;
   if (contact) request.contactProbes = contact.probes;
-  const timing = operation === contactTiming.OPERATION ? contactTiming.admit(root, selected, admitted.brief.mode,
-    candidate, options, add, info, diagnosticIdentity(info), performanceContext(root, selected, admitted, info, scope, tool),
-    ref => pipeline.protectProducerMetadata(root, ref, admitted.brief.audio?.output)) : undefined;
+  let timing;
+  if (operation === contactTiming.OPERATION) {
+    const { custody, measurement } = options.contactTimingAdmission;
+    const protect = measurement.nativeResult ? custody.protect : custody.protectLegacy;
+    const measurementGuards = { protectMetadata: protect, readGuard: protect,
+      add(value, kind, limit, discovered, settings) {
+        protect(value);
+        return add(value, kind, limit, discovered, { ...settings, assertReadAuthority: () => protect(value) });
+      } };
+    timing = contactTiming.admit(root, selected, admitted.brief.mode, candidate, { ...options, measurement: measurement.reference },
+      add, info, diagnosticIdentity(info), performanceContext(root, selected, admitted, info, scope, tool),
+      custody.authority, custody.authority, measurement.nativeResult ? () => measurement.nativeResult : undefined, measurementGuards);
+    custody.recheck();
+  }
   if (timing) request.contactTiming = { report: timing.contactReport, probes: timing.probes, annotations: timing.annotations };
-  return { tool, rigApproval, contact, timing, retainedBake, retainedComposition,
+  const verifyReleaseContact = operation === 'verify-package' && options.forPublication === true
+    ? releaseContactVerifier(root, selected, admitted, candidate, info, performanceContext(root, selected, admitted, info, scope, tool))
+    : undefined;
+  return { tool, rigApproval, contact, timing, verifyReleaseContact, retainedBake, retainedComposition,
     recheckRetainedBake, recheckFirstBakeRig, revalidateRetainedBake };
 }
 
-function protectedScope(root, selected, admitted, manifest, parentManifest, observe) {
+function contactCustody(root, dialogue, revalidateRights) {
+  const files = pipeline.observeFiles(root, 'Retained contact review evidence changed:');
+  const observed = new Map(), issuedFiles = new Map(), bootstrapFiles = new Map(), primed = new Set();
+  const key = name => process.platform === 'win32' ? name.toLowerCase() : name;
+  function prime(value, allowLegacy = false) {
+    const name = typeof value === 'string' ? value : value.path;
+    if (primed.has(name)) return;
+    const sidecar = name + '.issuance.json';
+    files.observe(name + '.issuance');
+    files.observe(sidecar);
+    const inventory = contactQa.readBootstrap(root, name);
+    if (!inventory) {
+      if (allowLegacy && !fs.lstatSync(projectFile(root, sidecar), { throwIfNoEntry: false })) return;
+      fail('Runtime release requires a fresh issued contact receipt. Rerun the applicable contact operation.');
+    }
+    for (const [file, physical] of inventory) {
+      const prior = bootstrapFiles.get(key(file));
+      if (prior && !equal(prior.physical, physical)) fail('Conflicting original physical contact issuance: ' + file);
+      bootstrapFiles.set(key(file), { reference: { path: file }, physical });
+    }
+    primed.add(name);
+  }
+  function register(reference, physical) {
+    if (!equal(bootstrapFiles.get(key(reference.path))?.physical, physical))
+      fail('The contact issuance does not match its physical bootstrap inventory: ' + reference.path);
+    const expectedFile = contactQa.protectIssuedFile(root, reference, physical);
+    const entry = { reference, physical }, prior = issuedFiles.get(reference.path);
+    if (prior && !equal(prior, entry)) fail('Conflicting original physical contact issuance: ' + reference.path);
+    issuedFiles.set(reference.path, entry);
+    return expectedFile;
+  }
+  function checkIssued(ref) {
+    const name = typeof ref === 'string' ? ref : ref?.path, entry = issuedFiles.get(name);
+    if (!entry || typeof ref !== 'string' && !equal(entry.reference, ref))
+      fail('The exact file is missing from its original contact issuance: ' + name);
+    return contactQa.protectIssuedFile(root, entry.reference, entry.physical);
+  }
+  function authority(ref) {
+    pipeline.withContactReadGuard(root, physicalCheck, () => {
+      revalidateRights?.();
+      pipeline.protectProducerMetadata(root, ref, dialogue, { readOnly: true });
+    });
+  }
+  function protect(ref) {
+    checkIssued(ref);
+    const name = typeof ref === 'string' ? ref : ref?.path;
+    files.observe(ref);
+    if (typeof ref !== 'string' || !observed.has(name)) observed.set(name, ref);
+    authority(ref);
+    files.verify();
+    return { expectedFile: checkIssued(ref) };
+  }
+  function add(value, _kind, limit, discovered) {
+    protect(value);
+    const expectedFile = checkIssued(value);
+    const name = typeof value === 'string' ? value : value.path;
+    const known = issuedFiles.get(name).reference;
+    if (runtime.hash(projectFile(root, name), { maximumBytes: limit ?? JSON_LIMIT, singleLink: true, expectedFile,
+      assertReadAuthority: () => protect(value) }) !== known.sha256)
+      fail('An original issued contact digest changed: ' + name);
+    const ref = known;
+    protect(ref);
+    return ref;
+  }
+  function protectBootstrap(reference) {
+    const name = typeof reference === 'string' ? reference : reference.path;
+    physicalCheck(name);
+    files.observe(name);
+    if (!observed.has(name)) observed.set(name, name);
+    authority(name);
+    if (typeof reference !== 'string') authority(reference);
+    files.verify();
+    return { expectedFile: physicalCheck(name) };
+  }
+  function bootstrap(name) {
+    const { expectedFile } = protectBootstrap(name);
+    return evidenceIdentity(root, name, JSON_LIMIT, true, { expectedFile, assertReadAuthority: () => protectBootstrap(name) });
+  }
+  function open(value, allowLegacy = false, beforeLegacyRead) {
+    const name = typeof value === 'string' ? value : value.path;
+    prime(value, allowLegacy);
+    const issuancePath = name + '.issuance.json';
+    files.observe(issuancePath);
+    if (allowLegacy && !fs.lstatSync(projectFile(root, issuancePath), { throwIfNoEntry: false })) {
+      beforeLegacyRead?.();
+      const reference = typeof value === 'string' ? bootstrap(name) : value;
+      const legacy = contactQa.readContact(root, reference, JSON_LIMIT, protectBootstrap);
+      if (Object.hasOwn(legacy, 'issuanceDigest'))
+        fail('The issued contact measurement is missing its original publication. Rerun contact measurement.');
+      files.verify();
+      return { reference, value: legacy };
+    }
+    return contactQa.openIssuance(root, value, bootstrap, register, protect, protectBootstrap);
+  }
+  function physicalCheck(reference) {
+    const name = typeof reference === 'string' ? reference : reference?.path;
+    const original = bootstrapFiles.get(key(name));
+    if (original) return contactQa.protectIssuedFile(root, original.reference, original.physical);
+  }
+  function check(reference) {
+    if (reference !== undefined) {
+      const name = typeof reference === 'string' ? reference : reference?.path;
+      if (issuedFiles.has(name)) return checkIssued(reference);
+      return physicalCheck(reference);
+    }
+    for (const { reference: issued, physical } of issuedFiles.values()) contactQa.protectIssuedFile(root, issued, physical);
+    files.verify();
+  }
+  function recheck() {
+    check();
+    revalidateRights?.();
+    for (const ref of observed.values()) authority(ref);
+    check();
+  }
+  function bindAuthority(selectedDialogue, verifyRights) {
+    if (dialogue && !equal(dialogue, selectedDialogue)) fail('The exact dialogue changed during contact evidence admission.');
+    dialogue = selectedDialogue;
+    revalidateRights = verifyRights;
+  }
+  return { authority, protect, protectLegacy: protectBootstrap, add, open, recheck, check, prime, bindAuthority };
+}
+
+function earlyTimingAdmission(root, selected, state, value, custody) {
+  let briefRead = false, dialogue;
+  if (Object.hasOwn(state, 'audioOutput')) custody.bindAuthority(state.audioOutput ?? undefined);
+  function bindBrief(requireOriginal) {
+    if (briefRead) return;
+    custody.authority(state.brief);
+    const options = contactReadOptions(state.brief, custody.check);
+    if (requireOriginal && !options.expectedFile) fail('Retained contact measurement does not bind the immutable performance brief.');
+    dialogue = read(root, state.brief, JSON_LIMIT, options).audio?.output;
+    if (Object.hasOwn(state, 'audioOutput') && !equal(state.audioOutput, dialogue ?? null))
+      fail('The exact dialogue changed during contact evidence admission.');
+    custody.bindAuthority(dialogue);
+    briefRead = true;
+  }
+  if (custody.check(state.brief)) bindBrief(true);
+  const measurement = contactTiming.preflight(root, selected, { measurement: value }, {
+    open: (ref, allowLegacy) => custody.open(ref, allowLegacy, () => bindBrief(false)), protect: custody.protect, prime: custody.prime
+  }, { allowLegacy: true });
+  custody.check();
+  bindBrief(Boolean(measurement.nativeResult));
+  custody.recheck();
+  return { custody, measurement, dialogue };
+}
+
+function preflightReleaseContact(root, selected, selection, dialogue) {
+  const custody = contactCustody(root, dialogue);
+  pipeline.withContactReadGuard(root, custody.check, () => {
+    contactTiming.preflight(root, selected, selection, custody);
+    custody.recheck();
+  });
+  return reference => reference === undefined ? custody.recheck() : custody.check(reference);
+}
+
+function releaseContactVerifier(root, selected, admitted, candidate, info, expectedContext) {
+  return selection => {
+    requireCapability(info, 'contact-qa');
+    if (selection.timing) requireCapability(info, contactTiming.OPERATION);
+    const custody = contactCustody(root, admitted.brief.audio?.output, admitted.revalidateRights);
+    return pipeline.withContactReadGuard(root, custody.check, () => {
+      contactTiming.primeSelection(selected, selection, custody.prime);
+      const evidence = contactTiming.verifyReleaseContact(root, selected, admitted.brief.mode, candidate, selection, custody.add, info,
+        diagnosticIdentity(info), expectedContext, custody.protect, receipt => custody.open(receipt).nativeResult);
+      custody.recheck();
+      return { evidence, recheck: custody.recheck };
+    });
+  };
+}
+
+function protectedScope(root, selected, admitted, manifest, parentManifest, observe, { readOnly, checkContactIssuance } = {}) {
   const scope = new Map(admitted.references);
   const collect = pipeline.collect(root, scope);
-  function add(value, ...options) {
+  function add(value, kind, limit, discovered, options) {
     observe?.(value);
-    return collect(value, ...options);
+    if (!checkContactIssuance) return collect(value, kind, limit, discovered, options);
+    const name = typeof value === 'string' ? value : value?.path;
+    const key = process.platform === 'win32' && typeof name === 'string' ? name.toLowerCase() : name;
+    const priorAuthority = options?.assertReadAuthority ?? scope.get(key)?.assertReadAuthority;
+    return collect(value, kind, limit, discovered, contactReadOptions(value, checkContactIssuance, priorAuthority));
   }
   if (manifest) add(manifest);
   const taskPolicy = selected.taskRoot + '/TASK.md';
-  pipeline.protectProducerMetadata(root, taskPolicy, admitted.brief.audio?.output);
+  pipeline.protectProducerMetadata(root, taskPolicy, admitted.brief.audio?.output, { readOnly });
   add(taskPolicy, 'policy', JSON_LIMIT, true);
   if (admitted.nativeRecipe && !equal(admitted.recipe, admitted.nativeRecipe)) add(admitted.nativeRecipe);
   if (parentManifest) add(parentManifest);
@@ -496,9 +733,14 @@ function verifyAdmission(admitted, dialogue = admitted.revalidateVoice) {
 }
 
 function prepare(root, selected, operation, admitted, manifest, parentManifest, info, command, stageEvidence, stageOptions = {}) {
-  const observe = stageEvidence?.observe;
+  const readOnly = pipeline.readOnlyProducerOperation(operation);
+  const checkContactIssuance = command.contactTimingAdmission?.custody.check ?? command.checkContactIssuance;
+  checkContactIssuance?.();
+  const contactIssuance = operation === 'contact-qa' || operation === contactTiming.OPERATION ? contactQa.issueInventory(root) : undefined;
+  for (const ref of contactIssuance ? admitted.references.values() : []) contactIssuance.observe(ref);
+  const observe = contactIssuance ? contactIssuance.observe : stageEvidence?.observe;
   const { recovery, recoveredBake, retiredBake } = stageOptions;
-  const { scope, add } = protectedScope(root, selected, admitted, manifest, parentManifest, observe);
+  const { scope, add } = protectedScope(root, selected, admitted, manifest, parentManifest, observe, { readOnly, checkContactIssuance });
   let original, dispatch, requestId;
   if (recovery) {
     const prefix = selected.host + '/dispatch/';
@@ -520,7 +762,7 @@ function prepare(root, selected, operation, admitted, manifest, parentManifest, 
       command = { ...command, 'rig-review': recoveredBake.rigReview?.path };
   }
   for (const key of ['calibration', 'probes', 'rig-review'])
-    pipeline.protectProducerMetadata(root, command[key], admitted.brief.audio?.output);
+    pipeline.protectProducerMetadata(root, command[key], admitted.brief.audio?.output, { readOnly });
   const request = { schemaVersion: REQUEST, requestId, operation };
   if (operation === 'init') {
     Object.assign(request, { recipe: admitted.nativeRecipe, output: selected.output });
@@ -536,9 +778,10 @@ function prepare(root, selected, operation, admitted, manifest, parentManifest, 
   if (verifiedReplay && (!expectedComposition?.receipt || !equal(recovery.bakeEvidence.origin, origin)))
     fail('The interrupted verify-only bake differs from its retained original owner, launch or composition witness.');
   const authoring = { ...stageOptions, expectedComposition, scope, ...(verifiedReplay && { recoveredBake: verifiedReplay }) };
-  const { tool, rigApproval, contact, timing, retainedBake, retainedComposition, diagnostic,
+  const { tool, rigApproval, contact, timing, verifyReleaseContact, retainedBake, retainedComposition, diagnostic,
     revalidateRetainedBake, recheckRetainedBake, recheckFirstBakeRig } =
     nativeAuthoring(root, selected, operation, admitted, command, add, request, info, observe, authoring);
+  checkContactIssuance?.();
   if (recovery && !equal(original, request)) fail('The interrupted stage differs from the exact current request.');
   const requestRef = recovery?.launch.request ?? write(root, dispatch + '/request.json', request);
   add(requestRef);
@@ -550,18 +793,25 @@ function prepare(root, selected, operation, admitted, manifest, parentManifest, 
     if (stageBuild !== recovery.build || !equal(readEvidence(root, recovery.launch.context), context))
       fail('The interrupted stage differs from the exact current context or runtime build.');
   }
+  const checkAdmission = verifyAdmission(admitted);
   return { root, task: selected.task, stateRoot: dispatch, context, options, scope, requestRef, requestId, tool, rigApproval,
-    protectedDialogue: admitted.brief.audio?.output,
-    bakeReceipt: request.bakeReceipt, contact, timing, retainedBake, retainedComposition, diagnostic, stageEvidence, stageBuild,
+     protectedDialogue: admitted.brief.audio?.output, contactIssuance, readOnly, checkContactIssuance,
+     protectContactMetadata: contactIssuance && (ref => pipeline.protectProducerMetadata(root, ref, admitted.brief.audio?.output, { readOnly })),
+     bakeReceipt: request.bakeReceipt, contact, timing, verifyReleaseContact, retainedBake, retainedComposition, diagnostic, stageEvidence, stageBuild,
     priorStage: stageOptions.priorStage, priorStageReference: stageOptions.priorStageReference,
     bakeEvidence: operation === 'bake' && retainedComposition ? { origin, composition: retainedComposition } : undefined,
     retiredBakeEvidence: retiredBake && [retiredBake.launchRef, retiredBake.closed, retiredBake.launch.request, retiredBake.launch.context],
-    revalidateRetiredBake: retiredBake?.verify, revalidateAdmission: verifyAdmission(admitted),
+    revalidateRetiredBake: retiredBake?.verify, revalidateAdmission: checkContactIssuance ? () => {
+      checkContactIssuance();
+      const verify = checkAdmission?.();
+      return () => { checkContactIssuance(); verify?.(); };
+    } : checkAdmission,
     revalidateRetainedBake, recheckRetainedBake, recheckFirstBakeRig };
 }
 
 function checkedResult(prepared, selected, operation, result, launched) {
   const { root, requestRef, requestId } = prepared;
+  const checkContactIssuance = prepared.checkContactIssuance;
   const verifyLiveRights = prepared.stream?.request.profile === inferredLive.PROFILE ? prepared.stream.revalidateRights : undefined;
   const verifyCapturedInputs = prepared.verifyCapturedInputs;
   const verifySourceAuthority = prepared.inference?.revalidateRights ?? verifyLiveRights ?? verifyCapturedInputs;
@@ -570,19 +820,21 @@ function checkedResult(prepared, selected, operation, result, launched) {
     || prepared.stream?.request.profile === inferredLive.PROFILE
     ? pipeline.observeReceiptEvidence(root, prepared.timing ? 'Contact timing evidence changed during receipt commitment:' : undefined) : undefined);
   if (prepared.priorStageReference) custody.observe(prepared.priorStageReference);
-  const observe = prepared.stageEvidence ? ref => {
-    prepared.stageEvidence.observe(ref);
+  const observe = prepared.stageEvidence || prepared.contactIssuance ? ref => {
+    prepared.stageEvidence?.observe(ref);
+    prepared.contactIssuance?.observe(ref);
     custody.observe(ref);
   } : custody?.observe;
-  function bind(ref) {
+  function bind(ref, limit) {
     observe?.(ref);
-    return evidenceIdentity(root, ref, undefined, false, sourceReadOptions);
+    return evidenceIdentity(root, ref, limit, false, contactReadOptions(ref, checkContactIssuance, verifySourceAuthority));
   }
   if (result?.schemaVersion !== 'bubo-execution-result/v1' || result.apiVersion !== 2 || result.workflow !== WORKFLOW
       || result.operation !== operation || result.requestId !== requestId || result.requestSha256 !== requestRef.sha256
       || result.status !== 'succeeded' || !launched || result.hostContextSha256 !== launched.hostContextSha256) {
     fail('Native performance result does not bind the exact workflow, operation, request and context.');
   }
+  checkContactIssuance?.();
   prepared.recheckRetainedBake?.();
   prepared.recheckFirstBakeRig?.();
   const verifyRigAuthority = prepared.rigCopy?.admitted.revalidateRights;
@@ -592,22 +844,22 @@ function checkedResult(prepared, selected, operation, result, launched) {
   for (const ref of prepared.scope.values()) {
     verifySourceAuthority?.();
     verifyRigAuthority?.();
-    observe?.(plain(ref));
+    const reference = plain(ref);
+    observe?.(reference);
     const assertReadAuthority = verifySourceAuthority && ref.assertReadAuthority ? () => {
       verifySourceAuthority();
       ref.assertReadAuthority();
     } : verifySourceAuthority ?? ref.assertReadAuthority;
-    if (ref.protectedEvidence) evidenceIdentity(root, plain(ref), ref.limit, false, { assertReadAuthority });
-    else persistedIdentity(root, plain(ref), ref.limit, { assertReadAuthority });
+    const readOptions = contactReadOptions(reference, checkContactIssuance, assertReadAuthority);
+    if (ref.protectedEvidence) evidenceIdentity(root, reference, ref.limit, false, readOptions);
+    else persistedIdentity(root, reference, ref.limit, readOptions);
   }
   prepared.revalidateRetiredBake?.();
   for (const ref of prepared.retiredBakeEvidence ?? []) bind(ref);
   if (prepared.retainedComposition) {
     const { receipt, curves, host } = prepared.retainedComposition;
-    observe?.(receipt);
-    evidenceIdentity(root, receipt, COMPOSITION_LIMIT);
-    observe?.(curves);
-    evidenceIdentity(root, curves, TRACK_LIMIT);
+    bind(receipt, COMPOSITION_LIMIT);
+    bind(curves, TRACK_LIMIT);
     if (host) bind(host);
   }
   prepared.receiptEvidence = custody;
@@ -672,7 +924,7 @@ function checkedResult(prepared, selected, operation, result, launched) {
         || !equal(prepared.retainedBake.blend, received.blend)
         || prepared.retainedBake.verification && !equal(prepared.retainedBake.verification, received.verification)))
       fail('Native verification substituted a retained package, editable source or verification artifact.');
-    const inventory = bakedInventory(root, selected, received, observe, prepared.rigApproval);
+    const inventory = bakedInventory(root, selected, received, observe, prepared.rigApproval, checkContactIssuance);
     if (operation === 'bake' && !prepared.retainedComposition) {
       const composition = admitBakeComposition(root, selected, inventory.manifest, observe, undefined, true);
       prepared.retainedComposition = composition;
@@ -759,8 +1011,11 @@ function verifyRetiredBake(selected, prepared, admitted, witness) {
 function createAdapter({ metadata = runtime, execute = transport.execute, lease = maintenance.run } = {}) {
   async function dispatch(root, selected, operation, prepared, info, owner) {
     let launched;
+    prepared.checkContactIssuance?.();
+    prepared.recheckMoveAuthority?.();
     const result = await execute(WORKFLOW, operation, prepared.options, prepared, info, false, {
       beforeLaunch(ownership) {
+        prepared.checkContactIssuance?.();
         const verifyRigAuthority = prepared.rigCopy?.admitted.revalidateRights;
         const verifyConditioning = prepared.inference?.conditioning ? prepared.inference.revalidateRights : undefined;
         const verifySourceAuthority = prepared.inference?.gnm ? prepared.inference.revalidateRights
@@ -778,6 +1033,7 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
         verifyRigAuthority?.();
         verifyProtectedTool(root, selected, prepared);
         prepared.rigCopy?.admitted.revalidateTool();
+        prepared.contactIssuance?.observe(ownership.contextFile);
         prepared.auditLaunch?.({ request: prepared.requestRef,
           context: { path: ownership.contextFile, sha256: ownership.hostContextSha256 } });
         owner?.beforeLaunch(ownership, prepared.requestRef, prepared.stateRoot, prepared.stageBuild);
@@ -797,6 +1053,8 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
             prepared.recheckFirstBakeRig();
             permission?.();
           }
+          prepared.checkContactIssuance?.();
+          prepared.recheckMoveAuthority?.();
         } catch (error) {
           // The transport has not reached spawn. Close the retained launch
           // intent through the same no-child path as a synchronous spawn failure.
@@ -805,7 +1063,12 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
         }
         launched = ownership;
       },
-      ...(owner && { spawned: owner.spawned, closed: owner.closed })
+      ...(owner && { spawned: owner.spawned, closed: owner.closed }),
+      ...(prepared.contactIssuance && { resultWritten({ resultFile, resultPhysical }) {
+        if (!launched || resultFile !== path.posix.dirname(launched.contextFile) + '/result.json' || prepared.contactResult)
+          fail('Native contact result custody does not bind the original dispatch writer.');
+        prepared.contactResult = { path: resultFile, physical: resultPhysical };
+      } })
     });
     owner?.returned();
     prepared.revalidateAdmission?.();
@@ -1120,18 +1383,28 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
       dependency, capability, blocker, scope: 'verified runtime metadata', installation: false, gpuProbed: false };
   }
 
-  async function moveDirectory(root, selected, move, policy, grant, publication) {
+  async function moveDirectory(root, selected, move, policy, grant, publication, original) {
     const operation = 'move-directory';
     const info = metadata.verified();
     const capability = requireCapability(info, operation).directoryMove;
     if (capability?.operation !== operation || capability.mode !== 'atomic-no-replace'
         || capability.scope !== 'performance-publication' || capability.platformSupported !== true)
       fail('The pinned runtime lacks a native atomic no-replace move for this host.');
-    const scope = new Map(), add = pipeline.collect(root, scope);
     const publishing = move.action === 'publish';
+    const scope = new Map(), collect = pipeline.collect(root, scope);
+    const checkContactIssuance = publishing ? publication?.checkContactIssuance : undefined;
+    const scopedReadOptions = activeReadOptions(checkContactIssuance);
+    const add = (reference, kind, limit, discovered, readOptions) => collect(reference, kind, limit, discovered,
+      scopedReadOptions ? scopedReadOptions(reference, readOptions?.assertReadAuthority) : readOptions);
+    if (!publishing && original && (!equal(original.ref, grant)
+        || move.source !== original.originalMove?.destination || !equal(move.identity, original.originalMove.identity)))
+      fail('Withdrawal requires the exact original native publication and physical directory owner.');
+    const withdrawal = publishing ? undefined : admitWithdrawalPolicy(root, selected, original, add);
     const current = publishing
-      ? pipeline.collectPolicy(root, selected.task, { engine: policy.engine.effectiveEngine }, null, add)
-      : withdrawalPolicy(root, selected, add);
+      ? pipeline.withContactReadGuard(root, checkContactIssuance, () =>
+        pipeline.collectPolicy(root, selected.task, { engine: policy.engine.effectiveEngine }, null, add, undefined,
+          { scopedReadOptions, checkPlayback: publication?.checkPlayback }))
+      : withdrawal.policy;
     if (publishing && !equal(current, policy)) fail('The protected publication policy changed before the directory move.');
     for (const relative of [move.source, move.destination]) {
       const file = projectFile(root, relative);
@@ -1152,22 +1425,36 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
       budgets: { timeoutSeconds: 30, maxLogBytes: 8192 }, permissions: { provisioning: false, promotion: true } };
     const prepared = { root, task: selected.task, stateRoot, context, options, scope, requestRef, requestId,
       auditLaunch: publication?.record };
-    const { data } = await dispatch(root, selected, operation, prepared, info);
+    if (withdrawal) prepared.recheckMoveAuthority = () => {
+      withdrawal.recheck();
+      if (!original) return;
+      const stat = fs.lstatSync(projectFile(root, move.source), { bigint:true, throwIfNoEntry:false });
+      const { device, inode, birthtimeUnixNanoseconds } = move.identity;
+      if (!stat?.isDirectory() || String(stat.dev) !== device || String(stat.ino) !== inode
+          || String(stat.birthtimeNs) !== birthtimeUnixNanoseconds)
+        fail('The original owned directory changed before withdrawal.');
+    };
+    const checkMove = publishing ? checkContactIssuance : withdrawal.check;
+    const { data } = await pipeline.withContactReadGuard(root, checkMove, () =>
+      dispatch(root, selected, operation, prepared, info));
     const { status, ...observed } = data;
     if (!['moved', 'destination-exists'].includes(status) || !equal(observed, move))
       fail('Native directory move returned a different request or ownership identity.');
     return status;
   }
-  function revalidatePublication(root, selected, state, expectedManifest, expectedResult, expectedRigApproval, priorDialogue) {
+  function revalidatePublication(root, selected, state, expectedManifest, expectedResult, expectedRigApproval, priorDialogue,
+    checkContactIssuance, checkPlayback) {
+    checkContactIssuance?.();
     const evidence = pipeline.observeReceiptEvidence(root, 'Source or rig evidence changed during final publication checks.');
     const taskPolicy = selected.taskRoot + '/TASK.md';
     evidence.observe(taskPolicy);
-    evidenceIdentity(root, taskPolicy, JSON_LIMIT, true);
-    const admitted = admitBrief(root, state.brief, selected, 'verify-package', evidence.observe);
+    evidenceIdentity(root, taskPolicy, JSON_LIMIT, true, contactReadOptions(taskPolicy, checkContactIssuance));
+    const admitted = admitBrief(root, state.brief, selected, 'verify-package', evidence.observe, undefined,
+      activeReadOptions(checkContactIssuance), checkPlayback);
     if (!equal(admitted.policy, state.policy)) fail('The exact performance source policy changed before receipt commitment.');
     if (expectedManifest?.path !== selected.manifest)
       fail('Publication requires the exact verified performance manifest.');
-    const init = admittedInitialization(root, selected, admitted.recipe, expectedManifest, expectedResult, evidence.observe).result;
+    const init = admittedInitialization(root, selected, admitted.recipe, expectedManifest, expectedResult, evidence.observe, { checkContactIssuance }).result;
     let retainedBake;
     if (expectedRigApproval) {
       for (const name of ['bake-result.json', 'rig-result.json', 'decisions/rig']) evidence.observe(selected.host + '/' + name);
@@ -1178,18 +1465,20 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
       const rig = stageReceipt(root, selected, 'rig');
       const approval = admitRigApproval(root, selected, { rig, baked }, (value, _kind, limit) => {
         evidence.observe(value);
-        return evidenceIdentity(root, value, limit);
+        return evidenceIdentity(root, value, limit, false, contactReadOptions(value, checkContactIssuance));
       });
       if (!equal({ ...approval, bakeReceipt: baked.receipt }, expectedRigApproval))
         fail('The exact performance rig approval changed before receipt commitment.');
-      retainedBake = bakedInventory(root, selected, baked, evidence.observe, approval);
+      retainedBake = bakedInventory(root, selected, baked, evidence.observe, approval, checkContactIssuance);
       for (const item of retainedBake.items) evidence.observe(item);
     }
     const revalidateDialogue = priorDialogue ?? admitted.revalidateVoice;
     const revalidateAdmission = verifyAdmission(admitted, revalidateDialogue);
     function prepareRecheck() {
+      checkContactIssuance?.();
       const permission = revalidateAdmission?.();
       return () => {
+        checkContactIssuance?.();
         retainedBake?.recheck();
         const verifyEvidence = evidence.verify();
         const verifyDiscovery = admitted.revalidatePolicy?.();
@@ -1199,13 +1488,56 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
         verifyDiscovery?.();
         retainedBake?.recheck();
         verifyEvidence();
+        checkContactIssuance?.();
       };
     }
     evidence.verify();
     return { initialization: init, prepareRecheck, recheck: () => prepareRecheck()(), revalidateDialogue };
   }
-  function withdrawalPolicy(root, selected, add = pipeline.collect(root, new Map())) {
-    return pipeline.collectPolicy(root, selected.task, {}, null, add, undefined, { withdrawal: true });
+  function admitWithdrawalPolicy(root, selected, original, collect = pipeline.collect(root, new Map())) {
+    // Ownership authorizes recovery independently of the earlier promotion grant.
+    // Use the original engine receipt when available and inspect current library boundaries.
+    const roles = { readOnly: true }, snapshots = new Map(), references = new Map();
+    const observation = pipeline.observeFiles(root, 'Withdrawal policy file changed:');
+    const nameOf = reference => typeof reference === 'string' ? reference : reference?.path;
+    function checkDiscovered(ref) {
+      pipeline.protectProducerMetadata(root, ref, undefined, roles);
+      if (typeof ref !== 'string') references.set(ref.path, ref);
+    }
+    function check(reference) {
+      const stamp = snapshots.get(nameOf(reference));
+      if (stamp) observation.verify();
+      return stamp;
+    }
+    function scopedReadOptions(reference) {
+      const name = nameOf(reference);
+      checkDiscovered(reference);
+      observation.observe(name);
+      if (!snapshots.has(name)) snapshots.set(name, fs.lstatSync(projectFile(root, name), { bigint: true }));
+      return { expectedFile: check(reference), assertReadAuthority() {
+        checkDiscovered(reference);
+        observation.verify();
+      } };
+    }
+    function add(reference, kind, limit, discovered) {
+      const ref = collect(reference, kind, limit, discovered, scopedReadOptions(reference));
+      checkDiscovered(ref);
+      return ref;
+    }
+    function recheck() {
+      original?.recheck();
+      observation.verify();
+      pipeline.protectProducerInventory(root, [...references.values()], roles);
+      observation.verify();
+    }
+    original?.recheck();
+    const policy = pipeline.collectPolicy(root, selected.task, {}, null, add, observation.observe,
+      { withdrawal: true, withdrawalEngine: original?.engine, checkDiscovered, scopedReadOptions });
+    recheck();
+    return { policy, recheck, check };
+  }
+  function withdrawalPolicy(root, selected, original) {
+    return admitWithdrawalPolicy(root, selected, original).policy;
   }
   async function run(operation, options) {
     const root = rootDirectory(options.root);
@@ -1225,7 +1557,9 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
       selected = locationFromManifest(options.manifest);
     }
     if (operation === 'status') return stateDetail(root, selected);
-    return lease(root, async () => {
+    let issuedReadGuard = options.checkContactIssuance;
+    return lease(root, () => pipeline.withContactReadGuard(root, ref => issuedReadGuard?.(ref), async () => {
+      options.checkContactIssuance?.();
       transition.assertProductionAllowed(root, WORKFLOW + ' ' + operation);
       const info = metadata.verified();
       const capability = requireCapability(info, operation);
@@ -1240,11 +1574,23 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
       const stageEvidence = stage || forPublication
         ? pipeline.observeFiles(root, 'Performance stage evidence changed during receipt commitment:')
         : undefined;
+      let timingState;
+      if (operation === contactTiming.OPERATION) {
+        const custody = contactCustody(root);
+        contactTiming.primeSelection(selected, { measurement: options.measurement }, custody.prime, true);
+        issuedReadGuard = custody.check;
+        const initialization = nativeOwnership.readSettledInitialization(root, selected).value;
+        timingState = retainedState(root, selected, info, stageEvidence?.observe, initialization);
+        const contactTimingAdmission = earlyTimingAdmission(root, selected, timingState, options.measurement, custody);
+        options = { ...options, contactTimingAdmission };
+      }
+      const checkContactIssuance = options.contactTimingAdmission?.custody.check ?? options.checkContactIssuance;
       const taskPolicy = selected.taskRoot + '/TASK.md';
-      pipeline.protectProducerMetadata(root, taskPolicy);
+      const readOnly = pipeline.readOnlyProducerOperation(operation);
+      pipeline.protectProducerMetadata(root, taskPolicy, options.contactTimingAdmission?.dialogue, { readOnly });
       initInputs?.observe(taskPolicy);
       stageEvidence?.observe(taskPolicy);
-      evidenceIdentity(root, taskPolicy, JSON_LIMIT, true);
+      evidenceIdentity(root, taskPolicy, JSON_LIMIT, true, contactReadOptions(taskPolicy, checkContactIssuance));
       let admitted, manifest, parentManifest, state, initBinding;
       function contextForInit(request, nativeRecipe) {
         const original = { ...admitted, nativeRecipe };
@@ -1285,7 +1631,7 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
               verifyAdmission(admitted), initInputs, admitted.revalidatePolicy, contextForInit),
           initBinding.initializationSha256, { recoverInitResult: true });
         }
-      } else ({ admitted, manifest } = nextState(root, selected, info, operation, stageEvidence?.observe));
+      } else ({ admitted, manifest } = nextState(root, selected, info, operation, stageEvidence?.observe, options, timingState));
       function forRigReview(data, prepared) {
         if (operation !== 'prepare-rig' || options.forReview !== true) return data;
         return { ...data, revalidateSource: stageCommitCheck(prepared, admitted)() };
@@ -1342,7 +1688,9 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
           prepared.auditLaunch = ({ context }) => initInputs.observe(context);
         }
         const { data, launched, envelope } = await dispatch(root, selected, nativeOperation, prepared, info, owner);
-        const fresh = admitBrief(root, admitted.briefRef, selected, operation);
+        checkContactIssuance?.();
+        const fresh = admitBrief(root, admitted.briefRef, selected, operation, undefined, undefined,
+          activeReadOptions(checkContactIssuance), options.checkPlayback);
         if (!equal(fresh.policy, admitted.policy) || !equal([...fresh.references.values()], [...admitted.references.values()]))
           fail('Performance source policy or evidence changed during execution.');
         if (operation === 'init') {
@@ -1352,6 +1700,7 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
           initInputs.observe(reservation.reference);
           initialization.boundRecipe(root, selected, admitted.recipe, reservation.reference, data.manifest, initInputs.observe);
           const result = { manifest: data.manifest, requestId: prepared.requestId, reservation: reservation.reference,
+            audioOutput: admitted.brief.audio?.output ?? null,
             ...(resumed && { recoveredFrom: resumed.launch.request, recoveredContext: resumed.launch.context }) };
           write(root, selected.host + '/init-result.json', result, publication => {
             const recheck = prepared.revalidateAdmission?.();
@@ -1373,10 +1722,10 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
           const receipt = calibration.retain(root, prepared, launched, diagnosticIdentity(info), data);
           return { ...data, receipt };
         } else if (prepared.contact) {
-          const receipt = contactQa.retain(root, prepared, launched, diagnosticIdentity(info), data);
+          const receipt = contactQa.retain(root, prepared, launched, diagnosticIdentity(info), data, envelope, execute === transport.execute);
           return { ...data, receipt };
         } else if (prepared.timing) {
-          const receipt = contactTiming.retain(root, prepared, launched, diagnosticIdentity(info), data);
+          const receipt = contactTiming.retain(root, prepared, launched, diagnosticIdentity(info), data, envelope, execute === transport.execute);
           return { ...data, receipt };
         } else {
           const permission = prepared.revalidateAdmission?.();
@@ -1387,15 +1736,18 @@ function createAdapter({ metadata = runtime, execute = transport.execute, lease 
           const reference = output && [...prepared.scope.values()].find(ref => ref.path === output.path);
           if (output && (reference?.sha256 !== output.sha256 || typeof reference.assertReadAuthority !== 'function'))
             fail('Publication requires the exact registered dialogue read authority.');
-          const dialogueRead = output && { output, assertReadAuthority: reference.assertReadAuthority };
-          return { ...data, rigApproval: { ...prepared.rigApproval, bakeReceipt: prepared.bakeReceipt }, dialogueRead,
+          const voiceState = admitted.brief.audio?.kind === 'VOICE' ? admitted.brief.audio.state : undefined;
+          const dialogueRead = output && { output, assertReadAuthority: reference.assertReadAuthority,
+            ...(voiceState && { voiceState }) };
+           return { ...data, rigApproval: { ...prepared.rigApproval, bakeReceipt: prepared.bakeReceipt }, dialogueRead,
+             verifyReleaseContact: prepared.verifyReleaseContact,
             revalidateSource: stageCommitCheck(prepared, admitted)(), rebindMovedRuntimeFile: stageEvidence.rebindMovedFile };
         }
         return forRigReview(data, prepared);
       }, initBinding?.initializationSha256);
-    });
+    }));
   }
-  return { doctor, run, moveDirectory, revalidatePublication, withdrawalPolicy };
+  return { doctor, run, moveDirectory, revalidatePublication, withdrawalPolicy, preflightReleaseContact };
 }
 
 module.exports = { requireCapability, createAdapter, ...createAdapter() };

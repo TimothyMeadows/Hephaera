@@ -338,23 +338,23 @@ function exactRef(ref, name) {
     && typeof ref.sha256 === 'string' && SHA.test(ref.sha256) && Object.keys(ref).length === 2;
 }
 
-function readControl(root, ref, optional = false) {
+function readControl(root, ref, optional = false, { readOnly } = {}) {
   const file = typeof ref === 'string' ? ref : ref.path;
-  settleProducerControl(root, file);
+  settleProducerControl(root, file, { readOnly });
   const stat = fs.lstatSync(projectFile(root, file), { throwIfNoEntry: false });
   if (!stat && optional) return undefined;
   if (!stat?.isFile() || stat.nlink !== 1) fail('Retained GNM control metadata needs an independent file.');
   return read(root, ref);
 }
 
-function* retainedHostDispatches(root, producer, budget) {
+function* retainedHostDispatches(root, producer, budget, options) {
   const dispatch = producer.host + '/dispatch';
   for (const entry of boundedEntries(root, dispatch, budget)) {
     if (!entry.isDirectory() || !requestIdentity.test(entry.name)) continue;
     const directory = dispatch + '/' + entry.name;
     const outcomes = Object.fromEntries(Object.keys(backends).map(operation =>
-      [operation, readControl(root, directory + '/' + operation + '-result.json', true)]));
-    yield { directory, id: entry.name, proof: readControl(root, directory + '/' + proofName, true), outcomes };
+      [operation, readControl(root, directory + '/' + operation + '-result.json', true, options)]));
+    yield { directory, id: entry.name, proof: readControl(root, directory + '/' + proofName, true, options), outcomes };
   }
 }
 
@@ -368,7 +368,7 @@ function gnmDispatchBinding(request, context, capturePreparation, controls) {
     ...(controls?.length && { controls }) };
 }
 
-function authenticatedDispatch(root, producer, { directory, id, proof, outcomes }, report = () => {}) {
+function authenticatedDispatch(root, producer, { directory, id, proof, outcomes }, report = () => {}, options) {
   const retainedOutcomes = Object.entries(outcomes).filter(([, value]) => value !== undefined);
   const interrupted = proof === undefined && retainedOutcomes.length === 1 ? retainedOutcomes[0] : undefined;
   const operation = interrupted?.[0] ?? Object.keys(backends).find(op => proof?.result?.path === directory + '/' + op + '-result.json');
@@ -395,9 +395,9 @@ function authenticatedDispatch(root, producer, { directory, id, proof, outcomes 
       || !exactRef(proof.result, directory + '/' + operation + '-result.json'))) return;
   let request, context, outcome;
   try {
-    request = readControl(root, binding.request);
-    context = readControl(root, binding.context);
-    outcome = interrupted ? declaration : readControl(root, proof.result);
+    request = readControl(root, binding.request, false, options);
+    context = readControl(root, binding.context, false, options);
+    outcome = interrupted ? declaration : readControl(root, proof.result, false, options);
   } catch {
     return;
   }
@@ -455,9 +455,9 @@ function authenticatedDispatch(root, producer, { directory, id, proof, outcomes 
   return { proof: declaration, request: binding.request, references, installation, attempt, operation, inputRoles, controls };
 }
 
-function checkRetainedHostTracks(root, producer, matchesDigest, budget, reject, { onRecord, onUnresolvedRecord, onAuthenticated } = {}) {
+function checkRetainedHostTracks(root, producer, matchesDigest, budget, reject, { onRecord, onUnresolvedRecord, onAuthenticated, readOnly } = {}) {
   const identities = new Map(), unresolved = new Map();
-  for (const dispatch of retainedHostDispatches(root, producer, budget)) {
+  for (const dispatch of retainedHostDispatches(root, producer, budget, { readOnly })) {
     const records = [dispatch.proof, ...Object.values(dispatch.outcomes)].filter(Boolean);
     for (const record of records) {
       onRecord?.(record);
@@ -468,7 +468,7 @@ function checkRetainedHostTracks(root, producer, matchesDigest, budget, reject, 
       }
     }
     let reason;
-    const admitted = authenticatedDispatch(root, producer, dispatch, message => { reason = message; });
+    const admitted = authenticatedDispatch(root, producer, dispatch, message => { reason = message; }, { readOnly });
     const authenticatedOutcome = admitted && dispatch.outcomes[admitted.operation];
     for (const record of records) {
       if (admitted && (record === admitted.proof || record === authenticatedOutcome)) continue;
@@ -591,7 +591,7 @@ function readNativeTrackCustody(root, producer, retained, files, identities, mat
 
 const physicalKey = name => process.platform === 'win32' ? name.toLowerCase() : name;
 
-function rejectPrivateProducerMetadata(root, reference, allowed) {
+function rejectPrivateProducerMetadata(root, reference, allowed, { readOnly } = {}) {
   const ref = typeof reference === 'string' ? { path: reference } : reference;
   const file = projectFile(root, ref.path);
   const candidate = fs.lstatSync(file, { throwIfNoEntry: false, bigint: true });
@@ -636,14 +636,14 @@ function rejectPrivateProducerMetadata(root, reference, allowed) {
       possibleTypedCopy = true;
     }
   }
-  checkProtectedInputs(root, { reject, reserve, matchesDigest, pathOnly: !ref.sha256,
+  checkProtectedInputs(root, { reject, reserve, matchesDigest, pathOnly: !ref.sha256, readOnly,
     matchesSize: size => candidate?.size === size,
     observeDispatch,
     reserveInventory(_registration, files) { for (const file of files) reserve(file); } });
   if (possibleTypedCopy && !retainedControl) reject();
 }
 
-function rejectPrivateProducerInventory(root, references, allowedInstallation) {
+function rejectPrivateProducerInventory(root, references, allowedInstallation, { readOnly } = {}) {
   if (!references.length) return;
   const reject = () => fail('Private GNM producer data cannot supply a provider inventory entry.');
   const paths = new Set(), digests = new Set(), sizes = new Set();
@@ -685,17 +685,17 @@ function rejectPrivateProducerInventory(root, references, allowedInstallation) {
     }
   }
   // Each retained producer and installation is scanned once for the whole inventory.
-  checkProtectedInputs(root, { reject, reserve, matchesDigest, matchesSize: size => sizes.has(size), reserveInventory });
+  checkProtectedInputs(root, { reject, reserve, matchesDigest, matchesSize: size => sizes.has(size), reserveInventory, readOnly });
   for (const { ref, size } of candidates) if (unresolvedSizes.has(size) && !approved.has(ref)) reject();
 }
 
-function checkProtectedInputs(root, { reject, reserve, matchesDigest, matchesSize, pathOnly, reserveInventory, observeDispatch }) {
+function checkProtectedInputs(root, { reject, reserve, matchesDigest, matchesSize, pathOnly, reserveInventory, observeDispatch, readOnly }) {
   const budget = { entries: 65536 };
   const installations = new Map();
   for (const task of boundedEntries(root, CACHE + '/tasks', budget)) {
     if (!task.isDirectory() || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(task.name)) continue;
     const producer = locations(task.name), declared = new Map();
-    const { identities, unresolved } = checkRetainedHostTracks(root, producer, matchesDigest, budget, reject, {
+    const { identities, unresolved } = checkRetainedHostTracks(root, producer, matchesDigest, budget, reject, { readOnly,
       onRecord(record) {
         for (const artifact of [record.track, record.workerTrack, record.evidence]) {
           if (exactRef(artifact, artifact?.path) && matchesDigest(artifact.sha256)) reject();
@@ -775,7 +775,7 @@ function checkProtectedInputs(root, { reject, reserve, matchesDigest, matchesSiz
   }
 }
 
-function rejectCopiedNativeTrack(root, ref) {
+function rejectCopiedNativeTrack(root, ref, options) {
   const size = fs.statSync(projectFile(root, ref.path)).size;
   const budget = { entries: 65536 };
   const reject = reason => fail(reason ?? originalTrackRequired);
@@ -783,7 +783,7 @@ function rejectCopiedNativeTrack(root, ref) {
   for (const task of boundedEntries(root, CACHE + '/tasks', budget)) {
     if (!task.isDirectory() || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(task.name)) continue;
     const producer = locations(task.name);
-    const { identities, unresolved } = checkRetainedHostTracks(root, producer, matchesDigest, budget, reject);
+    const { identities, unresolved } = checkRetainedHostTracks(root, producer, matchesDigest, budget, reject, options);
     if (unresolved.size) reject(unresolved.values().next().value);
     const attempts = producer.output + '/gnm/attempts';
     for (const attempt of boundedEntries(root, attempts, budget)) {
@@ -812,10 +812,10 @@ function rejectCopiedNativeTrack(root, ref) {
   }
 }
 
-function requireGnmProvenance(root, ref, kind, add, rights) {
+function requireGnmProvenance(root, ref, kind, add, rights, { readOnly } = {}) {
   rejectWorkerTrack(ref);
   const match = nativeTrackPath.exec(ref.path);
-  if (!match) return rejectCopiedNativeTrack(root, ref);
+  if (!match) return rejectCopiedNativeTrack(root, ref, { readOnly });
   const producer = locations(match[1]);
   const operation = { authored: 'poses', capture: 'capture' }[kind];
   const dispatchRoot = producer.host + '/dispatch';
@@ -826,7 +826,7 @@ function requireGnmProvenance(root, ref, kind, add, rights) {
     const directory = dispatchRoot + '/' + entry.name;
     const file = directory + '/' + proofName;
     if (!fs.existsSync(projectFile(root, file))) continue;
-    settleProducerControl(root, file);
+    settleProducerControl(root, file, { readOnly });
     const proofRef = evidenceIdentity(root, file, JSON_LIMIT, true), proof = read(root, proofRef);
     if (proof.track?.path !== ref.path) continue;
     if (retained) fail('Multiple native GNM dispatches claim the same track.');
