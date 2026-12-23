@@ -97,8 +97,8 @@ function authorize(root, task, ref, bundle, destination, notices, add, rights) {
       || grant.purpose !== MODE || !equal(grant.bundle, bundle) || grant.destination !== destination
       || grant.authorized !== true || !currentExpiry(grant.expiresAt))
     fail('Current setup authority must bind this task, provider bundle and exact destination.');
-  const terms = add(grant.terms, 'rights');
-  const accepted = fields(read(root, terms), ['schemaVersion', 'task', 'bundle', 'notices', 'accepted', 'expiresAt'],
+  const terms = add(grant.terms, 'rights', MANIFEST_LIMIT);
+  const accepted = fields(read(root, terms, MANIFEST_LIMIT), ['schemaVersion', 'task', 'bundle', 'notices', 'accepted', 'expiresAt'],
     [], 'provider bundle terms');
   if (accepted.schemaVersion !== 'bubo-performance-provider-bundle-terms/v1' || accepted.task !== task
       || !equal(accepted.bundle, bundle) || !equal(accepted.notices, notices)

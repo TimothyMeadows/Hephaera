@@ -33,11 +33,11 @@ function fixture(t, grantExpiry = expiresAt) {
     assert.equal(path.dirname(root), temporary);
     fs.rmSync(root, { recursive: true, force: true });
   });
-  function save(name, value) {
+  function save(name, value, limit) {
     const file = projectFile(root, name);
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, typeof value === 'string' ? value : JSON.stringify(value));
-    return identity(root, name);
+    return identity(root, name, limit);
   }
   generate(root, 'THREEJS', { inline: true });
   const style = save('STYLE.md', fs.readFileSync(path.join(__dirname, '..', 'STYLE.md'), 'utf8'));
@@ -147,6 +147,22 @@ test('require current exact bundle, destination, notices, terms and separate aut
   const admitted = f.check({ authorization: f.authorization }, true);
   t.mock.method(Date, 'now', () => Date.parse(expiresAt));
   assert.throws(admitted.revalidateRights, /expired/);
+});
+
+test('ordered notice terms share the bounded bundle manifest size limit', t => {
+  const f = fixture(t);
+  const notices = Array.from({ length: 14000 }, (_, index) => ({
+    path: 'notices/dependency-' + index + '.txt', sha256: 'a'.repeat(64)
+  }));
+  const bundle = f.save('inputs/bundle.json', { ...f.manifest, notices: notices.map(notice => notice.path),
+    files: notices.map(notice => ({ ...notice, bytes: 1 })) }, 16 * 1024 * 1024);
+  const terms = f.save('inputs/terms.json', { ...f.terms, bundle, notices }, 16 * 1024 * 1024);
+  assert.ok(fs.statSync(projectFile(f.root, terms.path)).size > 1024 * 1024);
+  const authorization = f.save('inputs/grant.json', { ...f.grant, bundle, terms });
+  const planned = f.check({ bundle, authorization });
+  assert.deepEqual(planned.terms, terms);
+  assert.equal(planned.expected.fileCount, notices.length);
+  assert.deepEqual(planned.inputs, []);
 });
 
 test('reject source overlap, private metadata and source-root aliases before dispatch', t => {
