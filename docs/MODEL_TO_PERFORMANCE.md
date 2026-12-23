@@ -282,6 +282,8 @@ For the [runtime evidence packet](#runtime-acceptance-and-promotion), use `inspe
 
 For Unity, the Editor qualification fixture can exercise two actors with the exact GLB, a selected offline importer and an installed Unity 6.0 Editor. Record Editor fixture results and target-player or device results separately. [Bubo Editor qualification fixture](https://github.com/TimothyMeadows/Bubo/blob/b1677386a23b9e36ba90071b6109638b3d96f074/tests/performance-unity/README.md)
 
+For Unreal, stage the sealed Blender package beside reviewed Content imported by the selected Unreal 5.6 patch. The Editor fixture builds the Bubo receiver and checks imported morph sections, jaw direction, two actors and the body-owned prop. The CPU staging suite has passed with the sealed fixture. Editor execution and packaged playback still need native verification. [Bubo Unreal Editor qualification fixture](https://github.com/TimothyMeadows/Bubo/blob/c4f8913a46494994df250fec103fd06b28de8088/tests/performance-unreal/README.md)
+
 The verified Bubo `model-to-performance/engines` resources include the shared package reader, engine playback ports and the offline curve converter. The game owns its actual audio driver, playback clock, character lifetime and camera. Each test below used synthetic content.
 
 | Target | Evidence |
@@ -319,7 +321,7 @@ Start the command and connect a same-user local client to the endpoint named by 
 
 ## Incremental local NPC playback
 
-The native speech qualification commands run against a disposable registered project with the compatible local worker and authorized take. The live harness measures the protected pipe with a controlled playback cursor. Measure actual audio-device synchronization and game load in the selected engine separately. [Bubo native speech qualification commands](https://github.com/TimothyMeadows/Bubo/blob/582fc7fca75272035be708a913bf9a542ffa4ede/README.md#opt-in-native-speech-qualification)
+The native speech qualification commands run against a disposable registered project with the compatible local worker and authorized take. The Bubo source fixture defaults to a controlled playback cursor and offers an explicit Windows audio output mode. Use the selected device's reported position to measure the protected pipe. Measure acoustic latency and game load separately in the selected engine. [Bubo native speech qualification commands](https://github.com/TimothyMeadows/Bubo/blob/a8bae6253b28012a4e1556e95610412a961e53b3/README.md#opt-in-native-speech-qualification)
 
 When the pinned runtime advertises `performance.audio2FaceLive`, a compatible x64 Windows or Linux host can select the streaming-capable Audio2Face regression worker. Use the same rig and approved mono WAV that the project has authorized for the live dialogue purpose.
 
@@ -332,3 +334,5 @@ Use `hephaera-performance-inferred-live-selection/v1` with the exact `open` and 
 The game uses the same local pipe, queues approved sample ranges, and reads PCM as facial inference covers the corresponding positions. It samples the current rig pose at its audio device's playback position. Cancel on interruption and use a fresh actor generation when reusing an NPC. Session health and closure are private to the task. This initial profile takes a completed WAV. Streaming speech synthesis and actual GPU or device latency have no qualification evidence in the ARM64 test environment. The CPU fixture exercises the protected named pipe, incremental callback timings, revoked rights and cleanup with a deterministic provider.
 
 Live qualification records a cooperative stop only when the worker responds to the guardian's fresh challenge after native cleanup, returns the expected exit code and leaves no owned processes running. A forced stop still retires the worker. The qualification report records that result as inconclusive for cooperative shutdown. The Windows x64 CPU fixture exercised the protected pipe and guardian retirement. Run the native qualification command with the registered NVIDIA regression worker to verify the same behavior against the SDK.
+
+The prepared-playback device fixture uses an original synthetic line. On Windows ARM64 it verified exact PCM delivery on the selected Surface output, full drain, stale generation rejection and interruption with audio still queued. The NVIDIA live worker and target game require their own device runs. [Bubo prepared device fixture](https://github.com/TimothyMeadows/Bubo/blob/a8bae6253b28012a4e1556e95610412a961e53b3/docs/BUFFERED_FACE_PLAYBACK.md#verify-locally)
