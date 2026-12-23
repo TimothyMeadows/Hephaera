@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "repository": "https://github.com/TimothyMeadows/Bubo.git",
   "path": "runtime/bubo",
-  "revision": "1790def53bf83338f4b7b231835fc8df6022bf05",
+  "revision": "21c97b0576029eea37417532fcf51d2f5a9fb1af",
   "apiVersion": 2,
-  "resourceCatalogSha256": "641eaa40c53f0e7f3394c2cffc0cf08617a80eb408d9b6b96a3543ee9ec5c16a",
+  "resourceCatalogSha256": "ad944eb07c06d2559772c37d5d3336a5f7bac2949afe821a146dc5c6ded65a2d",
   "buildReceipt": "artifacts/bubo/build-info.json",
   "trackingIssue": "https://github.com/TimothyMeadows/Hephaera/issues/256",
   "acceptedPrerequisite": {
@@ -238,6 +238,12 @@
         "reviewedHead": "da289d267fc92f7af2c8478f384b582be64f4285",
         "mergedRevision": "1790def53bf83338f4b7b231835fc8df6022bf05",
         "requiredCi": 51394454056
+      },
+      "phaserAtlasBake": {
+        "pullRequest": "https://github.com/TimothyMeadows/Bubo/pull/93",
+        "reviewedHead": "feccd40845d39fb6b82fae9f8ab4df81c9f2d3dc",
+        "mergedRevision": "21c97b0576029eea37417532fcf51d2f5a9fb1af",
+        "requiredCi": 51431813068
       }
     }
   }
