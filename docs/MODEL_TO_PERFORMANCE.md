@@ -2,6 +2,8 @@
 
 `MODEL_TO_PERFORMANCE` is an optional downstream workflow. It keeps the selected engine and primary art pipeline, and receives reviewed character, action and dialogue assets by exact file identity. Run the wrapper from a project with Hephaera installed at `.hephaera/`.
 
+Use the [native GPU handoff](MODEL_TO_PERFORMANCE_NATIVE_HANDOFF.md) to resume provider and device qualification on a Windows x64 or Linux x64 CUDA workstation.
+
 ## Plan and install a local provider bundle
 
 Use an existing reviewed, project-local tool closure and its `bubo-performance-provider-bundle/v1` manifest. Pin the source, model revision and target, toolchain, dependency versions, local cache layout, notices and exact file inventory. For the current backend-specific build and registration rules, see the Bubo provider registration guide via the pinned checkout.
