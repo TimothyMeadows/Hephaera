@@ -468,7 +468,8 @@ function fixture(t, response = {}, capability = true, beforeNativeLaunch = () =>
         const result = { terminal, ticket: opened.ticket, progress };
         const directory = prepared.context.roots.state + '/buffered-live/' + '8'.repeat(32);
         const started = save(directory + '/started.json', { schemaVersion: 'bubo-buffered-live-attempt/v1',
-          request: prepared.requestRef, open: request.stream.open, ticket: opened.ticket, hostContextSha256: context.sha256 });
+          request: prepared.requestRef, open: request.stream.open, ticket: opened.ticket, hostContextSha256: context.sha256,
+          runtimeBuildSha256 });
         data = { stage: 'buffered-session-ended', profile: 'prepared-mono-pcm', ...result,
           evidence: save(directory + '/outcome.json', { schemaVersion: 'bubo-buffered-live-outcome/v1', started, terminal, outcome: result }) };
       } else if (operation === 'move-directory') {
@@ -618,7 +619,15 @@ test('public wrapper admits separate operation arguments and keeps native contex
 });
 
 test('buffered live admission binds a prepared local take, exact audio and private closure', async t => {
-  const f = fixture(t), session = '7d68baa9-1263-4030-ba58-121703508ddb';
+  let substituteBuild = false;
+  const f = fixture(t, envelope => {
+    if (!substituteBuild) return envelope;
+    const outcome = read(f.root, envelope.data.evidence), start = read(f.root, outcome.started);
+    outcome.started = f.save(outcome.started.path, { ...start, runtimeBuildSha256: fixtureBuild.cliSha256 });
+    const evidence = f.save(envelope.data.evidence.path, outcome);
+    return { ...envelope, data: { ...envelope.data, evidence } };
+  });
+  const session = '7d68baa9-1263-4030-ba58-121703508ddb';
   const operationPurpose = 'model-to-performance-buffered-live';
   const wav = f.save('inputs/buffered.wav', fixtureWav());
   const face = f.save('inputs/buffered-face.json', { schemaVersion: 'bubo-buffered-face-take/v1', fixture: true });
@@ -646,9 +655,13 @@ test('buffered live admission binds a prepared local take, exact audio and priva
   assert.equal(context.references.find(ref => ref.path === wav.path).sha256, wav.sha256);
   assert.deepEqual(context.permissions, { provisioning: false, promotion: false });
   assert.equal(context.roots.mediaState, undefined);
+  const outcome = read(f.root, result.evidence);
+  assert.equal(read(f.root, outcome.started).runtimeBuildSha256, runtimeBuildSha256);
+  substituteBuild = true;
+  await assert.rejects(stream(selection), /exact request, admitted take, protected context and runtime build/);
   f.save(face.path, 'changed face');
   await assert.rejects(stream(selection), /Performance input changed/);
-  assert.equal(f.calls.length, 1);
+  assert.equal(f.calls.length, 2);
 });
 
 test('buffered playback protects task and engine metadata through both grants and the physical read', async t => {

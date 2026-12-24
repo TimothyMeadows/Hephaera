@@ -1485,8 +1485,10 @@ test('buffered face descriptors enforce both grants at intake, launch, and resul
             if (change === 'withdrawn') fs.writeFileSync(projectFile(root, revoked.path), JSON.stringify(withdrawal));
           }
         }, file => file === faceFile ? 32 : undefined);
+        const build = { cliSha256: 'a'.repeat(64), resourceCatalogSha256: 'b'.repeat(64) };
+        const runtimeBuildSha256 = crypto.createHash('sha256').update(JSON.stringify(build)).digest('hex');
         const adapter = createAdapter({ lease: (_root, work) => work(), metadata: { verified: () => ({
-          pinned: { apiVersion: 2 }, capability: { apiVersions: [2], performance: { schemaVersions: { request: 'bubo-performance-request/v1' },
+          pinned: { apiVersion: 2 }, capability: { apiVersions: [2], build, performance: { schemaVersions: { request: 'bubo-performance-request/v1' },
             operations: ['stream'], backends: [], bufferedPlayback: { transport: 'local-named-pipe', endpointPrefix: 'bubo-face-' } } }
         }) }, async execute(workflow, operation, flags, prepared, _info, _provisioning, hooks) {
           entries++;
@@ -1503,7 +1505,7 @@ test('buffered face descriptors enforce both grants at intake, launch, and resul
           step = 'reply fixture';
           const folder = selected.output + '/buffered-live/' + ticket.session.replaceAll('-', '');
           const started = save(folder + '/started.json', { schemaVersion: 'bubo-buffered-live-attempt/v1', request: prepared.requestRef,
-            open: request.stream.open, ticket, hostContextSha256: context.sha256 });
+            open: request.stream.open, ticket, hostContextSha256: context.sha256, runtimeBuildSha256 });
           const evidence = save(folder + '/outcome.json', { schemaVersion: 'bubo-buffered-live-outcome/v1', started,
             terminal: 'closed', outcome: { terminal: 'closed', ticket, progress } });
           outcome = projectFile(root, evidence.path);

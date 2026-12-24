@@ -137,7 +137,7 @@ function admit(root, selected, selection, provider, runtimeRoots = []) {
   const priorReservations = terminalClaim ? reservationInventory(root, reservationDirectory) : undefined;
   revalidateRights();
   return { ...admitted, revalidateRights, revalidateVoice, ticket, terminalClaim, sourceFile, sourceIdentity,
-    reservationDirectory, priorReservations,
+    cooperativeStopEvidence: provider.cooperativeStopEvidence === true, reservationDirectory, priorReservations,
     intervalLength: admitted.speech.clock.length,
     request: { optIn: true, open, endpoint: provider.endpointPrefix + ticket.session.replaceAll('-', ''), profile: PROFILE } };
 }
@@ -175,7 +175,7 @@ function readReservation(root, stream, reference, expectedFile, observe) {
     assertNoProtectedVoiceReference(root, identity);
   }
   return fields(snapshot.value, ['task', 'attempt', 'requestId', 'wav', 'installation', 'terms', 'runtimeBuildSha256', 'reservedAt'],
-    [], 'incremental Audio2Face reservation');
+    ['conditioning'], 'incremental Audio2Face reservation');
 }
 
 function requireCompletedReservation(root, stream, id, value) {
@@ -192,6 +192,11 @@ function requireCompletedReservation(root, stream, id, value) {
       || !identity(value.installation) || !identity(value.terms))
     fail('A concurrent Audio2Face reservation differs from its take ledger identity.');
   projectFile(root, value.attempt);
+  if (Object.hasOwn(value, 'conditioning')) {
+    const conditioning = fields(value.conditioning, ['profile', 'installation', 'terms'], [], 'offline Audio2Face conditioning');
+    if (conditioning.profile !== 'audio2emotion-v2.2' || !identity(conditioning.installation) || !identity(conditioning.terms))
+      fail('A concurrent Audio2Face reservation has invalid offline conditioning.');
+  }
 }
 
 function verifyUncharged(root, stream, outcome, attempt, requestId, observe) {
@@ -258,7 +263,7 @@ function verifyClaim(root, selected, stream, outcome, attempt, buildSha256, requ
   const value = readReservation(root, stream, claim, snapshot, observe);
   if (value.task !== selected.task || value.attempt !== outcome.workerAttempt || value.requestId !== requestId
       || !equal(value.wav, wav) || !equal(value.installation, installation) || !equal(value.terms, terms)
-      || value.runtimeBuildSha256 !== buildSha256)
+      || value.runtimeBuildSha256 !== buildSha256 || Object.hasOwn(value, 'conditioning'))
     fail('Incremental Audio2Face reservation differs from the protected attempt and speech selection.');
   requireCompletedReservation(root, stream, attempt, value);
   return () => rememberReservation(root, claim, snapshot, value.requestId);
@@ -283,7 +288,7 @@ function checkedResult(root, selected, data, stream, request, contextSha256, bui
   observe?.(data.evidence);
   const evidence = evidenceIdentity(root, data.evidence, undefined, false, authority);
   const outcome = fields(readEvidence(root, evidence, undefined, authority), ['schemaVersion', 'started', 'terminal', 'ticket', 'progress', 'finishedAt'],
-    ['workerAttempt', 'claim'], 'incremental Audio2Face outcome');
+    ['workerAttempt', 'claim', 'nativeStop'], 'incremental Audio2Face outcome');
   const attempts = selected.output + '/audio2face/attempts/';
   const hasWorker = typeof outcome.workerAttempt === 'string' && outcome.workerAttempt.startsWith(attempts)
     && ATTEMPT.test(outcome.workerAttempt.slice(attempts.length));
@@ -298,6 +303,13 @@ function checkedResult(root, selected, data, stream, request, contextSha256, bui
       || !equal(started.open, stream.request.open) || !equal(started.ticket, stream.ticket)
       || started.hostContextSha256 !== contextSha256 || started.runtimeBuildSha256 !== buildSha256)
     fail('Incremental Audio2Face closure does not bind the exact protected request and runtime build.');
+  if (Object.hasOwn(outcome, 'nativeStop')) {
+    const stop = fields(outcome.nativeStop, ['guardianJobId', 'disposition'], [], 'incremental Audio2Face native stop');
+    if (!stream.cooperativeStopEvidence || data.terminal !== 'canceled' || !hasWorker || !outcome.claim
+        || typeof stop.guardianJobId !== 'string' || !ATTEMPT.test(stop.guardianJobId)
+        || !['cooperative', 'forced-retirement'].includes(stop.disposition))
+      fail('Incremental Audio2Face native stop does not bind an eligible charged cancellation.');
+  }
   const commitReservation = verifyClaim(root, selected, stream, outcome, outcome.workerAttempt?.slice(attempts.length),
     buildSha256, requestId, observe);
   return { data, commitReservation };

@@ -3045,7 +3045,7 @@ test('buffered closure rejects misplaced and protected outcome and start receipt
   const open = f.save('buffered-fixture/open.json', { fixture: true });
   const stream = { ticket, intervalLength: 24n, request: { open } };
   const request = f.save('buffered-fixture/request.json', { stream: stream.request });
-  const contextSha256 = 'c'.repeat(64);
+  const contextSha256 = 'c'.repeat(64), runtimeBuildSha256 = 'd'.repeat(64);
   const progress = { queued: '24', handedToPlayback: '24', presented: '24' };
   const result = { stage: 'buffered-session-ended', profile: 'prepared-mono-pcm', terminal: 'closed', ticket, progress };
   const writeOutcome = (attempt, started) => f.save(prefix + attempt + '/outcome.json', {
@@ -3053,16 +3053,24 @@ test('buffered closure rejects misplaced and protected outcome and start receipt
   });
   const exact = 'a'.repeat(32), misplaced = 'b'.repeat(32), protectedStart = 'd'.repeat(32);
   const started = f.save(prefix + exact + '/started.json', { schemaVersion: 'bubo-buffered-live-attempt/v1',
-    request, open, ticket, hostContextSha256: contextSha256 });
+    request, open, ticket, hostContextSha256: contextSha256, runtimeBuildSha256 });
   const good = writeOutcome(exact, started);
+  const missingBuild = 'f'.repeat(32);
+  const missingStart = f.save(prefix + missingBuild + '/started.json', { schemaVersion: 'bubo-buffered-live-attempt/v1',
+    request, open, ticket, hostContextSha256: contextSha256 });
+  const missing = writeOutcome(missingBuild, missingStart);
   const wrongStart = writeOutcome(misplaced, transcript);
   const aliasOutcome = linkedReceipt(f.root, transcript, prefix + 'e'.repeat(32) + '/outcome.json');
   const aliasStart = linkedReceipt(f.root, transcript, prefix + protectedStart + '/started.json');
   const protectedResult = writeOutcome(protectedStart, aliasStart);
   const opened = monitorProtectedReads(t, f.root, [transcript, aliasOutcome, aliasStart]);
-  const check = evidence => buffered.checkedResult(f.root, selected, { ...result, evidence }, stream, request, contextSha256);
+  const check = evidence => buffered.checkedResult(f.root, selected, { ...result, evidence }, stream, request,
+    contextSha256, runtimeBuildSha256);
 
   assert.deepEqual(check(good), { ...result, evidence: good });
+  assert.throws(() => check(missing), /protected context and runtime build/);
+  assert.throws(() => buffered.checkedResult(f.root, selected, { ...result, evidence: missing }, stream, request,
+    contextSha256), /requires the exact verified runtime build identity/);
   assert.throws(() => check(transcript), /different session or private evidence location/);
   assert.throws(() => check(wrongStart), /start receipt escaped its allocated private evidence location/);
   assert.throws(() => check(aliasOutcome), protectedVoice);
@@ -3437,7 +3445,9 @@ test('buffered playback revalidates dialogue before launch and after admitting i
       const mutableEvidence = { dialogue: authorization, evidence: f.evidence, open, admission };
       const selection = f.save('recordings/stream-selection.json', { schemaVersion: 'hephaera-performance-buffered-selection/v1',
         open, audio: { kind: recording ? 'recording' : 'VOICE', ...take, authorization }, budgets: { timeoutSeconds: 30, maxLogBytes: 16384 } });
-      const info = { pinned: { apiVersion: 2 }, capability: { apiVersions: [2], performance: {
+      const build = { cliSha256: 'a'.repeat(64), resourceCatalogSha256: 'b'.repeat(64) };
+      const runtimeBuildSha256 = createHash('sha256').update(JSON.stringify(build)).digest('hex');
+      const info = { pinned: { apiVersion: 2 }, capability: { apiVersions: [2], build, performance: {
         schemaVersions: { request: 'bubo-performance-request/v1' }, operations: ['stream'], backends: [],
         bufferedPlayback: { transport: 'local-named-pipe', endpointPrefix: 'bubo-face-' }
       } } };
@@ -3501,7 +3511,7 @@ test('buffered playback revalidates dialogue before launch and after admitting i
           launched++;
           const progress = { presented: playableEnd, handedToPlayback: playableEnd, queued: playableEnd };
           const started = f.save(attempt + '/started.json', { schemaVersion: 'bubo-buffered-live-attempt/v1',
-            request: prepared.requestRef, open, ticket, hostContextSha256: context.sha256 });
+            request: prepared.requestRef, open, ticket, hostContextSha256: context.sha256, runtimeBuildSha256 });
           const evidence = f.save(attempt + '/outcome.json', { schemaVersion: 'bubo-buffered-live-outcome/v1', started,
             terminal: 'closed', outcome: { terminal: 'closed', ticket, progress } });
           if (timing === 'before checking the result') f.review(candidate, 'content', 'rejected');
