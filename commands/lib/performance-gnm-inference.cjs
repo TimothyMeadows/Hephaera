@@ -643,7 +643,7 @@ function rejectPrivateProducerMetadata(root, reference, allowed, { readOnly } = 
   if (possibleTypedCopy && !retainedControl) reject();
 }
 
-function rejectPrivateProducerInventory(root, references, allowedInstallation, { readOnly } = {}) {
+function rejectPrivateProducerInventory(root, references, allowedInstallation, { readOnly, providerBundle } = {}) {
   if (!references.length) return;
   const reject = () => fail('Private GNM producer data cannot supply a provider inventory entry.');
   const paths = new Set(), digests = new Set(), sizes = new Set();
@@ -658,7 +658,8 @@ function rejectPrivateProducerInventory(root, references, allowedInstallation, {
   });
   const matchesDigest = digest => digests.has(digest);
   const unresolvedSizes = new Set(), approved = new Set();
-  const proposed = new Map((allowedInstallation?.files ?? []).map(file => [physicalKey(file.path), file]));
+  const bundle = readOnly && providerBundle?.files === references && Object.values(backends).includes(providerBundle.backend);
+  const proposed = new Map((bundle ? references : allowedInstallation?.files ?? []).map(file => [physicalKey(file.path), file]));
   const allowed = allowedInstallation?.reference ?? allowedInstallation;
   function reserve(artifact) {
     if (paths.has(physicalKey(artifact.path)) || matchesDigest(artifact.sha256)) reject();
@@ -666,9 +667,9 @@ function rejectPrivateProducerInventory(root, references, allowedInstallation, {
     const owned = fs.lstatSync(projectFile(root, artifact.path), { throwIfNoEntry: false, bigint: true });
     if (owned?.isFile() && sizes.has(owned.size)) unresolvedSizes.add(owned.size);
   }
-  function reserveInventory(registration, files) {
+  function reserveInventory(registration, files, backend) {
     const sameInstallation = equal(registration, allowed);
-    if (!sameInstallation && !proposed.size) {
+    if (!sameInstallation && (!proposed.size || bundle && !Object.values(backends).includes(backend))) {
       for (const file of files) reserve(file);
       return;
     }
@@ -678,10 +679,10 @@ function rejectPrivateProducerInventory(root, references, allowedInstallation, {
       const key = physicalKey(ref.path), owned = installed.get(key);
       if (owned && !equal(owned, ref)) reject();
       if (!owned && !installedDigests.has(ref.sha256)) continue;
-      // Only a file declared by the current GNM installation can share known
-      // provider bytes. Private outputs and inputs are checked separately.
+      // Only a declared GNM installation or authorized GNM bundle may share
+      // inventory bytes. A new bundle cannot disambiguate legacy private files by size.
       if (!(sameInstallation && owned) && !equal(proposed.get(key), ref)) reject();
-      approved.add(ref);
+      if (!bundle) approved.add(ref);
     }
   }
   // Each retained producer and installation is scanned once for the whole inventory.
@@ -771,7 +772,7 @@ function checkProtectedInputs(root, { reject, reserve, matchesDigest, matchesSiz
     for (const artifact of install.files) {
       if (!exactRef(artifact, artifact?.path) || typeof install.toolRoot !== 'string' || !artifact.path.startsWith(install.toolRoot + '/')) reject();
     }
-    reserveInventory(registration, install.files);
+    reserveInventory(registration, install.files, install.backend);
   }
 }
 

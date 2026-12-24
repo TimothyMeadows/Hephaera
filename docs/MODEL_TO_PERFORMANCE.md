@@ -2,6 +2,22 @@
 
 `MODEL_TO_PERFORMANCE` is an optional downstream workflow. It keeps the selected engine and primary art pipeline, and receives reviewed character, action and dialogue assets by exact file identity. Run the wrapper from a project with Hephaera installed at `.hephaera/`.
 
+## Plan and install a local provider bundle
+
+Use an existing reviewed, project-local tool closure and its `bubo-performance-provider-bundle/v1` manifest. Pin the source, model revision and target, toolchain, dependency versions, local cache layout, notices and exact file inventory. For the current backend-specific build and registration rules, see the Bubo provider registration guide via the pinned checkout.
+
+A `hephaera-performance-bundle-provision-selection/v1` document binds the exact manifest reference and finite budgets. The project must resolve an explicit LOCAL media selection. To execute, add the exact current bundle authorization, which identifies the selected manifest, accepted terms, installation destination and distinct supporting evidence. The materialization installs only local files already in the authorized source closure. The plan reports the exact installation size and zero download bytes.
+
+```bash
+performance=./.hephaera/commands/model-to-performance.sh
+bash "$performance" setup --task forge-line --bundle --selection private/provider-bundle-selection.json
+bash "$performance" provision --task forge-line --bundle --selection private/provider-bundle-selection.json --execute
+```
+
+The verified version is staged at `.hephaera/.cache/tools/model-to-performance/<backend>/<target>/<version>`. Use its payload directory in the separate provider registration selection and retain the adjacent private receipt. Materialization verifies the copied inventory. Registration, provider launch, model terms and game-asset acceptance keep their own exact evidence.
+
+A later bundle can reuse inventoried dependencies from the same provider family. Include those files in its own manifest and authorization. Keep the take, source controls, generated tracks and original authorization evidence in their existing private locations.
+
 ## Register an existing offline provider
 
 With a compatible pinned Bubo revision, use `setup --task TASK --selection FILE` to check a local installation. Use `provision --task TASK --selection FILE --execute` to record the verified inventory. Omit `--execute` from `provision` to get the same read-only inventory verification as selected `setup`. `setup --brief FILE` continues to plan general prerequisites.

@@ -13,7 +13,8 @@ const { parse, run } = require('../commands/lib/model-to-performance-command.cjs
 const { MEDIA_STATE, locations } = require('../commands/lib/performance-inference.cjs');
 const { admitGnm, checkGnmResult, gnmDispatchBinding, installedGnm, rejectCopiedNativeTrack, rejectPrivateProducerMetadata,
   rejectPrivateProducerInventory } = require('../commands/lib/performance-gnm-inference.cjs');
-const { admitBrief, identity, read, locations: performanceLocations } = require('../commands/lib/performance-pipeline.cjs');
+const { admitBrief, identity, read, protectProducerInventory, locations: performanceLocations } = require('../commands/lib/performance-pipeline.cjs');
+const providerBundle = require('../commands/lib/performance-bundle-provision.cjs');
 const providerRegistration = require('../commands/lib/performance-registration.cjs');
 const { modelReceipt } = require('./lib/model-review-fixture.cjs');
 const { monitorDescriptorReads, monitorPathReads, observeMethod } = require('./lib/path-read-monitor.cjs');
@@ -2279,6 +2280,57 @@ test('separately authorized GNM Prediction shares only its declared Head depende
   assert.throws(() => admitGnm(f.root, selected, ineligible, operation, backend), /Private GNM producer data cannot supply a provider inventory entry/,
     'an otherwise valid Prediction installation cannot repurpose the private worker bytes');
   assertProtectedFixtureUntouched(observed);
+});
+
+test('authorized GNM bundle reuses retained dependencies without admitting private producer files', t => {
+  const f = fixture(t, 'poses');
+  const { admitted, data, outcome, output, proofPath, proof } = retainOlderDispatch(f, 'poses');
+  const { workerTrack } = read(f.root, data.evidence);
+  const result = f.save(outcome.path, { ...output, workerTrack });
+  f.save(proofPath, { ...proof, result, workerTrack });
+  const selected = providerBundle.locations('bundle-fixture'), backend = 'gnm-prediction';
+  const sourceRoot = 'offline/fixture', mode = 'materialize-local-bundle', expiresAt = '2099-01-01T00:00:00Z';
+  const schemaVersions = { providerBundle: 'bubo-performance-provider-bundle/v1',
+    providerBundleTerms: 'bubo-performance-provider-bundle-terms/v1',
+    providerBundleAuthorization: 'bubo-performance-provider-bundle-authorization/v1' };
+  const capabilities = { schemaVersions, providerBundleProvision: {
+    operation: 'provision', mode, canDownload: false, canInstall: true, permitsInference: false } };
+  f.save(selected.taskRoot + '/TASK.md', '# Bundle a separately authorized synthetic Prediction dependency');
+  const localSelection = f.save(selected.taskRoot + '/local.json', read(f.root, f.selected.taskRoot + '/local.json'));
+  const copy = (name, ref) => f.save(sourceRoot + '/' + name, fs.readFileSync(f.file(ref.path)));
+  const notice = copy('NOTICE', f.installValue.notices), dependency = copy('library.py', f.installValue.files.at(-1));
+  const protectedFiles = [data.track, workerTrack, data.evidence, f.source, admitted.gnm.authorization, admitted.gnm.terms];
+  const copies = protectedFiles.map((item, index) => f.save('offline/private-' + index, fs.readFileSync(f.file(item.path))));
+  const refs = [notice, dependency];
+  const files = refs.map(ref => ({ path: path.posix.basename(ref.path), sha256: ref.sha256, bytes: fs.statSync(f.file(ref.path)).size }));
+  const bundle = f.save('inputs/bundle.json', { schemaVersion: schemaVersions.providerBundle, backend, target: 'win-x64',
+    sourceRevision: 'c665e65c75c016c48e118fa160d2d3db5fcf3de4', modelRevision: 'fixture', modelId: 'fixture', version: 'v1',
+    sourceRoot, files, notices: ['NOTICE'], environment: { abi: 'fixture', toolchain: 'fixture', dependencies: [],
+      buildSettings: [], cacheLayout: 'offline' } });
+  const terms = f.save('inputs/bundle-terms.json', { schemaVersion: schemaVersions.providerBundleTerms, task: selected.task,
+    bundle, accepted: true, expiresAt, notices: [{ path: 'NOTICE', sha256: notice.sha256 }] });
+  const authorization = f.save('inputs/bundle-grant.json', { schemaVersion: schemaVersions.providerBundleAuthorization,
+    task: selected.task, purpose: mode, bundle, terms, authorized: true, expiresAt,
+    destination: '.hephaera/.cache/tools/model-to-performance/gnm-prediction/win-x64/v1',
+    evidence: f.save('inputs/bundle-evidence.json', { syntheticBundleOnly: true }) });
+  const selection = f.save('inputs/bundle-selection.json', { schemaVersion: providerBundle.SELECTION, bundle,
+    authorization, localSelection, budgets: { timeoutSeconds: 30, maxLogBytes: 32768 } });
+  const protectedPaths = new Set([...refs, ...copies, ...protectedFiles].map(item => f.file(item.path)));
+  const opened = [];
+  monitorPathReads(t, file => { if (protectedPaths.has(file)) opened.push(file); });
+  assert.deepEqual(providerBundle.admit(f.root, selected, selection.path, capabilities, true).request, { bundle, authorization });
+  const check = (entries, family = backend) => protectProducerInventory(f.root, entries,
+    { readOnly: true, providerBundle: { backend: family, files: entries } });
+  const denied = /Private GNM producer data cannot supply a provider inventory entry/;
+  assert.doesNotThrow(() => check(refs));
+  assert.throws(() => protectProducerInventory(f.root, refs), denied);
+  assert.throws(() => check(refs, 'audio2face-3d-regression'), denied);
+  assert.throws(() => protectProducerInventory(f.root, refs,
+    { readOnly: true, providerBundle: { backend, files: [notice] } }), /exact declared inventory/);
+  for (const item of copies) assert.throws(() => check([...refs, item]), denied);
+  f.save(path.posix.dirname(data.track.path) + '/worker-request.json', 'x'.repeat(files[1].bytes));
+  assert.throws(() => check(refs), denied, 'a shared dependency cannot clear an unresolved equal-size private entry');
+  assert.deepEqual(opened, [], 'bundle custody uses declared identities without opening payload or private producer bytes');
 });
 
 test('GNM inventory custody admits exact retained inventory and inspects the task index only once for the batch', t => {

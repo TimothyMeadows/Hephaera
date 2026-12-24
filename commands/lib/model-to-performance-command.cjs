@@ -14,7 +14,7 @@ const manifestOperations = [
 const grammar = new Map([
   ['init', { required: ['root', 'task', 'asset', 'version', 'actor', 'brief'], optional: ['parent-manifest'] }],
   ['doctor', { required: ['root'], optional: ['brief', 'manifest'] }],
-  ['setup', { required: ['root'], optional: ['brief', 'task', 'selection'] }],
+  ['setup', { required: ['root'], optional: ['brief', 'task', 'selection', 'bundle'] }],
   ['speech', { required: ['root', 'task', 'purpose', 'selection'] }],
   ['prepare-rig-copy', { required: ['root', 'task', 'selection'] }],
   ['poses', { required: ['root', 'task', 'selection'] }],
@@ -26,7 +26,7 @@ const grammar = new Map([
   ['contact-qa', { required: ['root', 'manifest', 'probes'] }],
   ['contact-timing', { required: ['root', 'manifest', 'measurement', 'annotations'] }],
   ['review', { required: ['root', 'manifest'], optional: ['kind', 'runtime-evidence'] }],
-  ['provision', { required: ['root', 'task', 'selection'], optional: ['execute'] }],
+  ['provision', { required: ['root', 'task', 'selection'], optional: ['execute', 'bundle'] }],
   ['record', { required: ['root', 'manifest', 'kind', 'reviewer', 'evidence'] }],
   ['promote', { required: ['root', 'manifest', 'destination', 'authorization'] }],
   ['admit-voice', { required: ['root', 'task', 'purpose', 'selection'] }],
@@ -39,6 +39,7 @@ function help() {
     'doctor --root ROOT [--brief BRIEF | --manifest MANIFEST]',
     'setup --root ROOT [--brief BRIEF] (read-only dependency plan)',
     'setup --root ROOT --task ID --selection REGISTRATION_JSON (verify existing offline inventory)',
+    'setup --root ROOT --task ID --bundle --selection BUNDLE_JSON (plan installation from a local bundle)',
     'init --root ROOT --task ID --asset ID --version ID --actor ID --brief BRIEF [--parent-manifest MANIFEST]',
     'prepare-rig-copy --root ROOT --task ID --selection RIG_COPY_JSON (pre-init editable working copy)',
     'speech --root ROOT --task ID --purpose PURPOSE --selection SPEECH_JSON (local pre-init source)',
@@ -54,6 +55,7 @@ function help() {
     'review --root ROOT --manifest MANIFEST [--kind inputs|rig|performance | --runtime-evidence RUNTIME_JSON]',
     'admit-voice --root ROOT --task ID --purpose PURPOSE --selection AUDIO_SELECTION_JSON (read-only)',
     'provision --root ROOT --task ID --selection REGISTRATION_JSON [--execute] (record an authorized local registration)',
+    'provision --root ROOT --task ID --bundle --selection BUNDLE_JSON [--execute] (install an authorized local bundle)',
     'record --root ROOT --manifest MANIFEST --kind KIND --reviewer ID --evidence FILE',
     'promote --root ROOT --manifest MANIFEST --destination PATH --authorization FILE',
     'Operations require current versioned host admission and a verified native capability. Provider setup, native inference and promotion may be unavailable in the recorded revision.'
@@ -71,7 +73,7 @@ function parse(values) {
     const flag = args[index], key = flag.slice(2);
     if (!/^--[a-z][a-z-]*$/.test(flag) || !allowed.has(key) || Object.hasOwn(options, key))
       pipeline.fail('Unknown, duplicate or protected performance option: ' + flag);
-    if (key === 'execute') { options[key] = true; continue; }
+    if (key === 'execute' || key === 'bundle') { options[key] = true; continue; }
     const value = args[++index];
     if (!value || value.startsWith('--')) pipeline.fail('Missing value for ' + flag + '.');
     options[key] = value;
@@ -80,8 +82,9 @@ function parse(values) {
   if (options.brief && options.manifest) pipeline.fail('Select a brief or manifest for diagnostics.');
   if (operation === 'review' && options.kind && (!['inputs', 'rig', 'performance'].includes(options.kind)
       || options['runtime-evidence'])) pipeline.fail('Select one input, rig, performance or runtime review.');
-  if (operation === 'setup' && (Boolean(options.task) !== Boolean(options.selection) || options.brief && options.selection))
-    pipeline.fail('Choose a brief or use --task and --selection together for offline registration.');
+  if (operation === 'setup' && (Boolean(options.task) !== Boolean(options.selection) || options.brief && options.selection
+      || options.bundle && !options.selection))
+    pipeline.fail('Choose a brief or use --task and --selection together for offline setup. --bundle requires a bundle selection.');
   return { operation, options };
 }
 

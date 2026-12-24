@@ -60,3 +60,30 @@ test('POSIX special files reject without opening a blocking FIFO', { skip: proce
   cp.execFileSync('mkfifo', [fifo]);
   for (const read of [runtime.hash, runtime.json]) assert.throws(() => read(fifo), /regular file/);
 });
+
+test('the explicit Bubo build probes the SDK from the pinned source directory', async t => {
+  const { EventEmitter } = require('node:events');
+  const maintenance = require('../commands/lib/installation-maintenance.cjs');
+  const setup = require('../commands/lib/bubo-runtime-setup.cjs');
+  const dependencyRoot = path.join(runtime.BASE, 'runtime', 'bubo');
+  const verifySource = t.mock.method(runtime, 'resource', () => {});
+  const sdkProbe = t.mock.method(runtime, 'run', (executable, args, options) => {
+    assert.equal(executable, 'dotnet');
+    assert.deepEqual(args, ['--version']);
+    assert.equal(options?.cwd, dependencyRoot);
+  });
+  t.mock.method(runtime, 'verified', () => ({ pinned: { revision: 'fixture' }, capability: { build: {} } }));
+  t.mock.method(maintenance, 'run', (_root, work) => work());
+  const launch = t.mock.method(cp, 'spawn', (_executable, args) => {
+    const script = path.join(dependencyRoot, 'scripts', process.platform === 'win32' ? 'build.ps1' : 'build.sh');
+    assert.ok(args.includes(script));
+    const child = new EventEmitter();
+    queueMicrotask(() => child.emit('close', 0));
+    return child;
+  });
+  t.mock.method(console, 'log', () => {});
+  await setup.main(['build']);
+  assert.equal(verifySource.mock.callCount(), 1);
+  assert.equal(sdkProbe.mock.callCount(), 1);
+  assert.equal(launch.mock.callCount(), 1);
+});

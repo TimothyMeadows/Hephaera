@@ -143,17 +143,13 @@ function admitConditioning(root, selected, input, candidate, face, add, rights, 
     model: model.model, sourceNetwork: model.sourceNetwork } };
 }
 
-function installedSpeech(root, installation, selected, supplied, add, { offline = false } = {}) {
-  const backend = supplied.backend === undefined ? SPEECH_BACKEND : supplied.backend;
+function speechInventory(root, selected, backend, document, target) {
   const profile = speechProfiles.get(backend);
-  if (!profile) fail('Select an explicitly supported Audio2Face speech backend.');
-  const target = process.arch === 'x64' ? { win32: 'win-x64', linux: 'linux-x64' }[process.platform] : undefined;
-  if (!offline && !target) fail('Audio2Face inference requires a supported Windows or Linux x64 host.');
-  const value = fields(read(root, installation), ['schemaVersion', 'sdkRevision', 'target', 'profile', 'modelId', 'toolRoot',
+  const value = fields(document, ['schemaVersion', 'sdkRevision', 'target', 'profile', 'modelId', 'toolRoot',
     'worker', 'model', 'files', 'samplingRate'], ['identityIndex', 'cadence'], 'Audio2Face installation');
   // Bubo owns the specific SDK pin and verifies the byte inventory against it.
   if (value.schemaVersion !== 'bubo-audio2face-installation/v1' || !/^[a-f0-9]{40}$/.test(value.sdkRevision || '') || value.profile !== profile
-      || !['win-x64', 'linux-x64'].includes(value.target) || !offline && value.target !== target
+      || !['win-x64', 'linux-x64'].includes(value.target) || target && value.target !== target
       || !/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}$/.test(value.modelId || '')
       || !Number.isInteger(value.samplingRate) || value.samplingRate < 8000 || value.samplingRate > 96000
       || typeof value.toolRoot !== 'string' || !Array.isArray(value.files) || value.files.length < 4 || value.files.length > 256)
@@ -185,6 +181,16 @@ function installedSpeech(root, installation, selected, supplied, add, { offline 
       || typeof model.path !== 'string' || !model.path.endsWith('/model.json')
       || !equal(worker, refs.get(key(worker.path))) || !equal(model, refs.get(key(model.path))))
     fail('The exact Audio2Face model and worker must belong to the installed inventory.');
+  return value;
+}
+
+function installedSpeech(root, installation, selected, supplied, add, { offline = false } = {}) {
+  const backend = supplied.backend === undefined ? SPEECH_BACKEND : supplied.backend;
+  if (!isSpeechBackend(backend)) fail('Select an explicitly supported Audio2Face speech backend.');
+  const target = process.arch === 'x64' ? { win32: 'win-x64', linux: 'linux-x64' }[process.platform] : undefined;
+  if (!offline && !target) fail('Audio2Face inference requires a supported Windows or Linux x64 host.');
+  const value = speechInventory(root, selected, backend, read(root, installation), offline ? undefined : target);
+  const { worker } = value;
   protectProducerInventory(root, value.files, { speechInstallation: installation, dialogue: supplied.audio?.output });
   const terms = add(supplied.terms, 'rights');
   const grant = fields(read(root, terms), ['schemaVersion', 'task', 'purpose', 'installation', 'modelId', 'expiresAt', 'authorized',
@@ -611,7 +617,7 @@ function readVerifiedSpeechReceipt(root, add, receiptRef, track, rights, options
   return receipt;
 }
 
-function isNativeTrack(root, reference, metadata = false, role, allowedInstallation, { readOnly } = {}) {
+function isNativeTrack(root, reference, metadata = false, role, allowedInstallation, { readOnly, providerBundle } = {}) {
   let remainingEntries = 65536;
   function* entries(relative) {
     const folder = projectFile(root, relative);
@@ -627,6 +633,7 @@ function isNativeTrack(root, reference, metadata = false, role, allowedInstallat
   }
 
   const files = Array.isArray(reference) ? reference : [reference];
+  const bundle = readOnly && providerBundle?.files === files && isSpeechBackend(providerBundle.backend);
   const paths = new Map(), hashes = new Map(), objects = new Map(), sizes = new Set(), pathOnlySizes = new Set();
   const pathKey = filename => process.platform === 'win32' ? filename.toLowerCase() : filename;
   const objectKey = stat => stat.dev + ':' + stat.ino;
@@ -647,10 +654,10 @@ function isNativeTrack(root, reference, metadata = false, role, allowedInstallat
     if (identity.ino) index(objects, objectKey(identity), file);
     if (!file.sha256) pathOnlySizes.add(identity.size);
   }
-  function matchesPrivate(ref, reusable = false) {
+  function matchesPrivate(ref, reusable = false, shareDigest = false) {
     if (typeof ref?.path !== 'string') return false;
     const matches = candidates => candidates?.some(file => !reusable || !equal(file, ref));
-    if (matches(hashes.get(ref.sha256))) return true;
+    if (!shareDigest && matches(hashes.get(ref.sha256))) return true;
     const original = projectFile(root, ref.path);
     if (matches(paths.get(pathKey(original)))) return true;
     const physical = fs.lstatSync(original, { bigint: true, throwIfNoEntry: false });
@@ -722,35 +729,45 @@ function isNativeTrack(root, reference, metadata = false, role, allowedInstallat
       if (!ambiguous && !metadata) continue;
       if (physical && (!physical.isFile() || physical.nlink !== 1n)) fail('Retained native speech track requires a regular single-link file.');
       if (ambiguous && unresolvedAttempts.has(trackPath)) return true;
-      let speech;
+      let verifiedDispatch;
       if (candidateDigests.size === 1 && candidateDigests.has(proof?.track?.sha256)
           && proof?.track?.path === trackPath && proof?.evidence?.path === receiptPath) {
         try {
-          ({ speech } = verifySpeechDispatch(root, proof.evidence, proof.track, proof, ref => read(root, ref), undefined, { readOnly }));
+          verifiedDispatch = verifySpeechDispatch(root, proof.evidence, proof.track, proof, ref => read(root, ref), undefined, { readOnly });
         } catch {
           // An absent, altered, or unlinked host record cannot clear equal-size private bytes.
         }
       }
       const retained = dispatchCustody.get(trackPath);
-      if (!speech && retained && candidateDigests.size === 1 && candidateDigests.has(retained.track.sha256)) {
+      if (!verifiedDispatch && retained && candidateDigests.size === 1 && candidateDigests.has(retained.track.sha256)) {
         const { outcomePath, ...linked } = retained;
         try {
           const result = evidenceIdentity(root, outcomePath, JSON_LIMIT, true);
-          const verifiedDispatch = verifySpeechDispatch(root, linked.evidence, linked.track, { ...linked, result },
+          verifiedDispatch = verifySpeechDispatch(root, linked.evidence, linked.track, { ...linked, result },
             ref => read(root, ref), undefined, { readOnly });
-          speech = verifiedDispatch.speech;
         } catch {
           // Incomplete dispatches keep their unresolved track scope.
         }
       }
+      const speech = verifiedDispatch?.speech;
       if (!speech && ambiguous) return true;
       if (!metadata || !speech) continue;
       if ([proof?.evidence, retained?.evidence, speech.wav].some(ref => matchesPrivate(ref))
           || ['installation', 'map'].some(key => matchesPrivate(speech[key], key === role))) return true;
+      if (providerBundle && verifiedDispatch.context.references.some(ref =>
+        ['input', 'rights', 'consent', 'review'].includes(ref?.kind) && matchesPrivate(ref))) return true;
       const installation = read(root, speech.installation, 1048576);
-      if (installation.schemaVersion === 'bubo-audio2face-installation/v1' && Array.isArray(installation.files)
-          && installation.files.length <= 256
-          && installation.files.some(ref => matchesPrivate(ref, equal(allowedInstallation, speech.installation)))) return true;
+      if (installation.schemaVersion !== 'bubo-audio2face-installation/v1' || !Array.isArray(installation.files)
+          || installation.files.length > 256) continue;
+      // Only a complete, dispatch-bound provider inventory can identify a dependency
+      // copied to a new bundle path. No other producer role shares this exception.
+      const share = bundle && installation.files.some(ref => hashes.has(ref?.sha256));
+      if (share) {
+        try { speechInventory(root, verifiedDispatch.producer, speech.backend ?? SPEECH_BACKEND, installation); }
+        catch { return true; }
+      }
+      const reusable = share || equal(allowedInstallation, speech.installation);
+      if (installation.files.some(ref => matchesPrivate(ref, reusable, share))) return true;
     }
   }
   return false;
