@@ -316,11 +316,17 @@ Each test below used synthetic content.
 | --- | --- |
 | Three.js r182 | Two-actor hardware playback in Edge 159 with RTX Spark and a Blender-exported GLB against a Web Audio output clock. Windows CI also requires the synthetic playback fixture on Edge SwiftShader. |
 | Babylon.js 9.40.0 | Two independently posed actors using the same GLB in Edge 159 WebGL 2 on RTX Spark. Verified pause, seek, resume and interruption against the decoded WAV's Web Audio output clock. |
-| Phaser 3.90.0 | Tested the explicit 2D sprite atlas handoff in Edge 159 Canvas. Two sprites used independent poses with bounded frame selection, pause, seek and interruption against the decoded WAV clock. |
+| Phaser 3.90.0 | Edge 159 baked the sealed Blender fixture on WebGL2, then loaded the derived atlas in Phaser Canvas. Two sprites with independent test clocks exercised pause, terminal seek and interruption. A separate authored-atlas fixture exercised the decoded WAV clock. |
 | Godot 4.8 | Verified the imported project, an exported `.pck` in the editor executable, and standalone Windows ARM64 debug and release players with their own `.pck` files. The release player ran from an empty working directory with OpenGL on RTX Spark and WASAPI audio. Resume and active seek each started within 3.8 ms of the requested decoded position. The fixture verified split morphs, an asymmetrical wink, signed jaw, independent actors, the body action and prop, and actor removal and reinstantiation. |
 | Unity and Unreal | Receiver source and conversion fixtures are included. Native editor and packaged-device playback checks remain pending. |
 
-The browser and Godot fixtures verify rendered motion against playback clocks with synthetic audio. The Godot fixture rejected deliberately wrong audio offsets in both the editor and the standalone release player. The release player also rejected a deliberately incorrect expected audio digest. Production speech timing and playback still need independent evidence in the game's actual build, camera and device. [Bubo Godot qualification fixture](https://github.com/TimothyMeadows/Bubo/blob/cf99aa594f66faa27f15b80f07c9b14d5cff45b4/README.md#opt-in-godot-playback-qualification)
+The browser audio tests and Godot fixtures verify rendered motion against playback clocks with synthetic audio. The Godot fixture rejected deliberately wrong audio offsets in both the editor and the standalone release player. The release player also rejected a deliberately incorrect expected audio digest. Production speech timing and playback still need independent evidence in the game's actual build, camera and device. [Bubo Godot qualification fixture](https://github.com/TimothyMeadows/Bubo/blob/cf99aa594f66faa27f15b80f07c9b14d5cff45b4/README.md#opt-in-godot-playback-qualification)
+
+### Phaser atlas handoff
+
+For a project whose `ENGINE.md` selects `PHASERJS`, use the exact reviewed Blender package and choose the face-layer camera, cell size and rational frame rate. Run the offline atlas baker advertised by `performance.phaserAtlasBake` in the verified Bubo build. It samples the sealed animation, renders a separate calibrated neutral frame and preserves the existing dialogue asset ID and playable interval. [Pinned Bubo atlas guide](https://github.com/TimothyMeadows/Bubo/blob/21c97b0576029eea37417532fcf51d2f5a9fb1af/resources/model-to-performance/engines/README.md#bake-a-phaser-face-atlas)
+
+Keep the derived PNG, frame rectangles and timing handoff together in staging. Review their exact bytes at gameplay scale and listen through the final recording. Once approved for delivery, load them into the game's dedicated face-layer sprite and bind the reviewed audio separately. Keep the body sprite under the game's existing animation controller.
 
 ## Provider and asset verification
 

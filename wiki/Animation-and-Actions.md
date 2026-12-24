@@ -8,6 +8,8 @@ The authoritative contracts are [MODEL_TO_ANIMATION](https://github.com/TimothyM
 
 Apply [MODEL_TO_PERFORMANCE](https://github.com/TimothyMeadows/Hephaera/blob/main/docs/MODEL_TO_PERFORMANCE.md) after resolving the rig and body action. The face workflow owns the declared expression controls and can target an authorized dialogue take. It supplies editable curves, verified portable animation and runtime bindings. Play voices as separate authorized assets and sample the face from the actual audio position.
 
+Phaser projects can bake a 2D face atlas from the reviewed performance and keep the dialogue asset and body sprite under the game's existing playback controls. [Phaser atlas handoff](https://github.com/TimothyMeadows/Hephaera/blob/main/docs/MODEL_TO_PERFORMANCE.md#phaser-atlas-handoff)
+
 ## Inputs and subject readiness
 
 Use a repository-local reviewed GLB from PROOF_TO_MODEL, BLENDER, a copied licensed asset bundle or an explicitly compatible CODE handoff. A [schematic assembly](Schematic-to-Model) requires its explicit current mechanical handoff. Preserve immutable model, editable-source and rights ancestry. Inspect configured libraries before authoring replacements; never open directly from a read-only library.
