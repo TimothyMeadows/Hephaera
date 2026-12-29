@@ -55,6 +55,6 @@ Preset speech and cloning are different profiles. Cloning requires the exact loc
 
 Public use of a cloned output needs its own current disclosure and distribution authorization. Private recordings, transcripts, and generated QA speech stay local. If those permissions or tools are missing, stop that part of the task and report what is needed rather than switching providers.
 
-To animate a selected VOICE take, hand off its exact reviewed audio to MODEL_TO_PERFORMANCE. Verify that the current permission covers this use. The game resolves the separately distributed audio asset and uses its playback position to drive the facial clip. Follow the [facial performance guide](https://github.com/TimothyMeadows/Hephaera/blob/main/docs/MODEL_TO_PERFORMANCE.md).
+To animate a selected VOICE take, hand off its exact reviewed audio to MODEL_TO_PERFORMANCE with permission for facial use. An authorized project recording works too. The game resolves the separately cleared audio asset and uses its playback position to drive the facial clip. A replacement recording needs fresh speech timing even when the script stays the same. [Facial performance and lip sync](facial-performance.md)
 
 The [media pipelines wiki](https://github.com/TimothyMeadows/Hephaera/wiki/Media-Pipelines) explains the detailed lifecycle. Read [Bubo runtime](https://github.com/TimothyMeadows/Hephaera/wiki/Bubo-Runtime) for native prerequisites and [delivery and troubleshooting](delivery-and-troubleshooting.md) for the final review boundary.

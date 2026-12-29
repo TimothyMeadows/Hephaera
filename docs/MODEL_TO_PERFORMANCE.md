@@ -2,7 +2,20 @@
 
 `MODEL_TO_PERFORMANCE` is an optional downstream workflow. It keeps the selected engine and primary art pipeline, and receives reviewed character, action and dialogue assets by exact file identity. Run the wrapper from a project with Hephaera installed at `.hephaera/`.
 
-Use the [native GPU handoff](MODEL_TO_PERFORMANCE_NATIVE_HANDOFF.md) to resume provider and device qualification on a Windows x64 or Linux x64 CUDA workstation.
+## Choose a mode and start locally
+
+| Mode | Start with | Performance |
+| --- | --- | --- |
+| Directed | A reviewed model, calibrated rig map and authored cues | A silent reaction or authored expression layer |
+| Generated | An approved dialogue take and its articulation track | Lip sync, with optional authored expression and gaze |
+| Captured | A consented canonical capture, exact track-use grant and optional separately cleared audio | Observed facial movement transferred to the target rig |
+| Hybrid | A consented capture, approved replacement take and articulation track, plus retime anchors | Retimed expression with the replacement speech owning articulation |
+
+Start with the [directed fixture](#run-a-directed-take) to check the installed workflow without Blender or model weights. For a production take, resolve the exact model, rig and body action first. Use `doctor --brief FILE` to inspect the pinned build and `setup --brief FILE` to check the brief's prerequisites. Eligible imported tracks and explicitly timed visemes can feed composition without native inference. [Preparing inputs](#preparing-inputs) · [Timed visemes](#author-speech-with-timed-visemes)
+
+Baking produces an editable Blender source, a verified GLB and the face bindings. The game loads the separately cleared dialogue asset and samples the face at the actual audio playback position. Prerecorded playback uses the delivered assets and the game engine. [Runtime acceptance and promotion](#runtime-acceptance-and-promotion)
+
+Use the [native GPU handoff](MODEL_TO_PERFORMANCE_NATIVE_HANDOFF.md) for the remaining provider and target-device checks. A standard Windows x64 NVIDIA CUDA workstation covers the Audio2Face, GNM and pending Win64 lanes. Linux x64 is also a supported Audio2Face target. The [engine](#engine-qualification) and [provider](#provider-and-asset-verification) tables describe the evidence available today.
 
 ## Plan and install a local provider bundle
 
@@ -73,13 +86,6 @@ bash "$performance" status --manifest "$manifest"
 When initialization is incomplete, retry `init` with the same task, asset, version, actor, brief and optional parent manifest. Hephaera checks the retained selection, scope and exact Bubo build. If the native manifest already exists, Hephaera checks its reservation and asks Bubo to validate it before recording initialization. The retry preserves the original manifest and the interrupted operation history.
 
 An interrupted launch with no recorded native PID or verified close remains unresolved. The status points to the retained claim and launch evidence. An older `running` directory has no native process identity. Preserve that state until the earlier operation can be accounted for. Managed installations also enforce their existing baseline maintenance lease.
-
-| Mode | Prepare |
-| --- | --- |
-| Directed | An exact model and rig map, authored semantic track and timed cues |
-| Generated | An approved dialogue take and a matching articulation track |
-| Captured | Consented canonical capture with an exact track-use grant and optional separately cleared audio |
-| Hybrid | An approved replacement take, its articulation track, a consented capture track and retiming anchors |
 
 Check `doctor` and `--help` for the operation and backend available in the installed runtime. Compose can use eligible imported tracks. Raw capture, speech generation for the face, Blender export, promotion and live playback require their own advertised and verified paths. A missing provider stops that stage without selecting a different provider.
 
@@ -351,11 +357,11 @@ Keep the derived PNG, frame rectangles and timing handoff together in staging. R
 | Path | Evidence |
 | --- | --- |
 | Directed and hybrid fixture | Both installed layouts compose authored curves. The hybrid fixture moves the lid accent from 250 ms to 500 ms, keeps the replacement jaw and lip seal, and reuses both inputs for a smile-only revision. The fixture launches zero provider workers. |
-| GNM Head | A protected CPU run used the public decoder and weights to produce a repeatable left wink. Blender 4.5.18 applied the same track to two separately calibrated synthetic rigs and preserved the body clip. |
-| GNM Prediction | A protected CPU run processed Google's public synthetic clip. The track drove a Blender-exported character played back in a two-actor Three.js fixture. Canonical gaze was unavailable on this input. The asymmetric target movement came from the rig's authored mapping of the captured jaw signal. |
+| GNM Head | A protected CPU run on an earlier producer revision used the public decoder and weights to produce a repeatable left wink. Blender 4.5.18 applied the same track to two separately calibrated synthetic rigs and preserved the body clip. |
+| GNM Prediction | A protected CPU run on an earlier producer revision processed Google's public synthetic clip. The track drove a Blender-exported character played back in a two-actor Three.js fixture. Canonical gaze was unavailable on this input. The asymmetric target movement came from the rig's authored mapping of the captured jaw signal. |
 | Audio2Face and inferred live | The managed integration and bounded local session have fixture coverage. Qualifying NVIDIA speech and live playback requires a supported native SDK, compatible CUDA and TensorRT, verified model files, an authorized take and measurements on the target device. |
 
-Provider evidence applies to the tested input and platform. Review the exact game candidate with its final audio, camera, build and device for production acceptance.
+Provider evidence applies to the tested input, producer revision and platform. Review the exact game candidate with its final audio, camera, build and device for production acceptance. [Local qualification commands and remaining work](MODEL_TO_PERFORMANCE_NATIVE_HANDOFF.md)
 
 ## Buffered local NPC playback
 

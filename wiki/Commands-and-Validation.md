@@ -66,6 +66,8 @@ Read [Work modes and delivery](Work-Modes-and-Delivery). Publish reviewed candid
 
 The [asset argument reference](https://github.com/TimothyMeadows/Hephaera/blob/main/commands/BUBO_ARGUMENTS.md) covers proof, floor-plan, schematic, motion and action flags. Floor-plan/schematic initialization uses exact plan/design, rights and budget records with no actor, recipe or toolchain arguments. Later mechanical animation admission explicitly selects its recipe and current handoff. Current help and pinned schemas remain the exact interface authority.
 
+For facial performance, use wrapper `--help` to discover operations and `doctor --brief FILE` to inspect the pinned build. `setup` plans a provider installation, and `provision --execute` requires applicable authority for the exact selection. Run selected native `speech`, `poses` or `capture` operations before `init` so the brief can bind their verified receipts. After composition and bake, `verify-package` checks the sealed candidate. `promote` requires current rights and exact production runtime evidence. [Performance commands and arguments](https://github.com/TimothyMeadows/Hephaera/blob/main/commands/BUBO_ARGUMENTS.md#model-to-performance) · [Directed fixture commands](https://github.com/TimothyMeadows/Hephaera/blob/main/docs/MODEL_TO_PERFORMANCE.md#run-a-directed-take)
+
 ## Supporting engineering families
 
 | Area | Representative commands | Notes |
