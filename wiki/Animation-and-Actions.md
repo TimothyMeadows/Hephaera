@@ -6,9 +6,11 @@ The authoritative contracts are [MODEL_TO_ANIMATION](https://github.com/TimothyM
 
 ## Facial performance
 
-Apply [MODEL_TO_PERFORMANCE](https://github.com/TimothyMeadows/Hephaera/blob/main/docs/MODEL_TO_PERFORMANCE.md) after resolving the rig and body action. The face workflow owns the declared expression controls and can target an authorized dialogue take. It supplies editable curves, verified portable animation and runtime bindings. Play voices as separate authorized assets and sample the face from the actual audio position.
+Apply MODEL_TO_PERFORMANCE after resolving the rig and body action. Use directed cues for a silent reaction, generated articulation for an approved take, captured motion from consented video, or hybrid for a dub. In hybrid mode, the new speech owns articulation and the capture supplies retimed expression. A smile-only change can reuse the source tracks. New audio requires fresh timing. [Technical guide and directed quickstart](https://github.com/TimothyMeadows/Hephaera/blob/main/docs/MODEL_TO_PERFORMANCE.md#choose-a-mode-and-start-locally)
 
-Phaser projects can bake a 2D face atlas from the reviewed performance and keep the dialogue asset and body sprite under the game's existing playback controls. [Phaser atlas handoff](https://github.com/TimothyMeadows/Hephaera/blob/main/docs/MODEL_TO_PERFORMANCE.md#phaser-atlas-handoff)
+Keep the editable Blender curves, verified GLB and runtime bindings. The game loads a separate authorized dialogue asset and samples the face from actual audio position. Review the full line at close-up and gameplay distances with the exact build and device. The current Three.js, Babylon.js, Phaser and Godot playback evidence uses synthetic content. Phaser uses a baked 2D face atlas. Unity and Unreal native editor and standalone player checks remain open. [Engine evidence and Phaser handoff](https://github.com/TimothyMeadows/Hephaera/blob/main/docs/MODEL_TO_PERFORMANCE.md#engine-qualification)
+
+For pending qualified speech, capture, dub and optional live tests, follow the [native GPU handoff](https://github.com/TimothyMeadows/Hephaera/blob/main/docs/MODEL_TO_PERFORMANCE_NATIVE_HANDOFF.md).
 
 ## Inputs and subject readiness
 

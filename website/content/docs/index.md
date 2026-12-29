@@ -24,6 +24,7 @@ Then walk through [your first session](first-session.md). Start with a narrow re
 - [Floor plans to buildings](floor-plan-to-model.md): design every floor, approve the whole building and review an editable architectural model package.
 - [Schematics to assembled models](schematic-to-model.md): approve the complete mechanical design, build separate components and review their articulation.
 - [Game effects and model actions](game-effects-and-actions.md): make reusable effects, time them to real animation and review the complete result.
+- [Facial performance and lip sync](facial-performance.md): animate a reviewed actor from direction, dialogue or consented video.
 - [Audio, music, and voice](audio-music-voice.md): plan sound work without mixing up generation, listening review, and delivery.
 - [Delivery and troubleshooting](delivery-and-troubleshooting.md): understand review gates and investigate missing prerequisites.
 

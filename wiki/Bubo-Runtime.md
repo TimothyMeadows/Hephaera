@@ -66,9 +66,11 @@ Proof, floor-plan, schematic, motion and action commands use task manifests and 
 
 Setup remains dry-run unless explicitly executed with applicable authorization and license evidence. Generation never installs dependencies, changes provider/device/precision or downloads missing model files. Bubo resources own exact profiles and platform locks. Do not reproduce a second installation inventory in Hephaera or treat a receipt alone as proof of usable content.
 
+For facial performance, `model-to-performance.sh doctor --brief FILE` reports the exact pinned capability. Directed composition and eligible imported tracks use the Bubo build without provider weights. Baking uses Blender 4.5 LTS. Native Audio2Face uses a verified Windows or Linux x64 CUDA closure, and the current GNM profiles use registered Windows x64 Python and model files. Advance from declared support to verified installation, smoke test and qualification using evidence from each stage. Baked game playback uses the delivered assets and engine integration. [Performance setup and registration](https://github.com/TimothyMeadows/Hephaera/blob/main/docs/MODEL_TO_PERFORMANCE.md#plan-and-install-a-local-provider-bundle) · [Native GPU handoff and local harnesses](https://github.com/TimothyMeadows/Hephaera/blob/main/docs/MODEL_TO_PERFORMANCE_NATIVE_HANDOFF.md)
+
 ## Shared resources and immutable attempts
 
-LOCAL image, SFX, music and voice share native GPU/process ownership and one physical acceptance-state root per media approval. Proof reconstruction also participates in native GPU exclusion, while retaining its own workflow approval/attempt records. Independent domain contexts do not grant concurrent inference.
+LOCAL image, SFX, music and voice share native GPU/process ownership and one physical acceptance-state root per media approval. Facial inference uses the same GPU owner and the project's shared native media state. Proof reconstruction also participates in native GPU exclusion, while retaining its own workflow approval/attempt records. Independent domain contexts do not grant concurrent inference.
 
 Started attempts, cancellations, rejected outputs and candidate/revision consumption persist. New tasks, versions, registration or workspace moves do not replenish allowance. Preserve originals, exact source/tool/recipe identities and failed evidence. Changed runtime builds require fresh versioned ancestry and reviews affected by the change; never rewrite historical receipts to make them match.
 

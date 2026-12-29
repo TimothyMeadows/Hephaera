@@ -1454,7 +1454,7 @@ Downstream production pipelines compose with model creation:
 | --- | --- | --- |
 | [`MODEL_TO_ANIMATION`](#model-to-animation) | Reviewed skinned, articulated or rigid motion packages with selected-engine playback and effects | Reviewed model input, rig/motion approvals, independent review and final runtime model review |
 | [`MODEL_TO_ACTION`](#model-to-action) | Reviewed compound clips with reusable layered effects, fixed targets or explicit live beam endpoints | Exact clip/effect ancestry, one shared presentation clock, complete review and separate runtime acceptance; gameplay retains authority |
-| [`MODEL_TO_PERFORMANCE`](docs/MODEL_TO_PERFORMANCE.md) | Facial expressions, gaze and dialogue layered onto a reviewed actor | Explicit rig bindings, source permissions, sample-clock playback and exact candidate review |
+| [`MODEL_TO_PERFORMANCE`](#model-to-performance) | Facial expressions, gaze and dialogue layered onto a reviewed actor | Explicit rig bindings, source permissions, sample-clock playback and exact candidate review |
 
 `MODEL_TO_ANIMATION` follows `PROOF_TO_MODEL`, `BLENDER`, a copied library model, an explicitly compatible `CODE` handoff or a reviewed `SCHEMATIC_TO_MODEL` mechanical-assembly handoff. It keeps the selected `STYLE.md` pipeline and `ENGINE.md` engine; use `build-model-animations` and `model-to-animation.sh` for this stage. See the [production catalog](.styles/.pipelines/INDEX.md).
 
@@ -1737,6 +1737,14 @@ flowchart LR
     Export --> Review["Complete sequence and engine review"]
     Review --> Accept["Separate runtime quality acceptance"]
 ```
+
+### Model to performance
+
+`MODEL_TO_PERFORMANCE` adds a face layer after the actor's rig and body action are ready. Use `build-model-performances` for a silent directed reaction, lip sync to an approved recording, facial motion from consented video, or a dub that retains expression while replacing articulation. The workflow preserves the body action and keeps dialogue as a separately authorized audio asset.
+
+From the game project root, use `bash .hephaera/commands/model-to-performance.sh --help` to see the commands. The directed quickstart composes a synthetic expression through the pinned Bubo build without Blender or model weights. Native baking produces editable Blender source, a verified GLB and clip bindings. The game samples the baked face against the audio position. Players need the delivered assets and engine integration only.
+
+Three.js, Babylon.js, Godot and Phaser have synthetic playback evidence. Phaser uses a 2D face atlas. Unity and Unreal have receiver fixtures with native editor and player qualification pending. The current native provider and production-device checks are listed in the GPU handoff. [Website walkthrough](website/content/docs/facial-performance.md) · [Technical guide](docs/MODEL_TO_PERFORMANCE.md) · [Native GPU handoff](docs/MODEL_TO_PERFORMANCE_NATIVE_HANDOFF.md)
 
 ### Optional external 3D asset libraries
 
